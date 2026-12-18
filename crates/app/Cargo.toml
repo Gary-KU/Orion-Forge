@@ -1,0 +1,18 @@
+[package]
+name = "forgeterm"
+version = "0.4.1"
+edition = "2024"
+
+[dependencies]
+gpui = "0.2.2"
+forge-terminal = {path = "../terminal"}
+forge-editor = {path = "../editor"}
+forge-remote = {path = "../remote"}
+unicode-width = "0.2"
+forge-project = {path = "../project"}
+unicode-segmentation = "1.12"
+
+forge-tools = {path = "../tools"}
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"

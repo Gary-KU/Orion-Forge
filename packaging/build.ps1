@@ -1,0 +1,34 @@
+# Compile the per-user installer from a previously built Windows x64 binary.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string] $Executable,
+    [Parameter(Mandatory)][string] $Iscc,
+    [Parameter(Mandatory)][string] $ChineseFile,
+    [Parameter(Mandatory)][string] $OutputDir
+)
+
+$ErrorActionPreference = 'Stop'
+$Executable = (Get-Item -LiteralPath $Executable).FullName
+$Iscc = (Get-Item -LiteralPath $Iscc).FullName
+$ChineseFile = (Get-Item -LiteralPath $ChineseFile).FullName
+$OutputDir = (Resolve-Path -LiteralPath $OutputDir).ProviderPath
+if (-not (Test-Path -LiteralPath $OutputDir -PathType Container)) {
+    throw "Output directory missing: $OutputDir"
+}
+
+$manifest = Get-Content -LiteralPath "$PSScriptRoot/../crates/app/Cargo.toml" -Raw
+if ($manifest -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') {
+    throw 'Expected a numeric version in crates/app/Cargo.toml'
+}
+$version = $Matches[1]
+$installer = Join-Path $OutputDir "ForgeTerm-Setup-$version-x64.exe"
+
+& $Iscc "/DAppVersion=$version" "/DPayload=$Executable" "/DOutputDir=$OutputDir" "/DChineseFile=$ChineseFile" "$PSScriptRoot/installer.iss"
+if ($LASTEXITCODE -ne 0) { throw "ISCC exited with $LASTEXITCODE" }
+
+$setup = Get-Item -LiteralPath $installer
+if ($setup.VersionInfo.FileVersion.Trim() -ne "$version.0") {
+    throw "Version mismatch: $($setup.VersionInfo.FileVersion)"
+}
+Write-Output "setup=$installer bytes=$($setup.Length)"
+Write-Output "sha256=$((Get-FileHash -LiteralPath $installer).Hash)"

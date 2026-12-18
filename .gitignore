@@ -1,0 +1,14 @@
+/target/
+/fuzz/target/
+*.exe
+*.pdb
+*.log
+*.tmp
+.env
+.env.*
+!.env.example
+*.key
+*.pfx
+.DS_Store
+Thumbs.db
+desktop.ini

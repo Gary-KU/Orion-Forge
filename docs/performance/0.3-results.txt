@@ -1,0 +1,308 @@
+ForgeTerm 0.3 / Windows x64 / 2026-12-18
+Release, offline, locked, all targets incl. ignored, serial tests
+
+running 24 tests
+test copy::tests::competing_writers_cannot_clobber_each_other ... ok
+test copy::tests::detached_snapshot_preserves_bytes_during_further_edits ... ok
+test copy::tests::local_conflict_does_not_change_original_or_saved_revision ... ok
+test copy::tests::reject_partial_pages_and_keep_unmodified_documents_clean ... ok
+test copy::tests::remote_edits_exceeding_transport_budget_can_be_rescued ... ok
+test highlight::tests::comments_inside_strings_are_not_comments ... ok
+test highlight::tests::reconstructs_unicode_input_and_coalesces_neighbors ... ok
+test pages::tests::address_above_four_gib ... ok
+test pages::tests::pages_join_at_unicode_and_crlf ... ok
+test remote::tests::byte_limit_includes_bom_and_rejects_binary_content ... ok
+test remote::tests::jump_converts_unicode_and_refuses_invalid_positions_without_moving ... ok
+test remote::tests::lone_cr_and_rope_chunk_boundaries_map_to_scalar_offsets ... ok
+test remote::tests::publication_acknowledges_sent_content_even_if_typing_continues ... ok
+test remote::tests::publication_never_marks_local_changes_saved_or_exports_a_page ... ok
+test remote::tests::remote_roundtrip_preserves_bom_and_mixed_line_endings ... ok
+test remote::tests::utf16_index_handles_wide_lines_across_rope_chunks ... ok
+test tests::completion_rejects_stale_results_and_undoes_in_one_step ... ok
+test tests::crlf_acts_as_one_character_for_erasure_and_motion ... ok
+test tests::detects_external_edit_and_deletion_without_leaving_temporary_files ... ok
+test tests::forward_search_wraps_and_preserves_content_and_history ... ok
+test tests::mixed_newlines_and_unicode_round_trip ... ok
+test tests::navigation_clamps_and_remembers_column ... ok
+test tests::search_allows_overlapping_and_single_matches ... ok
+test tests::undo_redo_tracks_save_and_branch ... ok
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+running 2 tests
+test paged_text_is_never_overwritten ... ok
+test ten_gib_sparse_tail ... 163841 blocks; first and last read in 10.8556ms
+ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+running 4 tests
+test tests::cancelled_search_returns_no_partial_results ... ok
+test tests::clips_unicode_previews_and_always_obeys_cap ... ok
+test tests::lists_absolute_files_and_respects_gitignore_without_git_directory ... ok
+test tests::skips_binary_private_files_and_oversize_entries ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+running 22 tests
+test browser::revision::tests::cancelled_snapshot_releases_guard_and_private_copy ... ok
+test browser::revision::tests::local_revision_conflict_and_exclusive_upload ... ok
+test browser::revision::tests::path_and_content_constraints ... ok
+test browser::revision::tests::rejects_length_or_time_changes_while_staging ... ok
+test browser::revision::tests::repeated_revisions_replace_only_a_valid_suffix ... ok
+test browser::tests::late_arrival_survives_failed_download_publication ... ok
+test browser::tests::listing_preserves_spaces_and_omits_special_files ... ok
+test browser::tests::local_subsystem ... ok
+test browser::tests::local_target_never_overwritten ... ok
+test browser::tests::options_and_literals ... ok
+test browser::tests::rejects_devices_and_alternate_streams ... ok
+test browser::tests::save_dialog_does_not_offer_paths_or_devices ... ok
+test profiles::tests::concurrent_lock_and_out_of_band_edit_prevent_overwrite ... ok
+test profiles::tests::invalid_names_and_credentials_never_reach_disk ... ok
+test profiles::tests::malformed_file_is_preserved ... ok
+test profiles::tests::persists_unicode_and_ipv6_and_rejects_duplicates ... ok
+test profiles::tests::rejects_legacy_and_relative_configuration_paths ... ok
+test tests::accepts_addresses_with_and_without_user_and_port ... ok
+test tests::local_tools_have_fixed_argv ... ok
+test tests::port_flags_and_host_verification ... ok
+test tests::reads_only_explicit_host_aliases ... ok
+test tests::rejects_options_shell_syntax_and_bad_ports ... ok
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.54s
+running 14 tests
+test serial::tests::accepts_com_names_only_and_bounds_baud ... ok
+test serial::tests::idle_timeout_then_input_then_close ... ok
+test serial::tests::serial_writer_preserves_bytes_and_releases_budget ... ok
+test telnet::tests::hosts_and_options ... ok
+test telnet::tests::local_socket_negotiates_and_shuts_down ... ok
+test telnet::tests::streaming_boundaries ... ok
+test tests::bounded_input_never_sends_partial_commands ... ok
+test tests::conpty_interactive_resize_input_and_exit ... ok
+test tests::damage_tracks_scroll_resize_cursor_and_ansi ... ok
+test tests::dropping_a_live_terminal_closes_the_reader ... ok
+test tests::errors_are_private_coalesced_and_wake_once ... ok
+test tests::failed_io_is_reported_without_raw_error_text ... ok
+test tests::scrollback_and_alternate_screen ... ok
+test tests::split_utf8_sgr_and_cursor ... ok
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+running 1 test
+test hundred_live_sessions ... 100 concurrently live shells ready in 1.3080962s
+us enqueue to observed arithmetic result, p50=17147 p95=17214 p99=17222 max=17226
+ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.64s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 10 tests
+test desktop::tests::definition_formats_and_utf16_boundaries ... ok
+test desktop::tests::ignores_relative_tools_and_unsupported_files ... ok
+test desktop::tests::installed_css_definition ... CSS definition ("sample.css", 0, 8)
+ok
+test desktop::tests::installed_css_server ... ["color", "columns", "column-gap", "column-fill", "column-rule", "column-span", "color-scheme", "column-count", "column-width", "column-rule-color", "column-rule-style", "column-rule-width"]
+ok
+test desktop::tests::labels_only_no_edits_or_commands ... ok
+test desktop::tests::rejects_foreign_uris_null_and_ambiguous_targets ... ok
+test desktop::tests::scalar_prefix_matches_utf16_caret ... ok
+test lsp::tests::utf16_offsets_respect_surrogates_and_newlines ... ok
+test transport::tests::concatenated_frames_count_bytes ... ok
+test transport::tests::rejects_ambiguous_or_excessive_frames ... ok
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+LSP process roundtrip passed for both full and incremental sync
+DAP process roundtrip and timeout cleanup passed
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 11 tests
+test connect::tests::hex_is_atomic ... ok
+test connect::tests::valid_endpoint ... ok
+test input::tests::copy_backwards_across_wide_text ... ok
+test input::tests::special_keys ... ok
+test picker::tests::empty_remote_directory_has_navigation ... ok
+test picker::tests::format_profile ... ok
+test transfer::tests::no_duplicate_publications_or_silent_evictions ... ok
+test transfer::tests::published_snapshot_becomes_origin_but_new_input_stays_dirty ... ok
+test transfer::tests::queue_history_retains_only_latest_labels ... ok
+test view::layout_tests::ascii_shapes_together ... ok
+test view::layout_tests::grid_anchors_after_combining_cjk_emoji ... ok
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+GUI --smoke-test, PATH limited to Windows system directories
+smoke_exit=0
+split view (51, 31), origin Point { x: 216px, y: 58px }, tabs 2, split Some(0)
+remote fixture: failure=true intact=true protected=true
+
+GUI --smoke-css
+css_exit=0
+split view (51, 31), origin Point { x: 216px, y: 58px }, tabs 2, split Some(0)
+remote fixture: failure=true intact=true protected=true
+definition: 已定位定义   行 1   列 15
+
+Window probe / 3 runs of 0.3
+[
+  {
+    "FirstFrameProbe": "first_result_us=362066\n",
+    "WorkingSetMiB": 58.02,
+    "PeakWorkingSetMiB": 58.02,
+    "PrivateBytesMiB": 77.52,
+    "CpuMs": 62.5,
+    "ElapsedMs": 5025.9785,
+    "Exit": 0
+  },
+  {
+    "FirstFrameProbe": "first_result_us=394369\n",
+    "WorkingSetMiB": 57.91,
+    "PeakWorkingSetMiB": 57.91,
+    "PrivateBytesMiB": 77.51,
+    "CpuMs": 0.0,
+    "ElapsedMs": 5005.837,
+    "Exit": 0
+  },
+  {
+    "FirstFrameProbe": "first_result_us=417567\n",
+    "WorkingSetMiB": 57.88,
+    "PeakWorkingSetMiB": 57.88,
+    "PrivateBytesMiB": 77.12,
+    "CpuMs": 0.0,
+    "ElapsedMs": 5011.7288,
+    "Exit": 0
+  }
+]
+
+terminal_bench / 3 runs of 0.3
+VTE only ASCII: 2767.30 MB/s
+ASCII          75.83 MiB/s (1048530 B/sample)
+VTE only UTF-8: 917.26 MB/s
+UTF-8          93.98 MiB/s (1048524 B/sample)
+VTE only ANSI: 386.45 MB/s
+ANSI          114.09 MiB/s (1048528 B/sample)
+one row: full 52.900 us, incremental 0.998 us, 53.02x
+scroll: full 66.634 us, incremental 54.514 us, 1.22x
+VTE only ASCII: 2873.47 MB/s
+ASCII          75.40 MiB/s (1048530 B/sample)
+VTE only UTF-8: 665.90 MB/s
+UTF-8          85.37 MiB/s (1048524 B/sample)
+VTE only ANSI: 383.15 MB/s
+ANSI           84.81 MiB/s (1048528 B/sample)
+one row: full 48.670 us, incremental 0.825 us, 58.98x
+scroll: full 43.235 us, incremental 25.855 us, 1.67x
+VTE only ASCII: 3102.16 MB/s
+ASCII         113.19 MiB/s (1048530 B/sample)
+VTE only UTF-8: 1060.62 MB/s
+UTF-8         148.94 MiB/s (1048524 B/sample)
+VTE only ANSI: 400.28 MB/s
+ANSI          115.85 MiB/s (1048528 B/sample)
+one row: full 38.760 us, incremental 0.800 us, 48.45x
+scroll: full 38.744 us, incremental 25.506 us, 1.52x
+
+Interleaved window probes / old and new
+[
+  {
+    "Version": "0.2",
+    "FirstFrameProbe": "first_result_us=300347\n",
+    "WorkingSetMiB": 57.56,
+    "PeakWorkingSetMiB": 57.56,
+    "PrivateBytesMiB": 76.99,
+    "CpuMs": 46.875,
+    "ElapsedMs": 5008.8606,
+    "Exit": 0
+  },
+  {
+    "Version": "0.3",
+    "FirstFrameProbe": "first_result_us=307342\n",
+    "WorkingSetMiB": 57.89,
+    "PeakWorkingSetMiB": 57.89,
+    "PrivateBytesMiB": 77.37,
+    "CpuMs": 0.0,
+    "ElapsedMs": 5011.3825,
+    "Exit": 0
+  },
+  {
+    "Version": "0.3",
+    "FirstFrameProbe": "first_result_us=288367\n",
+    "WorkingSetMiB": 57.77,
+    "PeakWorkingSetMiB": 57.77,
+    "PrivateBytesMiB": 77.32,
+    "CpuMs": 0.0,
+    "ElapsedMs": 5002.8732,
+    "Exit": 0
+  },
+  {
+    "Version": "0.2",
+    "FirstFrameProbe": "first_result_us=274698\n",
+    "WorkingSetMiB": 57.64,
+    "PeakWorkingSetMiB": 57.64,
+    "PrivateBytesMiB": 77.04,
+    "CpuMs": 15.625,
+    "ElapsedMs": 5003.4056,
+    "Exit": 0
+  },
+  {
+    "Version": "0.2",
+    "FirstFrameProbe": "first_result_us=277401\n",
+    "WorkingSetMiB": 57.74,
+    "PeakWorkingSetMiB": 57.74,
+    "PrivateBytesMiB": 77.06,
+    "CpuMs": 0.0,
+    "ElapsedMs": 5001.8148,
+    "Exit": 0
+  },
+  {
+    "Version": "0.3",
+    "FirstFrameProbe": "first_result_us=290619\n",
+    "WorkingSetMiB": 57.89,
+    "PeakWorkingSetMiB": 57.89,
+    "PrivateBytesMiB": 77.43,
+    "CpuMs": 0.0,
+    "ElapsedMs": 5002.1543,
+    "Exit": 0
+  }
+]
+
+Interleaved terminal_bench / old and new
+Version 0.2
+VTE only ASCII: 3114.14 MB/s
+ASCII         133.14 MiB/s (1048530 B/sample)
+VTE only UTF-8: 1039.48 MB/s
+UTF-8         138.80 MiB/s (1048524 B/sample)
+VTE only ANSI: 403.23 MB/s
+ANSI          139.81 MiB/s (1048528 B/sample)
+one row: full 37.250 us, incremental 0.725 us, 51.41x
+scroll: full 37.978 us, incremental 24.200 us, 1.57x
+Version 0.3
+VTE only ASCII: 3096.66 MB/s
+ASCII         135.10 MiB/s (1048530 B/sample)
+VTE only UTF-8: 1159.74 MB/s
+UTF-8         155.86 MiB/s (1048524 B/sample)
+VTE only ANSI: 406.08 MB/s
+ANSI          128.81 MiB/s (1048528 B/sample)
+one row: full 38.872 us, incremental 0.799 us, 48.64x
+scroll: full 37.258 us, incremental 24.311 us, 1.53x
+Version 0.3
+VTE only ASCII: 3089.36 MB/s
+ASCII         121.26 MiB/s (1048530 B/sample)
+VTE only UTF-8: 1033.44 MB/s
+UTF-8         140.41 MiB/s (1048524 B/sample)
+VTE only ANSI: 441.41 MB/s
+ANSI          113.86 MiB/s (1048528 B/sample)
+one row: full 40.167 us, incremental 0.801 us, 50.12x
+scroll: full 39.578 us, incremental 26.232 us, 1.51x
+Version 0.2
+VTE only ASCII: 2983.86 MB/s
+ASCII         103.73 MiB/s (1048530 B/sample)
+VTE only UTF-8: 1011.11 MB/s
+UTF-8         122.63 MiB/s (1048524 B/sample)
+VTE only ANSI: 383.56 MB/s
+ANSI          120.37 MiB/s (1048528 B/sample)
+one row: full 38.838 us, incremental 0.805 us, 48.25x
+scroll: full 39.365 us, incremental 25.983 us, 1.51x
+Version 0.2
+VTE only ASCII: 3049.83 MB/s
+ASCII         120.42 MiB/s (1048530 B/sample)
+VTE only UTF-8: 1185.04 MB/s
+UTF-8         147.92 MiB/s (1048524 B/sample)
+VTE only ANSI: 406.31 MB/s
+ANSI          133.35 MiB/s (1048528 B/sample)
+one row: full 37.987 us, incremental 0.808 us, 47.03x
+scroll: full 38.038 us, incremental 26.052 us, 1.46x
+Version 0.3
+VTE only ASCII: 2024.58 MB/s
+ASCII         119.73 MiB/s (1048530 B/sample)
+VTE only UTF-8: 1199.68 MB/s
+UTF-8         141.66 MiB/s (1048524 B/sample)
+VTE only ANSI: 440.60 MB/s
+ANSI          134.44 MiB/s (1048528 B/sample)
+one row: full 39.036 us, incremental 0.766 us, 50.94x
+scroll: full 39.673 us, incremental 26.045 us, 1.52x

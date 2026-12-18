@@ -1,0 +1,525 @@
+本机 Windows x64 · 2026-12-18 · 已将本机用户目录替换为 <USERPROFILE>。
+
+[format]
+>>> cargo fmt --all --check
+exit=0
+
+[clippy]
+>>> cargo clippy --locked --offline --workspace --all-targets -- -D warnings
+    Checking forgeterm v0.4.1 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\app)
+    Finished `dev` profile [unoptimized] target(s) in 2.87s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+exit=0
+
+[release]
+>>> cargo build --locked --offline --release -p forgeterm
+   Compiling forgeterm v0.4.1 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\app)
+warning: linker stdout: 正在创建库 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\release\deps\forgeterm.lib 和对象 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\release\deps\forgeterm.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `forgeterm` (bin "forgeterm") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 42.80s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+exit=0
+
+[tests]
+>>> cargo test --workspace --all-targets --locked --offline
+   Compiling forge-editor v0.1.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\editor)
+   Compiling forge-terminal v0.1.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\terminal)
+   Compiling forgeterm v0.4.1 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\app)
+   Compiling forge-project v0.1.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\project)
+   Compiling forge-tools v0.1.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\tools)
+warning: linker stdout: 正在创建库 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\debug\deps\large-017dd8f53d2740a4.lib 和对象 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\debug\deps\large-017dd8f53d2740a4.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `forge-editor` (test "large") generated 1 warning
+   Compiling forge-remote v0.1.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\remote)
+warning: linker stdout: 正在创建库 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\debug\deps\forge_editor-54ab60a4e797996d.lib 和对象 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\debug\deps\forge_editor-54ab60a4e797996d.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `forge-editor` (lib test) generated 1 warning
+warning: linker stdout: 正在创建库 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\debug\deps\forgeterm-20777345a20302b0.lib 和对象 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\debug\deps\forgeterm-20777345a20302b0.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `forgeterm` (bin "forgeterm" test) generated 1 warning
+    Finished `test` profile [unoptimized] target(s) in 4.96s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running unittests src\lib.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\debug\deps\forge_editor-54ab60a4e797996d.exe)
+
+running 30 tests
+test pages::tests::address_above_four_gib ... ok
+test highlight::tests::comments_inside_strings_are_not_comments ... ok
+test highlight::tests::reconstructs_unicode_input_and_coalesces_neighbors ... ok
+test remote::tests::remote_roundtrip_preserves_bom_and_mixed_line_endings ... ok
+test remote::tests::publication_acknowledges_sent_content_even_if_typing_continues ... ok
+test remote::tests::utf16_index_handles_wide_lines_across_rope_chunks ... ok
+test remote::tests::jump_converts_unicode_and_refuses_invalid_positions_without_moving ... ok
+test remote::tests::lone_cr_and_rope_chunk_boundaries_map_to_scalar_offsets ... ok
+test pages::tests::pages_join_at_unicode_and_crlf ... ok
+test syntax::tests::unicode_delta_never_splits_unchanged_utf8_sequences ... ok
+test syntax::tests::mismatched_snapshots_fall_back_and_worker_types_can_be_shared ... ok
+test syntax::tests::wide_multiline_tokens_clip_by_scalar_without_losing_tabs_or_bom ... ok
+test syntax::tests::revisions_undo_redo_and_coalescing_match_full_trees ... ok
+test tests::forward_search_wraps_and_preserves_content_and_history ... ok
+test copy::tests::competing_writers_cannot_clobber_each_other ... ok
+test tests::crlf_acts_as_one_character_for_erasure_and_motion ... ok
+test tests::navigation_clamps_and_remembers_column ... ok
+test tests::detects_external_edit_and_deletion_without_leaving_temporary_files ... ok
+test remote::tests::byte_limit_includes_bom_and_rejects_binary_content ... ok
+test tests::completion_rejects_stale_results_and_undoes_in_one_step ... ok
+test copy::tests::reject_partial_pages_and_keep_unmodified_documents_clean ... ok
+test syntax::tests::oversized_and_paged_documents_stay_on_fallback ... ok
+test remote::tests::publication_never_marks_local_changes_saved_or_exports_a_page ... ok
+test tests::undo_redo_tracks_save_and_branch ... ok
+test copy::tests::detached_snapshot_preserves_bytes_during_further_edits ... ok
+test tests::search_allows_overlapping_and_single_matches ... ok
+test syntax::tests::incremental_parser_reuses_unchanged_subtrees ... ok
+test tests::mixed_newlines_and_unicode_round_trip ... ok
+test copy::tests::local_conflict_does_not_change_original_or_saved_revision ... ok
+test copy::tests::remote_edits_exceeding_transport_budget_can_be_rescued ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests\large.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\debug\deps\large-017dd8f53d2740a4.exe)
+
+running 2 tests
+test ten_gib_sparse_tail ... ignored, requires NTFS sparse-file support and fsutil
+test paged_text_is_never_overwritten ... ok
+
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples\syntax_bench.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\debug\examples\syntax_bench-ae3a805a6c06c453.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\debug\deps\forge_project-717b97d30efd79c4.exe)
+
+running 4 tests
+test tests::cancelled_search_returns_no_partial_results ... ok
+test tests::clips_unicode_previews_and_always_obeys_cap ... ok
+test tests::lists_absolute_files_and_respects_gitignore_without_git_directory ... ok
+test tests::skips_binary_private_files_and_oversize_entries ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src\lib.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\debug\deps\forge_remote-fd2502e46adf7bc2.exe)
+
+running 26 tests
+test browser::openssh_tests::effective_options_and_private_host_file ... ignored, requires Windows OpenSSH ssh.exe and ssh-keygen.exe
+test browser::openssh_tests::stalled_handshake_retries_read_once ... ignored, runs real Windows OpenSSH against a silent loopback TCP socket
+test browser::revision::tests::local_revision_conflict_and_exclusive_upload ... ignored, requires FORGETERM_TEST_SFTP_SERVER (local OpenSSH sftp-server)
+test browser::tests::local_subsystem ... ignored, requires FORGETERM_TEST_SFTP_SERVER (local OpenSSH sftp-server)
+test browser::revision::tests::repeated_revisions_replace_only_a_valid_suffix ... ok
+test browser::tests::listing_preserves_spaces_and_omits_special_files ... ok
+test browser::tests::save_dialog_does_not_offer_paths_or_devices ... ok
+test browser::tests::rejects_devices_and_alternate_streams ... ok
+test browser::transport::tests::sanitize_diagnostics_and_prioritize_fingerprint ... ok
+test browser::tests::options_and_literals ... ok
+test browser::revision::tests::path_and_content_constraints ... ok
+test tests::rejects_options_shell_syntax_and_bad_ports ... ok
+test tests::local_tools_have_fixed_argv ... ok
+test tests::reads_only_explicit_host_aliases ... ok
+test tests::port_flags_and_host_verification ... ok
+test tests::accepts_addresses_with_and_without_user_and_port ... ok
+test profiles::tests::rejects_legacy_and_relative_configuration_paths ... ok
+test profiles::tests::invalid_names_and_credentials_never_reach_disk ... ok
+test browser::tests::local_target_never_overwritten ... ok
+test browser::revision::tests::cancelled_snapshot_releases_guard_and_private_copy ... ok
+test browser::tests::late_arrival_survives_failed_download_publication ... ok
+test browser::revision::tests::rejects_length_or_time_changes_while_staging ... ok
+test profiles::tests::concurrent_lock_and_out_of_band_edit_prevent_overwrite ... ok
+test profiles::tests::persists_unicode_and_ipv6_and_rejects_duplicates ... ok
+test profiles::tests::malformed_file_is_preserved ... ok
+test browser::transport::tests::transient_errors_only_retry_once ... ok
+
+test result: ok. 22 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.50s
+
+     Running unittests src\lib.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\debug\deps\forge_terminal-6fed2b5a3ee9e042.exe)
+
+running 14 tests
+test serial::tests::accepts_com_names_only_and_bounds_baud ... ok
+test telnet::tests::streaming_boundaries ... ok
+test serial::tests::serial_writer_preserves_bytes_and_releases_budget ... ok
+test telnet::tests::hosts_and_options ... ok
+test tests::bounded_input_never_sends_partial_commands ... ok
+test serial::tests::idle_timeout_then_input_then_close ... ok
+test tests::errors_are_private_coalesced_and_wake_once ... ok
+test tests::failed_io_is_reported_without_raw_error_text ... ok
+test tests::split_utf8_sgr_and_cursor ... ok
+test tests::scrollback_and_alternate_screen ... ok
+test tests::damage_tracks_scroll_resize_cursor_and_ansi ... ok
+test tests::dropping_a_live_terminal_closes_the_reader ... ok
+test tests::conpty_interactive_resize_input_and_exit ... ok
+test telnet::tests::local_socket_negotiates_and_shuts_down ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+
+     Running tests\sessions.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\debug\deps\sessions-a310447a2ed68288.exe)
+
+running 1 test
+test hundred_live_sessions ... ignored, starts 100 real ConPTY sessions
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples\terminal_bench.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\debug\examples\terminal_bench-af0103ca94fc2668.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\debug\deps\forge_tools-ae7cb38363aa2d62.exe)
+
+running 10 tests
+test desktop::tests::installed_css_definition ... ignored, requires installed CSS server and Node.js
+test desktop::tests::installed_css_server ... ignored, requires installed CSS server and Node.js
+test lsp::tests::utf16_offsets_respect_surrogates_and_newlines ... ok
+test desktop::tests::scalar_prefix_matches_utf16_caret ... ok
+test desktop::tests::rejects_foreign_uris_null_and_ambiguous_targets ... ok
+test transport::tests::concatenated_frames_count_bytes ... ok
+test desktop::tests::definition_formats_and_utf16_boundaries ... ok
+test desktop::tests::labels_only_no_edits_or_commands ... ok
+test desktop::tests::ignores_relative_tools_and_unsupported_files ... ok
+test transport::tests::rejects_ambiguous_or_excessive_frames ... ok
+
+test result: ok. 8 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\language.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\debug\deps\language-ad2909a5a0959de1.exe)
+LSP process roundtrip passed for both full and incremental sync
+     Running tests\protocol.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\debug\deps\protocol-8180032737b4e913.exe)
+DAP process roundtrip and timeout cleanup passed
+     Running unittests examples\debug.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\debug\examples\debug-deb89480bfc66bd5.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples\lsp.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\debug\examples\lsp-1aa6aecc4fc2529d.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\debug\deps\forgeterm-20777345a20302b0.exe)
+
+running 28 tests
+test layout::tests::measure_layout ... ignored, explicit disk timing only
+test input::tests::special_keys ... ok
+test connect::tests::hex_is_atomic ... ok
+test connect::tests::valid_endpoint ... ok
+test picker::tests::format_profile ... ok
+test picker::tests::empty_remote_directory_has_navigation ... ok
+test layout::tests::rejects_windows_network_devices_and_streams_before_io ... ok
+test input::tests::copy_backwards_across_wide_text ... ok
+test transfer::tests::no_duplicate_publications_or_silent_evictions ... ok
+test view::layout_tests::ascii_shapes_together ... ok
+test transfer::tests::queue_history_retains_only_latest_labels ... ok
+test restore::tests::capture_omits_remote_text_and_remaps_indices ... ok
+test view::layout_tests::grid_anchors_after_combining_cjk_emoji ... ok
+test welcome::tests::bypasses_settings_for_paths_and_automation ... ok
+test restore::tests::skipped_files_and_unsaved_edits_do_not_shift_split_target ... ok
+test restore::tests::ordinary_and_verbatim_paths_share_the_dirty_buffer ... ok
+test welcome::tests::first_repeat_and_explicit_welcome ... ok
+test transfer::tests::published_snapshot_becomes_origin_but_new_input_stays_dirty ... ok
+test welcome::tests::keyboard_draft_can_go_back_and_cancel ... ok
+test syntax::tests::stale_results_never_color_a_newer_document ... ok
+test restore::tests::cancelled_read_skips_all_file_work ... ok
+test layout::tests::malformed_records_with_correct_checksum_are_rejected ... ok
+test layout::tests::validates_indices_coordinates_duplicates_and_paths ... ok
+test layout::tests::unknown_shell_config_is_never_run_or_replaced ... ok
+test layout::tests::round_trip_allows_missing_files_on_restore_only ... ok
+test layout::tests::directory_only_replaces_previous_layout ... ok
+test layout::tests::welcome_choice_is_independent_of_layout ... ok
+test layout::tests::damaged_or_concurrently_changed_state_survives ... ok
+
+test result: ok. 27 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+exit=0
+
+[full]
+>>> cargo test --release --locked --offline --workspace --all-targets -- --include-ignored --test-threads=1 --nocapture
+   Compiling forgeterm v0.4.1 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\app)
+warning: linker stdout: 正在创建库 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\release\deps\forge_editor-8967f806d4068766.lib 和对象 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\release\deps\forge_editor-8967f806d4068766.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `forge-editor` (lib test) generated 1 warning
+warning: linker stdout: 正在创建库 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\release\deps\forgeterm-bf6ac9c084d55674.lib 和对象 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\release\deps\forgeterm-bf6ac9c084d55674.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `forgeterm` (bin "forgeterm" test) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 10.43s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running unittests src\lib.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\forge_editor-8967f806d4068766.exe)
+
+running 30 tests
+test copy::tests::competing_writers_cannot_clobber_each_other ... ok
+test copy::tests::detached_snapshot_preserves_bytes_during_further_edits ... ok
+test copy::tests::local_conflict_does_not_change_original_or_saved_revision ... ok
+test copy::tests::reject_partial_pages_and_keep_unmodified_documents_clean ... ok
+test copy::tests::remote_edits_exceeding_transport_budget_can_be_rescued ... ok
+test highlight::tests::comments_inside_strings_are_not_comments ... ok
+test highlight::tests::reconstructs_unicode_input_and_coalesces_neighbors ... ok
+test pages::tests::address_above_four_gib ... ok
+test pages::tests::pages_join_at_unicode_and_crlf ... ok
+test remote::tests::byte_limit_includes_bom_and_rejects_binary_content ... ok
+test remote::tests::jump_converts_unicode_and_refuses_invalid_positions_without_moving ... ok
+test remote::tests::lone_cr_and_rope_chunk_boundaries_map_to_scalar_offsets ... ok
+test remote::tests::publication_acknowledges_sent_content_even_if_typing_continues ... ok
+test remote::tests::publication_never_marks_local_changes_saved_or_exports_a_page ... ok
+test remote::tests::remote_roundtrip_preserves_bom_and_mixed_line_endings ... ok
+test remote::tests::utf16_index_handles_wide_lines_across_rope_chunks ... ok
+test syntax::tests::incremental_parser_reuses_unchanged_subtrees ... ok
+test syntax::tests::mismatched_snapshots_fall_back_and_worker_types_can_be_shared ... ok
+test syntax::tests::oversized_and_paged_documents_stay_on_fallback ... ok
+test syntax::tests::revisions_undo_redo_and_coalescing_match_full_trees ... ok
+test syntax::tests::unicode_delta_never_splits_unchanged_utf8_sequences ... ok
+test syntax::tests::wide_multiline_tokens_clip_by_scalar_without_losing_tabs_or_bom ... ok
+test tests::completion_rejects_stale_results_and_undoes_in_one_step ... ok
+test tests::crlf_acts_as_one_character_for_erasure_and_motion ... ok
+test tests::detects_external_edit_and_deletion_without_leaving_temporary_files ... ok
+test tests::forward_search_wraps_and_preserves_content_and_history ... ok
+test tests::mixed_newlines_and_unicode_round_trip ... ok
+test tests::navigation_clamps_and_remembers_column ... ok
+test tests::search_allows_overlapping_and_single_matches ... ok
+test tests::undo_redo_tracks_save_and_branch ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests\large.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\large-c88412df8ee72e6c.exe)
+
+running 2 tests
+test paged_text_is_never_overwritten ... ok
+test ten_gib_sparse_tail ... 163841 blocks; first and last read in 7.9751ms
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests examples\syntax_bench.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\examples\syntax_bench-f5a4cf9f6277200c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\forge_project-564787dffe0740d9.exe)
+
+running 4 tests
+test tests::cancelled_search_returns_no_partial_results ... ok
+test tests::clips_unicode_previews_and_always_obeys_cap ... ok
+test tests::lists_absolute_files_and_respects_gitignore_without_git_directory ... ok
+test tests::skips_binary_private_files_and_oversize_entries ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running unittests src\lib.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\forge_remote-e398ccdef3bf5917.exe)
+
+running 26 tests
+test browser::openssh_tests::effective_options_and_private_host_file ... ok
+test browser::openssh_tests::stalled_handshake_retries_read_once ... ok
+test browser::revision::tests::cancelled_snapshot_releases_guard_and_private_copy ... ok
+test browser::revision::tests::local_revision_conflict_and_exclusive_upload ... ok
+test browser::revision::tests::path_and_content_constraints ... ok
+test browser::revision::tests::rejects_length_or_time_changes_while_staging ... ok
+test browser::revision::tests::repeated_revisions_replace_only_a_valid_suffix ... ok
+test browser::tests::late_arrival_survives_failed_download_publication ... ok
+test browser::tests::listing_preserves_spaces_and_omits_special_files ... ok
+test browser::tests::local_subsystem ... ok
+test browser::tests::local_target_never_overwritten ... ok
+test browser::tests::options_and_literals ... ok
+test browser::tests::rejects_devices_and_alternate_streams ... ok
+test browser::tests::save_dialog_does_not_offer_paths_or_devices ... ok
+test browser::transport::tests::sanitize_diagnostics_and_prioritize_fingerprint ... ok
+test browser::transport::tests::transient_errors_only_retry_once ... ok
+test profiles::tests::concurrent_lock_and_out_of_band_edit_prevent_overwrite ... ok
+test profiles::tests::invalid_names_and_credentials_never_reach_disk ... ok
+test profiles::tests::malformed_file_is_preserved ... ok
+test profiles::tests::persists_unicode_and_ipv6_and_rejects_duplicates ... ok
+test profiles::tests::rejects_legacy_and_relative_configuration_paths ... ok
+test tests::accepts_addresses_with_and_without_user_and_port ... ok
+test tests::local_tools_have_fixed_argv ... ok
+test tests::port_flags_and_host_verification ... ok
+test tests::reads_only_explicit_host_aliases ... ok
+test tests::rejects_options_shell_syntax_and_bad_ports ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.21s
+
+     Running unittests src\lib.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\forge_terminal-3e33e6d1c9a1a0c4.exe)
+
+running 14 tests
+test serial::tests::accepts_com_names_only_and_bounds_baud ... ok
+test serial::tests::idle_timeout_then_input_then_close ... ok
+test serial::tests::serial_writer_preserves_bytes_and_releases_budget ... ok
+test telnet::tests::hosts_and_options ... ok
+test telnet::tests::local_socket_negotiates_and_shuts_down ... ok
+test telnet::tests::streaming_boundaries ... ok
+test tests::bounded_input_never_sends_partial_commands ... ok
+test tests::conpty_interactive_resize_input_and_exit ... ok
+test tests::damage_tracks_scroll_resize_cursor_and_ansi ... ok
+test tests::dropping_a_live_terminal_closes_the_reader ... ok
+test tests::errors_are_private_coalesced_and_wake_once ... ok
+test tests::failed_io_is_reported_without_raw_error_text ... ok
+test tests::scrollback_and_alternate_screen ... ok
+test tests::split_utf8_sgr_and_cursor ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+
+     Running tests\sessions.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\sessions-437bc60627a8c751.exe)
+
+running 1 test
+test hundred_live_sessions ... 100 concurrently live shells ready in 1.2957127s
+us enqueue to observed arithmetic result, p50=28457 p95=29843 p99=29856 max=29867
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.60s
+
+     Running unittests examples\terminal_bench.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\examples\terminal_bench-f8b32039f2748a77.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\forge_tools-b905567c9d19b746.exe)
+
+running 10 tests
+test desktop::tests::definition_formats_and_utf16_boundaries ... ok
+test desktop::tests::ignores_relative_tools_and_unsupported_files ... ok
+test desktop::tests::installed_css_definition ... CSS definition ("sample.css", 0, 8)
+ok
+test desktop::tests::installed_css_server ... ["color", "columns", "column-gap", "column-fill", "column-rule", "column-span", "color-scheme", "column-count", "column-width", "column-rule-color", "column-rule-style", "column-rule-width"]
+ok
+test desktop::tests::labels_only_no_edits_or_commands ... ok
+test desktop::tests::rejects_foreign_uris_null_and_ambiguous_targets ... ok
+test desktop::tests::scalar_prefix_matches_utf16_caret ... ok
+test lsp::tests::utf16_offsets_respect_surrogates_and_newlines ... ok
+test transport::tests::concatenated_frames_count_bytes ... ok
+test transport::tests::rejects_ambiguous_or_excessive_frames ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+
+     Running tests\language.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\language-ec1b04aa387b6cd9.exe)
+LSP process roundtrip passed for both full and incremental sync
+     Running tests\protocol.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\protocol-93925a0bfa540b32.exe)
+DAP process roundtrip and timeout cleanup passed
+     Running unittests examples\debug.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\examples\debug-8e7d28d6827b1d17.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples\lsp.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\examples\lsp-95e107d1739293b8.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\forgeterm-bf6ac9c084d55674.exe)
+
+running 28 tests
+test connect::tests::hex_is_atomic ... ok
+test connect::tests::valid_endpoint ... ok
+test input::tests::copy_backwards_across_wide_text ... ok
+test input::tests::special_keys ... ok
+test layout::tests::damaged_or_concurrently_changed_state_survives ... ok
+test layout::tests::directory_only_replaces_previous_layout ... ok
+test layout::tests::malformed_records_with_correct_checksum_are_rejected ... ok
+layout 2 files save n=25 p50=6557us p95=8964us
+layout 2 files load n=25 p50=808us p95=1226us
+test layout::tests::measure_layout ... ok
+test layout::tests::rejects_windows_network_devices_and_streams_before_io ... ok
+test layout::tests::round_trip_allows_missing_files_on_restore_only ... ok
+test layout::tests::unknown_shell_config_is_never_run_or_replaced ... ok
+test layout::tests::validates_indices_coordinates_duplicates_and_paths ... ok
+test layout::tests::welcome_choice_is_independent_of_layout ... ok
+test picker::tests::empty_remote_directory_has_navigation ... ok
+test picker::tests::format_profile ... ok
+test restore::tests::cancelled_read_skips_all_file_work ... ok
+test restore::tests::capture_omits_remote_text_and_remaps_indices ... ok
+test restore::tests::ordinary_and_verbatim_paths_share_the_dirty_buffer ... ok
+test restore::tests::skipped_files_and_unsaved_edits_do_not_shift_split_target ... ok
+test syntax::tests::stale_results_never_color_a_newer_document ... ok
+test transfer::tests::no_duplicate_publications_or_silent_evictions ... ok
+test transfer::tests::published_snapshot_becomes_origin_but_new_input_stays_dirty ... ok
+test transfer::tests::queue_history_retains_only_latest_labels ... ok
+test view::layout_tests::ascii_shapes_together ... ok
+test view::layout_tests::grid_anchors_after_combining_cjk_emoji ... ok
+test welcome::tests::bypasses_settings_for_paths_and_automation ... ok
+test welcome::tests::first_repeat_and_explicit_welcome ... ok
+test welcome::tests::keyboard_draft_can_go_back_and_cancel ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+
+exit=0
+
+[fuzz]
+>>> cargo run --locked --manifest-path fuzz/Cargo.toml --release --offline
+    Finished `release` profile [optimized] target(s) in 0.12s
+     Running `<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\forge-editor-differential.exe`
+seed=20261218 steps=1400
+seed=20261219 steps=1400
+seed=20261220 steps=1400
+seed=20261221 steps=1400
+seed=20261222 steps=1400
+seed=20261223 steps=1400
+seed=20261224 steps=1400
+seed=20261225 steps=1400
+seed=20261226 steps=1400
+seed=20261227 steps=1400
+seed=20261228 steps=1400
+seed=20261229 steps=1400
+seed=20261230 steps=1400
+seed=20261231 steps=1400
+seed=20261232 steps=1400
+seed=20261233 steps=1400
+PASS editor differential first=20261218 seeds=16 checked=38816
+exit=0
+
+[smoke]
+forgeterm.exe --smoke-test exit=0
+split view (51, 31), origin Point { x: 216px, y: 58px }, tabs 2, split Some(0)
+remote fixture: failure=true intact=true protected=true
+save: 已保存布局  ·  2 个本地文件  ·  不含正文、终端和远程连接
+layout: local=2 shell=1 split=2 dirty_preserved=true syntax=rust,css incremental=true
+workspace_exit=0
+
+[gui]
+case=skip title=
+skip captured 1190x760
+exit=0
+case=first title=
+welcome captured 1190x760
+start captured 1190x760
+terminal captured 1190x760
+saved=system
+exit=0
+case=repeat title=
+repeat captured 1190x760
+saved=system
+exit=0
+case=compact title=
+compact captured 660x420
+saved=system
+exit=0
+case=ssh title=
+ssh captured 1190x760
+saved=system
+exit=0
+case=explicit title=
+explicit captured 1190x760
+power captured 1190x760
+saved=powershell
+exit=0
+case=secondPower title=
+secondPower captured 1190x760
+saved=powershell
+exit=0
+PATH=System32;Windows ForgeTerm.exe --smoke-test exit=0

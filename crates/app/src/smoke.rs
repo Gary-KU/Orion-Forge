@@ -1,0 +1,455 @@
+//! A window, live local sessions and a visible frame. No network or profile access.
+use super::*;
+use std::time::Duration;
+fn draw(window: AnyWindowHandle, cx: &mut AsyncApp) {
+    // Headless/hidden windows may get no presentation callbacks. Drive GPUI
+    // explicitly in the test harness, never in the interactive paint loop.
+    cx.update_window(window, |_, w, cx| {
+        w.refresh();
+        w.draw(cx).clear();
+    })
+    .expect("smoke window");
+}
+pub fn run(
+    window: AnyWindowHandle,
+    view: Entity<Workspace>,
+    cx: &mut App,
+    metrics: startup::Metrics,
+    measure: bool,
+) {
+    cx.spawn(async move |cx| {
+        let started=metrics.start;
+        let event_loop_us=started.elapsed().as_micros();
+        for _ in 0..100 {
+            let ready = view
+                .update(cx, |s, _| {
+                    let Some(Tab {
+                        content: Content::Shell(sh),
+                        ..
+                    }) = s.tabs.first()
+                    else {
+                        return false;
+                    };
+                    sh.frame
+                        .lines
+                        .iter()
+                        .flatten()
+                        .any(|r| !r.text.trim().is_empty())
+                })
+                .unwrap_or(false);
+            if ready {
+                break;
+            }
+            Timer::after(Duration::from_millis(5)).await;
+        }
+        let prompt_us=started.elapsed().as_micros();
+        let sent = view.update(cx, |s, cx| {
+            #[cfg(windows)]
+            s.insert("set /a 173*391\r");
+            #[cfg(not(windows))]
+            s.insert("echo $((173*391))\r");
+            cx.notify();
+        });
+        if sent.is_err() {
+            std::process::exit(21)
+        }
+        for _ in 0..500 {
+            Timer::after(Duration::from_millis(5)).await;
+            let ready = view
+                .update(cx, |s, _| {
+                    let Some(Tab {
+                        content: Content::Shell(shell),
+                        ..
+                    }) = s.tabs.first()
+                    else {
+                        return false;
+                    };
+                    s.grid.0 >= 10
+                        && s.origin.x != px(0.)
+                        && shell
+                            .frame
+                            .lines
+                            .iter()
+                            .flatten()
+                            .any(|r| r.text.contains("67643"))
+                })
+                .unwrap_or(false);
+            if !ready {
+                continue;
+            }
+            let result_us=started.elapsed().as_micros();
+            draw(window, cx);
+            if measure {
+                let first_result_us=started.elapsed().as_micros();
+                println!("first_result_us={first_result_us}");
+                println!("app_us={} window_us={} pty_begin_us={} pty_ready_us={} attached_us={} event_loop_us={event_loop_us} prompt_us={prompt_us} result_us={result_us}",metrics.app_us,metrics.window_us,metrics.pty_begin_us,metrics.pty_ready_us,metrics.attached_us);
+                if std::env::args_os().nth(2).as_deref()!=Some(std::ffi::OsStr::new("--brief")){
+                    Timer::after(Duration::from_secs(8)).await;
+                }
+            }
+            let ok = view
+                .update(cx, |s, cx| {
+                    s.act(Action::Split, cx);
+                    s.tabs.len() == 2 && s.split == Some(0)
+                })
+                .unwrap_or(false);
+            if !ok {
+                std::process::exit(24)
+            }
+            Timer::after(Duration::from_millis(250)).await;
+            draw(window, cx);
+            let ok = view
+                .update(cx, |s, cx| {
+                    eprintln!(
+                        "split view {:?}, origin {:?}, tabs {}, split {:?}",
+                        s.grid,
+                        s.origin,
+                        s.tabs.len(),
+                        s.split
+                    );
+                    if s.grid.0 > 80 {
+                        return false;
+                    }
+                    s.act(Action::Select(0), cx);
+                    if s.split != Some(1) {
+                        return false;
+                    }
+                    s.act(Action::Close, cx);
+                    s.act(Action::Ssh, cx);
+                    s.insert("user@localhost:2222");
+                    let valid = s
+                        .prompt
+                        .as_ref()
+                        .is_some_and(|p| p.value == "user@localhost:2222");
+                    s.prompt = None;
+                    valid && s.tabs.len() == 1 && s.split.is_none()
+                })
+                .unwrap_or(false);
+            if !ok {
+                std::process::exit(25)
+            }
+            remote_workflow(window, &view, cx).await;
+            if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-workspace")) {
+                workspace(window,&view,cx).await;
+            }
+            if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-css")) {
+                css(window, &view, cx).await;
+            }
+            let _ = cx.update(|cx| cx.quit());
+            return;
+        }
+        std::process::exit(23);
+    })
+    .detach();
+}
+
+// Opt-in: exercise the actual picker, request generation and one-step undo
+// against a trusted local server. This path never saves the sample file.
+async fn css(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
+    let Some(path) = std::env::args_os().nth(2).map(PathBuf::from) else {
+        std::process::exit(26)
+    };
+    let definition = path.with_file_name("definition.css");
+    let mut doc = Document::open(&path).expect("CSS fixture");
+    if doc.line(0) != "/*🙂*/ .a { col" {
+        std::process::exit(27)
+    }
+    doc.set_cursor(0, 14);
+    view.update(cx, |s, cx| {
+        s.tabs.push(Tab {
+            name: "fixture.css".into(),
+            content: Content::Code(Box::new(Editor {
+                colors: Default::default(),
+                doc,
+                origin: Origin::Local(path),
+                read_id: Rc::new(()),
+                left: 0,
+                top: 0,
+            })),
+        });
+        s.select(s.tabs.len() - 1);
+        s.act(Action::Complete, cx);
+    })
+    .expect("open fixture");
+    for _ in 0..400 {
+        Timer::after(Duration::from_millis(25)).await;
+        if view
+            .update(cx, |s, _| s.operation.is_none())
+            .unwrap_or(true)
+        {
+            break;
+        }
+    }
+    draw(window, cx);
+    let ok = view
+        .update(cx, |s, cx| {
+            let Some(picker::Picker {
+                items: picker::Choices::Completions { items, .. },
+                ..
+            }) = &s.picker
+            else {
+                eprintln!("no completion: {}", s.status);
+                return false;
+            };
+            let Some(index) = items.iter().position(|name| name == "color") else {
+                return false;
+            };
+            s.pick(index, cx);
+            let Content::Code(e) = &mut s.tabs[s.active].content else {
+                return false;
+            };
+            if e.doc.line(0) != "/*🙂*/ .a { color" {
+                return false;
+            }
+            e.doc.undo();
+            e.doc.line(0) == "/*🙂*/ .a { col" && !e.doc.dirty()
+        })
+        .unwrap_or(false);
+    if !ok {
+        std::process::exit(28)
+    }
+    let text = std::fs::read_to_string(definition).expect("definition.css");
+    let mut tab = Tab::from_remote(
+        RemoteFile {
+            host: "-fixture".into(),
+            path: "./definition.css".into(),
+        },
+        text,
+    )
+    .unwrap();
+    let Content::Code(e) = &mut tab.content else {
+        unreachable!()
+    };
+    e.doc.set_cursor(1, 28);
+    view.update(cx, |s, _| {
+        s.tabs.push(tab);
+        s.select(s.tabs.len() - 1);
+    })
+    .unwrap();
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |s, cx| {
+            s.key(
+                &KeyDownEvent {
+                    keystroke: Keystroke {
+                        key: "f12".into(),
+                        modifiers: Modifiers::default(),
+                        key_char: None,
+                    },
+                    is_held: false,
+                },
+                w,
+                cx,
+            );
+        });
+    })
+    .unwrap();
+    for _ in 0..400 {
+        Timer::after(Duration::from_millis(25)).await;
+        if view
+            .update(cx, |s, _| s.operation.is_none())
+            .unwrap_or(true)
+        {
+            break;
+        }
+    }
+    draw(window, cx);
+    let result=view.update(cx,|s,_|{
+        eprintln!("definition: {}",s.status);
+        matches!(&s.tabs[s.active].content,Content::Code(e) if e.doc.cursor()==(0,14) && !e.doc.dirty())
+    }).unwrap_or(false);
+    if !result {
+        std::process::exit(29);
+    }
+}
+
+// Exercise GPUI panel navigation, publication failure, tab protection and
+// stale-response handling without a reachable destination or an SSH process.
+async fn remote_workflow(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
+    view.update(cx, |s, _| {
+        let file = RemoteFile {
+            host: "-invalid".into(),
+            path: "./example.css".into(),
+        };
+        assert!(remote::sftp(&file.host).is_err());
+        let tab = Tab::from_remote(file, "a {}".into()).unwrap();
+        s.tabs.push(tab);
+        s.picker = Some(picker::Picker {
+            items: picker::Choices::Files {
+                host: "-invalid".into(),
+                dir: ".".into(),
+                entries: vec![remote::browser::Entry {
+                    name: "example.css".into(),
+                    is_dir: false,
+                    size: 4,
+                }],
+            },
+            selected: 1,
+        });
+    })
+    .unwrap();
+    draw(window, cx);
+    view.update(cx, |s, cx| {
+        s.picker_key("e", cx);
+        assert_eq!(s.active, 1);
+        s.insert("x");
+        s.act(Action::Save, cx);
+        assert!(matches!(
+            s.prompt.as_ref().map(|p| &p.mode),
+            Some(Mode::Publish)
+        ));
+    })
+    .unwrap();
+    draw(window, cx);
+    view.update(cx, |s, cx| {
+        s.submit(cx);
+        s.act(Action::Close, cx);
+        assert!(s.is_publishing() && s.prompt.is_none() && s.tabs.len() == 2);
+        s.insert("y");
+        s.act(Action::Select(0), cx);
+        s.act(Action::Transfers, cx);
+    })
+    .unwrap();
+    draw(window, cx);
+    for _ in 0..150 {
+        Timer::after(Duration::from_millis(10)).await;
+        if view
+            .update(cx, |s, _| s.transfers.pending() == 0)
+            .unwrap_or(true)
+        {
+            break;
+        }
+    }
+    draw(window, cx);
+    let ok=view.update(cx,|s,cx|{
+        let failed=s.picker.as_ref().is_some_and(|p|p.label(0).1=="失败");
+        let intact=matches!(&s.tabs[1].content,Content::Code(e) if e.doc.dirty() && e.doc.line(0)=="xya {}");
+        s.act(Action::Select(1),cx);
+        s.act(Action::Close,cx);
+        let protected=matches!(s.prompt.as_ref().map(|p|&p.mode),Some(Mode::Discard));
+        s.submit(cx);
+        eprintln!("remote fixture: failure={failed} intact={intact} protected={protected}");
+        failed && intact && protected && s.tabs.len()==1
+    }).unwrap_or(false);
+    if !ok {
+        std::process::exit(30);
+    }
+}
+
+async fn settle(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
+    for _ in 0..300 {
+        draw(window, cx);
+        if view
+            .update(cx, |s, _| {
+                !s.saving_layout && s.operation.is_none() && s.syntax_jobs == 0
+            })
+            .unwrap_or(false)
+        {
+            return;
+        }
+        Timer::after(Duration::from_millis(10)).await;
+    }
+    std::process::exit(31);
+}
+
+// The launcher creates a fresh case directory. Never exercise the save path
+// against a real profile, or a state directory that already exists.
+async fn workspace(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
+    let dir = std::env::current_dir().unwrap();
+    let profile = dir.join("state");
+    if dir.parent() != Some(std::env::temp_dir().as_path())
+        || !dir
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .starts_with("ft-layout-")
+        || std::env::var_os("FORGETERM_CONFIG_DIR")
+            .map(PathBuf::from)
+            .as_ref()
+            != Some(&profile)
+        || profile.try_exists().unwrap_or(true)
+    {
+        std::process::exit(32);
+    }
+    let files = [dir.join("open.rs"), dir.join("theme.css")];
+    view.update(cx, |s, cx| {
+        for (path, col) in files.iter().zip([4, 2]) {
+            let mut doc = Document::open(path).unwrap();
+            doc.set_cursor(1, col);
+            s.tabs.push(Tab::local_document(path.clone(), doc));
+        }
+        s.select(1);
+        s.act(Action::Split, cx);
+        assert_eq!(s.split, Some(2));
+        s.act(Action::SaveLayout, cx);
+    })
+    .unwrap();
+    settle(window, view, cx).await;
+    view.update(cx, |s, cx| {
+        eprintln!("save: {}", s.status);
+        assert!(s.status.starts_with("已保存布局"));
+        assert!(profile.join("workspace.layout").is_file());
+        s.act(Action::Close, cx);
+        s.act(Action::Close, cx);
+        assert_eq!(s.tabs.len(), 1);
+        s.act(Action::RestoreLayout, cx);
+    })
+    .unwrap();
+    settle(window, view, cx).await;
+    view.update(cx, |s, cx| {
+        assert!(
+            matches!(s.prompt.as_ref().map(|p| &p.mode), Some(Mode::Restore(_))),
+            "{}",
+            s.status
+        );
+        s.submit(cx);
+    })
+    .unwrap();
+    settle(window, view, cx).await;
+    view.update(cx, |s, cx| {
+        assert_eq!((s.tabs.len(), s.active, s.split), (3, 1, Some(2)));
+        for (index, col) in [(1, 4), (2, 2)] {
+            let Content::Code(e) = &s.tabs[index].content else {
+                unreachable!()
+            };
+            assert_eq!(e.doc.cursor(), (1, col));
+            let tree = e.colors.at(e.doc.stamp().0).unwrap();
+            assert!(!tree.is_incremental());
+            if index == 1 {
+                let runs = tree.line(1);
+                assert_eq!(runs, vec![("inside".to_owned(), 0x8298ad)]);
+            }
+        }
+        s.insert("中");
+        s.insert("a");
+        s.insert("b");
+        cx.notify();
+    })
+    .unwrap();
+    settle(window, view, cx).await;
+    view.update(cx, |s, cx| {
+        let Content::Code(e) = &s.tabs[1].content else {
+            unreachable!()
+        };
+        let tree = e.colors.at(e.doc.stamp().0).unwrap();
+        assert!(tree.is_incremental());
+        assert_eq!(tree.line(1), vec![("insi中abde".to_owned(), 0x8298ad)]);
+        s.act(Action::RestoreLayout, cx);
+    })
+    .unwrap();
+    settle(window, view, cx).await;
+    view.update(cx, |s, cx| s.submit(cx)).unwrap();
+    settle(window, view, cx).await;
+    view.update(cx, |s, _| {
+        let Content::Code(e) = &s.tabs[1].content else {
+            unreachable!()
+        };
+        assert_eq!(s.tabs.len(), 3);
+        assert_eq!(e.doc.cursor(), (1, 7));
+        assert_eq!(e.doc.line(1), "insi中abde");
+        assert!(e.doc.dirty());
+        eprintln!(
+            "layout: local=2 shell=1 split=2 dirty_preserved=true syntax=rust,css incremental=true"
+        );
+    })
+    .unwrap();
+}

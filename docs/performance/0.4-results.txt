@@ -1,0 +1,362 @@
+>>> cargo fmt --all --check
+cargo fmt --all --check exit=0
+
+>>> cargo clippy --locked --offline --workspace --all-targets -- -D warnings
+    Checking forgeterm v0.4.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\app)
+    Finished `dev` profile [unoptimized] target(s) in 3.12s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+
+>>> cargo build --release --workspace --bins --examples --locked --offline
+   Compiling forge-editor v0.1.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\editor)
+   Compiling forge-remote v0.1.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\remote)
+   Compiling forge-terminal v0.1.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\terminal)
+   Compiling forge-tools v0.1.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\tools)
+   Compiling forgeterm v0.4.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\app)
+warning: linker stdout: 正在创建库 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\release\examples\syntax_bench.lib 和对象 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\release\examples\syntax_bench.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `forge-editor` (example "syntax_bench") generated 1 warning
+warning: linker stdout: 正在创建库 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\release\deps\forgeterm.lib 和对象 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\release\deps\forgeterm.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `forgeterm` (bin "forgeterm") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 48.91s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+
+>>> cargo test --release --locked --offline --workspace --all-targets -- --include-ignored --test-threads=1 --nocapture
+   Compiling forge-project v0.1.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\project)
+   Compiling forge-editor v0.1.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\editor)
+   Compiling forge-terminal v0.1.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\terminal)
+   Compiling forge-tools v0.1.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\tools)
+   Compiling forgeterm v0.4.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\app)
+   Compiling forge-remote v0.1.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\remote)
+warning: linker stdout: 正在创建库 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\release\deps\forgeterm-a5c82c1a2c90dc40.lib 和对象 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\release\deps\forgeterm-a5c82c1a2c90dc40.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: linker stdout: 正在创建库 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\release\deps\forge_editor-8967f806d4068766.lib 和对象 <USERPROFILE>\AppData\Local\Temp\eda_work\ft-work\target\release\deps\forge_editor-8967f806d4068766.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `forge-editor` (lib test) generated 1 warning
+warning: `forgeterm` (bin "forgeterm" test) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 42.81s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running unittests src\lib.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\forge_editor-8967f806d4068766.exe)
+
+running 30 tests
+test copy::tests::competing_writers_cannot_clobber_each_other ... ok
+test copy::tests::detached_snapshot_preserves_bytes_during_further_edits ... ok
+test copy::tests::local_conflict_does_not_change_original_or_saved_revision ... ok
+test copy::tests::reject_partial_pages_and_keep_unmodified_documents_clean ... ok
+test copy::tests::remote_edits_exceeding_transport_budget_can_be_rescued ... ok
+test highlight::tests::comments_inside_strings_are_not_comments ... ok
+test highlight::tests::reconstructs_unicode_input_and_coalesces_neighbors ... ok
+test pages::tests::address_above_four_gib ... ok
+test pages::tests::pages_join_at_unicode_and_crlf ... ok
+test remote::tests::byte_limit_includes_bom_and_rejects_binary_content ... ok
+test remote::tests::jump_converts_unicode_and_refuses_invalid_positions_without_moving ... ok
+test remote::tests::lone_cr_and_rope_chunk_boundaries_map_to_scalar_offsets ... ok
+test remote::tests::publication_acknowledges_sent_content_even_if_typing_continues ... ok
+test remote::tests::publication_never_marks_local_changes_saved_or_exports_a_page ... ok
+test remote::tests::remote_roundtrip_preserves_bom_and_mixed_line_endings ... ok
+test remote::tests::utf16_index_handles_wide_lines_across_rope_chunks ... ok
+test syntax::tests::incremental_parser_reuses_unchanged_subtrees ... ok
+test syntax::tests::mismatched_snapshots_fall_back_and_worker_types_can_be_shared ... ok
+test syntax::tests::oversized_and_paged_documents_stay_on_fallback ... ok
+test syntax::tests::revisions_undo_redo_and_coalescing_match_full_trees ... ok
+test syntax::tests::unicode_delta_never_splits_unchanged_utf8_sequences ... ok
+test syntax::tests::wide_multiline_tokens_clip_by_scalar_without_losing_tabs_or_bom ... ok
+test tests::completion_rejects_stale_results_and_undoes_in_one_step ... ok
+test tests::crlf_acts_as_one_character_for_erasure_and_motion ... ok
+test tests::detects_external_edit_and_deletion_without_leaving_temporary_files ... ok
+test tests::forward_search_wraps_and_preserves_content_and_history ... ok
+test tests::mixed_newlines_and_unicode_round_trip ... ok
+test tests::navigation_clamps_and_remembers_column ... ok
+test tests::search_allows_overlapping_and_single_matches ... ok
+test tests::undo_redo_tracks_save_and_branch ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests\large.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\large-c88412df8ee72e6c.exe)
+
+running 2 tests
+test paged_text_is_never_overwritten ... ok
+test ten_gib_sparse_tail ... 163841 blocks; first and last read in 8.6979ms
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running unittests examples\syntax_bench.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\examples\syntax_bench-f5a4cf9f6277200c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\forge_project-564787dffe0740d9.exe)
+
+running 4 tests
+test tests::cancelled_search_returns_no_partial_results ... ok
+test tests::clips_unicode_previews_and_always_obeys_cap ... ok
+test tests::lists_absolute_files_and_respects_gitignore_without_git_directory ... ok
+test tests::skips_binary_private_files_and_oversize_entries ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running unittests src\lib.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\forge_remote-e398ccdef3bf5917.exe)
+
+running 26 tests
+test browser::openssh_tests::effective_options_and_private_host_file ... ok
+test browser::openssh_tests::stalled_handshake_retries_read_once ... ok
+test browser::revision::tests::cancelled_snapshot_releases_guard_and_private_copy ... ok
+test browser::revision::tests::local_revision_conflict_and_exclusive_upload ... ok
+test browser::revision::tests::path_and_content_constraints ... ok
+test browser::revision::tests::rejects_length_or_time_changes_while_staging ... ok
+test browser::revision::tests::repeated_revisions_replace_only_a_valid_suffix ... ok
+test browser::tests::late_arrival_survives_failed_download_publication ... ok
+test browser::tests::listing_preserves_spaces_and_omits_special_files ... ok
+test browser::tests::local_subsystem ... ok
+test browser::tests::local_target_never_overwritten ... ok
+test browser::tests::options_and_literals ... ok
+test browser::tests::rejects_devices_and_alternate_streams ... ok
+test browser::tests::save_dialog_does_not_offer_paths_or_devices ... ok
+test browser::transport::tests::sanitize_diagnostics_and_prioritize_fingerprint ... ok
+test browser::transport::tests::transient_errors_only_retry_once ... ok
+test profiles::tests::concurrent_lock_and_out_of_band_edit_prevent_overwrite ... ok
+test profiles::tests::invalid_names_and_credentials_never_reach_disk ... ok
+test profiles::tests::malformed_file_is_preserved ... ok
+test profiles::tests::persists_unicode_and_ipv6_and_rejects_duplicates ... ok
+test profiles::tests::rejects_legacy_and_relative_configuration_paths ... ok
+test tests::accepts_addresses_with_and_without_user_and_port ... ok
+test tests::local_tools_have_fixed_argv ... ok
+test tests::port_flags_and_host_verification ... ok
+test tests::reads_only_explicit_host_aliases ... ok
+test tests::rejects_options_shell_syntax_and_bad_ports ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.99s
+
+     Running unittests src\lib.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\forge_terminal-3e33e6d1c9a1a0c4.exe)
+
+running 14 tests
+test serial::tests::accepts_com_names_only_and_bounds_baud ... ok
+test serial::tests::idle_timeout_then_input_then_close ... ok
+test serial::tests::serial_writer_preserves_bytes_and_releases_budget ... ok
+test telnet::tests::hosts_and_options ... ok
+test telnet::tests::local_socket_negotiates_and_shuts_down ... ok
+test telnet::tests::streaming_boundaries ... ok
+test tests::bounded_input_never_sends_partial_commands ... ok
+test tests::conpty_interactive_resize_input_and_exit ... ok
+test tests::damage_tracks_scroll_resize_cursor_and_ansi ... ok
+test tests::dropping_a_live_terminal_closes_the_reader ... ok
+test tests::errors_are_private_coalesced_and_wake_once ... ok
+test tests::failed_io_is_reported_without_raw_error_text ... ok
+test tests::scrollback_and_alternate_screen ... ok
+test tests::split_utf8_sgr_and_cursor ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+
+     Running tests\sessions.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\sessions-437bc60627a8c751.exe)
+
+running 1 test
+test hundred_live_sessions ... 100 concurrently live shells ready in 1.4942073s
+us enqueue to observed arithmetic result, p50=15139 p95=15212 p99=15220 max=15225
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.81s
+
+     Running unittests examples\terminal_bench.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\examples\terminal_bench-f8b32039f2748a77.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\forge_tools-b905567c9d19b746.exe)
+
+running 10 tests
+test desktop::tests::definition_formats_and_utf16_boundaries ... ok
+test desktop::tests::ignores_relative_tools_and_unsupported_files ... ok
+test desktop::tests::installed_css_definition ... CSS definition ("sample.css", 0, 8)
+ok
+test desktop::tests::installed_css_server ... ["color", "columns", "column-gap", "column-fill", "column-rule", "column-span", "color-scheme", "column-count", "column-width", "column-rule-color", "column-rule-style", "column-rule-width"]
+ok
+test desktop::tests::labels_only_no_edits_or_commands ... ok
+test desktop::tests::rejects_foreign_uris_null_and_ambiguous_targets ... ok
+test desktop::tests::scalar_prefix_matches_utf16_caret ... ok
+test lsp::tests::utf16_offsets_respect_surrogates_and_newlines ... ok
+test transport::tests::concatenated_frames_count_bytes ... ok
+test transport::tests::rejects_ambiguous_or_excessive_frames ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.63s
+
+     Running tests\language.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\language-ec1b04aa387b6cd9.exe)
+LSP process roundtrip passed for both full and incremental sync
+     Running tests\protocol.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\protocol-93925a0bfa540b32.exe)
+DAP process roundtrip and timeout cleanup passed
+     Running unittests examples\debug.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\examples\debug-8e7d28d6827b1d17.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples\lsp.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\examples\lsp-95e107d1739293b8.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\deps\forgeterm-a5c82c1a2c90dc40.exe)
+
+running 23 tests
+test connect::tests::hex_is_atomic ... ok
+test connect::tests::valid_endpoint ... ok
+test input::tests::copy_backwards_across_wide_text ... ok
+test input::tests::special_keys ... ok
+test layout::tests::damaged_or_concurrently_changed_state_survives ... ok
+test layout::tests::directory_only_replaces_previous_layout ... ok
+test layout::tests::malformed_records_with_correct_checksum_are_rejected ... ok
+layout 2 files save n=25 p50=8523us p95=13257us
+layout 2 files load n=25 p50=1192us p95=2054us
+test layout::tests::measure_layout ... ok
+test layout::tests::rejects_windows_network_devices_and_streams_before_io ... ok
+test layout::tests::round_trip_allows_missing_files_on_restore_only ... ok
+test layout::tests::validates_indices_coordinates_duplicates_and_paths ... ok
+test picker::tests::empty_remote_directory_has_navigation ... ok
+test picker::tests::format_profile ... ok
+test restore::tests::cancelled_read_skips_all_file_work ... ok
+test restore::tests::capture_omits_remote_text_and_remaps_indices ... ok
+test restore::tests::ordinary_and_verbatim_paths_share_the_dirty_buffer ... ok
+test restore::tests::skipped_files_and_unsaved_edits_do_not_shift_split_target ... ok
+test syntax::tests::stale_results_never_color_a_newer_document ... ok
+test transfer::tests::no_duplicate_publications_or_silent_evictions ... ok
+test transfer::tests::published_snapshot_becomes_origin_but_new_input_stays_dirty ... ok
+test transfer::tests::queue_history_retains_only_latest_labels ... ok
+test view::layout_tests::ascii_shapes_together ... ok
+test view::layout_tests::grid_anchors_after_combining_cjk_emoji ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+
+
+>>> cargo run --locked --manifest-path fuzz/Cargo.toml --release --offline
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.18
+   Compiling tree-sitter-language v0.1.9
+   Compiling memchr v2.8.4
+   Compiling getrandom v0.4.4
+   Compiling regex-syntax v0.8.12
+   Compiling windows-link v0.2.1
+   Compiling cfg-if v1.0.5
+   Compiling windows-sys v0.61.2
+   Compiling once_cell v1.21.4
+   Compiling fastrand v2.5.0
+   Compiling streaming-iterator v0.1.9
+   Compiling str_indices v0.4.4
+   Compiling cc v1.14.0
+   Compiling aho-corasick v1.1.5
+   Compiling smallvec v1.16.6
+   Compiling ropey v1.6.1
+   Compiling tempfile v3.27.0
+   Compiling regex-automata v0.4.19
+   Compiling tree-sitter-rust v0.24.2
+   Compiling tree-sitter-css v0.25.0
+   Compiling tree-sitter v0.27.3
+   Compiling regex v1.13.2
+   Compiling forge-editor v0.1.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\crates\editor)
+   Compiling forge-editor-differential v0.1.0 (<USERPROFILE>\Documents\Codex\2026-12-18\d-app-windterm-windterm-qt\outputs\ForgeTerm\fuzz)
+    Finished `release` profile [optimized] target(s) in 12.03s
+     Running `<USERPROFILE>/AppData/Local/Temp/eda_work/ft-work/target\release\forge-editor-differential.exe`
+seed=20261218 steps=1400
+seed=20261219 steps=1400
+seed=20261220 steps=1400
+seed=20261221 steps=1400
+seed=20261222 steps=1400
+seed=20261223 steps=1400
+seed=20261224 steps=1400
+seed=20261225 steps=1400
+seed=20261226 steps=1400
+seed=20261227 steps=1400
+seed=20261228 steps=1400
+seed=20261229 steps=1400
+seed=20261230 steps=1400
+seed=20261231 steps=1400
+seed=20261232 steps=1400
+seed=20261233 steps=1400
+PASS editor differential first=20261218 seeds=16 checked=38816
+
+>>> --smoke-test (Windows system PATH)
+split view (51, 31), origin Point { x: 216px, y: 58px }, tabs 2, split Some(0)
+remote fixture: failure=true intact=true protected=true
+
+>>> --smoke-test exit
+smoke_exit=0
+
+>>> --smoke-css crates/app/tests/fixtures/prefix.css
+split view (51, 31), origin Point { x: 216px, y: 58px }, tabs 2, split Some(0)
+remote fixture: failure=true intact=true protected=true
+definition: 已定位定义   行 1   列 15
+
+>>> --smoke-css exit
+css_exit=0
+
+>>> benchmarks/workspace.ps1 -Exe $exe
+split view (51, 31), origin Point { x: 216px, y: 58px }, tabs 2, split Some(0)
+remote fixture: failure=true intact=true protected=true
+save: 已保存布局  ·  2 个本地文件  ·  不含正文、终端和远程连接
+layout: local=2 shell=1 split=2 dirty_preserved=true syntax=rust,css incremental=true
+workspace_exit=0
+
+>>> benchmarks/startup.ps1 -Exe $exe -Rounds 3
+"Round","Mode","first_result_us","app_us","window_us","pty_begin_us","pty_ready_us","attached_us","event_loop_us","prompt_us","result_us"
+"1","serial","392958","279464","306304","306316","329234","329435","335628","359424","390120"
+"1","parallel","244402","189371","210505","207","19215","210769","217633","217637","242481"
+"1","parallel","229994","178223","198620","194","20205","198700","205539","205542","228292"
+"1","serial","272468","164552","181891","181904","199345","199434","205031","254581","269523"
+"2","serial","304438","181980","202443","202463","222442","222532","228848","271085","301650"
+"2","parallel","237887","184013","201816","152","17216","201892","208893","208896","236695"
+"2","parallel","235762","184867","203420","182","21019","203550","210767","210771","234428"
+"2","serial","311551","183717","200551","200563","220102","220278","229831","278707","309104"
+"3","serial","302545","176118","195642","195654","218296","218387","224374","268100","298265"
+"3","parallel","221688","178856","197080","182","18878","197194","205616","205620","220385"
+"3","parallel","230829","183573","202786","181","19134","202866","209389","209394","229594"
+"3","serial","319602","180095","197540","197552","219805","219897","227416","286804","316612"
+
+>>> benchmarks/measure.ps1 -Exe $exe
+{
+  "FirstFrameProbe": "first_result_us=238556\napp_us=187754 window_us=207361 pty_begin_us=166 pty_ready_us=17750 attached_us=207442 event_loop_us=213128 prompt_us=213132 result_us=237299\n",
+  "WorkingSetMiB": 58.11,
+  "PeakWorkingSetMiB": 58.11,
+  "PrivateBytesMiB": 77.35,
+  "CpuMs": 0.0,
+  "ElapsedMs": 5008.8998,
+  "Exit": 0
+}
+
+>>> syntax_bench.exe
+fixture.rs rows=1024 bytes=40960 samples=31 full_p50_ms=6.0931 inc_p50_ms=1.6066 full_p95_ms=8.4007 inc_p95_ms=2.3795 ratio=3.79x
+fixture.css rows=1024 bytes=39936 samples=31 full_p50_ms=4.7018 inc_p50_ms=0.4803 full_p95_ms=8.3316 inc_p95_ms=1.0942 ratio=9.79x
+
+>>> terminal_bench.exe
+VTE only ASCII: 3074.87 MB/s
+ASCII         117.09 MiB/s (1048530 B/sample)
+VTE only UTF-8: 1058.37 MB/s
+UTF-8         125.66 MiB/s (1048524 B/sample)
+VTE only ANSI: 370.82 MB/s
+ANSI          128.98 MiB/s (1048528 B/sample)
+one row: full 40.059 us, incremental 0.804 us, 49.84x
+scroll: full 41.725 us, incremental 26.419 us, 1.58x
+
+>>> collect.ps1, collect.ps1 -Check, binary and lock hashes, binary size, differential test tail
+501 packages, 841 files, 27 incomplete
+501 packages, 841 files, 27 incomplete
+EAA6D636E3EC0FF71DF25326168BC3D5C4ED1862034DC954BC67855B80A29C4D
+AC7660D8A8551CE42A53109EFD63578744D075519AAA73E2A6F3E2F8C399F904
+17222144
+seed=20261230 steps=1400
+seed=20261231 steps=1400
+seed=20261232 steps=1400
+seed=20261233 steps=1400
+PASS editor differential first=20261218 seeds=16 checked=38816

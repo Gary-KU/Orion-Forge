@@ -1,0 +1,90 @@
+test highlight::tests::comments_inside_strings_are_not_comments ... ok
+test highlight::tests::reconstructs_unicode_input_and_coalesces_neighbors ... ok
+test pages::tests::address_above_four_gib ... ok
+test pages::tests::pages_join_at_unicode_and_crlf ... ok
+test tests::navigation_clamps_and_remembers_column ... ok
+test tests::search_allows_overlapping_and_single_matches ... ok
+test tests::undo_redo_tracks_save_and_branch ... ok
+test tests::crlf_acts_as_one_character_for_erasure_and_motion ... ok
+test tests::forward_search_wraps_and_preserves_content_and_history ... ok
+test tests::detects_external_edit_and_deletion_without_leaving_temporary_files ... ok
+test tests::mixed_newlines_and_unicode_round_trip ... ok
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test ten_gib_sparse_tail ... ignored, requires NTFS sparse-file support and fsutil
+test paged_text_is_never_overwritten ... ok
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test tests::cancelled_search_returns_no_partial_results ... ok
+test tests::clips_unicode_previews_and_always_obeys_cap ... ok
+test tests::lists_absolute_files_and_respects_gitignore_without_git_directory ... ok
+test tests::skips_binary_private_files_and_oversize_entries ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test tests::local_tools_have_fixed_argv ... ok
+test tests::reads_only_explicit_host_aliases ... ok
+test tests::rejects_options_shell_syntax_and_bad_ports ... ok
+test tests::port_flags_and_host_verification ... ok
+test tests::accepts_addresses_with_and_without_user_and_port ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test serial::tests::idle_timeout_then_input_then_close ... ok
+test serial::tests::serial_writer_preserves_bytes_and_releases_budget ... ok
+test telnet::tests::streaming_boundaries ... ok
+test serial::tests::accepts_com_names_only_and_bounds_baud ... ok
+test tests::failed_io_is_reported_without_raw_error_text ... ok
+test telnet::tests::hosts_and_options ... ok
+test tests::bounded_input_never_sends_partial_commands ... ok
+test tests::errors_are_private_coalesced_and_wake_once ... ok
+test tests::split_utf8_sgr_and_cursor ... ok
+test tests::scrollback_and_alternate_screen ... ok
+test tests::damage_tracks_scroll_resize_cursor_and_ansi ... ok
+test tests::dropping_a_live_terminal_closes_the_reader ... ok
+test tests::conpty_interactive_resize_input_and_exit ... ok
+test telnet::tests::local_socket_negotiates_and_shuts_down ... ok
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+test hundred_live_sessions ... ignored, starts 100 real ConPTY sessions
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test lsp::tests::utf16_offsets_respect_surrogates_and_newlines ... ok
+test transport::tests::concatenated_frames_count_bytes ... ok
+test transport::tests::rejects_ambiguous_or_excessive_frames ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+DAP process roundtrip and timeout cleanup passed
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test connect::tests::hex_is_atomic ... ok
+test input::tests::copy_backwards_across_wide_text ... ok
+test connect::tests::valid_endpoint ... ok
+test input::tests::special_keys ... ok
+test view::layout_tests::ascii_shapes_together ... ok
+test view::layout_tests::grid_anchors_after_combining_cjk_emoji ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+VTE only ASCII: 3011.29 MB/s
+ASCII         113.70 MiB/s (1048530 B/sample)
+VTE only UTF-8: 1058.15 MB/s
+UTF-8         115.79 MiB/s (1048524 B/sample)
+VTE only ANSI: 400.68 MB/s
+ANSI          131.51 MiB/s (1048528 B/sample)
+one row: full 39.225 us, incremental 0.721 us, 54.38x
+scroll: full 40.372 us, incremental 26.272 us, 1.54x
+{
+  "FirstFrameProbe": "first_result_us=298517\n",
+  "WorkingSetMiB": 57.71,
+  "PeakWorkingSetMiB": 57.71,
+  "PrivateBytesMiB": 76.96,
+  "CpuMs": 15.625,
+  "ElapsedMs": 5019.7913,
+  "Exit": 0
+}
+    Finished `release` profile [optimized] target(s) in 7.17s
+
+100 concurrently live shells ready in 1.2958075s
+us enqueue to observed arithmetic result, p50=14338 p95=14361 p99=14362 max=14362
+test hundred_live_sessions ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.59s
+
+    Finished `release` profile [optimized] target(s) in 6.52s
+
+test paged_text_is_never_overwritten ... ok
+163841 blocks; first and last read in 7.1846ms
+test ten_gib_sparse_tail ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s

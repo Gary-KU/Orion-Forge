@@ -1,0 +1,10 @@
+[package]
+name = "forge-terminal"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+alacritty_terminal = "0.25"
+portable-pty = "0.9"
+async-channel = "2"
+serial2 = "0.2"

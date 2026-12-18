@@ -1,0 +1,11 @@
+[package]
+name = "forge-editor"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ropey = { version = "1.6", default-features = false, features = ["simd"] }
+tempfile = "3"
+tree-sitter = "0.27.3"
+tree-sitter-rust = "0.24.2"
+tree-sitter-css = "0.25.0"

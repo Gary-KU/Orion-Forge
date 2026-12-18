@@ -1,0 +1,300 @@
+ForgeTerm 0.4.1  Windows x64  本地研发预览
+2026-12-18  UTC+08:00
+
+本记录以 $ft 指代 ForgeTerm 源码目录，$out 指代其上级输出目录，$work 指代 eda_work 下本轮打包工作目录。
+日志中用以上短路径替代本机路径。安装工具与语言文件校验值见 packaging/README.md。
+安装包和应用未签名。编译器启动信息包含 Non-commercial use only。商业发布前需复核构建工具、依赖许可并补齐签名。
+
+1. 打包和解包验证
+$env:TEMP=$env:TMP=$work
+$hash=(Get-FileHash -LiteralPath "$ft/ForgeTerm.exe").Hash
+app_sha256=E4F536D83103C9E35C514C086A086344F7B18B0E81D210DA8D02A9528BBFF628
+& "$ft/packaging/build.ps1" -Executable "$ft/ForgeTerm.exe" -Iscc "$work/iscc/tools/ISCC.exe" -ChineseFile "$work/ChineseSimplified.isl" -OutputDir $out 2>&1 | Tee-Object -FilePath "$work/final-build.log" | Select-Object -Last 8
+
+Inno Setup 6 Command-Line Compiler
+Copyright (C) 1997-2026 Jordan Russell. All rights reserved.
+Portions Copyright (C) 2000-2026 Martijn Laan. All rights reserved.
+Portions Copyright (C) 2001-2004 Alex Yackimoff. All rights reserved.
+https://www.innosetup.com
+
+Compiler engine version: Inno Setup 6.7.3
+Non-commercial use only
+
+Preprocessing
+   Reading file: $work\iscc\tools\ISPPBuiltins.iss
+Parsing [Setup] section, line 3
+Parsing [Setup] section, line 4
+Parsing [Setup] section, line 5
+Parsing [Setup] section, line 6
+Parsing [Setup] section, line 7
+Parsing [Setup] section, line 8
+Parsing [Setup] section, line 9
+Parsing [Setup] section, line 10
+Parsing [Setup] section, line 11
+Parsing [Setup] section, line 12
+Parsing [Setup] section, line 13
+Parsing [Setup] section, line 14
+Parsing [Setup] section, line 15
+Parsing [Setup] section, line 16
+Parsing [Setup] section, line 17
+Parsing [Setup] section, line 18
+Parsing [Setup] section, line 19
+Parsing [Setup] section, line 20
+Parsing [Setup] section, line 21
+Parsing [Setup] section, line 22
+Parsing [Setup] section, line 23
+Parsing [Setup] section, line 24
+Parsing [Setup] section, line 25
+Parsing [Setup] section, line 26
+Parsing [Setup] section, line 27
+Parsing [Setup] section, line 28
+Parsing [Setup] section, line 29
+Parsing [Setup] section, line 30
+Parsing [Setup] section, line 31
+Parsing [Setup] section, line 32
+Parsing [Setup] section, line 33
+Parsing [Setup] section, line 34
+Parsing [Setup] section, line 35
+Parsing [Setup] section, line 36
+Parsing [Setup] section, line 37
+Parsing [Setup] section, line 38
+Reading file (WizardImageFile)
+   Reading file: $ft\packaging\wizard.png
+Reading file (WizardSmallImageFile)
+   Reading file: $ft\packaging\ForgeTerm.png
+Reading file (WizardImageFileDynamicDark)
+   Reading file: $ft\packaging\wizard.png
+Reading file (WizardSmallImageFileDynamicDark)
+   Reading file: $ft\packaging\ForgeTerm.png
+Preparing Setup program executable
+   Verification successful
+   Updating icons and style (SetupCustomStyle.e32)
+   Updating version info (SetupCustomStyle.e32)
+Determining language code pages
+Parsing [Languages] section, line 41
+   Reading file: $work\iscc\tools\Default.isl
+Parsing [Languages] section, line 42
+   Reading file: $work\ChineseSimplified.isl
+   Messages in script file
+Reading default messages from Default.isl
+Parsing [Languages] section, line 41
+   Reading file: $work\iscc\tools\Default.isl
+Parsing [Languages] section, line 42
+   Reading file: $work\ChineseSimplified.isl
+Parsing [LangOptions], [Messages], and [CustomMessages] sections
+   Messages in script file
+Reading [Code] section
+Parsing [Icons] section, line 68
+Parsing [Run] section, line 71
+Parsing [Files] section, line 61
+Parsing [Files] section, line 62
+Parsing [Files] section, line 63
+Parsing [Files] section, line 64
+Parsing [Files] section, line 65
+Compiling [Code] section
+Creating setup files
+   Verification successful
+   Updating icons (Setup.exe)
+   Compressing: $ft\ForgeTerm.exe
+   Compressing: $ft\packaging\..\docs\licenses\notices.zip
+   Compressing: $ft\packaging\..\docs\licenses\packages.csv
+   Compressing: $ft\packaging\..\docs\licenses\files.csv
+   Compressing: $ft\packaging\..\docs\licenses\README.md
+   Compressing Setup program executable
+   Updating version info (Setup.exe)
+   Updating manifest (Setup.exe)
+
+
+Successful compile (6.032 sec). Resulting Setup program filename is:
+$out\ForgeTerm-Setup-0.4.1-x64.exe
+setup=$out\ForgeTerm-Setup-0.4.1-x64.exe bytes=7343930
+sha256=335D6610C38F301517931E0B0236C315FAC3A227FF5E5B721A5670CD9FDEE588
+
+& "$ft/packaging/verify.ps1" -Setup "$out/ForgeTerm-Setup-0.4.1-x64.exe" -Executable "$ft/ForgeTerm.exe" -WorkDir $work -SmokeTest 2>&1 | Tee-Object -FilePath "$work/final-verify.log"
+
+extract_exit=0
+nonempty_dir_rejected=true exit=1
+verified_files=5 registry_presence_unchanged=true shortcut_presence_unchanged=true
+smoke_exit=0
+
+解包模式 /EXTRACTONLY=1 跳过注册项与图标创建。第二次解包到同一非空目录时按预期返回 1，脚本比对中文拒绝提示、全部 5 个文件摘要、注册项和开始菜单快捷方式存在状态，随后运行解包后的 ForgeTerm.exe --smoke-test。
+
+2. 最终交付安装包的实际中文安装向导
+$setup=Join-Path $out 'ForgeTerm-Setup-0.4.1-x64.exe'
+$log=Join-Path $work 'wizard.log'
+$installer=Start-Process -FilePath $setup -WindowStyle Hidden -WorkingDirectory $work -PassThru -ArgumentList @('/NORESTART','/LANG=zhcn',('/LOG="{0}"' -f $log))
+
+只对安装器子进程的 TWizardForm 调用 PrintWindow，保存为 docs/media/installer.png，然后关闭向导并确认退出。这里的退出码 2 表示主动取消。
+1641918 TWizardForm 安装 - ForgeTerm
+3607356 TApplication
+$work\wizard-zhcn.png 612x471
+wizard_cancel_exit=2
+
+2026-12-18 15:49:18.347   Log opened. (Time zone: UTC+08:00)
+2026-12-18 15:49:18.347   Setup version: Inno Setup version 6.7.3
+2026-12-18 15:49:18.347   Original Setup EXE: $out\ForgeTerm-Setup-0.4.1-x64.exe
+2026-12-18 15:49:18.347   Setup command line: /SL5="$1B072A,5835480,1249792,$out\ForgeTerm-Setup-0.4.1-x64.exe" /NORESTART /LANG=zhcn /LOG="$work\wizard.log"
+2026-12-18 15:49:18.347   Windows version: 10.0.26300
+2026-12-18 15:49:18.347   Windows architecture: x64 (64-bit)
+2026-12-18 15:49:18.347   Machine types supported by system: x86 x64
+2026-12-18 15:49:18.347   User privileges: None
+2026-12-18 15:49:18.347   Administrative install mode: No
+2026-12-18 15:49:18.347   Install mode root key: HKEY_CURRENT_USER
+2026-12-18 15:49:18.347   64-bit install mode: Yes
+2026-12-18 15:49:18.347   RedirectionGuard status for current process: Enabled in enforcing mode
+2026-12-18 15:49:18.360   Created temporary directory: $work\is-6OSVVQWJB0.tmp
+2026-12-18 15:49:19.268   Message box (Yes/No):
+                          安装程序尚未完成。如果现在退出，将不会安装该程序。
+
+                          您之后可以再次运行安装程序完成安装。
+
+                          现在退出安装程序吗？
+2026-12-18 15:49:19.539   User chose Yes.
+2026-12-18 15:49:19.539   Deinitializing Setup.
+2026-12-18 15:49:19.554   Log closed.
+
+3. 隔离安装与卸载
+使用同一份安装脚本的临时验证副本，保持安装文件、运行库检查和卸载逻辑。修改 AppId、输出名、源目录、默认目录并强制仅在指定临时目录静默运行，禁用 CreateUninstallRegKey，将开始菜单快捷方式重定向至临时安装目录。
+此项测试与交付包的运行路径有差异。真实系统卸载登记、真实开始菜单、原地升级和更换安装目录尚未实测。
+
+$work=[IO.Path]::GetFullPath($work)
+$dst=Join-Path $work ('卸载 测试 '+[guid]::NewGuid().ToString('N'))
+$qa=Join-Path $work 'qa.iss'
+$iss=Get-Content -LiteralPath "$ft/packaging/installer.iss" -Encoding UTF8 -Raw
+$iss=$iss.Replace('[Setup]',"[Setup]"+[Environment]::NewLine+"SourceDir=$ft/packaging")
+$iss=$iss.Replace('CreateUninstallRegKey=not ExtractOnly','CreateUninstallRegKey=no')
+$iss=$iss.Replace('AppId={{90047B01-4CBC-412C-B064-5C50DD711708}','AppId={{4BAE934C-6AB7-4B24-A925-47BE371622D4}')
+$iss=$iss.Replace('OutputBaseFilename=ForgeTerm-Setup-{#AppVersion}-x64','OutputBaseFilename=QA-Uninstall')
+$iss=$iss.Replace('DefaultDirName={localappdata}\Programs\ForgeTerm',"DefaultDirName=$dst")
+$iss=$iss.Replace('{userprograms}\ForgeTerm',"$dst\ForgeTerm")
+$iss=$iss.Replace('Result := not ExtractOnly or (WizardSilent and (ExpandConstant(''{param:DIR|}'') <> ''''));',"Result := WizardSilent and (ExpandConstant('{param:DIR|}') = '$dst');")
+if($iss -match 'CreateUninstallRegKey=not|userprograms|90047B01|localappdata|Result := not ExtractOnly or|OutputBaseFilename=ForgeTerm') {throw 'Isolation check failed'}
+Set-Content -LiteralPath $qa -Encoding utf8BOM -Value $iss
+& "$work/iscc/tools/ISCC.exe" "/DAppVersion=0.4.1" "/DOutputDir=$work" "/DPayload=$ft/ForgeTerm.exe" "/DChineseFile=$work/ChineseSimplified.isl" $qa 2>&1 | Select-Object -Last 6
+if ($LASTEXITCODE -ne 0) { throw "ISCC exited with $LASTEXITCODE" }
+$setup=Join-Path $work 'QA-Uninstall.exe'
+$log=Join-Path $work 'qa-setup.log'
+$p=Start-Process -FilePath $setup -WindowStyle Hidden -PassThru -WorkingDirectory $work -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LANG=zhcn',('/DIR="{0}"' -f $dst),('/LOG="{0}"' -f $log))
+if (-not $p.WaitForExit(30000)) {throw 'QA setup timeout'}
+Write-Output "isolated_setup_exit=$($p.ExitCode)"
+if ($p.ExitCode -ne 0) { Get-Content -LiteralPath $log -Encoding UTF8 -Tail 10; throw 'QA setup failed' }
+$lnk = (New-Object -ComObject WScript.Shell).CreateShortcut("$dst\ForgeTerm.lnk")
+if ($lnk.TargetPath -ne "$dst\ForgeTerm.exe" -or $lnk.WorkingDirectory -ne $env:USERPROFILE) {throw 'Shortcut mismatch'}
+Write-Output 'isolated_shortcut=true working_dir=USERPROFILE'
+if ((Get-FileHash -LiteralPath "$dst/ForgeTerm.exe").Hash -ne (Get-FileHash -LiteralPath "$ft/ForgeTerm.exe").Hash) { throw 'QA EXE mismatch' }
+if (Test-Path -LiteralPath 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/{4BAE934C-6AB7-4B24-A925-47BE371622D4}_is1') {throw 'QA registry changed'}
+$log=Join-Path $work 'qa-uninstall.log'
+$p=Start-Process -FilePath "$dst/unins000.exe" -WindowStyle Hidden -PassThru -WorkingDirectory $work -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="{0}"' -f $log))
+if (-not $p.WaitForExit(30000)) {throw 'QA uninstall timeout'}
+Write-Output "isolated_uninstall_exit=$($p.ExitCode)"
+if ($p.ExitCode -ne 0) { Get-Content -LiteralPath $log -Encoding UTF8 -Tail 10; throw 'QA uninstall failed' }
+for ($i=0;$i -lt 10 -and (Test-Path -LiteralPath $dst);$i++) {Start-Sleep -Milliseconds 150}
+if (Test-Path -LiteralPath $dst) { Get-ChildItem -LiteralPath $dst -Recurse; throw 'Residual files' }
+Write-Output 'isolated_install_dir_removed=true'
+
+   Updating version info (Setup.exe)
+   Updating manifest (Setup.exe)
+
+
+Successful compile (5.063 sec). Resulting Setup program filename is:
+$work\QA-Uninstall.exe
+isolated_setup_exit=0
+isolated_shortcut=true working_dir=USERPROFILE
+isolated_uninstall_exit=0
+isolated_install_dir_removed=true
+
+2026-12-18 15:49:33.582   Log opened. (Time zone: UTC+08:00)
+2026-12-18 15:49:33.582   Setup version: Inno Setup version 6.7.3
+2026-12-18 15:49:33.582   Original Setup EXE: $work\QA-Uninstall.exe
+2026-12-18 15:49:33.582   Setup command line: /SL5="$190694,5835480,1249792,$work\QA-Uninstall.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LANG=zhcn /DIR="$work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c" /LOG="$work\qa-setup.log"
+2026-12-18 15:49:33.583   Windows version: 10.0.26300
+2026-12-18 15:49:33.583   Windows architecture: x64 (64-bit)
+2026-12-18 15:49:33.583   Machine types supported by system: x86 x64
+2026-12-18 15:49:33.583   User privileges: None
+2026-12-18 15:49:33.591   Administrative install mode: No
+2026-12-18 15:49:33.591   Install mode root key: HKEY_CURRENT_USER
+2026-12-18 15:49:33.591   64-bit install mode: Yes
+2026-12-18 15:49:33.591   RedirectionGuard status for current process: Enabled in enforcing mode
+2026-12-18 15:49:33.593   Created temporary directory: $work\is-MJJF276T5L.tmp
+2026-12-18 15:49:33.763   Starting the installation process.
+2026-12-18 15:49:33.763   Creating directory: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c
+2026-12-18 15:49:33.797   Directory for uninstall files: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c
+2026-12-18 15:49:33.797   Creating new uninstall log: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\unins000.dat
+2026-12-18 15:49:33.797   -- File entry --
+2026-12-18 15:49:33.797   Dest filename: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\unins000.exe
+2026-12-18 15:49:33.797   Non-default bitness: 32-bit
+2026-12-18 15:49:33.810   Time stamp of our file: 2026-12-18 15:49:33.295
+2026-12-18 15:49:33.810   Installing the file.
+2026-12-18 15:49:33.822   Successfully installed the file.
+2026-12-18 15:49:33.822   -- File entry --
+2026-12-18 15:49:33.822   Dest filename: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\ForgeTerm.exe
+2026-12-18 15:49:33.822   Time stamp of our file: 2026-12-18 15:47:56.000
+2026-12-18 15:49:33.822   Installing the file.
+2026-12-18 15:49:34.177   Successfully installed the file.
+2026-12-18 15:49:34.177   -- File entry --
+2026-12-18 15:49:34.177   Dest filename: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\docs\licenses\notices.zip
+2026-12-18 15:49:34.179   Time stamp of our file: 2026-12-18 15:48:22.000
+2026-12-18 15:49:34.179   Installing the file.
+2026-12-18 15:49:34.179   Creating directory: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\docs
+2026-12-18 15:49:34.180   Creating directory: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\docs\licenses
+2026-12-18 15:49:34.206   Successfully installed the file.
+2026-12-18 15:49:34.206   -- File entry --
+2026-12-18 15:49:34.207   Dest filename: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\docs\licenses\packages.csv
+2026-12-18 15:49:34.207   Time stamp of our file: 2026-12-18 15:48:22.000
+2026-12-18 15:49:34.208   Installing the file.
+2026-12-18 15:49:34.211   Successfully installed the file.
+2026-12-18 15:49:34.211   -- File entry --
+2026-12-18 15:49:34.212   Dest filename: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\docs\licenses\files.csv
+2026-12-18 15:49:34.212   Time stamp of our file: 2026-12-18 15:48:22.000
+2026-12-18 15:49:34.212   Installing the file.
+2026-12-18 15:49:34.215   Successfully installed the file.
+2026-12-18 15:49:34.215   -- File entry --
+2026-12-18 15:49:34.216   Dest filename: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\docs\licenses\README.md
+2026-12-18 15:49:34.216   Time stamp of our file: 2026-12-18 15:48:22.000
+2026-12-18 15:49:34.216   Installing the file.
+2026-12-18 15:49:34.217   Successfully installed the file.
+2026-12-18 15:49:34.217   -- Icon entry --
+2026-12-18 15:49:34.217   Dest filename: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\ForgeTerm.lnk
+2026-12-18 15:49:34.217   Creating the icon.
+2026-12-18 15:49:34.604   Successfully created the icon.
+2026-12-18 15:49:34.611   Saving uninstall information.
+2026-12-18 15:49:34.611   Installation process succeeded.
+2026-12-18 15:49:34.611   Need to restart Windows? No
+2026-12-18 15:49:34.611   Deinitializing Setup.
+2026-12-18 15:49:34.621   Log closed.
+
+2026-12-18 15:49:35.192   Log opened. (Time zone: UTC+08:00)
+2026-12-18 15:49:35.192   Setup version: Inno Setup version 6.7.3
+2026-12-18 15:49:35.192   Original Uninstall EXE: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\unins000.exe
+2026-12-18 15:49:35.192   Uninstall DAT: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\unins000.dat
+2026-12-18 15:49:35.192   Current Uninstall EXE: $work\is-HG77DYRJ1C-uninstall.tmp\_unins.tmp
+2026-12-18 15:49:35.192   Uninstall command line: /SECONDPHASE="$work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\unins000.exe" /FIRSTPHASEWND=$1C072E /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="$work\qa-uninstall.log"
+2026-12-18 15:49:35.192   Windows version: 10.0.26300
+2026-12-18 15:49:35.192   Windows architecture: x64 (64-bit)
+2026-12-18 15:49:35.192   Machine types supported by system: x86 x64
+2026-12-18 15:49:35.192   User privileges: None
+2026-12-18 15:49:35.215   Administrative install mode: No
+2026-12-18 15:49:35.215   Install mode root key: HKEY_CURRENT_USER
+2026-12-18 15:49:35.215   RedirectionGuard status for current process: Enabled in enforcing mode
+2026-12-18 15:49:35.215   Cleaning up any residual temporary files from previous Uninstall runs.
+2026-12-18 15:49:35.216   Deleted file: $work\is-EW642CRPNU-uninstall.tmp\_unins.tmp
+2026-12-18 15:49:35.216   Cleanup finished (2 directories found, 2 directories checked, 1 files deleted).
+2026-12-18 15:49:35.218   Created temporary directory: $work\is-R6DOG8RSZV.tmp
+2026-12-18 15:49:35.241   Starting the uninstallation process.
+2026-12-18 15:49:35.419   Deleting file: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\ForgeTerm.lnk
+2026-12-18 15:49:35.423   Deleting file: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\docs\licenses\README.md
+2026-12-18 15:49:35.423   Deleting file: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\docs\licenses\files.csv
+2026-12-18 15:49:35.423   Deleting file: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\docs\licenses\packages.csv
+2026-12-18 15:49:35.423   Deleting file: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\docs\licenses\notices.zip
+2026-12-18 15:49:35.423   Deleting directory: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\docs\licenses
+2026-12-18 15:49:35.423   Deleting directory: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\docs
+2026-12-18 15:49:35.423   Deleting file: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c\ForgeTerm.exe
+2026-12-18 15:49:35.429   Deleting directory: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c
+2026-12-18 15:49:35.429   Failed to delete directory (145). Will retry later.
+2026-12-18 15:49:35.429   Deleting Uninstall data files.
+2026-12-18 15:49:35.430   Creating "_unins-done.tmp" file.
+2026-12-18 15:49:35.952   Deleting directory: $work\卸载 测试 4bce0e25751546a1bb7d25f65912fa5c
+2026-12-18 15:49:35.952   Uninstallation process succeeded.
+2026-12-18 15:49:35.952   Removed all? Yes
+2026-12-18 15:49:35.952   Need to restart Windows? No
+2026-12-18 15:49:35.955   Log closed.

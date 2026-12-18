@@ -1,0 +1,252 @@
+//! Synchronous stdio language server client. Run on a worker thread, never the UI thread.
+
+use crate::transport::ToolProcess;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    io,
+    process::Command,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Position {
+    pub line: u32,
+    pub character: u32,
+}
+
+impl Position {
+    /// Convert a UTF-8 byte offset at a character boundary to a zero-based UTF-16 position.
+    pub fn at(text: &str, offset: usize) -> io::Result<Self> {
+        let prefix = text.get(..offset).ok_or(io::ErrorKind::InvalidInput)?;
+        if prefix.ends_with('\r') && text[offset..].starts_with('\n') {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut line = 0u32;
+        let mut character = 0u32;
+        let mut cr = false;
+        for ch in prefix.chars() {
+            match ch {
+                '\n' if cr => (),
+                '\n' | '\r' => {
+                    line = line.checked_add(1).ok_or(io::ErrorKind::InvalidInput)?;
+                    character = 0;
+                }
+                _ => {
+                    character = character
+                        .checked_add(ch.len_utf16() as u32)
+                        .ok_or(io::ErrorKind::InvalidInput)?
+                }
+            }
+            cr = ch == '\r';
+        }
+        Ok(Self { line, character })
+    }
+
+    fn value(self) -> Value {
+        json!({"line":self.line,"character":self.character})
+    }
+}
+
+struct Document {
+    version: i32,
+    end: Position,
+}
+
+type NotificationHandler = Box<dyn FnMut(&str, &Value) + Send>;
+
+pub struct LspClient {
+    tool: ToolProcess,
+    next_id: u64,
+    timeout: Duration,
+    sync_kind: u64,
+    documents: HashMap<String, Document>,
+    notify: NotificationHandler,
+}
+
+impl LspClient {
+    /// Initialize a trusted server. Notifications are delivered inline while waiting for a reply.
+    pub fn start(
+        command: &mut Command,
+        root_uri: Option<&str>,
+        timeout: Duration,
+        notify: impl FnMut(&str, &Value) + Send + 'static,
+    ) -> io::Result<Self> {
+        let mut client = Self {
+            tool: ToolProcess::spawn(command)?,
+            next_id: 1,
+            timeout,
+            sync_kind: 0,
+            documents: HashMap::new(),
+            notify: Box::new(notify),
+        };
+        let response=client.request("initialize", json!({
+            "processId":std::process::id(), "rootUri":root_uri, "clientInfo":{"name":"ForgeTerm"},
+            "capabilities":{"general":{"positionEncodings":["utf-16"]},
+                "textDocument":{"completion":{},"definition":{"linkSupport":true}}}
+        }))?;
+        let caps = response
+            .get("capabilities")
+            .filter(|c| c.is_object())
+            .ok_or(io::ErrorKind::InvalidData)?;
+        if caps.get("positionEncoding").is_some_and(|v| v != "utf-16") {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "server did not negotiate UTF-16",
+            ));
+        }
+        let sync = &caps["textDocumentSync"];
+        client.sync_kind = sync
+            .as_u64()
+            .or_else(|| sync["change"].as_u64())
+            .unwrap_or(0);
+        client.notification("initialized", json!({}))?;
+        Ok(client)
+    }
+
+    fn send(&self, message: Value) -> io::Result<()> {
+        self.tool.send(serde_json::to_vec(&message)?)
+    }
+
+    fn notification(&self, method: &str, params: Value) -> io::Result<()> {
+        self.send(json!({"jsonrpc":"2.0","method":method,"params":params}))
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> io::Result<Value> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
+        let start = Instant::now();
+        loop {
+            let remaining = self
+                .timeout
+                .checked_sub(start.elapsed())
+                .ok_or(io::ErrorKind::TimedOut)?;
+            let mut packet: Value = serde_json::from_slice(&self.tool.recv(remaining)?)?;
+            if packet["jsonrpc"] != "2.0" {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            if let Some(method) = packet["method"].as_str() {
+                if let Some(request_id) = packet.get("id") {
+                    self.send(json!({"jsonrpc":"2.0","id":request_id,
+                        "error":{"code":-32601,"message":"Method not supported"}}))?;
+                } else {
+                    (self.notify)(method, &packet["params"]);
+                }
+                continue;
+            }
+            if packet["id"] != id {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            if let Some(error) = packet.get("error") {
+                return Err(io::Error::other(error.to_string()));
+            }
+            return packet
+                .get_mut("result")
+                .map(Value::take)
+                .ok_or(io::ErrorKind::InvalidData.into());
+        }
+    }
+
+    pub fn did_open(&mut self, uri: &str, language: &str, text: &str) -> io::Result<()> {
+        if self.documents.contains_key(uri) || uri.is_empty() || language.is_empty() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let end = Position::at(text, text.len())?;
+        self.notification(
+            "textDocument/didOpen",
+            json!({"textDocument":{
+            "uri":uri,"languageId":language,"version":1,"text":text}}),
+        )?;
+        self.documents
+            .insert(uri.into(), Document { version: 1, end });
+        Ok(())
+    }
+
+    /// Send a complete replacement, using the previous end position for incremental servers.
+    pub fn did_change(&mut self, uri: &str, text: &str) -> io::Result<()> {
+        let old = self.documents.get(uri).ok_or(io::ErrorKind::NotFound)?;
+        let version = old
+            .version
+            .checked_add(1)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let end = Position::at(text, text.len())?;
+        let change = match self.sync_kind {
+            1 => json!({"text":text}),
+            2 => {
+                json!({"text":text,"range":{"start":{"line":0,"character":0},"end":old.end.value()}})
+            }
+            _ => return Err(io::ErrorKind::Unsupported.into()),
+        };
+        self.notification(
+            "textDocument/didChange",
+            json!({
+            "textDocument":{"uri":uri,"version":version},"contentChanges":[change]}),
+        )?;
+        self.documents.insert(uri.into(), Document { version, end });
+        Ok(())
+    }
+
+    fn query(&mut self, method: &str, uri: &str, position: Position) -> io::Result<Value> {
+        if !self.documents.contains_key(uri) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        self.request(
+            method,
+            json!({"textDocument":{"uri":uri},"position":position.value()}),
+        )
+    }
+
+    pub fn completion(&mut self, uri: &str, position: Position) -> io::Result<Value> {
+        self.query("textDocument/completion", uri, position)
+    }
+    pub fn definition(&mut self, uri: &str, position: Position) -> io::Result<Value> {
+        self.query("textDocument/definition", uri, position)
+    }
+    pub fn did_close(&mut self, uri: &str) -> io::Result<()> {
+        if !self.documents.contains_key(uri) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        self.notification("textDocument/didClose", json!({"textDocument":{"uri":uri}}))?;
+        self.documents.remove(uri);
+        Ok(())
+    }
+
+    pub fn shutdown(mut self) -> io::Result<()> {
+        self.request("shutdown", Value::Null)?;
+        self.notification("exit", Value::Null)?;
+        let status = self.tool.wait_for_exit(self.timeout)?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "language server exited with {status}"
+            )))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn utf16_offsets_respect_surrogates_and_newlines() {
+        let src = "α\r\n🙂中";
+        assert_eq!(
+            Position::at(src, src.len()).unwrap(),
+            Position {
+                line: 1,
+                character: 3
+            }
+        );
+        assert!(Position::at(src, 1).is_err());
+        assert!(Position::at(src, 3).is_err());
+        assert_eq!(
+            Position::at("a\rb\nc", 5).unwrap(),
+            Position {
+                line: 2,
+                character: 1
+            }
+        );
+    }
+}
