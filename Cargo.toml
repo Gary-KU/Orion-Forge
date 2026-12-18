@@ -1,6 +1,12 @@
 [workspace]
 members = ["crates/*"]
+exclude = ["compat/xattr"]
 resolver = "3"
+
+# zed-async-tar 0.5.0-zed requests xattr ^0.2, which uses the removed Linux
+# libc::ENOATTR. Remove this patch once GPUI's archive dependency moves to 1.x.
+[patch.crates-io]
+xattr = { path = "compat/xattr" }
 
 [profile.dev]
 debug = 0

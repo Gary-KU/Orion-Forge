@@ -227,7 +227,9 @@ mod tests {
     fn address(spec: &CommandSpec) -> &[String] {
         let options = spec
             .args
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .take_while(|pair| pair[0] == "-o")
             .count();
         &spec.args[2 * options..]
