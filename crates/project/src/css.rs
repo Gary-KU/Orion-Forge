@@ -6,7 +6,7 @@ use std::{
     fs::File,
     io::Read,
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 const MAX_FILE: usize = 1024 * 1024;
@@ -41,11 +41,13 @@ struct Token<'a> {
 fn tokens(text: &str) -> impl Iterator<Item = Token<'_>> {
     let mut input = text.strip_prefix('\u{feff}').unwrap_or(text);
     let (mut row, mut column) = (0, 0);
-    let mut parens = 0usize;
+    let mut url_depth = 0usize;
+    let mut url_follows = false;
     std::iter::from_fn(move || {
         loop {
             let mut chars = input.chars();
             let first = chars.next()?;
+            let in_url = url_depth != 0;
             let mut skip = false;
             match first {
                 '/' if chars.as_str().starts_with('*') => {
@@ -59,7 +61,7 @@ fn tokens(text: &str) -> impl Iterator<Item = Token<'_>> {
                     skip = true;
                 }
                 // SCSS and Less line comments. Don't swallow https:// inside url().
-                '/' if parens == 0 && chars.as_str().starts_with('/') => {
+                '/' if !in_url && chars.as_str().starts_with('/') => {
                     chars.find(|&c| c == '\n');
                     skip = true;
                 }
@@ -87,8 +89,8 @@ fn tokens(text: &str) -> impl Iterator<Item = Token<'_>> {
                         }
                     }
                 }
-                '(' => parens += 1,
-                ')' => parens = parens.saturating_sub(1),
+                '(' if in_url || url_follows => url_depth += 1,
+                ')' if in_url => url_depth -= 1,
                 _ => skip = first.is_ascii_whitespace(),
             }
             let word = &input[..input.len() - chars.as_str().len()];
@@ -102,22 +104,42 @@ fn tokens(text: &str) -> impl Iterator<Item = Token<'_>> {
                 }
             }
             input = chars.as_str();
-            if !skip {
+            url_follows = word.eq_ignore_ascii_case("url");
+            if !skip && !in_url && url_depth == 0 {
                 return Some(token);
             }
         }
     })
 }
 
-fn symbols(text: &str, references: bool) -> impl Iterator<Item = Token<'_>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Query {
+    Declarations,
+    References,
+    Cursor,
+}
+
+fn symbols(text: &str, query: Query) -> impl Iterator<Item = Token<'_>> {
     let mut tokens = tokens(text).peekable();
-    let (mut previous, mut last) = ("", "");
+    let mut last = "";
+    let mut var_end = None;
+    let mut first_argument = false;
     let (mut depth, mut parens) = (0usize, 0usize);
     std::iter::from_fn(move || {
         loop {
             let token = tokens.next()?;
-            let reference = references && last == "(" && previous.eq_ignore_ascii_case("var");
-            let declaration = depth > 0 && parens == 0 && matches!(last, "{" | "}" | ";");
+            let reference = first_argument && query != Query::Declarations;
+            let declaration = query != Query::References
+                && depth > 0
+                && parens == 0
+                && matches!(last, "{" | "}" | ";");
+            // CSS function names must touch the opening parenthesis. Trivia
+            // between it and the custom property is allowed.
+            first_argument = token.word == "(" && var_end == Some((token.row, token.column));
+            var_end = token
+                .word
+                .eq_ignore_ascii_case("var")
+                .then_some((token.row, token.column + 3));
             match token.word {
                 "(" => parens += 1,
                 ")" => parens = parens.saturating_sub(1),
@@ -125,11 +147,13 @@ fn symbols(text: &str, references: bool) -> impl Iterator<Item = Token<'_>> {
                 "}" if parens == 0 => depth = depth.saturating_sub(1),
                 _ => {}
             }
-            (previous, last) = (last, token.word);
+            last = token.word;
             if (reference || declaration) && valid(token.word) {
                 let next = tokens.peek().map(|t| t.word);
                 if (declaration && next == Some(":"))
-                    || (reference && matches!(next, Some(")" | ",") | None))
+                    || (reference
+                        && (matches!(next, Some(")" | ","))
+                            || (query == Query::Cursor && next.is_none())))
                 {
                     return Some(token);
                 }
@@ -143,7 +167,7 @@ pub fn variable_at(text: &str, row: usize, col: usize) -> Option<String> {
     if text.len() > MAX_FILE {
         return None;
     }
-    symbols(text, true)
+    symbols(text, Query::Cursor)
         .take_while(|t| (t.row, t.column) <= (row, col))
         .find(|t| t.row == row && col <= t.column + t.word.chars().count())
         .map(|t| t.word.to_owned())
@@ -152,13 +176,22 @@ pub fn variable_at(text: &str, row: usize, col: usize) -> Option<String> {
 /// Revalidate a location against the current editor snapshot before navigating.
 /// Positions count Unicode scalars and omit the UTF-8 BOM, as in forge-editor.
 pub fn in_text(text: &str, name: &str) -> Result<Vec<(usize, usize)>, String> {
+    positions(text, name, Query::Declarations)
+}
+
+/// Locate literal uses in the first argument of var(), including nested fallbacks.
+pub fn references_in_text(text: &str, name: &str) -> Result<Vec<(usize, usize)>, String> {
+    positions(text, name, Query::References)
+}
+
+fn positions(text: &str, name: &str, query: Query) -> Result<Vec<(usize, usize)>, String> {
     if text.len() > MAX_FILE {
         return Err(BUDGET.into());
     }
     if !valid(name) {
         return Err("无效的 CSS 自定义属性名".into());
     }
-    let positions: Vec<_> = symbols(text, false)
+    let positions: Vec<_> = symbols(text, query)
         .filter(|t| t.word == name)
         .take(LIMIT + 1)
         .map(|t| (t.row, t.column))
@@ -167,6 +200,26 @@ pub fn in_text(text: &str, name: &str) -> Result<Vec<(usize, usize)>, String> {
         return Err(BUDGET.into());
     }
     Ok(positions)
+}
+
+#[cfg(windows)]
+fn device_name(name: &str) -> bool {
+    // Even with an extension these can resolve to a DOS device on Windows.
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ');
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+        .iter()
+        .any(|device| base.eq_ignore_ascii_case(device))
+    {
+        return true;
+    }
+    base.strip_suffix([
+        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '¹', '²', '³',
+    ])
+    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
 }
 
 fn local(path: &Path) -> Option<&Path> {
@@ -195,11 +248,13 @@ fn local(path: &Path) -> Option<&Path> {
         match component {
             Component::Normal(part) => {
                 let name = part.to_str()?;
-                if !public_name(name) {
+                if name.contains([':', '\\']) || !public_name(name) {
                     return None;
                 }
                 #[cfg(windows)]
-                if name.ends_with([' ', '.']) || name.contains([':', '*', '?', '"', '<', '>', '|'])
+                if name.ends_with([' ', '.'])
+                    || name.contains(['*', '?', '"', '<', '>', '|'])
+                    || device_name(name)
                 {
                     return None;
                 }
@@ -211,7 +266,7 @@ fn local(path: &Path) -> Option<&Path> {
     Some(path)
 }
 
-fn safe_path(path: &Path, file: bool) -> bool {
+fn safe_path(root: &Path, path: &Path) -> bool {
     // Check from the root down; inspecting only the leaf follows a parent junction.
     for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
         let Ok(meta) = ancestor.symlink_metadata() else {
@@ -220,29 +275,67 @@ fn safe_path(path: &Path, file: bool) -> bool {
         if is_link(&meta) {
             return false;
         }
-        if file && ancestor == path {
+        #[cfg(windows)]
+        if ancestor != root && ancestor.starts_with(root) {
+            use std::os::windows::fs::MetadataExt;
+            const HIDDEN: u32 = 0x2;
+            if meta.file_attributes() & HIDDEN != 0 {
+                return false;
+            }
+        }
+        if path != root && ancestor == path {
             return meta.is_file() && meta.len() <= MAX_FILE as u64;
         }
         if !meta.is_dir() {
             return false;
         }
     }
-    !file
+    path == root
+}
+
+fn has_extension(path: &Path, extensions: &[&str]) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| extensions.iter().any(|kind| ext.eq_ignore_ascii_case(kind)))
 }
 
 fn stylesheet(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            ["css", "scss", "less"]
-                .iter()
-                .any(|kind| ext.eq_ignore_ascii_case(kind))
-        })
+    has_extension(path, &["css", "scss", "less"])
 }
 
 /// Recheck containment, file type, size and links immediately before opening.
 /// This is a synchronous filesystem operation; perform it off the UI thread.
 pub fn allowed(root: &Path, path: &Path) -> bool {
+    stylesheet(path) && allowed_file(root, path)
+}
+
+/// Validate a local language-server target off the UI thread, immediately
+/// before navigation. Apply the project searcher's content exclusions as well.
+pub fn allowed_source(root: &Path, path: &Path) -> bool {
+    source_text(root, path).is_some()
+}
+
+/// Return one bounded snapshot for all positions in this source file.
+pub fn source_text(root: &Path, path: &Path) -> Option<String> {
+    const SOURCE: &[&str] = &[
+        "rs", "c", "h", "cc", "hh", "cxx", "hxx", "cpp", "hpp", "m", "mm", "js", "mjs", "cjs",
+        "jsx", "ts", "tsx", "mts", "cts",
+    ];
+    if !has_extension(path, SOURCE) || !allowed_file(root, path) {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let mut buffer = Vec::new();
+    file.take((MAX_FILE + 1) as u64)
+        .read_to_end(&mut buffer)
+        .ok()?;
+    if buffer.len() > MAX_FILE || super::binary_or_private(&buffer) {
+        return None;
+    }
+    String::from_utf8(buffer).ok()
+}
+
+fn allowed_file(root: &Path, path: &Path) -> bool {
     let (Some(root), Some(path)) = (local(root), local(path)) else {
         return false;
     };
@@ -254,8 +347,7 @@ pub fn allowed(root: &Path, path: &Path) -> bool {
         && !relative
             .components()
             .any(|part| part.as_os_str().to_string_lossy().starts_with('.'))
-        && stylesheet(path)
-        && safe_path(path, true)
+        && safe_path(root, path)
 }
 
 /// Returns all matching declarations, with stable ordering. Cancellation discards
@@ -265,6 +357,20 @@ pub fn definitions(
     name: &str,
     cancel: &AtomicBool,
 ) -> Result<Vec<Definition>, String> {
+    project_matches(root, name, cancel, Query::Declarations)
+}
+
+/// Search project stylesheets using the same budgets and ordering as definitions.
+pub fn references(root: &Path, name: &str, cancel: &AtomicBool) -> Result<Vec<Definition>, String> {
+    project_matches(root, name, cancel, Query::References)
+}
+
+fn project_matches(
+    root: &Path,
+    name: &str,
+    cancel: &AtomicBool,
+    query: Query,
+) -> Result<Vec<Definition>, String> {
     let cancelled = || cancel.load(Ordering::Relaxed);
     if cancelled() {
         return Ok(Vec::new());
@@ -273,7 +379,7 @@ pub fn definitions(
         return Err("无效的 CSS 自定义属性名".into());
     }
     let root = local(root)
-        .filter(|p| p.parent().is_some() && safe_path(p, false))
+        .filter(|p| p.parent().is_some() && safe_path(p, p))
         .ok_or("请选择本机普通项目目录，不能包含链接")?;
     let walker = WalkBuilder::new(root)
         .require_git(false)
@@ -284,11 +390,7 @@ pub fn definitions(
         .filter_entry(include)
         .max_filesize(Some(MAX_FILE as u64))
         .build();
-    let mut hits = Vec::new();
-    let mut buffer = Vec::new();
-    let mut remaining = MAX_TOTAL;
-    let mut files = 0usize;
-    let finder = memchr::memmem::Finder::new(name);
+    let mut files = Vec::new();
     for (seen, item) in walker.enumerate() {
         if cancelled() {
             return Ok(Vec::new());
@@ -305,36 +407,86 @@ pub fn definitions(
         if !entry.file_type().is_some_and(|t| t.is_file()) || !stylesheet(path) {
             continue;
         }
-        files += 1;
-        if files > MAX_FILES {
+        if files.len() == MAX_FILES || path.as_os_str().len() > 4096 {
             return Err(BUDGET.into());
         }
-        if !allowed(root, path) {
-            continue;
-        }
-        let Ok(file) = File::open(path) else { continue };
-        buffer.clear();
-        let read = file
-            .take((MAX_FILE.min(remaining) + 1) as u64)
-            .read_to_end(&mut buffer);
-        remaining = remaining.checked_sub(buffer.len()).ok_or(BUDGET)?;
-        if read.is_err() || buffer.len() > MAX_FILE || finder.find(&buffer).is_none() {
-            continue;
-        }
-        let Some(text) = searchable_text(&buffer) else {
-            continue;
-        };
-        for token in symbols(text, false).filter(|t| t.word == name) {
-            if hits.len() == LIMIT {
+        files.push(entry.into_path());
+    }
+    // Revalidate every ancestor directly before opening each file. Parallelize
+    // independent checks rather than caching a previously safe parent path.
+    let bytes = AtomicUsize::new(MAX_TOTAL);
+    let results = AtomicUsize::new(LIMIT);
+    let reserve = |budget: &AtomicUsize, n| {
+        budget
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(n)
+            })
+            .map_err(|_| BUDGET.to_owned())
+    };
+    let scan = |chunk: &[PathBuf]| -> Result<Vec<Definition>, String> {
+        let mut hits = Vec::new();
+        let mut buffer = Vec::new();
+        let finder = memchr::memmem::Finder::new(name);
+        for path in chunk {
+            if cancelled() {
+                return Ok(Vec::new());
+            }
+            if !allowed(root, path) {
+                continue;
+            }
+            let Ok(file) = File::open(path) else { continue };
+            let meta = file.metadata().map_err(|e| e.to_string())?;
+            if !meta.is_file() || meta.len() > MAX_FILE as u64 {
                 return Err(BUDGET.into());
             }
-            hits.push(Definition {
-                path: path.to_owned(),
-                row: token.row,
-                column: token.column,
-            });
+            let len = meta.len() as usize;
+            reserve(&bytes, len)?;
+            buffer.clear();
+            file.take(meta.len() + 1)
+                .read_to_end(&mut buffer)
+                .map_err(|e| e.to_string())?;
+            if buffer.len() != len {
+                return Err("文件在扫描期间发生变化，请重试".into());
+            }
+            if finder.find(&buffer).is_none() {
+                continue;
+            }
+            let Some(text) = searchable_text(&buffer) else {
+                continue;
+            };
+            for token in symbols(text, query).filter(|t| t.word == name) {
+                reserve(&results, 1)?;
+                hits.push(Definition {
+                    path: path.clone(),
+                    row: token.row,
+                    column: token.column,
+                });
+            }
         }
-    }
+        Ok(hits)
+    };
+    let mut hits = if files.len() < 64 {
+        scan(&files)?
+    } else {
+        std::thread::scope(|scope| -> Result<_, String> {
+            let mut chunks = files.chunks(files.len().div_ceil(4));
+            let first = chunks.next().unwrap();
+            let mut handles = Vec::new();
+            for paths in chunks {
+                handles.push(
+                    std::thread::Builder::new()
+                        .name("css-search".into())
+                        .spawn_scoped(scope, move || scan(paths))
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+            let mut hits = scan(first)?;
+            for handle in handles {
+                hits.extend(handle.join().map_err(|_| "CSS 搜索线程异常")??);
+            }
+            Ok(hits)
+        })?
+    };
     if cancelled() {
         return Ok(Vec::new());
     }

@@ -6,6 +6,7 @@ use forge_remote::{
     profiles::{self, Profile},
 };
 pub enum Choices {
+    Trust(language::Permission),
     Definitions(language::Targets),
     Transfers(Vec<transfer::Row>),
     Hosts(Vec<Profile>),
@@ -30,6 +31,7 @@ impl Picker {
     }
     pub fn len(&self) -> usize {
         match &self.items {
+            Choices::Trust(_) => 2,
             Choices::Definitions(targets) => targets.entries.len(),
             Choices::Hosts(list) => list.len(),
             Choices::Transfers(rows) => rows.len(),
@@ -39,7 +41,8 @@ impl Picker {
     }
     pub fn title(&self) -> String {
         match &self.items {
-            Choices::Definitions(targets) => format!("{}   ·   选择定义，Enter 跳转", targets.name),
+            Choices::Trust(prompt) => prompt.title(),
+            Choices::Definitions(targets) => targets.title(),
             Choices::Transfers(_) => "传输队列   ·   Delete 取消等待项".into(),
             Choices::Hosts(_) => "收藏会话   ·   Enter 连接   ·   Delete 移除".into(),
             Choices::Files { host, dir, .. } => format!("SFTP   {host}   /   {dir}"),
@@ -48,6 +51,7 @@ impl Picker {
     }
     pub fn label(&self, n: usize) -> (String, String) {
         match &self.items {
+            Choices::Trust(prompt) => prompt.label(n),
             Choices::Definitions(targets) => targets.label(n),
             Choices::Transfers(rows) => (rows[n].label.clone(), rows[n].state.into()),
             Choices::Hosts(list) => {
@@ -151,6 +155,11 @@ impl Workspace {
         }
         self.status.clear();
         match p.items {
+            Choices::Trust(prompt) => {
+                if index == 1 {
+                    prompt.allow(self, cx);
+                }
+            }
             Choices::Definitions(targets) => self.jump_to_target(targets, index, cx),
             Choices::Transfers(rows) => {
                 self.status = rows[index].label.clone();
@@ -223,7 +232,8 @@ impl Workspace {
             "pagedown" => p.selected = (idx + 6).min(last),
             "home" => p.selected = 0,
             "end" => p.selected = last,
-            "enter" | "tab" => self.pick(idx, cx),
+            "enter" => self.pick(idx, cx),
+            "tab" if !matches!(&p.items, Choices::Trust(_)) => self.pick(idx, cx),
             "e" => self.edit_remote(idx, cx),
             "r" | "u" => {
                 if let Choices::Files { host, dir, .. } = &p.items {

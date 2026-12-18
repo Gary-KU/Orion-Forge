@@ -109,6 +109,7 @@ enum Action {
     Browse,
     Complete,
     Definition,
+    References,
     Back,
     Transfers,
     NewWindow,
@@ -158,6 +159,15 @@ impl Workspace {
         }
     }
     fn open_at(&mut self, path: PathBuf, row: Option<usize>, cx: &mut Context<Self>) {
+        self.open_checked(path, row, None, cx);
+    }
+    fn open_checked(
+        &mut self,
+        path: PathBuf,
+        row: Option<usize>,
+        project: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         let path = if path.is_absolute() {
             path
         } else {
@@ -178,7 +188,12 @@ impl Workspace {
             let p = path.clone();
             let loaded = cx
                 .background_executor()
-                .spawn(async move { Document::open(&p) })
+                .spawn(async move {
+                    if let Some(root) = &project {
+                        forge_project::tree::check_file(root, &p)?;
+                    }
+                    Document::open(&p)
+                })
                 .await;
             if ticket.upgrade().is_none() {
                 return;
@@ -391,8 +406,13 @@ impl Workspace {
             Action::AddSsh => self.ask(Mode::AddSsh),
             Action::AddSftp => self.ask(Mode::AddSftp),
             Action::Browse => self.ask(Mode::Browse),
-            Action::Complete => self.language(false, cx),
-            Action::Definition => self.language(true, cx),
+            Action::Complete => self.language(None, cx),
+            Action::Definition => {
+                self.language(Some(forge_tools::workspace::Feature::Definition), cx)
+            }
+            Action::References => {
+                self.language(Some(forge_tools::workspace::Feature::References), cx)
+            }
             Action::Back => self.navigate_back(),
             Action::Transfers => self.show_transfers(),
             Action::NewWindow => {
@@ -453,7 +473,12 @@ impl Workspace {
             Action::Search => self.ask(Mode::Search),
             Action::Hit(i) => {
                 if let Some(hit) = self.project.hits.get(i) {
-                    self.open_at(hit.path.clone(), Some(hit.row), cx);
+                    self.open_checked(
+                        hit.path.clone(),
+                        Some(hit.row),
+                        self.project.has_tree.then(|| self.cwd.clone()),
+                        cx,
+                    );
                 }
             }
             Action::Folder | Action::Open => {
@@ -470,9 +495,7 @@ impl Workspace {
                     {
                         let _ = this.update(cx, |s, cx| {
                             if folder {
-                                s.navigation.set_root(path.clone());
-                                s.cwd = path;
-                                s.search(String::new(), cx);
+                                s.open_project(path, cx);
                             } else {
                                 s.open(path, cx);
                             }
@@ -504,6 +527,7 @@ fn main() {
     let measure = serial || arg.as_deref() == Some(std::ffi::OsStr::new("--measure"));
     let smoke = measure
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-navigation"))
+        || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-lsp"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-workspace"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-css"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-test"));

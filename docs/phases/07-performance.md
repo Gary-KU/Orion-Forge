@@ -2,6 +2,12 @@
 
 [阶段索引](README.md) · [Windows 测量记录](../performance/windows.md) · [原始输出](../performance/verification.txt)
 
+## 0.6 项目导航
+
+[Windows 记录](../performance/0.6-windows.md) · [原始输出](../performance/0.6-results.txt) · [固定样本生成器](../../crates/project/examples/navigation_bench.rs)
+
+运行 `cargo run --release --locked -p forge-project --example navigation_bench`。每项先校验一次结果，随后采 21 次，按升序取第 11、第 20 项和最大值。文件准备和清理解耦于计时，文件系统缓存未清空。旧列表、首层目录和跨文件引用的返回量不同，分别报告，不能直接折算成相同任务的加速比。
+
 ## 0.4 同程序启动对照
 
 [最终实测](../performance/0.4-windows.md)与[12 次原始样本](../performance/0.4-startup.csv)单独归档。用 [startup.ps1](../../benchmarks/startup.ps1) 对同一 EXE 连跑三组「串行、并行、并行、串行」。启动探针中位数从 307.995 ms 降至 233.296 ms，未计物理呈现。另见[构建等待排查](../performance/0.4-build-wait.md)。

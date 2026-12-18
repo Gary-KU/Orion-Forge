@@ -68,6 +68,8 @@ pub struct ToolProcess {
     child: Child,
     tx: SyncSender<Vec<u8>>,
     rx: Receiver<io::Result<Vec<u8>>>,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
 }
 
 impl ToolProcess {
@@ -82,7 +84,13 @@ impl ToolProcess {
         let mut output = BufReader::new(child.stdout.take().expect("piped stdout"));
         let (tx, outgoing) = mpsc::sync_channel::<Vec<u8>>(QUEUE_DEPTH);
         let (incoming, rx) = mpsc::sync_channel(QUEUE_DEPTH);
-        let proc = Self { child, tx, rx };
+        let proc = Self {
+            child,
+            tx,
+            rx,
+            #[cfg(windows)]
+            job: None,
+        };
         let failures = incoming.clone();
         thread::Builder::new()
             .name("tool-write".into())
@@ -106,6 +114,21 @@ impl ToolProcess {
                 }
             })?;
         Ok(proc)
+    }
+
+    /// Attach only project language servers, before sending their first initialize
+    /// request. Their later compiler/tsserver children inherit the private job.
+    /// An assignment error drops and reaps the direct child without sending any data.
+    pub(crate) fn spawn_project(command: &mut Command) -> io::Result<Self> {
+        let process = Self::spawn(command)?;
+        #[cfg(windows)]
+        {
+            let mut process = process;
+            process.job = Some(project_job(&process.child)?);
+            Ok(process)
+        }
+        #[cfg(not(windows))]
+        Ok(process)
     }
 
     pub fn send(&self, payload: Vec<u8>) -> io::Result<()> {
@@ -152,6 +175,39 @@ impl Drop for ToolProcess {
     fn drop(&mut self) {
         let _ = self.close();
     }
+}
+
+#[cfg(windows)]
+fn project_job(child: &Child) -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    // SAFETY: null arguments request default security and an unnamed, non-inherited job.
+    let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: CreateJobObjectW transferred this unique, non-null handle to us.
+    let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: both owners stay live; the pointer and length match the specified layout.
+    let ok = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            std::ptr::from_ref(&info).cast(),
+            std::mem::size_of_val(&info) as u32,
+        ) != 0
+            && AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) != 0
+    };
+    if !ok {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(job)
 }
 
 #[cfg(test)]

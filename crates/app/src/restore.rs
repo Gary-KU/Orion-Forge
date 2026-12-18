@@ -238,9 +238,10 @@ impl Workspace {
                 s.operation = None;
                 match loaded {
                     Ok(loaded) => {
-                        if layout::local_key(&s.cwd) != layout::local_key(&loaded.layout.cwd) {
-                            s.navigation = Default::default();
-                        }
+                        // A layout restores files and a working directory only.
+                        // Never carry forward the language server's project grant.
+                        s.language_worker = Default::default();
+                        s.navigation = Default::default();
                         s.cwd = loaded.layout.cwd.clone();
                         s.project = project::Project::default();
                         let total = loaded.layout.files.len();

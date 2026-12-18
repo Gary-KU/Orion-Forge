@@ -61,6 +61,8 @@ pub struct LspClient {
     timeout: Duration,
     sync_kind: u64,
     documents: HashMap<String, Document>,
+    folders: Value,
+    settings: Value,
     notify: NotificationHandler,
 }
 
@@ -72,18 +74,39 @@ impl LspClient {
         timeout: Duration,
         notify: impl FnMut(&str, &Value) + Send + 'static,
     ) -> io::Result<Self> {
+        Self::initialize(
+            ToolProcess::spawn(command)?,
+            root_uri,
+            timeout,
+            notify,
+            Value::Null,
+        )
+    }
+
+    pub(crate) fn initialize(
+        tool: ToolProcess,
+        root_uri: Option<&str>,
+        timeout: Duration,
+        notify: impl FnMut(&str, &Value) + Send + 'static,
+        settings: Value,
+    ) -> io::Result<Self> {
         let mut client = Self {
-            tool: ToolProcess::spawn(command)?,
+            tool,
             next_id: 1,
             timeout,
             sync_kind: 0,
             documents: HashMap::new(),
+            folders: root_uri.map_or(Value::Null, |uri| json!([{"uri":uri,"name":"ForgeTerm"}])),
+            settings,
             notify: Box::new(notify),
         };
         let response=client.request("initialize", json!({
             "processId":std::process::id(), "rootUri":root_uri, "clientInfo":{"name":"ForgeTerm"},
+            "workspaceFolders":client.folders,
+            "initializationOptions":client.settings,
             "capabilities":{"general":{"positionEncodings":["utf-16"]},
-                "textDocument":{"completion":{},"definition":{"linkSupport":true}}}
+                "workspace":{"configuration":true,"workspaceFolders":true},
+                "textDocument":{"completion":{},"definition":{"linkSupport":true},"references":{}}}
         }))?;
         let caps = response
             .get("capabilities")
@@ -112,6 +135,36 @@ impl LspClient {
         self.send(json!({"jsonrpc":"2.0","method":method,"params":params}))
     }
 
+    /// No file writes, commands, registration or arbitrary settings lookup.
+    fn respond(&self, id: &Value, method: &str, params: &Value) -> io::Result<()> {
+        let result = match method {
+            "workspace/workspaceFolders" => self.folders.clone(),
+            "workspace/configuration" => {
+                let Some(items) = params["items"]
+                    .as_array()
+                    .filter(|items| items.len() <= 256)
+                else {
+                    return self.send(json!({"jsonrpc":"2.0","id":id,
+                        "error":{"code":-32602,"message":"Invalid configuration items"}}));
+                };
+                Value::Array(
+                    items
+                        .iter()
+                        .map(|item| match item["section"].as_str() {
+                            None | Some("rust-analyzer") => self.settings.clone(),
+                            _ => Value::Null,
+                        })
+                        .collect(),
+                )
+            }
+            _ => {
+                return self.send(json!({"jsonrpc":"2.0","id":id,
+                "error":{"code":-32601,"message":"Method not supported"}}));
+            }
+        };
+        self.send(json!({"jsonrpc":"2.0","id":id,"result":result}))
+    }
+
     fn request(&mut self, method: &str, params: Value) -> io::Result<Value> {
         let id = self.next_id;
         self.next_id += 1;
@@ -128,8 +181,7 @@ impl LspClient {
             }
             if let Some(method) = packet["method"].as_str() {
                 if let Some(request_id) = packet.get("id") {
-                    self.send(json!({"jsonrpc":"2.0","id":request_id,
-                        "error":{"code":-32601,"message":"Method not supported"}}))?;
+                    self.respond(request_id, method, &packet["params"])?;
                 } else {
                     (self.notify)(method, &packet["params"]);
                 }
@@ -202,6 +254,16 @@ impl LspClient {
     }
     pub fn definition(&mut self, uri: &str, position: Position) -> io::Result<Value> {
         self.query("textDocument/definition", uri, position)
+    }
+    pub fn references(&mut self, uri: &str, position: Position) -> io::Result<Value> {
+        if !self.documents.contains_key(uri) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        self.request(
+            "textDocument/references",
+            json!({"textDocument":{"uri":uri},"position":position.value(),
+                "context":{"includeDeclaration":true}}),
+        )
     }
     pub fn did_close(&mut self, uri: &str) -> io::Result<()> {
         if !self.documents.contains_key(uri) {

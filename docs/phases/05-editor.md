@@ -2,6 +2,39 @@
 
 [阶段索引](README.md) · [上一阶段](04-sessions.md) · [下一阶段](06-remote-debug.md)
 
+## 0.6 文件树和引用查找
+
+1. 从「工作区」打开本机项目目录。在「项目文件」点击文件夹展开或收起，点击文件打开。刷新会清空展开状态和上次授权。切回「工作区」可以继续使用会话和搜索。
+2. 对照下方 CSS 样例，在 tokens.css 声明处按 Shift+F12，应列出 panel.css 第 2 行。按 Enter 跳到 `var(--accent)` 参数，Alt+← 返回。只有一项引用时仍先显示列表。CSS 引用只统计 `var()` 的字面第一参数，不含声明、普通字符串和注释。已打开的样式表以编辑器快照为准。
+3. 对代码项目，按下面的表配置服务器，再启动 ForgeTerm。首次使用 F12 或 Shift+F12 时核对程序和项目路径。默认是「取消」，方向键选中允许后按 Enter。授权只保留在当前窗口，切换语言或项目、刷新项目、恢复布局或退出后需重新确认。
+4. 在调用处按 F12，单个结果直接跳转，多个结果按列表选择。Shift+F12 显示语言服务器报告的引用，可能包含声明。坐标失效时重新查询。其他标签有未保存更改时，先处理这些更改。导航不会替你保存或覆盖。
+
+### 选配外部工具
+
+启动应用前给当前进程设置环境变量，使用安装在项目之外的可信绝对路径。主程序、终端、文件树和 CSS 自定义属性查找可独立运行。
+
+| 文件 | 必需配置 | 限制 |
+|---|---|---|
+| TS、TSX、JS、JSX 及对应 ESM/CJS 扩展 | `FORGETERM_TS_SERVER` 指向 typescript-language-server 的 lib/cli.mjs，`FORGETERM_TSSERVER_PATH` 指向 TypeScript SDK 的 lib/tsserver.js，`FORGETERM_NODE` 指向 node.exe | Node 运行独立语言服务。Windows 可用 Program Files 下的默认 Node。测试使用 4.3.4、5.3.2 和 Node 24.14.1 |
+| C、C++ 与常用头文件 | `FORGETERM_CLANGD` 指向 clangd | 关闭后台索引和 clangd 配置加载，未加载编译单元的引用可能缺失。本轮用协议测试进程验证 |
+| Rust | `FORGETERM_RUST_ANALYZER` 指向 rust-analyzer，若 cargo 和 rustc 不在同一目录，另设 `FORGETERM_CARGO` 和 `FORGETERM_RUSTC` | 请求关闭编译脚本、过程宏和保存时检查。实机工具链组合待验证 |
+
+**只授权可信项目。** 外部服务器可以访问本机文件、读取项目配置和执行代码。路径检查限制 ForgeTerm 采用哪些结果，无法约束外部服务器的全部行为。请将 SDK 和服务器一并纳入信任判断。远程快照不进入项目语言服务。
+
+一次只同步活动文件的编辑器内容。普通源码和样式表须为完整的 UTF-8 文档，最多 1 MiB。项目语言服务仅接受项目内受支持的文件目标，超过 100 个不同位置会提示缩小范围。布局恢复不自动恢复扫描或语言服务授权。项目树单层最多展示 1,024 项，最多检查 8,192 个目录项，总行数上限为 4,096，最多向下 48 层。默认跳过隐藏项、链接、常见敏感文件和匹配项目内 .gitignore 的路径。
+
+[实现决策](../adr/0008-project-navigation.md) · [窗口实测](../performance/0.6-windows.md) · [树遍历](../../crates/project/src/tree.rs) · [协议与启动](../../crates/tools/src/workspace.rs) · [坐标验证](../../crates/app/src/language/source.rs)
+
+### 验证 TypeScript 服务
+
+在 PowerShell 7 中将上表的环境变量设置为本机可信路径，随后运行以下命令。使用 `CARGO_TARGET_DIR` 时相应调整 EXE 路径。
+
+~~~powershell
+./benchmarks/language.ps1 -Exe ./target/release/forgeterm.exe -Server $env:FORGETERM_TS_SERVER -Tsserver $env:FORGETERM_TSSERVER_PATH -Node $env:FORGETERM_NODE -Count 5
+~~~
+
+脚本只使用程序新建的固定测试项目。窗口检查展开、折叠、重开、取消授权、确认授权、首次跳转、引用列表和返回，最后刷新项目，确认再次要求授权。
+
 ## 0.5 项目导航和语言服务
 
 1. 在侧栏点「打开项目目录」，选择 [navigation](../../crates/app/tests/fixtures/navigation)。从项目结果或 Ctrl+O 打开 [panel.css](../../crates/app/tests/fixtures/navigation/panel.css)，在第二行的 `--accent` 上按 F12。唯一声明会直接打开 [tokens.css](../../crates/app/tests/fixtures/navigation/tokens.css)。Alt+← 返回第一个文件。

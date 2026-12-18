@@ -181,8 +181,170 @@ fn paint_span(text: String, fg: u32, at: Point<Pixels>, w: &mut Window, cx: &mut
     let _ = line.paint(at, px(H), w, cx);
 }
 impl Workspace {
+    fn project_panel(&self, cx: &mut Context<Self>) -> Div {
+        let root = self
+            .cwd
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .px_4()
+                    .h(px(34.))
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(root),
+                    )
+                    .child(
+                        div()
+                            .id("tree-refresh")
+                            .cursor_pointer()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(rgb(BLUE))
+                            .hover(|s| s.text_color(rgb(FG)))
+                            .child(if self.project.tree_busy() {
+                                "读取中"
+                            } else {
+                                "刷新"
+                            })
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                w.focus(&s.focus);
+                                if !s.project.tree_busy() {
+                                    s.open_project(s.cwd.clone(), cx);
+                                }
+                            })),
+                    ),
+            )
+            .child(button(
+                31,
+                "全文搜索".into(),
+                "Ctrl ⇧ F",
+                Action::Search,
+                cx,
+            ));
+
+        if self.project.rows.is_empty() {
+            panel = panel.child(div().flex_1().child(header("没有可见文件")));
+        } else {
+            panel = panel.child(
+                uniform_list(
+                    "project-rows",
+                    self.project.rows.len(),
+                    cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                        let active = s.tabs.get(s.active).and_then(|tab| match &tab.content {
+                            Content::Code(ed) => match &ed.origin {
+                                Origin::Local(path) => path.strip_prefix(&s.cwd).ok(),
+                                _ => None,
+                            },
+                            _ => None,
+                        });
+                        let mut items = Vec::new();
+                        for i in range {
+                            let Some(row) = s.project.rows.get(i) else {
+                                break;
+                            };
+                            let relative = row.entry.relative.clone();
+                            let title = relative
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned();
+                            let icon = if s.project.loading(&relative) {
+                                "…"
+                            } else if row.expanded {
+                                "▾"
+                            } else if row.entry.is_dir {
+                                "▸"
+                            } else {
+                                "·"
+                            };
+                            let current = active == Some(relative.as_path());
+                            items.push(
+                                div()
+                                    .id(("project-row", i))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .pl(px(14. + 12. * row.depth.min(7) as f32))
+                                    .pr_2()
+                                    .h(px(28.))
+                                    .cursor_pointer()
+                                    .when(current, |d| d.bg(rgb(0x233e4e)).text_color(rgb(MINT)))
+                                    .hover(|d| d.bg(rgb(0x26394d)))
+                                    .child(
+                                        div()
+                                            .w(px(12.))
+                                            .flex_none()
+                                            .text_color(rgb(if row.entry.is_dir {
+                                                BLUE
+                                            } else {
+                                                DIM
+                                            }))
+                                            .child(icon),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .child(title),
+                                    )
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        if s.project
+                                            .rows
+                                            .get(i)
+                                            .is_some_and(|r| r.entry.relative == relative)
+                                        {
+                                            w.focus(&s.focus);
+                                            s.activate_tree(i, cx);
+                                        }
+                                    })),
+                            );
+                        }
+                        items
+                    }),
+                )
+                .w_full()
+                .flex_1()
+                .min_h_0(),
+            );
+        }
+        if matches!(
+            self.tabs.get(self.active).map(|t| &t.content),
+            Some(Content::Code(_))
+        ) {
+            panel = panel
+                .child(button(32, "转到定义".into(), "F12", Action::Definition, cx))
+                .child(button(
+                    33,
+                    "查找引用".into(),
+                    "⇧ F12",
+                    Action::References,
+                    cx,
+                ));
+        }
+        panel
+    }
+
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut side = div()
+        let mut sidebar = div()
             .id("side")
             .flex()
             .flex_col()
@@ -192,7 +354,7 @@ impl Workspace {
             .bg(rgb(SIDE))
             .border_r_1()
             .border_color(rgb(EDGE))
-            .overflow_y_scroll()
+            .overflow_hidden()
             .child(
                 div()
                     .flex()
@@ -216,8 +378,77 @@ impl Workspace {
                             .text_size(px(16.))
                             .child("ForgeTerm"),
                     ),
-            )
-            .child(header("工作区"));
+            );
+        if self.project.has_tree {
+            let mut switch = div().flex().flex_none().mx_2().mt_2().gap_1();
+            for (tree, text) in [(true, "项目文件"), (false, "工作区")] {
+                switch = switch.child(
+                    div()
+                        .id(("sidebar-page", usize::from(tree)))
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .h(px(30.))
+                        .cursor_pointer()
+                        .text_color(rgb(DIM))
+                        .when(tree == self.project.show_tree, |d| {
+                            d.bg(rgb(0x233e4e)).text_color(rgb(MINT))
+                        })
+                        .hover(|d| d.bg(rgb(0x26394d)))
+                        .child(text)
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            w.focus(&s.focus);
+                            s.project.show_tree = tree;
+                            cx.notify();
+                        })),
+                );
+            }
+            sidebar = sidebar.child(switch);
+            if self.project.show_tree {
+                return sidebar.child(self.project_panel(cx));
+            }
+        }
+        let mut side = div()
+            .id("workspace-actions")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        if !self.project.hits.is_empty() {
+            side = side.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .px_4()
+                    .h(px(32.))
+                    .text_size(px(12.))
+                    .text_color(rgb(DIM))
+                    .child(format!("项目结果 · {}", self.project.hits.len()))
+                    .child(
+                        div()
+                            .id("clear-search-results")
+                            .cursor_pointer()
+                            .hover(|d| d.text_color(rgb(FG)))
+                            .child("清除")
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                w.focus(&s.focus);
+                                s.project.hits.clear();
+                                cx.notify();
+                            })),
+                    ),
+            );
+            for (i, hit) in self.project.hits.iter().enumerate() {
+                let path = hit.path.strip_prefix(&self.cwd).unwrap_or(&hit.path);
+                let title = format!("{}  {}", path.display(), hit.row + 1);
+                side = side.child(button(2000 + i, title, "", Action::Hit(i), cx));
+            }
+        }
+        side = side.child(header("工作区"));
         for (i, (label, key, act)) in [
             (
                 "命令提示符",
@@ -285,6 +516,13 @@ impl Workspace {
                     cx,
                 ))
                 .child(button(22, "转到定义".into(), "F12", Action::Definition, cx))
+                .child(button(
+                    26,
+                    "查找引用".into(),
+                    "⇧ F12",
+                    Action::References,
+                    cx,
+                ))
                 .child(button(25, "返回上一位置".into(), "Alt ←", Action::Back, cx))
                 .child(button(
                     8,
@@ -328,15 +566,7 @@ impl Workspace {
                 ));
         }
         side = side.child(button(11, "关闭标签".into(), "Ctrl ⇧ W", Action::Close, cx));
-        if !self.project.hits.is_empty() {
-            side = side.child(header("项目结果"));
-            for (i, hit) in self.project.hits.iter().enumerate() {
-                let path = hit.path.strip_prefix(&self.cwd).unwrap_or(&hit.path);
-                let title = format!("{}  {}", path.display(), hit.row + 1);
-                side = side.child(button(2000 + i, title, "", Action::Hit(i), cx));
-            }
-        }
-        side
+        sidebar.child(side)
     }
     fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut bar = div()
@@ -392,6 +622,7 @@ impl Workspace {
     fn picker_view(&self, p: &picker::Picker, cx: &mut Context<Self>) -> Div {
         let total = p.len();
         let base = p.selected / 6 * 6;
+        let trust = matches!(&p.items, picker::Choices::Trust(_));
         let mut menu = div()
             .absolute()
             .left(px(12.))
@@ -402,8 +633,48 @@ impl Workspace {
             .shadow_lg()
             .rounded_lg()
             .border_1()
-            .border_color(rgb(0x384f69))
-            .child(
+            .border_color(rgb(0x384f69));
+        if let picker::Choices::Trust(prompt) = &p.items {
+            menu = menu.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .whitespace_normal()
+                    .line_height(px(18.))
+                    .text_color(rgb(0xffce85))
+                    .child(p.title()),
+            );
+            for (i, path) in prompt.paths().into_iter().enumerate() {
+                menu = menu.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .rounded_md()
+                        .bg(rgb(BG))
+                        .px_2()
+                        .py_1()
+                        .mb_1()
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .child(div().flex_none().text_color(rgb(BLUE)).child(if i == 0 {
+                            "服务"
+                        } else {
+                            "目录"
+                        }))
+                        .child(
+                            div()
+                                .id(("trust-path", i))
+                                .flex_1()
+                                .min_w_0()
+                                .max_h(px(51.))
+                                .overflow_y_scroll()
+                                .child(div().w_full().whitespace_normal().child(path)),
+                        ),
+                );
+            }
+        } else {
+            menu = menu.child(
                 div()
                     .flex()
                     .px_2()
@@ -424,6 +695,7 @@ impl Workspace {
                         total
                     ))),
             );
+        }
         let files = matches!(&p.items, picker::Choices::Files { .. });
         if files {
             let mut tools = div().flex().px_2().items_center().gap_2().h(px(28.));
@@ -464,6 +736,11 @@ impl Workspace {
                             .flex_1()
                             .overflow_hidden()
                             .whitespace_nowrap()
+                            .when(trust, |d| {
+                                d.whitespace_normal()
+                                    .text_size(px(12.))
+                                    .line_height(px(15.))
+                            })
                             .child(name),
                     )
                     .when(editable, |d| {
@@ -503,7 +780,9 @@ impl Workspace {
                 .px_2()
                 .text_color(rgb(DIM))
                 .text_size(px(11.))
-                .child(if files {
+                .child(if trust {
+                    "滚轮查看路径    ↑ ↓ 选择    Enter 确认    Esc 取消"
+                } else if files {
                     "↑ ↓ 选择    Enter 下载或进入目录    E 编辑"
                 } else {
                     "↑ ↓ 选择    PgUp / PgDn 翻页    Enter 确认"
@@ -766,7 +1045,14 @@ impl Render for Workspace {
             .child(screen)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::click_grid))
             .on_mouse_move(cx.listener(Self::drag))
-            .on_scroll_wheel(cx.listener(Self::wheel))
+            // Scrolling a long path must never move the selection from Cancel to Allow.
+            .when(
+                !matches!(
+                    self.picker.as_ref().map(|p| &p.items),
+                    Some(picker::Choices::Trust(_))
+                ),
+                |d| d.on_scroll_wheel(cx.listener(Self::wheel)),
+            )
             .when_some(self.picker.as_ref(), |d, p| {
                 d.child(self.picker_view(p, cx))
             })

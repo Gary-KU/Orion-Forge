@@ -1,10 +1,10 @@
-# ForgeTerm 0.5.0 · Windows x64 研发预览
+# ForgeTerm 0.6.0 · Windows x64 研发预览
 
 Orion Forge 仓库中的 Rust 原生终端和编辑工作区。使用 GPUI、Alacritty 终端内核和 Rope 文本缓冲区。
 
 ## 安装与首次启动
 
-运行 **ForgeTerm-Setup-0.5.0-x64.exe**，或解压便携包后运行 **ForgeTerm.exe**。安装版只为当前用户添加开始菜单快捷方式和卸载项。安装器不会创建桌面图标或设置开机自启。[0.4.1 安装向导截图](docs/media/installer.png) · [打包与卸载说明](packaging/README.md) · [本版验证](docs/performance/0.5-windows.md)
+运行 **ForgeTerm-Setup-0.6.0-x64.exe**，或解压便携包后运行 **ForgeTerm.exe**。安装版只为当前用户添加开始菜单快捷方式和卸载项。安装器不会创建桌面图标或设置开机自启。[0.4.1 安装向导截图](docs/media/installer.png) · [打包与卸载说明](packaging/README.md) · [本版验证](docs/performance/0.6-windows.md)
 
 ![首次选择默认终端](docs/media/welcome.png)
 
@@ -14,7 +14,7 @@ Orion Forge 仓库中的 Rust 原生终端和编辑工作区。使用 GPUI、Ala
 
 ## 版本记录
 
-**0.5 增加 CSS 自定义属性的项目内定义跳转与返回。** 在侧栏「打开项目目录」选中 [navigation 样例目录](crates/app/tests/fixtures/navigation)，打开 panel.css，把光标放在 `--accent` 上按 F12，应该跳到 tokens.css 的第 2 行。按 Alt+← 返回。样例无需安装语言服务器。其他语言能力见[编辑器说明](docs/phases/05-editor.md)。
+**0.6 加入项目文件树、跨文件定义跳转与引用查找。** 在「打开项目目录」中选中 [navigation 样例](crates/app/tests/fixtures/navigation)。从文件树打开 panel.css，将光标放到 `--accent` 上，按 F12 跳到 tokens.css 第 2 行，再按 Shift+F12 查看使用位置。按 Enter 跳转，Alt+← 返回。这个样例可以离线使用。TypeScript 等语言需要[配置本机语言服务](docs/phases/05-editor.md)。
 
 [九阶段技术文档](docs/phases/README.md) · [0.4 验收记录](docs/performance/0.4-windows.md) · [0.3 验收记录](docs/performance/0.3-windows.md) · [0.2 验收记录](docs/performance/0.2-windows.md) · [0.1 历史基线](docs/performance/windows.md)
 
@@ -40,14 +40,14 @@ Orion Forge 仓库中的 Rust 原生终端和编辑工作区。使用 GPUI、Ala
 | 远程文件 | 「远程文件」进入图形浏览，要求已信任的 SSH 主机和公钥认证。方向键选择，Enter 进入目录或下载，R 刷新，U 选择本地文件上传，重名停止 |
 | 远程编辑 | 选中文件按 E 打开 1 MiB 以内的 UTF-8 文本。Ctrl+S 确认发布新修订，若远端原文发生变化会停止。用 Ctrl+Shift+S 在本地另存副本 |
 | 传输队列 | 侧栏查看上传、下载和发布记录。每窗口串行，最多 16 项，Delete 取消等待项。选定上传文件后程序在本机暂存快照，请预留磁盘空间 |
-| 定义跳转 | 明确打开本地项目后，F12 查找 CSS、SCSS 和 Less 中的字面自定义属性声明。有多个定义时用方向键和 Enter 选择，Esc 取消。Alt+← 返回上一个有效位置 |
+| 代码导航 | F12 查定义，Shift+F12 查引用。CSS、SCSS、Less 自定义属性内置查找。Rust、C/C++、JS/TS 支持外部语言服务，仅在手动打开项目和授权后启动。用方向键和 Enter 选择，Esc 取消，Alt+← 返回 |
 | 代码补全 | CSS、SCSS、Less 文件中按 Ctrl+Space，方向键选择，Tab 或 Enter 接受。补全和普通文档内 F12 会把当前文档文本交给本机可信 CSS 服务，JS 版本需要 Node.js。本地服务按窗口复用，空闲 60 秒释放 |
 | 设备 | 串口输入 COM3 115200，8N1，无流控。十六进制发送输入 41 42 0D 并确认，原始字节立即入队。ADB Shell 要求已配置 adb 和授权设备 |
 | Telnet | 输入 host:port，默认 23。明文传输，仅在可信环境中使用，不要发送敏感信息。未实现 NAWS、终端类型或二进制协商 |
 | 编辑 | Ctrl+O 打开已有 UTF-8 文件，Ctrl+S 保存，Ctrl+Z / Ctrl+Y 撤销与重做，Ctrl+F 查找。Ctrl+Shift+W 关闭标签，脏文件先确认 |
 | 大文件 | 超过 16 MiB 自动切换为 64 KiB 只读分块查看。Ctrl+PgUp / PgDn 翻块，Ctrl+Home / End 首尾块。行号和查找限定于当前块。超长行可能跨块，非 UTF-8 字节以替代字符显示 |
-| 项目 | 打开项目目录改变后续终端和 Git 的工作目录，列出最多 100 个文件。Ctrl+Shift+F 进行区分大小写的文字搜索，点击结果定位。跳过常见敏感路径和超过 2 MiB 的文件。Git 状态需要 git |
-| 调试和语言服务 | 查看 [forge-tools](crates/tools/README.md) 的 LSP 和 DAP 示例。需要自行提供可信服务器或适配器。通用跨文件 LSP 和调试器面板尚未接入桌面端 |
+| 项目 | 打开目录后点击「项目文件」中的目录展开或收起，单击文件打开。后续终端和 Git 使用新工作目录。Ctrl+Shift+F 搜索区分大小写的文本，最多列出 100 项结果。Git 状态需要 git |
+| 调试和语言服务 | [forge-tools](crates/tools/README.md) 提供 LSP 和 DAP 示例。调试器面板仍待接入。可选外部服务由使用者提供 |
 
 ## 构建与验证
 
@@ -59,6 +59,7 @@ cargo test --locked --workspace --all-targets
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo run --locked --release -p forge-terminal --example terminal_bench
+cargo run --locked --release -p forge-project --example navigation_bench
 cargo run --manifest-path fuzz/Cargo.toml --locked --release
 ~~~
 
@@ -66,7 +67,7 @@ cargo run --manifest-path fuzz/Cargo.toml --locked --release
 
 ## 技术资料与验收
 
-优先阅读[按阶段组织的开发文档](docs/phases/README.md)，[阶段 02](docs/phases/02-workspace.md) 说明布局恢复，[阶段 04](docs/phases/04-sessions.md) 记录 SSH 行为，[阶段 05](docs/phases/05-editor.md) 介绍着色、导航和语言服务。另见[本轮架构决策](docs/adr/0006-language.md)。
+优先阅读[按阶段组织的开发文档](docs/phases/README.md)，[阶段 02](docs/phases/02-workspace.md) 说明布局恢复，[阶段 04](docs/phases/04-sessions.md) 记录 SSH 行为，[阶段 05](docs/phases/05-editor.md) 介绍着色、导航和语言服务。另见[本轮架构决策](docs/adr/0008-project-navigation.md)。
 
 - [0.1 架构与验收基线](docs/architecture/status.md) · [终端与渲染 ADR](docs/adr/0001-core.md) · [其他七个项目源码研究](docs/research-runtime.md)
 - [原工程与迁移矩阵](docs/migration.md) · [文件依赖与摘要](docs/module-deps.csv)

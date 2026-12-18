@@ -413,6 +413,8 @@ mod tests {
             "--smoke-test",
             "--smoke-workspace",
             "--smoke-css",
+            "--smoke-navigation",
+            "--smoke-lsp",
             "--measure",
             "--measure-serial",
             "file.rs",

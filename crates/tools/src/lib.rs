@@ -1,6 +1,7 @@
 //! Language and debug protocol clients for stdio child processes.
 pub mod lsp;
 pub mod transport;
+pub mod workspace;
 
 use serde_json::{Value, json};
 use std::{

@@ -6,6 +6,8 @@
 
 ## 构建与启动检查
 
+0.6.0 的 [验收记录](../performance/0.6-windows.md) 和 [原始输出](../performance/0.6-results.txt) 覆盖文件树、项目授权、TypeScript 定义和引用、CSS 引用，以及安装包解包后启动。上一轮修订的[跨平台构建](https://github.com/Gary-KU/Orion-Forge/actions/runs/50255037842)已通过。各版本的新工作流以对应提交为准。
+
 0.4.1 增加了 [Windows 安装包](../../packaging/README.md)与[实测记录](../performance/0.4.1-windows.md)。安装器与应用均未签名。构建工具的启动信息见[打包日志](../performance/0.4.1-installer.txt)。如需对外分发，另行核对 [Inno Setup 的许可原文](https://jrsoftware.org/files/is/license.txt)及实际采用版本的附加条款。
 
 在工作区根目录使用 PowerShell 7.4 或更新版本、Rust MSVC 工具链、Visual Studio C++ 生成工具和 Windows SDK。下列命令使用[根锁文件](../../Cargo.lock)及[工作区清单](../../Cargo.toml)。若指定了 CARGO_TARGET_DIR，启动检查需使用该目录下的程序。

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod css;
+pub mod tree;
 
 #[derive(Debug, Clone)]
 pub struct Hit {
@@ -83,11 +84,14 @@ fn public_name(name: &str) -> bool {
         .any(|s| name.ends_with(s))
 }
 
-fn searchable_text(buffer: &[u8]) -> Option<&str> {
-    if buffer.contains(&0)
+fn binary_or_private(buffer: &[u8]) -> bool {
+    buffer.contains(&0)
         || memchr::memmem::find(buffer, b"PRIVATE KEY-----").is_some()
         || memchr::memmem::find(buffer, b"BEGIN PGP PRIVATE KEY").is_some()
-    {
+}
+
+fn searchable_text(buffer: &[u8]) -> Option<&str> {
+    if binary_or_private(buffer) {
         return None;
     }
     std::str::from_utf8(buffer).ok()

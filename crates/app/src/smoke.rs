@@ -129,6 +129,9 @@ pub fn run(
                 std::process::exit(25)
             }
             remote_workflow(window, &view, cx).await;
+            if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-lsp")) {
+                lsp::run(window, &view, cx).await;
+            }
             if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-navigation")) {
                 navigation(window, &view, cx).await;
             }
@@ -145,6 +148,8 @@ pub fn run(
     })
     .detach();
 }
+
+mod lsp;
 
 async fn navigation(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
     let root = std::env::args_os()
@@ -246,6 +251,27 @@ async fn navigation(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut 
     if !dirty {
         std::process::exit(44)
     }
+    lsp::press(window, view, "f12", true, cx);
+    settle(window, view, cx).await;
+    let references = view.update(cx, |s,_| matches!(&s.picker, Some(picker::Picker {
+        items: picker::Choices::Definitions(list), ..
+    }) if list.entries.len()==1 && list.entries[0].row==1 && list.entries[0].column == col-4 && list.title().contains("引用"))).unwrap_or(false);
+    if !references {
+        std::process::exit(46);
+    }
+    press("enter", false, cx);
+    settle(window, view, cx).await;
+    let landed = view
+        .update(cx, |s, _| {
+            matches!(&s.tabs[s.active].content, Content::Code(e)
+        if s.active == 1 && e.doc.cursor() == (1,col-4))
+        })
+        .unwrap_or(false);
+    if !landed {
+        std::process::exit(47);
+    }
+    eprintln!("css references: picker={references} unicode_jump={landed}");
+    press("left", true, cx);
     press("left", true, cx);
     // Mutate the source caret within the same event turn as the request.
     view.update(cx, |s, cx| {
@@ -478,7 +504,10 @@ async fn settle(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut Asyn
         draw(window, cx);
         if view
             .update(cx, |s, _| {
-                !s.saving_layout && s.operation.is_none() && s.syntax_jobs == 0
+                !s.saving_layout
+                    && s.operation.is_none()
+                    && !s.project.tree_busy()
+                    && s.syntax_jobs == 0
             })
             .unwrap_or(false)
         {

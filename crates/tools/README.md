@@ -4,6 +4,8 @@
 
 ## LSP 语言服务示例
 
+0.6 的桌面端调用 [workspace::Session](src/workspace.rs)。F12 和 Shift+F12 共用活动文档快照，项目切换后释放旧服务。只有明确授权过的项目可以启动外部项目语言服务。各语言的环境变量、权限边界和实测范围见[阶段 05](../../docs/phases/05-editor.md)。
+
 需要 Node.js 和可从标准输入输出通信的语言服务器。以下 PowerShell 示例使用 VS Code 所带的 CSS 服务器，执行前按本机安装位置调整第一行。文档内容从管道传入，URI 标识内存文档，无须写入样例文件。
 
 ~~~powershell

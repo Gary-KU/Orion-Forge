@@ -1859,11 +1859,13 @@ name = "forge-tools"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "forgeterm"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-channel 2.5.0",
  "embed-resource",

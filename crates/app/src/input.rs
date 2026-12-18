@@ -189,7 +189,14 @@ impl Workspace {
         } else if editor && m.alt && k == "left" {
             self.act(Action::Back, cx);
         } else if editor && k == "f12" {
-            self.act(Action::Definition, cx);
+            self.act(
+                if m.shift {
+                    Action::References
+                } else {
+                    Action::Definition
+                },
+                cx,
+            );
         } else if m.control && (m.shift || editor || matches!(k, "o" | "tab")) {
             match k {
                 "pageup" | "pagedown" | "home" | "end" if editor => self.move_page(k, cx),

@@ -1,6 +1,7 @@
 use forge_tools::{
     lsp::{LspClient, Position},
     transport::{read_frame, write_frame},
+    workspace::{Feature, Location, Session},
 };
 use serde_json::{Value, json};
 use std::{env, io, process::Command, sync::mpsc::channel, time::Duration};
@@ -135,26 +136,206 @@ fn css_client() {
     session.reset();
 }
 
+fn workspace_server() {
+    let init = expect("initialize");
+    let root = &init["params"]["rootUri"];
+    assert_eq!(init["params"]["workspaceFolders"][0]["uri"], *root);
+    assert_eq!(
+        init["params"]["capabilities"]["workspace"]["configuration"],
+        true
+    );
+    send(json!({"jsonrpc":"2.0","id":init["id"],"result":{"capabilities":{"textDocumentSync":2}}}));
+    expect("initialized");
+    let open = expect("textDocument/didOpen");
+    let uri = &open["params"]["textDocument"]["uri"];
+    assert_eq!(open["params"]["textDocument"]["languageId"], "cpp");
+    let definition = expect("textDocument/definition");
+    assert_eq!(
+        definition["params"]["position"],
+        json!({"line":1,"character":3})
+    );
+    #[cfg(windows)]
+    if open["params"]["textDocument"]["text"] == "job\n🙂x" {
+        use std::process::Stdio;
+        let mut leaf = Command::new(env::current_exe().unwrap())
+            .arg("--leaf")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let point = json!({"line":0,"character":leaf.id()});
+        send(json!({"jsonrpc":"2.0","id":definition["id"],"result":
+            {"uri":uri,"range":{"start":point,"end":point}}}));
+        expect("textDocument/definition");
+        // A mismatched reply forces the client to drop the transport without shutdown.
+        send(json!({"jsonrpc":"2.0","id":999,"result":[]}));
+        let _ = leaf.wait();
+        return;
+    }
+    if open["params"]["textDocument"]["text"] == "bad\n🙂x" {
+        send(json!({"jsonrpc":"2.0","id":999,"result":[]}));
+        return;
+    }
+    send(
+        json!({"jsonrpc":"2.0","id":"config","method":"workspace/configuration",
+        "params":{"items":[{"section":"clangd"},{"section":"unknown"}]}}),
+    );
+    let reply = receive();
+    assert_eq!(reply["id"], "config");
+    assert_eq!(reply["result"], json!([null, null]));
+    send(json!({"jsonrpc":"2.0","id":"root","method":"workspace/workspaceFolders","params":null}));
+    assert_eq!(receive()["result"][0]["uri"], *root);
+    send(json!({"jsonrpc":"2.0","id":"write","method":"workspace/executeCommand","params":{}}));
+    assert_eq!(receive()["error"]["code"], -32601);
+    let range = json!({"start":{"line":0,"character":4},"end":{"line":0,"character":7}});
+    let target = format!("{}/def.hpp", root.as_str().unwrap());
+    let link = json!({"targetUri":target, "targetRange":range,"targetSelectionRange":range});
+    send(json!({"jsonrpc":"2.0","id":definition["id"],"result":[link, link]}));
+    let change = expect("textDocument/didChange");
+    assert_eq!(change["params"]["textDocument"]["version"], 2);
+    assert_eq!(
+        change["params"]["contentChanges"][0]["range"]["end"],
+        json!({"line":1,"character":3})
+    );
+    let references = expect("textDocument/references");
+    assert_eq!(references["params"]["context"]["includeDeclaration"], true);
+    send(json!({"jsonrpc":"2.0","id":references["id"],"result":[
+        {"uri":uri,"range":range}, {"uri":"https://example.invalid/file.cpp","range":range}
+    ]}));
+    let same = expect("textDocument/definition");
+    send(json!({"jsonrpc":"2.0","id":same["id"],"result":null}));
+    assert_eq!(
+        expect("textDocument/didClose")["params"]["textDocument"]["uri"],
+        *uri
+    );
+    assert_eq!(
+        expect("textDocument/didOpen")["params"]["textDocument"]["uri"],
+        target
+    );
+    let other = expect("textDocument/definition");
+    send(json!({"jsonrpc":"2.0","id":other["id"],"result":{"uri":uri,"range":range}}));
+    expect("textDocument/didClose");
+    let shutdown = expect("shutdown");
+    send(json!({"jsonrpc":"2.0","id":shutdown["id"],"result":null}));
+    expect("exit");
+}
+
+fn workspace_client() {
+    let mut session = Session::default();
+    // The mock uses only in-memory snapshots and never opens the supplied paths.
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for name in ["src", "tests"] {
+        let root = base.join(name);
+        let path = root.join("main.cpp");
+        let header = root.join("def.hpp");
+        let here = Location {
+            path: path.clone(),
+            row: 0,
+            utf16: 4,
+        };
+        if name == "src" {
+            assert!(
+                session
+                    .query(&root, &path, "bad\n🙂x", 1, 2, Feature::Definition)
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            session
+                .query(&root, &path, "int abc;\r\n🙂x", 1, 2, Feature::Definition)
+                .unwrap(),
+            [Location {
+                path: header.clone(),
+                row: 0,
+                utf16: 4
+            }]
+        );
+        assert_eq!(
+            session
+                .query(&root, &path, "int abc;", 0, 4, Feature::References)
+                .unwrap(),
+            std::slice::from_ref(&here)
+        );
+        assert!(
+            session
+                .query(&root, &path, "int abc;", 0, 4, Feature::Definition)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            session
+                .query(&root, &header, "int abc;", 0, 4, Feature::Definition)
+                .unwrap(),
+            [here]
+        );
+    }
+    session.reset();
+    #[cfg(windows)]
+    verify_job_cleanup(base);
+}
+
+#[cfg(windows)]
+fn verify_job_cleanup(base: &std::path::Path) {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+    let root = base.join("src");
+    let path = root.join("job.cpp");
+    let mut session = Session::default();
+    let mut query = || session.query(&root, &path, "job\n🙂x", 1, 2, Feature::Definition);
+    let pid = query().unwrap()[0].utf16 as u32;
+    // SAFETY: read-only synchronization access to the test leaf reported by our mock.
+    let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    assert!(!raw.is_null());
+    // SAFETY: the returned non-null handle has one owner, live through both waits.
+    let leaf = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let wait = |ms| unsafe { WaitForSingleObject(leaf.as_raw_handle(), ms) };
+    assert_eq!(wait(0), WAIT_TIMEOUT);
+    assert!(query().is_err());
+    assert_eq!(wait(3000), WAIT_OBJECT_0);
+    println!("Windows LSP job reaped the test grandchild after a mismatched server reply");
+}
+
 fn main() {
     if let Some(mode) = env::args().nth(1).and_then(|a| a.parse::<u8>().ok()) {
         return server(mode);
     }
-    #[cfg(windows)]
     match env::args().nth(1).as_deref() {
+        Some("--enable-config=false") => return workspace_server(),
+        Some("--workspace-client") => return workspace_client(),
+        #[cfg(windows)]
+        Some("--leaf") => return std::thread::sleep(Duration::from_secs(12)),
+        #[cfg(windows)]
         Some("--stdio") => return css_server(),
+        #[cfg(windows)]
         Some("--css-client") => return css_client(),
         _ => {
             let exe = env::current_exe().unwrap();
-            let status = Command::new(&exe)
-                .arg("--css-client")
-                .env("FORGETERM_CSS_SERVER", &exe)
-                .status()
-                .unwrap();
-            assert!(status.success());
+            assert!(
+                Command::new(&exe)
+                    .arg("--workspace-client")
+                    .env("FORGETERM_CLANGD", &exe)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
             println!(
-                "CSS session reuse, snapshot URI isolation, reset and protocol recovery passed"
+                "Project LSP definition, references, snapshot sync, isolation and recovery passed"
             );
         }
+    }
+    #[cfg(windows)]
+    {
+        let exe = env::current_exe().unwrap();
+        let status = Command::new(&exe)
+            .arg("--css-client")
+            .env("FORGETERM_CSS_SERVER", &exe)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        println!("CSS session reuse, snapshot URI isolation, reset and protocol recovery passed");
     }
     for mode in [1, 2] {
         let (tx, rx) = channel();

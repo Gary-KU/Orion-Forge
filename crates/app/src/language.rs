@@ -1,9 +1,11 @@
-//! A window owns one lazy CSS worker. Only explicit local projects use the
-//! project resolver. No path supplied by a language server is opened.
+//! A lazy worker owns each window's language processes. Project navigation
+//! rechecks the active document and the selected target before moving the caret.
 use super::*;
+mod source;
 use forge_editor::SyntaxInput;
 use forge_project::css::{self, Definition};
 use forge_tools::desktop::{self, CssSession};
+use forge_tools::workspace::{self, Feature, Session};
 use std::{
     collections::VecDeque,
     path::Path,
@@ -19,15 +21,16 @@ use std::{
 type Stamp = (u64, usize, usize);
 type Reply = Result<Response, String>;
 const IDLE: Duration = Duration::from_secs(60);
-const STALE: &str = "定义已变化，请重新按 F12";
+const STALE: &str = "文档或目标已变化，请重新查找";
 
 struct Query {
     path: PathBuf,
     input: SyntaxInput,
     stamp: Stamp,
-    definition: bool,
+    feature: Option<Feature>,
     remote: bool,
     project: Option<Project>,
+    access: Option<source::Access>,
 }
 
 struct Project {
@@ -38,7 +41,27 @@ struct Project {
 enum Response {
     Items(usize, Vec<String>),
     Local(usize, usize),
-    Project(String, Vec<Definition>),
+    Permission(source::Access, Feature),
+    Project(Kind, Vec<Definition>),
+}
+
+enum Kind {
+    Variable(String, Feature),
+    Code(source::ResultSet),
+}
+impl Kind {
+    fn feature(&self) -> Feature {
+        match self {
+            Self::Variable(_, feature) => *feature,
+            Self::Code(set) => set.feature,
+        }
+    }
+    fn noun(&self) -> &'static str {
+        match self.feature() {
+            Feature::Definition => "定义",
+            Feature::References => "引用",
+        }
+    }
 }
 
 struct Job {
@@ -65,21 +88,26 @@ impl Worker {
         if self.queue.is_none() {
             let (tx, rx) = mpsc::sync_channel::<Job>(1);
             std::thread::Builder::new()
-                .name("css-worker".into())
+                .name("language-worker".into())
                 .spawn(move || {
                     let mut session = CssSession::default();
+                    let mut code = Session::default();
                     loop {
                         match rx.recv_timeout(IDLE) {
                             Ok(job) if !job.cancel.load(Ordering::Acquire) => {
-                                let response = job.query.run(&mut session, &job.cancel);
+                                let response = job.query.run(&mut session, &mut code, &job.cancel);
                                 let _ = job.reply.try_send(response);
                             }
                             Ok(_) => {}
-                            Err(RecvTimeoutError::Timeout) => session.reset(),
+                            Err(RecvTimeoutError::Timeout) => {
+                                session.reset();
+                                code.reset();
+                            }
                             Err(RecvTimeoutError::Disconnected) => break,
                         }
                     }
                     session.reset();
+                    code.reset();
                 })
                 .map_err(|e| e.to_string())?;
             self.queue = Some(tx);
@@ -112,21 +140,27 @@ impl Drop for Worker {
 }
 
 impl Query {
-    fn run(self, session: &mut CssSession, cancel: &AtomicBool) -> Reply {
+    fn run(self, session: &mut CssSession, code: &mut Session, cancel: &AtomicBool) -> Reply {
+        if !css_path(&self.path) {
+            return source::query(self, code, cancel);
+        }
         let (_, row, col) = self.stamp;
         let text = self.input.into_text();
-        if self.definition
+        if let Some(feature) = self.feature
             && let Some(project) = self.project
             && let Some(name) = css::variable_at(&text, row, col)
             && css::allowed(&project.root, &self.path)
         {
-            let entries = project.find(&name, cancel)?;
-            return Ok(Response::Project(name, entries));
+            let entries = project.find(&name, feature, cancel)?;
+            return Ok(Response::Project(Kind::Variable(name, feature), entries));
+        }
+        if self.feature == Some(Feature::References) {
+            return Err("请先打开本地项目，再在 CSS 自定义属性上查找引用".into());
         }
         // Never mix remote documents (or their server-side state) into a local session.
         let mut isolated = CssSession::default();
         let service = if self.remote { &mut isolated } else { session };
-        if self.definition {
+        if self.feature.is_some() {
             let (path, line, utf16) = service.definition(&self.path, &text, row, col)?;
             if path != self.path {
                 return Err("语言服务返回了其他文档".into());
@@ -171,8 +205,16 @@ impl Project {
         })
     }
 
-    fn find(self, name: &str, cancel: &AtomicBool) -> Result<Vec<Definition>, String> {
-        let mut entries = css::definitions(&self.root, name, cancel)?;
+    fn find(
+        self,
+        name: &str,
+        feature: Feature,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Definition>, String> {
+        let mut entries = match feature {
+            Feature::Definition => css::definitions(&self.root, name, cancel)?,
+            Feature::References => css::references(&self.root, name, cancel)?,
+        };
         // Open buffers supersede disk matches, including removal of a declaration.
         for (path, input) in self.open {
             if cancel.load(Ordering::Acquire) {
@@ -183,9 +225,9 @@ impl Project {
             if let Some(input) = input
                 && css::allowed(&self.root, &path)
             {
-                for (row, column) in css::in_text(&input.into_text(), name)? {
+                for (row, column) in matches_in(&input.into_text(), name, feature)? {
                     if entries.len() >= 100 {
-                        return Err("定义超过 100 处，请缩小项目范围".into());
+                        return Err("结果超过 100 处，请缩小项目范围".into());
                     }
                     entries.push(Definition {
                         path: path.clone(),
@@ -198,6 +240,13 @@ impl Project {
         entries
             .sort_unstable_by(|a, b| (&a.path, a.row, a.column).cmp(&(&b.path, b.row, b.column)));
         Ok(entries)
+    }
+}
+
+fn matches_in(text: &str, name: &str, feature: Feature) -> Result<Vec<(usize, usize)>, String> {
+    match feature {
+        Feature::Definition => css::in_text(text, name),
+        Feature::References => css::references_in_text(text, name),
     }
 }
 
@@ -223,11 +272,13 @@ impl Place {
 #[derive(Default)]
 pub struct Navigation {
     root: Option<PathBuf>,
+    access: Option<source::Access>,
     history: VecDeque<Place>,
 }
 impl Navigation {
     pub fn set_root(&mut self, root: PathBuf) {
         self.history.clear();
+        self.access = None;
         self.root = Some(root);
     }
     fn record(&mut self, origin: Place) {
@@ -238,14 +289,63 @@ impl Navigation {
     }
 }
 
+pub struct Permission {
+    origin: Place,
+    access: source::Access,
+    feature: Feature,
+}
+
+impl Permission {
+    pub fn title(&self) -> String {
+        format!(
+            "{} 服务可读取文件、执行项目代码。仅允许可信项目",
+            self.access.language
+        )
+    }
+    pub fn paths(&self) -> [String; 2] {
+        [
+            self.access.server.display().to_string(),
+            self.access.root.display().to_string(),
+        ]
+    }
+    pub fn label(&self, n: usize) -> (String, String) {
+        if n == 0 {
+            ("取消".into(), "Esc".into())
+        } else {
+            ("信任此项目并允许当前窗口使用".into(), "Enter".into())
+        }
+    }
+    pub fn allow(self, s: &mut Workspace, cx: &mut Context<Workspace>) {
+        if s.navigation.root.as_ref() != Some(&self.access.root)
+            || !s.tabs.get(s.active).is_some_and(|t| self.origin.matches(t))
+        {
+            s.status = STALE.into();
+            return;
+        }
+        s.navigation.access = Some(self.access);
+        s.language(Some(self.feature), cx);
+    }
+}
+
 pub struct Targets {
     origin: Place,
     root: PathBuf,
-    pub name: String,
+    kind: Kind,
     pub entries: Vec<Definition>,
 }
 
 impl Targets {
+    pub fn title(&self) -> String {
+        let name = match &self.kind {
+            Kind::Variable(name, _) => name.as_str(),
+            Kind::Code(set) => set.language,
+        };
+        format!(
+            "{name}   ·   {} 处{}，Enter 跳转",
+            self.entries.len(),
+            self.kind.noun()
+        )
+    }
     pub fn label(&self, n: usize) -> (String, String) {
         let hit = &self.entries[n];
         let path = hit.path.strip_prefix(&self.root).unwrap_or(&hit.path);
@@ -257,14 +357,18 @@ impl Targets {
 }
 
 impl Workspace {
-    pub fn language(&mut self, definition: bool, cx: &mut Context<Self>) {
-        if let Err(error) = self.begin_query(definition, cx) {
+    pub fn language(&mut self, feature: Option<Feature>, cx: &mut Context<Self>) {
+        if let Err(error) = self.begin_query(feature, cx) {
             self.operation = None;
             self.status = error;
         }
     }
 
-    fn begin_query(&mut self, definition: bool, cx: &mut Context<Self>) -> Result<(), String> {
+    fn begin_query(
+        &mut self,
+        feature: Option<Feature>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let Some(Tab {
             content: Content::Code(e),
             ..
@@ -273,8 +377,11 @@ impl Workspace {
             return Ok(());
         };
         let path = e.origin.language_path();
-        if !css_path(&path) {
-            return Err("语言服务目前支持 CSS、SCSS 和 Less".into());
+        if !css_path(&path) && feature.is_none() {
+            return Err("补全目前支持 CSS、SCSS 和 Less".into());
+        }
+        if !css_path(&path) && workspace::language(&path).is_none() {
+            return Err("当前语言尚未接入项目导航".into());
         }
         let input = e
             .doc
@@ -282,7 +389,20 @@ impl Workspace {
             .ok_or("语言服务仅支持 1 MiB 以内的完整文档")?;
         let origin = Place::at(e);
         let remote = e.origin.remote().is_some();
-        let project = if definition && !remote {
+        let project = if !css_path(&path) {
+            if remote {
+                return Err("远程快照不会交给本地项目语言服务".into());
+            }
+            let root = self
+                .navigation
+                .root
+                .clone()
+                .ok_or("请先打开源码所在的项目目录")?;
+            Some(Project {
+                root,
+                open: Vec::new(),
+            })
+        } else if feature.is_some() && !remote {
             self.navigation
                 .root
                 .as_ref()
@@ -295,7 +415,8 @@ impl Workspace {
             path,
             input,
             stamp: origin.stamp,
-            definition,
+            feature,
+            access: self.navigation.access.clone(),
             remote,
             project,
         };
@@ -346,19 +467,28 @@ impl Workspace {
                     Err(err) => err,
                 };
             }
-            Ok(Response::Project(name, entries)) => {
+            Ok(Response::Permission(access, feature)) => {
+                self.picker = Some(picker::Picker::new(picker::Choices::Trust(Permission {
+                    origin,
+                    access,
+                    feature,
+                })));
+            }
+            Ok(Response::Project(kind, entries)) => {
                 let Some(root) = self.navigation.root.clone() else {
                     return;
                 };
                 let targets = Targets {
                     origin,
                     root,
-                    name,
+                    kind,
                     entries,
                 };
                 match targets.entries.len() {
-                    0 => self.status = "项目内未找到此 CSS 自定义属性的声明".into(),
-                    1 => self.jump_to_target(targets, 0, cx),
+                    0 => self.status = format!("项目内未找到可用的{}", targets.kind.noun()),
+                    1 if targets.kind.feature() == Feature::Definition => {
+                        self.jump_to_target(targets, 0, cx)
+                    }
                     _ => {
                         self.picker =
                             Some(picker::Picker::new(picker::Choices::Definitions(targets)))
@@ -391,10 +521,11 @@ impl Workspace {
         let Targets {
             origin,
             root,
-            name,
+            kind,
             mut entries,
         } = targets;
-        if index >= entries.len()
+        if self.navigation.root.as_ref() != Some(&root)
+            || index >= entries.len()
             || !self
                 .tabs
                 .get(self.active)
@@ -413,12 +544,13 @@ impl Workspace {
             Some(Content::Code(e)) => (Some(Place::at(e)), e.doc.syntax_input()),
             _ => (None, None),
         };
-        let ticket = self.ticket("正在核对定义…");
+        let noun = kind.noun();
+        let ticket = self.ticket("正在核对目标…");
         let was_open = opened.is_some();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { validate_target(&root, hit, &name, was_open, snapshot) })
+                .spawn(async move { validate_target(&root, hit, &kind, was_open, snapshot) })
                 .await;
             if ticket.upgrade().is_none() {
                 return;
@@ -460,7 +592,7 @@ impl Workspace {
                     e.doc.set_cursor(hit.row, hit.column);
                     e.reveal(s.grid);
                     s.status = format!(
-                        "已定位定义   行 {}   列 {}    Alt ← 返回",
+                        "已定位{noun}   行 {}   列 {}    Alt ← 返回",
                         hit.row + 1,
                         hit.column + 1
                     );
@@ -474,11 +606,15 @@ impl Workspace {
 fn validate_target(
     root: &Path,
     hit: Definition,
-    name: &str,
+    kind: &Kind,
     was_open: bool,
     snapshot: Option<SyntaxInput>,
 ) -> Result<(Definition, Option<Document>), String> {
-    if !css::allowed(root, &hit.path) {
+    let allowed = |path: &Path| match kind {
+        Kind::Variable(..) => css::allowed(root, path),
+        Kind::Code(_) => css::allowed_source(root, path),
+    };
+    if !allowed(&hit.path) {
         return Err(STALE.into());
     }
     let doc = if was_open {
@@ -490,9 +626,13 @@ fn validate_target(
         .or_else(|| doc.as_ref()?.syntax_input())
         .ok_or(STALE)?
         .into_text();
-    if !css::in_text(&text, name)?.contains(&(hit.row, hit.column))
-        || !css::allowed(root, &hit.path)
-    {
+    let valid = match kind {
+        Kind::Variable(name, feature) => {
+            matches_in(&text, name, *feature)?.contains(&(hit.row, hit.column))
+        }
+        Kind::Code(set) => set.matches(&hit.path, &text),
+    };
+    if !valid || !allowed(&hit.path) {
         return Err(STALE.into());
     }
     Ok((hit, doc))
@@ -500,7 +640,7 @@ fn validate_target(
 
 #[cfg(test)]
 mod tests {
-    use super::{Definition, Navigation, Place, Project, validate_target};
+    use super::{Definition, Feature, Kind, Navigation, Place, Project, validate_target};
     use crate::{Document, Tab};
     use std::{path::PathBuf, rc::Rc, sync::atomic::AtomicBool};
 
@@ -519,7 +659,7 @@ mod tests {
         let project = Project::capture(&root, &[tab]).unwrap();
         assert!(
             project
-                .find("--accent", &AtomicBool::new(false))
+                .find("--accent", Feature::Definition, &AtomicBool::new(false))
                 .unwrap()
                 .is_empty()
         );
@@ -533,10 +673,11 @@ mod tests {
             row: 1,
             column: 2,
         };
-        assert!(validate_target(&root, hit.clone(), "--accent", false, None).is_ok());
-        assert!(validate_target(&root, hit.clone(), "--accent", true, None).is_err());
+        let kind = Kind::Variable("--accent".into(), Feature::Definition);
+        assert!(validate_target(&root, hit.clone(), &kind, false, None).is_ok());
+        assert!(validate_target(&root, hit.clone(), &kind, true, None).is_err());
         hit.column += 1;
-        assert!(validate_target(&root, hit, "--accent", false, None).is_err());
+        assert!(validate_target(&root, hit, &kind, false, None).is_err());
     }
 
     #[test]
