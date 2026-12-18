@@ -147,15 +147,12 @@ pub fn server(path: &Path) -> Result<PathBuf, String> {
 }
 
 fn node() -> Result<PathBuf, String> {
-    env::var_os("FORGETERM_NODE")
-        .map(PathBuf::from)
-        .or_else(|| {
-            #[cfg(windows)]
-            return env::var_os("ProgramFiles")
-                .map(|root| PathBuf::from(root).join("nodejs/node.exe"));
-            #[cfg(not(windows))]
-            None
-        })
+    let configured = env::var_os("FORGETERM_NODE").map(PathBuf::from);
+    #[cfg(windows)]
+    let configured = configured.or_else(|| {
+        env::var_os("ProgramFiles").map(|root| PathBuf::from(root).join("nodejs/node.exe"))
+    });
+    configured
         .filter(|p| {
             p.file_name().is_some_and(|s| {
                 s.eq_ignore_ascii_case(if cfg!(windows) { "node.exe" } else { "node" })
