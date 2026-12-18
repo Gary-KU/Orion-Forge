@@ -18,6 +18,13 @@ pub struct SyntaxInput {
     revision: u64,
 }
 
+impl SyntaxInput {
+    /// Materialize only on the worker that needs contiguous text (LSP or project search).
+    pub fn into_text(self) -> String {
+        self.text.to_string()
+    }
+}
+
 impl Document {
     /// O(1) snapshot for a worker. Editing the source forks only affected pages.
     pub fn syntax_input(&self) -> Option<SyntaxInput> {

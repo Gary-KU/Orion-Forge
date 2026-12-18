@@ -1,9 +1,10 @@
 [package]
 name = "forgeterm"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 
 [dependencies]
+async-channel = "2"
 gpui = "0.2.2"
 forge-terminal = {path = "../terminal"}
 forge-editor = {path = "../editor"}

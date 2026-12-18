@@ -238,6 +238,9 @@ impl Workspace {
                 s.operation = None;
                 match loaded {
                     Ok(loaded) => {
+                        if layout::local_key(&s.cwd) != layout::local_key(&loaded.layout.cwd) {
+                            s.navigation = Default::default();
+                        }
                         s.cwd = loaded.layout.cwd.clone();
                         s.project = project::Project::default();
                         let total = loaded.layout.files.len();

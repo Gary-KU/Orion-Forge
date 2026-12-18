@@ -30,7 +30,7 @@ $exe = "$project\ForgeTerm.exe"
 $release = "$work\release"
 New-Item -ItemType Directory -Path $release
 & "$project\packaging\build.ps1" -Executable $exe -Iscc "$work\iscc\tools\ISCC.exe" -ChineseFile "$work\ChineseSimplified.isl" -OutputDir $release
-& "$project\packaging\verify.ps1" -Setup "$release\ForgeTerm-Setup-0.4.1-x64.exe" -Executable $exe -WorkDir $work -SmokeTest
+& "$project\packaging\verify.ps1" -Setup "$release\ForgeTerm-Setup-0.5.0-x64.exe" -Executable $exe -WorkDir $work -SmokeTest
 ~~~
 
 安装器使用仓库内的 `ForgeTerm.ico`、`ForgeTerm.png` 和 `wizard.png`。如需重新生成图标和插图，请用 `rustc --edition=2024 -O` 编译 [icon.rs](icon.rs)，将目标目录传给生成的程序。浅色与深色模式分别指定安装向导图片。

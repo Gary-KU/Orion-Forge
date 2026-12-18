@@ -66,7 +66,7 @@ impl Input {
         }
         if self
             .pending
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (n + bytes.len() <= 2 * MAX_INPUT).then_some(n + bytes.len())
             })
             .is_err()

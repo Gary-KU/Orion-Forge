@@ -1863,8 +1863,9 @@ dependencies = [
 
 [[package]]
 name = "forgeterm"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
+ "async-channel 2.5.0",
  "embed-resource",
  "forge-editor",
  "forge-project",

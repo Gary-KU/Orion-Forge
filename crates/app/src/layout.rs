@@ -463,7 +463,10 @@ mod tests {
     }
     impl Fixture {
         fn new() -> Self {
-            let dir = env::temp_dir().join(format!(
+            let base = env::temp_dir();
+            #[cfg(target_os = "macos")]
+            let base = base.canonicalize().unwrap();
+            let dir = base.join(format!(
                 "ft-layout-{}-{:016x}",
                 std::process::id(),
                 RandomState::new().hash_one(0)

@@ -2,6 +2,15 @@
 
 [阶段索引](README.md) · [上一阶段](04-sessions.md) · [下一阶段](06-remote-debug.md)
 
+## 0.5 项目导航和语言服务
+
+1. 在侧栏点「打开项目目录」，选择 [navigation](../../crates/app/tests/fixtures/navigation)。从项目结果或 Ctrl+O 打开 [panel.css](../../crates/app/tests/fixtures/navigation/panel.css)，在第二行的 `--accent` 上按 F12。唯一声明会直接打开 [tokens.css](../../crates/app/tests/fixtures/navigation/tokens.css)。Alt+← 返回第一个文件。
+2. 在 tokens.css 第一行前插入 `.preview { --accent: coral; }` 和换行，保持未保存。返回 panel.css 再按 F12。选择第二个候选后，应定位到移动过的声明，保留原标签与未保存修改。可用 Ctrl+Z 撤销测试编辑。
+3. 文件范围限于显式选定的本地根目录。普通文件打开、终端工作目录和单独恢复布局不自动授予新目录扫描范围。识别 CSS、SCSS 和 Less 中的字面声明与 `var()` 第一参数。搜索跳过隐藏路径、链接、敏感文件和忽略规则命中的磁盘文件。已手动打开的合规样式表以编辑器正文为准。多处匹配按文件与位置排序，不计算导入关系、选择器优先级或 CSS 转义。
+4. 其他文档内定义、远程文档内定义及补全继续使用可信本机 CSS 服务。自定义属性的项目扫描无需服务。远程正文只在明确请求语言功能时发送至独立本机服务，不混入项目扫描。启动配置与命令参见下方版本说明。
+
+[设计与边界](../adr/0006-language.md) · [测试和工作进程耗时](../performance/0.5-windows.md) · [桌面端实现](../../crates/app/src/language.rs) · [本地扫描](../../crates/project/src/css.rs) · [语言会话](../../crates/tools/src/desktop.rs)
+
 **0.4 在 Rust 和 CSS 文件中加入 Tree-sitter 增量着色。** 打开完整的 `.rs` 或 `.css` 文件，首次解析完成后查看状态栏的「Tree-sitter」。修改一处数字或字符串，等待状态栏出现「增量」，再撤销和重做。检查跨行注释、原始字符串及滚动后可见段的颜色。CSS 的 F12 和补全仍通过独立语言服务器处理。
 
 ## 0.4 从编辑到可见区域

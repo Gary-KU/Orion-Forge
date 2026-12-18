@@ -129,6 +129,9 @@ pub fn run(
                 std::process::exit(25)
             }
             remote_workflow(window, &view, cx).await;
+            if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-navigation")) {
+                navigation(window, &view, cx).await;
+            }
             if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-workspace")) {
                 workspace(window,&view,cx).await;
             }
@@ -141,6 +144,141 @@ pub fn run(
         std::process::exit(23);
     })
     .detach();
+}
+
+async fn navigation(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
+    let root = std::env::args_os()
+        .nth(2)
+        .map(PathBuf::from)
+        .and_then(|p| std::path::absolute(p).ok())
+        .expect("navigation fixture directory");
+    let source = root.join("panel.css");
+    let target = root.join("tokens.css");
+    let mut doc = Document::open(&source).expect("panel.css");
+    let line = doc.line(1);
+    let col = line
+        .split_once("--accent")
+        .expect("var(--accent)")
+        .0
+        .chars()
+        .count()
+        + 4;
+    doc.set_cursor(1, col);
+    let press = |key: &'static str, alt: bool, cx: &mut AsyncApp| {
+        cx.update_window(window, |_, w, cx| {
+            view.update(cx, |s, cx| {
+                s.key(
+                    &KeyDownEvent {
+                        keystroke: Keystroke {
+                            key: key.into(),
+                            modifiers: Modifiers {
+                                alt,
+                                ..Default::default()
+                            },
+                            key_char: None,
+                        },
+                        is_held: false,
+                    },
+                    w,
+                    cx,
+                )
+            });
+        })
+        .unwrap();
+    };
+    view.update(cx, |s, _| {
+        s.navigation.set_root(root.clone());
+        s.cwd = root;
+        s.tabs.push(Tab::local_document(source, doc));
+        s.select(s.tabs.len() - 1);
+    })
+    .unwrap();
+    press("f12", false, cx);
+    settle(window, view, cx).await;
+    let ok = view
+        .update(cx, |s, _| {
+            eprintln!("project jump: {}", s.status);
+            if s.tabs.len() != 3 || s.tabs[s.active].local_key() != Some(layout::local_key(&target))
+            {
+                return false;
+            }
+            let Content::Code(e) = &mut s.tabs[s.active].content else {
+                return false;
+            };
+            if e.doc.cursor() != (1, 2) || e.doc.dirty() {
+                return false;
+            }
+            e.doc.set_cursor(0, 0);
+            e.doc.insert(".preview { --accent: coral; }\n");
+            true
+        })
+        .unwrap_or(false);
+    if !ok {
+        std::process::exit(41)
+    }
+    press("left", true, cx);
+    let back = view
+        .update(cx, |s, _| {
+            matches!(&s.tabs[s.active].content, Content::Code(e)
+        if s.active==1 && e.doc.cursor()==(1,col))
+        })
+        .unwrap_or(false);
+    if !back {
+        std::process::exit(42)
+    }
+    press("f12", false, cx);
+    settle(window, view, cx).await;
+    let multiple = view
+        .update(cx, |s, _| {
+            matches!(&s.picker,Some(picker::Picker{
+        items:picker::Choices::Definitions(list),..
+    }) if list.entries.len()==2)
+        })
+        .unwrap_or(false);
+    if !multiple {
+        std::process::exit(43)
+    }
+    press("down", false, cx);
+    press("enter", false, cx);
+    settle(window, view, cx).await;
+    let dirty=view.update(cx, |s,_| matches!(&s.tabs[s.active].content,Content::Code(e)
+        if s.tabs.len()==3 && e.doc.cursor()==(2,2) && e.doc.dirty() && e.doc.line(0).contains("coral"))).unwrap_or(false);
+    if !dirty {
+        std::process::exit(44)
+    }
+    press("left", true, cx);
+    // Mutate the source caret within the same event turn as the request.
+    view.update(cx, |s, cx| {
+        s.act(Action::Definition, cx);
+        if let Content::Code(e) = &mut s.tabs[s.active].content {
+            e.doc.set_cursor(0, 0);
+        }
+    })
+    .unwrap();
+    settle(window, view, cx).await;
+    let stale = view
+        .update(cx, |s, cx| {
+            let discarded = s.picker.is_none() && s.active == 1;
+            if let Content::Code(e) = &mut s.tabs[s.active].content {
+                e.doc.set_cursor(1, col);
+            }
+            s.act(Action::Definition, cx);
+            s.act(Action::Select(0), cx);
+            discarded
+        })
+        .unwrap_or(false);
+    Timer::after(Duration::from_millis(75)).await;
+    let cancelled = view
+        .update(cx, |s, _| {
+            s.picker.is_none() && s.active == 0 && s.operation.is_none()
+        })
+        .unwrap_or(false);
+    eprintln!(
+        "navigation: back={back} multiple={multiple} dirty_reused={dirty} stale_discarded={stale} cancelled={cancelled}"
+    );
+    if !stale || !cancelled {
+        std::process::exit(45)
+    }
 }
 
 // Opt-in: exercise the actual picker, request generation and one-step undo

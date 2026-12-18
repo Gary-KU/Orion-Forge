@@ -63,9 +63,98 @@ fn server(mode: u8) {
     expect("exit");
 }
 
+// Simulate the same desktop --stdio executable that the application launches.
+// The parent process passes the server path only to the isolated client fixture.
+#[cfg(windows)]
+fn css_server() {
+    let init = expect("initialize");
+    assert!(init["params"]["rootUri"].is_null());
+    send(json!({"jsonrpc":"2.0","id":init["id"],"result":{"capabilities":{"textDocumentSync":1}}}));
+    expect("initialized");
+    let mut previous = Value::Null;
+    loop {
+        let open = receive();
+        if open["method"] == "shutdown" {
+            send(json!({"jsonrpc":"2.0","id":open["id"],"result":null}));
+            expect("exit");
+            return;
+        }
+        assert_eq!(open["method"], "textDocument/didOpen");
+        let doc = &open["params"]["textDocument"];
+        let uri = &doc["uri"];
+        let name = uri.as_str().unwrap();
+        assert!(name.starts_with("untitled:forgeterm-") && name.ends_with(".css"));
+        assert!(!name.contains("private"));
+        assert_ne!(uri, &previous);
+        let request = receive();
+        assert_eq!(&request["params"]["textDocument"]["uri"], uri);
+        let result = match doc["text"].as_str().unwrap() {
+            "bad-id" => {
+                send(json!({"jsonrpc":"2.0","id":999,"result":[]}));
+                return;
+            }
+            "def" => {
+                assert_eq!(request["method"], "textDocument/definition");
+                assert!(!previous.is_null());
+                let range =
+                    json!({"start":{"line":0,"character":1},"end":{"line":0,"character":2}});
+                json!([{"uri":previous, "range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}},
+                    {"uri":uri,"range":range}])
+            }
+            _ => {
+                assert_eq!(request["method"], "textDocument/completion");
+                let label = if previous.is_null() { "cold" } else { "warm" };
+                json!([{"label":label}])
+            }
+        };
+        send(json!({"jsonrpc":"2.0","id":request["id"],"result":result}));
+        assert_eq!(
+            &expect("textDocument/didClose")["params"]["textDocument"]["uri"],
+            uri
+        );
+        previous = uri.clone();
+    }
+}
+
+#[cfg(windows)]
+fn css_client() {
+    use forge_tools::desktop::CssSession;
+    use std::path::Path;
+    let path = Path::new("private.css");
+    let mut session = CssSession::default();
+    assert_eq!(session.complete(path, "", 0, 0).unwrap(), ["cold"]);
+    assert_eq!(session.complete(path, "", 0, 0).unwrap(), ["warm"]);
+    assert_eq!(
+        session.definition(path, "def", 0, 0).unwrap(),
+        (path.into(), 0, 1)
+    );
+    session.reset();
+    assert_eq!(session.complete(path, "", 0, 0).unwrap(), ["cold"]);
+    assert!(session.complete(path, "bad-id", 0, 0).is_err());
+    assert_eq!(session.complete(path, "", 0, 0).unwrap(), ["cold"]);
+    session.reset();
+}
+
 fn main() {
     if let Some(mode) = env::args().nth(1).and_then(|a| a.parse::<u8>().ok()) {
         return server(mode);
+    }
+    #[cfg(windows)]
+    match env::args().nth(1).as_deref() {
+        Some("--stdio") => return css_server(),
+        Some("--css-client") => return css_client(),
+        _ => {
+            let exe = env::current_exe().unwrap();
+            let status = Command::new(&exe)
+                .arg("--css-client")
+                .env("FORGETERM_CSS_SERVER", &exe)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            println!(
+                "CSS session reuse, snapshot URI isolation, reset and protocol recovery passed"
+            );
+        }
     }
     for mode in [1, 2] {
         let (tx, rx) = channel();

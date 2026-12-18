@@ -5,13 +5,8 @@ use forge_remote::{
     browser,
     profiles::{self, Profile},
 };
-use forge_tools::desktop;
-
-enum Response {
-    Items(Vec<String>),
-    Definition(usize, usize),
-}
 pub enum Choices {
+    Definitions(language::Targets),
     Transfers(Vec<transfer::Row>),
     Hosts(Vec<Profile>),
     Files {
@@ -35,6 +30,7 @@ impl Picker {
     }
     pub fn len(&self) -> usize {
         match &self.items {
+            Choices::Definitions(targets) => targets.entries.len(),
             Choices::Hosts(list) => list.len(),
             Choices::Transfers(rows) => rows.len(),
             Choices::Files { entries, .. } => entries.len() + 1,
@@ -43,6 +39,7 @@ impl Picker {
     }
     pub fn title(&self) -> String {
         match &self.items {
+            Choices::Definitions(targets) => format!("{}   ·   选择定义，Enter 跳转", targets.name),
             Choices::Transfers(_) => "传输队列   ·   Delete 取消等待项".into(),
             Choices::Hosts(_) => "收藏会话   ·   Enter 连接   ·   Delete 移除".into(),
             Choices::Files { host, dir, .. } => format!("SFTP   {host}   /   {dir}"),
@@ -51,6 +48,7 @@ impl Picker {
     }
     pub fn label(&self, n: usize) -> (String, String) {
         match &self.items {
+            Choices::Definitions(targets) => targets.label(n),
             Choices::Transfers(rows) => (rows[n].label.clone(), rows[n].state.into()),
             Choices::Hosts(list) => {
                 let p = &list[n];
@@ -91,11 +89,12 @@ fn parse_profile(value: &str, sftp: bool) -> Result<Profile, String> {
 }
 impl Workspace {
     pub fn dismiss(&mut self) {
+        self.language_worker.cancel();
         self.picker = None;
         self.operation = None;
     }
     pub fn ticket(&mut self, status: &str) -> std::sync::Weak<()> {
-        self.picker = None;
+        self.dismiss();
         self.status = status.into();
         let key = std::sync::Arc::new(());
         let ticket = std::sync::Arc::downgrade(&key);
@@ -145,86 +144,6 @@ impl Workspace {
         })
         .detach();
     }
-    pub fn language(&mut self, definition: bool, cx: &mut Context<Self>) {
-        let Some(Tab {
-            content: Content::Code(e),
-            ..
-        }) = self.tabs.get(self.active)
-        else {
-            return;
-        };
-        let text = match e.doc.completion_text() {
-            Ok(t) => t,
-            Err(err) => {
-                self.status = err;
-                return;
-            }
-        };
-        let stamp = e.doc.stamp();
-        let (_, row, col) = stamp;
-        let prefix = desktop::prefix_len(&e.doc.line(row), col);
-        let path = e.origin.language_path();
-        let ticket = self.ticket("正在查询语言服务器…");
-        cx.spawn(async move |this, cx| {
-            let reply = cx
-                .background_executor()
-                .spawn(async move {
-                    if definition {
-                        desktop::definition(&path, &text, row, col).and_then(|(dest, r, utf16)| {
-                            if dest != path {
-                                Err("当前仅支持文档内定义跳转".into())
-                            } else {
-                                Ok(Response::Definition(r, utf16))
-                            }
-                        })
-                    } else {
-                        desktop::complete(&path, &text, row, col).map(Response::Items)
-                    }
-                })
-                .await;
-            if ticket.upgrade().is_none() {
-                return;
-            }
-            let _ = this.update(cx, |s, cx| {
-                s.operation = None;
-                let Some(Tab {
-                    content: Content::Code(e),
-                    ..
-                }) = s.tabs.get_mut(s.active)
-                else {
-                    return;
-                };
-                if e.doc.stamp() != stamp {
-                    s.status.clear();
-                    cx.notify();
-                    return;
-                }
-                match reply {
-                    Ok(Response::Definition(r, col)) => {
-                        s.status = match e.doc.jump_utf16(r, col) {
-                            Ok(()) => {
-                                e.reveal(s.grid);
-                                format!("已定位定义   行 {}   列 {}", r + 1, e.doc.cursor().1 + 1)
-                            }
-                            Err(err) => err,
-                        };
-                    }
-                    Ok(Response::Items(items)) if !items.is_empty() => {
-                        s.status = "选择建议，Esc 取消".into();
-                        s.picker = Some(Picker::new(Choices::Completions {
-                            stamp,
-                            prefix,
-                            items,
-                        }));
-                    }
-                    Ok(_) => s.status = "没有合适的补全项".into(),
-                    Err(err) => s.status = err,
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
     pub fn pick(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(p) = self.picker.take() else { return };
         if index >= p.len() {
@@ -232,6 +151,7 @@ impl Workspace {
         }
         self.status.clear();
         match p.items {
+            Choices::Definitions(targets) => self.jump_to_target(targets, index, cx),
             Choices::Transfers(rows) => {
                 self.status = rows[index].label.clone();
                 self.picker = Some(Picker {

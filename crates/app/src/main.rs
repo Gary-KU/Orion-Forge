@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod connect;
 mod input;
+mod language;
 mod layout;
 mod picker;
 mod project;
@@ -67,6 +68,8 @@ struct Prompt {
     value: String,
 }
 struct Workspace {
+    language_worker: language::Worker,
+    navigation: language::Navigation,
     welcome: Option<welcome::Guide>,
     powershell: bool,
     restoring: bool,
@@ -106,6 +109,7 @@ enum Action {
     Browse,
     Complete,
     Definition,
+    Back,
     Transfers,
     NewWindow,
     Cmd,
@@ -389,6 +393,7 @@ impl Workspace {
             Action::Browse => self.ask(Mode::Browse),
             Action::Complete => self.language(false, cx),
             Action::Definition => self.language(true, cx),
+            Action::Back => self.navigate_back(),
             Action::Transfers => self.show_transfers(),
             Action::NewWindow => {
                 let opened = std::env::current_exe().and_then(|exe| {
@@ -465,6 +470,7 @@ impl Workspace {
                     {
                         let _ = this.update(cx, |s, cx| {
                             if folder {
+                                s.navigation.set_root(path.clone());
                                 s.cwd = path;
                                 s.search(String::new(), cx);
                             } else {
@@ -497,6 +503,7 @@ fn main() {
     let serial = arg.as_deref() == Some(std::ffi::OsStr::new("--measure-serial"));
     let measure = serial || arg.as_deref() == Some(std::ffi::OsStr::new("--measure"));
     let smoke = measure
+        || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-navigation"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-workspace"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-css"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-test"));
@@ -536,6 +543,8 @@ fn main() {
                     let focus = cx.focus_handle();
                     window.focus(&focus);
                     let mut s = Workspace {
+                        language_worker: Default::default(),
+                        navigation: Default::default(),
                         welcome: launch.show.then(|| welcome::Guide::new(powershell, false)),
                         powershell,
                         syntax_jobs: 0,

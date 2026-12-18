@@ -186,6 +186,8 @@ impl Workspace {
                 }
                 _ => return,
             }
+        } else if editor && m.alt && k == "left" {
+            self.act(Action::Back, cx);
         } else if editor && k == "f12" {
             self.act(Action::Definition, cx);
         } else if m.control && (m.shift || editor || matches!(k, "o" | "tab")) {

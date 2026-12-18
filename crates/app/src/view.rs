@@ -285,6 +285,7 @@ impl Workspace {
                     cx,
                 ))
                 .child(button(22, "转到定义".into(), "F12", Action::Definition, cx))
+                .child(button(25, "返回上一位置".into(), "Alt ←", Action::Back, cx))
                 .child(button(
                     8,
                     if ed.origin.remote().is_some() {

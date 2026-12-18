@@ -4,6 +4,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub mod css;
+
 #[derive(Debug, Clone)]
 pub struct Hit {
     pub path: PathBuf,
@@ -38,7 +40,11 @@ fn include(entry: &ignore::DirEntry) -> bool {
     if entry.metadata().map_or(true, |m| is_link(&m)) {
         return false;
     }
-    let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+    public_name(&entry.file_name().to_string_lossy())
+}
+
+fn public_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
     !matches!(
         name.as_str(),
         ".git"
@@ -75,6 +81,16 @@ fn include(entry: &ignore::DirEntry) -> bool {
         ]
         .iter()
         .any(|s| name.ends_with(s))
+}
+
+fn searchable_text(buffer: &[u8]) -> Option<&str> {
+    if buffer.contains(&0)
+        || memchr::memmem::find(buffer, b"PRIVATE KEY-----").is_some()
+        || memchr::memmem::find(buffer, b"BEGIN PGP PRIVATE KEY").is_some()
+    {
+        return None;
+    }
+    std::str::from_utf8(buffer).ok()
 }
 
 pub fn search(root: &Path, query: &str, cancel: &AtomicBool) -> Result<Vec<Hit>, String> {
@@ -115,13 +131,10 @@ pub fn search(root: &Path, query: &str, cancel: &AtomicBool) -> Result<Vec<Hit>,
         buffer.clear();
         if file.take(MAX_BYTES + 1).read_to_end(&mut buffer).is_err()
             || buffer.len() as u64 > MAX_BYTES
-            || buffer.contains(&0)
-            || memchr::memmem::find(&buffer, b"PRIVATE KEY-----").is_some()
-            || memchr::memmem::find(&buffer, b"BEGIN PGP PRIVATE KEY").is_some()
         {
             continue;
         }
-        let Ok(text) = std::str::from_utf8(&buffer) else {
+        let Some(text) = searchable_text(&buffer) else {
             continue;
         };
         if query.is_empty() {

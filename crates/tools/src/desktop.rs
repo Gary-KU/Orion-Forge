@@ -69,20 +69,18 @@ fn choices(response: &Value, prefix: &str) -> Vec<String> {
 }
 
 fn local_path(path: &Path) -> bool {
-    if !path.is_absolute()
-        || path
-            .components()
-            .any(|part| part == std::path::Component::ParentDir)
-    {
-        return false;
-    }
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
-        matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)))
+        if !matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)))
+        {
+            return false;
+        }
     }
-    #[cfg(not(windows))]
-    true
+    path.is_absolute()
+        && !path
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
 }
 
 fn installed(path: &Path) -> bool {
@@ -196,21 +194,89 @@ fn server_command() -> Result<Command, String> {
     Ok(cmd)
 }
 
-fn query(
-    mut command: Command,
-    language: &str,
-    text: &str,
-    point: Position,
-    request: fn(&mut LspClient, &str, Position) -> io::Result<Value>,
-) -> io::Result<(String, Value)> {
-    // The server sees only this in-memory document, with no workspace root.
-    let uri = format!("untitled:forgeterm.{language}");
-    let mut client = LspClient::start(&mut command, None, Duration::from_secs(4), |_, _| {})?;
-    client.did_open(&uri, language, text)?;
-    let response = request(&mut client, &uri, point)?;
-    client.did_close(&uri)?;
-    client.shutdown()?;
-    Ok((uri, response))
+/// A worker-owned process, initialized on the first valid request.
+/// Only the connection survives a query. Open snapshots never overlap.
+#[derive(Default)]
+pub struct CssSession {
+    client: Option<LspClient>,
+    sequence: u64,
+}
+
+fn server_error(err: io::Error) -> String {
+    format!("CSS 语言服务异常 {err}")
+}
+
+impl CssSession {
+    fn query(
+        &mut self,
+        language: &str,
+        text: &str,
+        point: Position,
+        request: fn(&mut LspClient, &str, Position) -> io::Result<Value>,
+    ) -> Result<(String, Value), String> {
+        // Returning early drops the entire transport, including any delayed reply.
+        // The next request initializes a fresh process; never replay user input.
+        let mut client = match self.client.take() {
+            Some(client) => client,
+            None => LspClient::start(
+                &mut server_command()?,
+                None,
+                Duration::from_secs(4),
+                |_, _| {},
+            )
+            .map_err(server_error)?,
+        };
+        self.sequence = self.sequence.wrapping_add(1);
+        let uri = format!("untitled:forgeterm-{}.{language}", self.sequence);
+        client
+            .did_open(&uri, language, text)
+            .map_err(server_error)?;
+        let response = request(&mut client, &uri, point).map_err(server_error)?;
+        client.did_close(&uri).map_err(server_error)?;
+        self.client = Some(client);
+        Ok((uri, response))
+    }
+
+    fn shutdown(&mut self) -> Result<(), String> {
+        if let Some(client) = self.client.take() {
+            client.shutdown().map_err(server_error)?;
+        }
+        Ok(())
+    }
+
+    /// Release an idle worker's child. A failed shutdown still reaps the child.
+    pub fn reset(&mut self) {
+        let _ = self.shutdown();
+    }
+
+    /// Complete one snapshot. Input columns count Unicode scalars.
+    pub fn complete(
+        &mut self,
+        path: &Path,
+        text: &str,
+        row: usize,
+        col: usize,
+    ) -> Result<Vec<String>, String> {
+        let language = language_id(path, text)?;
+        let (point, prefix) = at_cursor(text, row, col)?;
+        let (_, result) = self.query(&language, text, point, LspClient::completion)?;
+        Ok(choices(&result, prefix))
+    }
+
+    /// Resolve only this snapshot's opaque URI and validate its UTF-16 coordinates.
+    pub fn definition(
+        &mut self,
+        path: &Path,
+        text: &str,
+        row: usize,
+        col: usize,
+    ) -> Result<(PathBuf, usize, usize), String> {
+        let language = language_id(path, text)?;
+        let (point, _) = at_cursor(text, row, col)?;
+        let (uri, result) = self.query(&language, text, point, LspClient::definition)?;
+        let (line, character) = definition_target(&result, &uri, text)?;
+        Ok((path.to_path_buf(), line, character))
+    }
 }
 
 fn language_id(path: &Path, text: &str) -> Result<String, String> {
@@ -230,17 +296,10 @@ fn language_id(path: &Path, text: &str) -> Result<String, String> {
 
 /// Complete a single document snapshot. The caller must run this off the GUI thread.
 pub fn complete(path: &Path, text: &str, row: usize, col: usize) -> Result<Vec<String>, String> {
-    let language = language_id(path, text)?;
-    let (point, prefix) = at_cursor(text, row, col)?;
-    let (_, result) = query(
-        server_command()?,
-        &language,
-        text,
-        point,
-        LspClient::completion,
-    )
-    .map_err(|err| format!("CSS 语言服务异常 {err}"))?;
-    Ok(choices(&result, prefix))
+    let mut session = CssSession::default();
+    let names = session.complete(path, text, row, col)?;
+    session.shutdown()?;
+    Ok(names)
 }
 
 // Never clamp a malformed position into the document or split a UTF-16 surrogate pair.
@@ -309,18 +368,10 @@ pub fn definition(
     row: usize,
     col: usize,
 ) -> Result<(PathBuf, usize, usize), String> {
-    let language = language_id(path, text)?;
-    let (point, _) = at_cursor(text, row, col)?;
-    let (uri, result) = query(
-        server_command()?,
-        &language,
-        text,
-        point,
-        LspClient::definition,
-    )
-    .map_err(|err| format!("CSS 语言服务异常 {err}"))?;
-    let (line, character) = definition_target(&result, &uri, text)?;
-    Ok((path.to_path_buf(), line, character))
+    let mut session = CssSession::default();
+    let target = session.definition(path, text, row, col)?;
+    session.shutdown()?;
+    Ok(target)
 }
 
 #[cfg(test)]
@@ -443,6 +494,40 @@ mod tests {
         assert_eq!(
             definition(path, unicode, 1, 28).unwrap(),
             (path.to_owned(), 0, 15)
+        );
+    }
+
+    #[test]
+    #[ignore = "requires installed CSS server and Node.js; records paired worker timings"]
+    fn installed_css_session_timings() {
+        use std::time::Instant;
+        let path = Path::new("sample.css");
+        let text = "/*🙂*/ .a { col";
+        let mut session = CssSession::default();
+        let mut cold = [0u128; 9];
+        let mut warm = [0u128; 9];
+        for pair in cold.iter_mut().zip(&mut warm) {
+            for sample in [pair.0, pair.1] {
+                let start = Instant::now();
+                let names = session.complete(path, text, 0, 14).unwrap();
+                *sample = start.elapsed().as_micros();
+                assert!(names.iter().any(|s| s == "color"), "{names:?}");
+            }
+            let other = Path::new("accent.css");
+            let definition =
+                "/*🙂*/ :root { --accent: red; }\r\n/*🙂*/ .card { color: var(--accent); }";
+            assert_eq!(
+                session.definition(other, definition, 1, 28).unwrap(),
+                (other.to_owned(), 0, 15)
+            );
+            session.shutdown().unwrap();
+        }
+        println!("CSS completion us cold={cold:?} warm={warm:?}");
+        cold.sort_unstable();
+        warm.sort_unstable();
+        println!(
+            "CSS completion us n=9 cold_p50={} warm_p50={}",
+            cold[4], warm[4]
         );
     }
 }
