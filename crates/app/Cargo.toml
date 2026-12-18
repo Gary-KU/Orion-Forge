@@ -1,6 +1,6 @@
 [package]
 name = "forgeterm"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 
 [dependencies]
@@ -9,6 +9,7 @@ gpui = "0.2.2"
 forge-terminal = {path = "../terminal"}
 forge-editor = {path = "../editor"}
 forge-remote = {path = "../remote"}
+forge-remote-agent = {path = "../remote-agent"}
 unicode-width = "0.2"
 forge-project = {path = "../project"}
 unicode-segmentation = "1.12"

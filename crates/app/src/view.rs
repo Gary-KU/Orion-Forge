@@ -58,11 +58,11 @@ fn button(
         }))
 }
 impl Editor {
-    fn frame(&self, grid: (u16, u16), breakpoint: Option<u32>) -> Frame {
+    fn frame(&self, grid: (u16, u16), breakpoints: &[u32]) -> Frame {
         let (row, col) = self.doc.cursor();
         let mut lines = Vec::new();
         for n in self.top..(self.top + grid.1 as usize).min(self.doc.line_count()) {
-            let marked = breakpoint.is_some_and(|line| line as usize == n + 1);
+            let marked = breakpoints.binary_search(&((n + 1) as u32)).is_ok();
             let mut line = vec![Run {
                 text: format!("{:>5}{} ", n + 1, if marked { '●' } else { ' ' }),
                 fg: if marked {
@@ -497,13 +497,27 @@ impl Workspace {
                     cx,
                 ));
             } else {
-                let mark = match self.debugger.line(ed) {
-                    Some(line) => format!("断点 · 第 {line} 行"),
-                    None => "设置断点".to_owned(),
+                let lines = self.debugger.lines(ed);
+                let mark = if lines
+                    .binary_search(&((ed.doc.cursor().0 + 1) as u32))
+                    .is_ok()
+                {
+                    "移除当前断点"
+                } else {
+                    "设置断点"
                 };
                 side = side
                     .child(header("本地调试"))
-                    .child(button(39, mark, "F9", Action::Breakpoint, cx))
+                    .child(button(39, mark.into(), "F9", Action::Breakpoint, cx))
+                    .when(!lines.is_empty(), |d| {
+                        d.child(button(
+                            45,
+                            format!("清除全部 · {}", lines.len()),
+                            "⇧ F9",
+                            Action::ClearBreakpoints,
+                            cx,
+                        ))
+                    })
                     .child(button(40, "选择程序并调试".into(), "F5", Action::Debug, cx));
             }
         }
@@ -809,6 +823,7 @@ impl Workspace {
                 (1, "r", "刷新 R"),
                 (2, "n", "新建 N"),
                 (3, "s", self.file_worker.sort_label()),
+                (5, "f", "远程搜索 F"),
                 (4, "d", "断开 D"),
             ] {
                 tools = tools.child(
@@ -906,6 +921,10 @@ impl Workspace {
             Mode::Publish => ("在私有目录发布新修订？保留原件", p.value.clone()),
             Mode::Upload(..) => ("上传到私有目录？若目标存在将停止", p.value.clone()),
             Mode::Mkdir(_) => ("新建远程目录 · 仅输入一级目录名", p.value.clone()),
+            Mode::AgentSearch(_) => (
+                "远程搜索 · Enter 通过 SSH 启动 ~/.local/bin/forge-remote-agent",
+                p.value.clone(),
+            ),
             Mode::AddSsh => ("收藏 SSH   名称 | user@host:port", p.value.clone()),
             Mode::AddSftp => ("收藏 SFTP   名称 | user@host:port", p.value.clone()),
             Mode::DeleteProfile => ("移除本地收藏？", p.value.clone()),
@@ -960,7 +979,7 @@ impl Workspace {
                     ),
             )
             .children(match &p.mode {
-                Mode::Mkdir(panel) => match &panel.items {
+                Mode::Mkdir(panel) | Mode::AgentSearch(panel) => match &panel.items {
                     picker::Choices::Files { host, dir, .. } => Some(
                         div()
                             .mt_2()
@@ -1127,7 +1146,7 @@ impl Render for Workspace {
                         n
                     );
                 }
-                Rc::new(ed.frame(self.grid, self.debugger.line(ed)))
+                Rc::new(ed.frame(self.grid, self.debugger.lines(ed)))
             }
             None => Rc::new(Frame {
                 lines: vec![vec![Run {
@@ -1158,7 +1177,7 @@ impl Render for Workspace {
                     }
                     s.frame.clone()
                 }
-                Content::Code(ed) => Rc::new(ed.frame(self.grid, self.debugger.line(ed))),
+                Content::Code(ed) => Rc::new(ed.frame(self.grid, self.debugger.lines(ed))),
             });
         let body = div()
             .relative()

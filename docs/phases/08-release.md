@@ -1,5 +1,7 @@
 # 阶段 08 · 发布检查与未完成项
 
+0.8.0 提供 Windows 安装包、便携源码包和独立 Linux x86-64 代理。代理只在用户自行部署的账号下按请求启动。见[验收记录](../performance/0.8-windows.md)、[运行输出](../performance/0.8-results.txt)及[代理说明](../../crates/remote-agent/README.md)。172 项测试通过。签名、许可材料和长稳测试仍待完成。
+
 0.7.0 的 [Windows 验收](../performance/0.7-windows.md) 与 [原始输出](../performance/0.7-results.txt) 覆盖构建、158 项测试、SSH 回环、真实 LLDB 和 clangd、安装包解包验证。程序未签名，许可材料缺口仍有 27 项，仅供私有预览。[0.6 修订版 CI](https://github.com/Gary-KU/Orion-Forge/actions/runs/50261458885) 的三平台任务和审计均已通过。0.7 的跨平台结论以其独立工作流为准。
 
 [阶段索引](README.md) · [0.4 验收记录](../performance/0.4-windows.md) · [0.3 验收记录](../performance/0.3-windows.md) · [历史交付状态](../architecture/status.md) · [工作区说明](../../README.md)

@@ -133,14 +133,34 @@ pub(super) async fn debugger(window: AnyWindowHandle, view: &Entity<Workspace>, 
         .lines()
         .position(|s| s.ends_with("// breakpoint"))
         .unwrap();
+    let second = contents
+        .lines()
+        .position(|s| s.ends_with("// second breakpoint"))
+        .unwrap();
+    let expected = [row as u32 + 1, second as u32 + 1];
     let mut doc = Document::open(&source).unwrap();
-    doc.set_cursor(row, 0);
+    doc.set_cursor(second, 0);
     view.update(cx, |s, _| {
         s.tabs.push(Tab::local_document(source, doc));
         s.select(s.tabs.len() - 1);
     })
     .unwrap();
     lsp::press(window, view, "f9", false, cx);
+    view.update(cx, |s, _| {
+        let Content::Code(ed) = &mut s.tabs[s.active].content else {
+            unreachable!()
+        };
+        ed.doc.set_cursor(row, 0);
+    })
+    .unwrap();
+    lsp::press(window, view, "f9", false, cx);
+    view.update(cx, |s, _| {
+        let Content::Code(ed) = &s.tabs[s.active].content else {
+            unreachable!()
+        };
+        assert_eq!(s.debugger.lines(ed), expected);
+    })
+    .unwrap();
     for allow in [false, true] {
         view.update(cx, |s, cx| {
             s.confirm_debug_fixture(adapter.clone(), program.clone(), cx)
@@ -152,9 +172,9 @@ pub(super) async fn debugger(window: AnyWindowHandle, view: &Entity<Workspace>, 
                 matches!(
                     &s.picker,
                     Some(picker::Picker {
-                        items: picker::Choices::Launch(_),
+                        items: picker::Choices::Launch(request),
                         selected: 0
-                    })
+                    }) if request.paths()[2].ends_with(&format!("{}, {}", expected[0], expected[1]))
                 ),
                 "{}",
                 s.status
@@ -183,6 +203,7 @@ pub(super) async fn debugger(window: AnyWindowHandle, view: &Entity<Workspace>, 
             p.variables.len()
         );
         assert_eq!(p.line as usize, row + 1);
+        assert_eq!(p.reason, "breakpoint");
         assert!(!p.frames.is_empty());
         assert!(
             p.variables
@@ -193,12 +214,32 @@ pub(super) async fn debugger(window: AnyWindowHandle, view: &Entity<Workspace>, 
     .unwrap();
     lsp::press(window, view, "f10", false, cx);
     wait_for_dap(window, view, cx, false).await;
-    view.update(cx,|s,_|{
-        let p=s.debugger.paused().unwrap_or_else(||panic!("step: {}",s.status));
-        assert!(p.line > row as u32+1);
+    view.update(cx, |s, _| {
+        let p = s.debugger.paused().unwrap_or_else(|| panic!("step: {}",s.status));
+        assert!(p.line > expected[0] && p.line < expected[1]);
+        assert_eq!(p.reason, "step");
         assert!(matches!(&s.tabs[s.active].content,Content::Code(ed) if ed.doc.cursor().0+1==p.line as usize));
-        eprintln!("DAP next: reason={} line={} source_cursor=true",p.reason,p.line);
+        eprintln!("DAP next: reason={} line={} source_cursor=true", p.reason,p.line);
     }).unwrap();
+    lsp::press(window, view, "f5", false, cx);
+    wait_for_dap(window, view, cx, false).await;
+    view.update(cx, |s, _| {
+        let p = s
+            .debugger
+            .paused()
+            .unwrap_or_else(|| panic!("second: {}", s.status));
+        assert_eq!(p.reason, "breakpoint");
+        assert_eq!(p.line, expected[1]);
+        let Content::Code(ed) = &s.tabs[s.active].content else {
+            unreachable!()
+        };
+        assert_eq!(ed.doc.cursor().0, second);
+        eprintln!(
+            "DAP second: reason={} line={} source_cursor=true",
+            p.reason, p.line
+        );
+    })
+    .unwrap();
     lsp::press(window, view, "f5", false, cx);
     wait_for_dap(window, view, cx, true).await;
     view.update(cx, |s, _| {
@@ -206,7 +247,7 @@ pub(super) async fn debugger(window: AnyWindowHandle, view: &Entity<Workspace>, 
         eprintln!("DAP UI: default_cancel=true continue=true exited=true");
     })
     .unwrap();
-    // The same saved breakpoint remains armed. Stop a second live debugger
+    // Both saved breakpoints remain armed. Stop a second live debugger
     // while the owned target is paused and wait for teardown to complete.
     view.update(cx, |s, cx| s.confirm_debug_fixture(adapter, program, cx))
         .unwrap();
@@ -223,6 +264,15 @@ pub(super) async fn debugger(window: AnyWindowHandle, view: &Entity<Workspace>, 
     view.update(cx, |s, _| {
         assert_eq!(s.status, "已停止调试");
         eprintln!("DAP UI: relaunch=true shift_f5=true stopped=true");
+    })
+    .unwrap();
+    lsp::press(window, view, "f9", true, cx);
+    view.update(cx, |s, _| {
+        let Content::Code(ed) = &s.tabs[s.active].content else {
+            unreachable!()
+        };
+        assert!(s.debugger.lines(ed).is_empty());
+        eprintln!("DAP UI: multiple=true shift_f9=true cleared=true");
     })
     .unwrap();
 }

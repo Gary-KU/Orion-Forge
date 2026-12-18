@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod agent;
 mod connect;
 mod debug;
 mod files;
@@ -48,6 +49,7 @@ impl Tab {
     }
 }
 enum Mode {
+    AgentSearch(Box<picker::Picker>),
     Mkdir(Box<picker::Picker>),
     Restore(Box<layout::Layout>),
     Upload(RemoteFile, Upload, Box<picker::Picker>),
@@ -105,6 +107,7 @@ struct Workspace {
 #[derive(Clone)]
 enum Action {
     Breakpoint,
+    ClearBreakpoints,
     Debug,
     Step,
     EndDebug,
@@ -319,6 +322,7 @@ impl Workspace {
             return;
         };
         match mode {
+            Mode::AgentSearch(panel) => self.search_remote(*panel, value, cx),
             Mode::Mkdir(picker) => self.create_directory(*picker, value, cx),
             Mode::Restore(snapshot) => self.restore_layout(*snapshot, cx),
             Mode::Publish => self.publish(cx),
@@ -383,6 +387,7 @@ impl Workspace {
         }
         match action {
             Action::Breakpoint => self.toggle_breakpoint(),
+            Action::ClearBreakpoints => self.clear_breakpoints(),
             Action::Debug => self.debug_command(false, cx),
             Action::Step => self.debug_command(true, cx),
             Action::EndDebug => self.end_debug(),
@@ -551,6 +556,7 @@ fn main() {
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-navigation"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-lsp"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-sftp"))
+        || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-agent"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-dap"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-clang"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-workspace"))

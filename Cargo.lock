@@ -1845,6 +1845,18 @@ name = "forge-remote"
 version = "0.1.0"
 
 [[package]]
+name = "forge-remote-agent"
+version = "0.8.0"
+dependencies = [
+ "forge-project",
+ "forge-remote",
+ "forge-tools",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "forge-terminal"
 version = "0.1.0"
 dependencies = [
@@ -1865,13 +1877,14 @@ dependencies = [
 
 [[package]]
 name = "forgeterm"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "async-channel 2.5.0",
  "embed-resource",
  "forge-editor",
  "forge-project",
  "forge-remote",
+ "forge-remote-agent",
  "forge-terminal",
  "forge-tools",
  "gpui",

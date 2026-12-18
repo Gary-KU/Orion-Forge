@@ -69,8 +69,17 @@ pub(super) fn adapter() {
         .as_u64()
         .unwrap() as u32;
     let path = &points["arguments"]["source"]["path"];
-    response(&points, json!({"breakpoints":[{"verified":line!=13}]}));
-    if line == 13 {
+    if line == 16 {
+        send(json!({"type":"event","event":"terminated"}));
+        return disconnected();
+    }
+    let requested = points["arguments"]["breakpoints"].as_array().unwrap();
+    let confirmed: Vec<_> = requested
+        .iter()
+        .map(|p| json!({"verified":p["line"] != 13,"line":p["line"]}))
+        .collect();
+    response(&points, json!({"breakpoints":confirmed}));
+    if confirmed.iter().any(|p| p["verified"] == false) {
         return disconnected();
     }
     let configured = expect("configurationDone");
@@ -79,6 +88,17 @@ pub(super) fn adapter() {
     send(json!({"type":"event","event":"stopped","body":{"reason":"breakpoint","threadId":7}}));
     response(&launch, json!({}));
     inspect(path, line);
+    if line == 17 {
+        assert_eq!(
+            points["arguments"]["breakpoints"],
+            json!([{"line":17},{"line":21}])
+        );
+        let resume = expect("continue");
+        send(json!({"type":"event","event":"stopped","body":{"reason":"breakpoint","threadId":7}}));
+        response(&resume, json!({}));
+        inspect(path, 21);
+        return disconnected();
+    }
     if line == 14 {
         return disconnected();
     }
@@ -105,7 +125,7 @@ fn launch(line: u32) -> Launch {
         adapter: env::current_exe().unwrap(),
         program: env::current_exe().unwrap(),
         source: Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs"),
-        line,
+        lines: vec![line],
     }
 }
 
@@ -131,6 +151,17 @@ pub(super) fn check() {
     session.stop().unwrap();
 
     assert!(matches!(Session::start(launch(13)),Err(e) if e.contains("断点未解析")));
+    assert!(matches!(Session::start(launch(16)),Err(e) if e.contains("确认断点前退出")));
+    let mut partial = launch(12);
+    partial.lines.push(13);
+    assert!(matches!(Session::start(partial),Err(e) if e.contains("第 13 行断点未解析")));
+    let mut multiple = launch(17);
+    multiple.lines.push(21);
+    let (mut session, first) = Session::start(multiple).unwrap();
+    assert!(matches!(first, Outcome::Paused(p) if p.line==17));
+    assert!(matches!(session.resume(false).unwrap(), Outcome::Paused(p) if p.line==21));
+    session.stop().unwrap();
+    println!("LLDB DAP multi: lines=17,21 partial_rejected=true premature_exit_rejected=true");
     let (session, _) = Session::start(launch(14)).unwrap();
     session.stop().unwrap();
     let cancel = Arc::new(AtomicBool::new(false));

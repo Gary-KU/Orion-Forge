@@ -24,6 +24,7 @@ pub(super) fn put(out: &mut Vec<u8>, data: &[u8]) {
 
 pub(super) struct Attrs {
     pub size: Option<u64>,
+    pub modified: Option<u32>,
     mode: u32,
 }
 impl Attrs {
@@ -72,9 +73,12 @@ impl<'a> Reader<'a> {
             self.take(8)?;
         }
         let mode = if flags & 4 != 0 { self.u32()? } else { 0 };
-        if flags & 8 != 0 {
-            self.take(8)?;
-        }
+        let modified = if flags & 8 != 0 {
+            self.take(4)?; // atime may change as a result of reading.
+            Some(self.u32()?)
+        } else {
+            None
+        };
         if flags & 0x80000000 != 0 {
             let count = self.u32()?;
             if count > 128 {
@@ -85,7 +89,11 @@ impl<'a> Reader<'a> {
                 self.string()?;
             }
         }
-        Ok(Attrs { size, mode })
+        Ok(Attrs {
+            size,
+            modified,
+            mode,
+        })
     }
 }
 

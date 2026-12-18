@@ -79,6 +79,7 @@ impl Workspace {
                 Mode::AddSsh
                     | Mode::AddSftp
                     | Mode::Browse
+                    | Mode::AgentSearch(_)
                     | Mode::Mkdir(_)
                     | Mode::Ssh
                     | Mode::Sftp
@@ -168,7 +169,8 @@ impl Workspace {
             match k {
                 "escape" => {
                     if let Some(Prompt {
-                        mode: Mode::Upload(_, _, picker) | Mode::Mkdir(picker),
+                        mode:
+                            Mode::Upload(_, _, picker) | Mode::Mkdir(picker) | Mode::AgentSearch(picker),
                         ..
                     }) = self.prompt.take()
                     {
@@ -203,7 +205,14 @@ impl Workspace {
                 cx,
             );
         } else if editor && k == "f9" {
-            self.act(Action::Breakpoint, cx);
+            self.act(
+                if m.shift {
+                    Action::ClearBreakpoints
+                } else {
+                    Action::Breakpoint
+                },
+                cx,
+            );
         } else if editor && k == "f10" {
             self.act(Action::Step, cx);
         } else if editor && m.alt && k == "left" {

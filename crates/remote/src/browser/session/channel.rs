@@ -14,7 +14,7 @@ const MAX_PACKET: usize = 256 * 1024;
 
 pub(super) struct Channel {
     child: Child,
-    tx: SyncSender<Vec<u8>>,
+    tx: SyncSender<(Vec<u8>, usize)>,
     rx: Receiver<io::Result<Vec<u8>>>,
     errors: Receiver<io::Result<Vec<u8>>>,
     serial: u32,
@@ -71,7 +71,7 @@ impl Channel {
                 return Err(e);
             }
         };
-        let (tx, commands) = mpsc::sync_channel::<Vec<u8>>(1);
+        let (tx, commands) = mpsc::sync_channel::<(Vec<u8>, usize)>(1);
         let (replies, rx) = mpsc::sync_channel(1);
         let mut this = Self {
             child,
@@ -85,13 +85,17 @@ impl Channel {
         thread::Builder::new()
             .name("sftp-subsystem".into())
             .spawn(move || {
-                for request in commands {
-                    let result = input
-                        .write_all(&request)
-                        .and_then(|_| response(&mut output, request));
-                    let failed = result.is_err();
-                    if replies.send(result).is_err() || failed {
-                        break;
+                for (mut request, count) in commands {
+                    if let Err(e) = input.write_all(&request) {
+                        let _ = replies.send(Err(e));
+                        return;
+                    }
+                    for _ in 0..count {
+                        let result = response(&mut output, std::mem::take(&mut request));
+                        let failed = result.is_err();
+                        if replies.send(result).is_err() || failed {
+                            return;
+                        }
                     }
                 }
             })
@@ -133,7 +137,14 @@ impl Channel {
         request.push(kind);
         request.extend_from_slice(&id.to_be_bytes());
         request.extend_from_slice(body);
-        self.tx.try_send(request).map_err(|_| self.failure())?;
+        self.tx.try_send((request, 1)).map_err(|_| self.failure())?;
+        self.receive()
+    }
+
+    fn receive(&mut self) -> Result<()> {
+        if Instant::now() >= self.deadline {
+            return Err(Failure::Deadline);
+        }
         let timeout = self.deadline.saturating_duration_since(Instant::now());
         self.packet = match self.rx.recv_timeout(timeout) {
             Ok(Ok(data)) => data,
@@ -149,11 +160,102 @@ impl Channel {
         self.exchange(kind, self.serial, &body)?;
         packet::decode(&self.packet, self.serial, expect)
     }
+
+    /// All requests together fit a small stdin pipe even for 256-byte handles.
+    /// Match by request ID: a server can legally send replies out of order.
+    pub fn read_window(&mut self, handle: &[u8], start: u64, out: &mut [u8]) -> Result<()> {
+        let n = out.len().div_ceil(BLOCK);
+        if !(1..=WINDOW).contains(&n) || handle.len() > 260 {
+            return Err(BAD.into());
+        }
+        let mut request = std::mem::take(&mut self.packet);
+        request.clear();
+        let first = self.serial.wrapping_add(1);
+        for (i, block) in out.chunks(BLOCK).enumerate() {
+            self.serial = self.serial.wrapping_add(1);
+            request.extend_from_slice(&((17 + handle.len()) as u32).to_be_bytes());
+            request.push(packet::READ);
+            request.extend_from_slice(&self.serial.to_be_bytes());
+            request.extend_from_slice(handle);
+            request.extend_from_slice(&(start + (i * BLOCK) as u64).to_be_bytes());
+            request.extend_from_slice(&(block.len() as u32).to_be_bytes());
+        }
+        if Instant::now() >= self.deadline {
+            return Err(Failure::Deadline);
+        }
+        self.tx.try_send((request, n)).map_err(|_| self.failure())?;
+        let mut lengths = [0; WINDOW];
+        for _ in 0..n {
+            self.receive()?;
+            accept_reply(&self.packet, first, &mut lengths[..n], out)?;
+        }
+        // Short DATA replies are legal. Fill gaps only after draining the window.
+        for (i, block) in out.chunks_mut(BLOCK).enumerate() {
+            let mut used = lengths[i];
+            while used < block.len() {
+                let mut data = handle.to_vec();
+                data.extend_from_slice(&(start + (i * BLOCK + used) as u64).to_be_bytes());
+                data.extend_from_slice(&((block.len() - used) as u32).to_be_bytes());
+                let body = self.request(packet::READ, data, packet::DATA)?;
+                used += copy_block(body, &mut block[used..])?;
+            }
+        }
+        Ok(())
+    }
+}
+
+const WINDOW: usize = 12;
+const BLOCK: usize = 32 * 1024;
+pub(super) const WINDOW_BYTES: usize = WINDOW * BLOCK;
+
+fn accept_reply(packet: &[u8], first: u32, lengths: &mut [usize], out: &mut [u8]) -> Result<()> {
+    let id = u32::from_be_bytes(packet.get(1..5).ok_or(BAD)?.try_into().unwrap());
+    let i = id.wrapping_sub(first) as usize;
+    if i >= lengths.len() || lengths[i] != 0 {
+        return Err(BAD.into());
+    }
+    let body = packet::decode(packet, id, packet::DATA)?;
+    let slot = out.get_mut(i * BLOCK..).ok_or(BAD)?;
+    let len = slot.len().min(BLOCK);
+    lengths[i] = copy_block(body, &mut slot[..len])?;
+    Ok(())
+}
+
+fn copy_block(body: Option<Reader<'_>>, out: &mut [u8]) -> Result<usize> {
+    let mut body = body.ok_or("远端文件提前结束")?;
+    let data = body.string()?;
+    body.end()?;
+    if data.is_empty() || data.len() > out.len() {
+        return Err(BAD.into());
+    }
+    out[..data.len()].copy_from_slice(data);
+    Ok(data.len())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn window_accepts_reordering_but_rejects_duplicates_and_overruns() {
+        let mut bytes = vec![0; BLOCK + 1];
+        let mut used = [0; 2];
+        let mut reply = |id: u32, payload: &[u8]| {
+            let mut data = vec![packet::DATA];
+            data.extend_from_slice(&id.to_be_bytes());
+            packet::put(&mut data, payload);
+            accept_reply(&data, u32::MAX, &mut used, &mut bytes)
+        };
+        assert!(reply(1, b"x").is_err());
+        assert!(reply(0, b"xx").is_err());
+        assert!(reply(0, b"").is_err());
+        reply(0, b"b").unwrap();
+        assert!(reply(0, b"z").is_err());
+        reply(u32::MAX, b"abc").unwrap();
+        assert_eq!(used, [3, 1]);
+        assert_eq!(&bytes[..3], b"abc");
+        assert_eq!(bytes[BLOCK], b'b');
+    }
+
     #[test]
     fn reject_short_and_oversized_frames_before_allocating() {
         for len in [0u32, 4, MAX_PACKET as u32 + 1, u32::MAX] {

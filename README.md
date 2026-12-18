@@ -1,10 +1,10 @@
-# ForgeTerm 0.7.0 · Windows x64 研发预览
+# ForgeTerm 0.8.0 · Windows x64 研发预览
 
 Orion Forge 仓库中的 Rust 原生终端和编辑工作区。使用 GPUI、Alacritty 终端内核和 Rope 文本缓冲区。
 
 ## 安装与首次启动
 
-运行 **ForgeTerm-Setup-0.7.0-x64.exe**，或解压便携包后运行 **ForgeTerm.exe**。安装版只为当前用户添加开始菜单快捷方式和卸载项。安装器不会创建桌面图标或设置开机自启。[0.4.1 安装向导截图](docs/media/installer.png) · [打包与卸载说明](packaging/README.md) · [本版验证](docs/performance/0.7-windows.md)
+运行 **ForgeTerm-Setup-0.8.0-x64.exe**，或解压便携包后运行 **ForgeTerm.exe**。安装版只为当前用户添加开始菜单快捷方式和卸载项。安装器不会创建桌面图标或设置开机自启。[0.4.1 安装向导截图](docs/media/installer.png) · [打包与卸载说明](packaging/README.md) · [本版验证](docs/performance/0.8-windows.md)
 
 ![首次选择默认终端](docs/media/welcome.png)
 
@@ -13,6 +13,8 @@ Orion Forge 仓库中的 Rust 原生终端和编辑工作区。使用 GPUI、Ala
 3. 再次启动会直达默认终端。在侧栏点「欢迎与启动设置」可以重新选择，也可以运行 `ForgeTerm.exe --welcome`。方向键或 Tab 切换，Enter 继续，Backspace 返回，Esc 取消。直接传入文件路径时沿用旧版启动行为。
 
 ## 版本记录
+
+**0.8 加入远程项目搜索、下载中断恢复与同文件多断点。** 在图形 SFTP 的项目子目录按 F 搜索服务器上的代码，需预先部署[可选 Linux 代理](crates/remote-agent/README.md)。下载在连接中断后最多重连一次，核对已有内容后继续写入。Windows 大项目 CSS 引用查找改为小批量复用目录句柄。
 
 **0.7 支持复用图形 SFTP 连接和本地图形调试。** 从「远程文件」进入同一主机的多个目录，按 E 读取文本时沿用已有连接。按 N 新建目录、S 排序、D 断开。调试本机程序时，用 F9 在已保存的源文件中设置断点，F5 选择程序并确认。安装包不含调试工具，使用前请阅读[LLDB 配置和权限](docs/phases/06-remote-debug.md)。
 
@@ -49,7 +51,7 @@ Orion Forge 仓库中的 Rust 原生终端和编辑工作区。使用 GPUI、Ala
 | 编辑 | Ctrl+O 打开已有 UTF-8 文件，Ctrl+S 保存，Ctrl+Z / Ctrl+Y 撤销与重做，Ctrl+F 查找。Ctrl+Shift+W 关闭标签，脏文件先确认 |
 | 大文件 | 超过 16 MiB 自动切换为 64 KiB 只读分块查看。Ctrl+PgUp / PgDn 翻块，Ctrl+Home / End 首尾块。行号和查找限定于当前块。超长行可能跨块，非 UTF-8 字节以替代字符显示 |
 | 项目 | 打开目录后点击「项目文件」中的目录展开或收起，单击文件打开。后续终端和 Git 使用新工作目录。Ctrl+Shift+F 搜索区分大小写的文本，最多列出 100 项结果。Git 状态需要 git |
-| 本机调试 | 将 `FORGETERM_LLDB_DAP` 设为可信 lldb-dap 的绝对路径。每窗口一个断点。暂停后侧栏显示调用栈和局部变量，F10 单步跳过，F5 继续，Shift+F5 停止。见 [Rust 样例](benchmarks/debuggee.rs) |
+| 本机调试 | 将 `FORGETERM_LLDB_DAP` 设为可信 lldb-dap 的绝对路径。F9 增删当前行断点，Shift+F9 清空，支持同文件 64 个断点。F5 选择程序或继续，F10 单步跳过，Shift+F5 停止。见 [Rust 样例](benchmarks/debuggee.rs) |
 
 ## 构建与验证
 
@@ -76,4 +78,4 @@ cargo run --manifest-path fuzz/Cargo.toml --locked --release
 - [实际性能记录](docs/performance/0.4-windows.md) · [微基准方法](docs/terminal-bench.md) · [确定性差分测试](fuzz/README.md)
 - [许可证清单及原文](docs/licenses/README.md) · [RustSec 核查](docs/security.md)
 
-**使用边界**　这是能运行的开发版本。未完成远端代理、实时终端进程恢复、中断续传、生产级编辑和调试工作流。不要用它替换唯一的日常工作环境或直接对外分发。
+**使用边界**　这是能运行的开发版本。远端代理当前只做搜索，下载恢复限定在同一任务内。仍缺少远端调试、终端进程恢复、跨重启续传和完整编辑工作流。请保留原有工作环境，不要直接对外分发。

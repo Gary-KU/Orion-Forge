@@ -1,7 +1,7 @@
-//! One selected local source line, one authorized program, one owner of the
+//! One saved source document, one authorized program, one owner of the
 //! blocking adapter. The UI never waits for the debuggee or reads its paths.
 use super::*;
-use forge_tools::debug::{Launch, Outcome, Pause, Session as Dap};
+use forge_tools::debug::{Launch, MAX_BREAKPOINTS, Outcome, Pause, Session as Dap};
 use std::{
     rc::Weak,
     sync::{
@@ -12,14 +12,15 @@ use std::{
 };
 
 #[derive(Clone)]
-struct Breakpoint {
+struct Breakpoints {
     document: Weak<()>,
     revision: u64,
     source: PathBuf,
-    line: u32,
+    // Sorted and unique. The running session never observes editor mutations.
+    lines: Vec<u32>,
 }
-impl Breakpoint {
-    fn at(tab: &Tab) -> Result<Self, String> {
+impl Breakpoints {
+    fn at(tab: &Tab) -> Result<(Self, u32), String> {
         let Content::Code(editor) = &tab.content else {
             return Err("请先打开本地源码文件".into());
         };
@@ -29,12 +30,16 @@ impl Breakpoint {
         if editor.doc.dirty() || editor.doc.page().is_some() {
             return Err("请保存完整源码，重新编译带调试符号的可执行文件".into());
         }
-        Ok(Self {
-            document: Rc::downgrade(&editor.read_id),
-            revision: editor.doc.stamp().0,
-            source: path.clone(),
-            line: u32::try_from(editor.doc.cursor().0 + 1).map_err(|_| "行号超出范围")?,
-        })
+        let line = i32::try_from(editor.doc.cursor().0 + 1).map_err(|_| "行号超出范围")? as u32;
+        Ok((
+            Self {
+                document: Rc::downgrade(&editor.read_id),
+                revision: editor.doc.stamp().0,
+                source: path.clone(),
+                lines: Vec::new(),
+            },
+            line,
+        ))
     }
     fn matches(&self, editor: &Editor) -> bool {
         self.document.ptr_eq(&Rc::downgrade(&editor.read_id))
@@ -45,10 +50,17 @@ impl Breakpoint {
     fn current(&self, tabs: &[Tab], active: usize) -> bool {
         matches!(tabs.get(active),Some(Tab{content:Content::Code(ed),..}) if self.matches(ed))
     }
+    fn line_list(&self) -> String {
+        self.lines
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 pub struct Confirm {
-    target: Breakpoint,
+    target: Breakpoints,
     launch: Launch,
 }
 impl Confirm {
@@ -59,7 +71,7 @@ impl Confirm {
             format!(
                 "{}  ·  行 {}",
                 self.target.source.display(),
-                self.target.line
+                self.target.line_list()
             ),
         ]
     }
@@ -76,7 +88,7 @@ impl Drop for Active {
 }
 #[derive(Default)]
 pub struct Debugger {
-    breakpoint: Option<Breakpoint>,
+    breakpoints: Option<Breakpoints>,
     run: Option<Active>,
 }
 impl Debugger {
@@ -86,17 +98,73 @@ impl Debugger {
     pub fn paused(&self) -> Option<&Pause> {
         self.run.as_ref()?.paused.as_ref()
     }
-    pub fn line(&self, editor: &Editor) -> Option<u32> {
-        self.breakpoint
+    pub fn lines(&self, editor: &Editor) -> &[u32] {
+        self.breakpoints
             .as_ref()
             .filter(|b| b.matches(editor))
-            .map(|b| b.line)
+            .map_or(&[], |b| &b.lines)
     }
     pub fn description(&self) -> Option<String> {
-        let b = self.breakpoint.as_ref()?;
-        b.document.upgrade()?;
+        let b = self.breakpoints.as_ref()?;
         let name = b.source.file_name()?.to_string_lossy();
-        Some(format!("断点   {name}  ·  {}", b.line))
+        Some(format!(
+            "断点 {}   {name}  ·  {}",
+            b.lines.len(),
+            b.line_list()
+        ))
+    }
+    fn toggle(&mut self, tab: &Tab) -> String {
+        if self.active() {
+            return "请先停止当前调试".into();
+        }
+        let (new, line) = match Breakpoints::at(tab) {
+            Ok(at) => at,
+            Err(message) => return message,
+        };
+        let same = self
+            .breakpoints
+            .as_ref()
+            .is_some_and(|b| matches!(&tab.content, Content::Code(ed) if b.matches(ed)));
+        let replaced = !same && self.breakpoints.is_some();
+        if !same {
+            self.breakpoints = Some(new);
+        }
+        let points = &mut self.breakpoints.as_mut().expect("active document").lines;
+        match points.binary_search(&line) {
+            Ok(idx) => {
+                points.remove(idx);
+                let count = points.len();
+                if count == 0 {
+                    self.breakpoints = None;
+                }
+                format!("已清除第 {line} 行断点   剩余 {count} 个")
+            }
+            Err(_) if points.len() >= MAX_BREAKPOINTS => {
+                format!("每份源码最多 {MAX_BREAKPOINTS} 个断点")
+            }
+            Err(idx) => {
+                points.insert(idx, line);
+                let action = if replaced {
+                    "已替换旧断点组"
+                } else {
+                    "已设断点"
+                };
+                format!(
+                    "{action}   第 {line} 行   共 {} 个   F5 选择待调试程序",
+                    points.len()
+                )
+            }
+        }
+    }
+    fn clear(&mut self) -> String {
+        if self.active() {
+            return "请先停止当前调试".into();
+        }
+        if self.breakpoints.take().is_some() {
+            "已清除全部断点".into()
+        } else {
+            "当前没有断点".into()
+        }
     }
 }
 
@@ -124,30 +192,23 @@ fn drive(
 
 impl Workspace {
     pub fn toggle_breakpoint(&mut self) {
-        if self.debugger.active() {
-            self.status = "请先停止当前调试".into();
-            return;
+        if let Some(tab) = self.tabs.get(self.active) {
+            self.status = self.debugger.toggle(tab);
         }
-        let Some(tab) = self.tabs.get(self.active) else {
-            return;
-        };
-        match Breakpoint::at(tab) {
-            Err(err) => self.status = err,
-            Ok(at) => {
-                if self
-                    .debugger
-                    .breakpoint
-                    .as_ref()
-                    .is_some_and(|b| b.current(&self.tabs, self.active) && at.line == b.line)
-                {
-                    self.debugger.breakpoint = None;
-                    self.status = "已清除断点".into();
-                } else {
-                    self.status = format!("已设断点   行 {}    F5 选择待调试程序", at.line);
-                    self.debugger.breakpoint = Some(at);
-                }
-            }
-        }
+    }
+
+    pub fn clear_breakpoints(&mut self) {
+        self.status = self.debugger.clear();
+    }
+
+    // The source and breakpoint set must still match what the user reviewed.
+    fn valid_debug_target(&self, target: &Breakpoints) -> bool {
+        target.current(&self.tabs, self.active)
+            && self
+                .debugger
+                .breakpoints
+                .as_ref()
+                .is_some_and(|b| b.lines == target.lines && b.current(&self.tabs, self.active))
     }
 
     pub fn debug_command(&mut self, step: bool, cx: &mut Context<Self>) {
@@ -175,7 +236,7 @@ impl Workspace {
         }
         let Some(target) = self
             .debugger
-            .breakpoint
+            .breakpoints
             .clone()
             .filter(|b| b.current(&self.tabs, self.active))
         else {
@@ -219,7 +280,7 @@ impl Workspace {
     }
     fn confirm_debug(
         &mut self,
-        target: Breakpoint,
+        target: Breakpoints,
         adapter: PathBuf,
         program: PathBuf,
         cx: &mut Context<Self>,
@@ -228,7 +289,7 @@ impl Workspace {
             adapter,
             program,
             source: target.source.clone(),
-            line: target.line,
+            lines: target.lines.clone(),
         };
         let ticket = self.ticket("正在检查调试器和程序…");
         cx.spawn(async move |this, cx| {
@@ -242,14 +303,14 @@ impl Workspace {
             let _ = this.update(cx, |s, cx| {
                 s.operation = None;
                 match result {
-                    Ok(launch) if target.current(&s.tabs, s.active) => {
+                    Ok(launch) if s.valid_debug_target(&target) => {
                         s.status = "请核对程序路径，默认取消".into();
                         s.picker = Some(picker::Picker::new(picker::Choices::Launch(Confirm {
                             target,
                             launch,
                         })));
                     }
-                    Ok(_) => s.status = "源码已经变化，请重新选择断点".into(),
+                    Ok(_) => s.status = "源码或断点已经变化，请重新确认".into(),
                     Err(e) => s.status = e,
                 }
                 cx.notify();
@@ -263,12 +324,12 @@ impl Workspace {
         program: PathBuf,
         cx: &mut Context<Self>,
     ) {
-        let target = self.debugger.breakpoint.clone().expect("F9 fixture");
+        let target = self.debugger.breakpoints.clone().expect("F9 fixture");
         self.confirm_debug(target, adapter, program, cx);
     }
     pub fn start_debug(&mut self, request: Confirm, cx: &mut Context<Self>) {
-        if self.debugger.active() || !request.target.current(&self.tabs, self.active) {
-            self.status = "源码已变化或调试正在进行，请重新检查".into();
+        if self.debugger.active() || !self.valid_debug_target(&request.target) {
+            self.status = "源码或断点已变化，或调试正在进行，请重新检查".into();
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -361,20 +422,64 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Breakpoint, Content, Document, Tab};
+    use super::{Breakpoints, Content, Debugger, Document, Editor, MAX_BREAKPOINTS, Tab};
+    fn open() -> Tab {
+        let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/debug.rs");
+        Tab::local_document(source.clone(), Document::open(&source).unwrap())
+    }
+    fn editor(tab: &mut Tab) -> &mut Editor {
+        let Content::Code(ed) = &mut tab.content else {
+            unreachable!()
+        };
+        ed
+    }
     #[test]
     fn breakpoint_rejects_modified_or_reopened_source() {
-        let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/debug.rs");
-        let open = || Tab::local_document(source.clone(), Document::open(&source).unwrap());
         let mut tabs = [open(), open()];
-        let b = Breakpoint::at(&tabs[0]).unwrap();
-        assert_eq!(b.line, 1);
+        let (b, line) = Breakpoints::at(&tabs[0]).unwrap();
+        assert_eq!(line, 1);
         assert!(b.current(&tabs, 0));
         assert!(!b.current(&tabs, 1));
         if let Content::Code(e) = &mut tabs[0].content {
             e.doc.insert("// edit");
         }
         assert!(!b.current(&tabs, 0));
-        assert!(Breakpoint::at(&tabs[0]).is_err());
+        assert!(Breakpoints::at(&tabs[0]).is_err());
+    }
+
+    #[test]
+    fn toggles_are_sorted_scoped_to_one_document_and_clearable() {
+        let mut d = Debugger::default();
+        let (mut first, mut other) = (open(), open());
+        for line in [41, 12, 21, 21] {
+            editor(&mut first).doc.set_cursor(line - 1, 0);
+            d.toggle(&first);
+        }
+        assert_eq!(d.lines(editor(&mut first)), &[12, 41]);
+        assert!(d.lines(editor(&mut other)).is_empty());
+        d.toggle(&other);
+        assert_eq!(d.lines(editor(&mut other)), &[1]);
+        assert!(d.lines(editor(&mut first)).is_empty());
+        d.toggle(&other);
+        assert!(d.breakpoints.is_none());
+        d.toggle(&first);
+        editor(&mut first).doc.insert("modified");
+        assert!(d.lines(editor(&mut first)).is_empty());
+        d.clear();
+        assert!(d.breakpoints.is_none());
+    }
+
+    #[test]
+    fn capacity_still_allows_removing_a_breakpoint() {
+        let mut d = Debugger::default();
+        let mut tab = open();
+        for row in 0..=MAX_BREAKPOINTS {
+            editor(&mut tab).doc.set_cursor(row, 0);
+            d.toggle(&tab);
+        }
+        assert_eq!(d.lines(editor(&mut tab)).len(), MAX_BREAKPOINTS);
+        editor(&mut tab).doc.set_cursor(0, 0);
+        d.toggle(&tab);
+        assert_eq!(d.lines(editor(&mut tab)).len(), MAX_BREAKPOINTS - 1);
     }
 }

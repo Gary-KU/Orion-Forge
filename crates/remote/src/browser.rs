@@ -16,6 +16,7 @@ mod transport;
 use transport::{execute, read_retry, run};
 type Client<'a> = dyn Fn() -> Result<Command, String> + 'a;
 pub use revision::{UploadSnapshot, publish, read_text, upload_new};
+pub use session::download::{DownloadReport, download, download_with_report};
 pub use session::{ReadSession, directory_path};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,22 +207,6 @@ fn validate_local(local: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn fetch(mut cmd: Command, remote: &str, local: &Path) -> Result<(), String> {
-    let remote = remote_path(remote)?;
-    validate_local(local)?;
-    if local.symlink_metadata().is_ok() {
-        return Err("本地目标已存在，未覆盖".into());
-    }
-    let stage = Staging::under(local.parent().ok_or("请选择本地文件的保存目录")?)?;
-    cmd.current_dir(&stage.0);
-    run(
-        cmd,
-        format!("@get {remote} payload\n"),
-        Duration::from_secs(300),
-    )?;
-    publish_download(&stage, local)
-}
-
 // Never unlink the requested destination. A concurrent writer may own it,
 // even if our preliminary existence check saw no file.
 fn publish_download(stage: &Staging, local: &Path) -> Result<(), String> {
@@ -238,10 +223,6 @@ fn publish_download(stage: &Staging, local: &Path) -> Result<(), String> {
         std::io::ErrorKind::AlreadyExists => "本地目标已存在，未覆盖".to_owned(),
         _ => "无法创建下载文件，请检查本地写入权限和硬链接支持".to_owned(),
     })
-}
-
-pub fn download(destination: &str, remote: &str, local: &Path) -> Result<(), String> {
-    fetch(client(destination)?, remote, local)
 }
 
 #[cfg(test)]
@@ -317,9 +298,12 @@ mod tests {
     #[test]
     fn local_target_never_overwritten() {
         let temp = Staging::new().unwrap();
+        #[cfg(windows)]
         let target = temp.0.join("payload");
+        #[cfg(unix)]
+        let target = temp.0.canonicalize().unwrap().join("payload");
         fs::write(&target, b"keep").unwrap();
-        let failed = fetch(Command::new("not-a-real-program"), "report.txt", &target).unwrap_err();
+        let failed = download("-invalid", "./report.txt", &target).unwrap_err();
         assert!(failed.contains("已存在"));
         assert_eq!(fs::read(target).unwrap(), b"keep");
     }
@@ -359,11 +343,10 @@ mod tests {
                 is_dir: false
             }]
         );
-        let path = file.to_str().unwrap().replace('\\', "/");
-        let remote = format!("/{}{}", path[..1].to_lowercase(), &path[2..]);
         let output = dest.0.join("payload");
-        fetch(local(), &remote, &output).unwrap();
+        let fetch = || session::download::fixture(Path::new(&server), &source.0, &output);
+        fetch().unwrap();
         assert_eq!(fs::read(&output).unwrap(), b"test\0contents");
-        assert!(fetch(local(), &remote, &output).is_err());
+        assert!(fetch().is_err());
     }
 }

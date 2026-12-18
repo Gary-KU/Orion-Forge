@@ -129,7 +129,7 @@ impl Worker {
         Ok(())
     }
 
-    fn submit<T: Send + 'static>(
+    pub(super) fn submit<T: Send + 'static>(
         &mut self,
         cancel_if_stale: Option<Weak<()>>,
         work: impl FnOnce(&mut ReadSession) -> Reply<T> + Send + 'static,
@@ -230,7 +230,12 @@ impl Workspace {
         );
     }
 
-    pub fn read_remote(&mut self, file: RemoteFile, cx: &mut Context<Self>) {
+    pub fn read_remote(
+        &mut self,
+        file: RemoteFile,
+        location: Option<(usize, String)>,
+        cx: &mut Context<Self>,
+    ) {
         let target = file.clone();
         self.file_request(
             Request::Read,
@@ -239,12 +244,14 @@ impl Workspace {
             move |s, result| {
                 if let Some(i) = s.tabs.iter().position(|t| t.remote_file() == Some(&file)) {
                     s.select(i);
+                    s.reveal_remote_match(location);
                     return;
                 }
                 match result.and_then(|text| Tab::from_remote(file, text)) {
                     Ok(tab) => {
                         s.tabs.push(tab);
                         s.select(s.tabs.len() - 1);
+                        s.reveal_remote_match(location);
                     }
                     Err(err) => s.status = err,
                 }

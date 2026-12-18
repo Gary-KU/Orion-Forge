@@ -76,13 +76,21 @@ struct Published {
     text: Arc<str>,
     revision: u64,
 }
+enum Completed {
+    Download(browser::DownloadReport),
+    Upload,
+    Publish(Published),
+}
 impl Job {
-    fn execute(self) -> Result<Option<Published>, String> {
+    fn execute(self) -> Result<Completed, String> {
         let RemoteFile { host, path } = self.file;
         match self.kind {
-            TaskKind::Download(local) => browser::download(&host, &path, &local)?,
+            TaskKind::Download(local) => {
+                browser::download_with_report(&host, &path, &local).map(Completed::Download)
+            }
             TaskKind::Upload(source) => {
                 source.snapshot.upload(&host, &path)?;
+                Ok(Completed::Upload)
             }
             TaskKind::Publish {
                 original,
@@ -90,15 +98,14 @@ impl Job {
                 revision,
             } => {
                 let path = browser::publish(&host, &path, &original, &edited)?;
-                return Ok(Some(Published {
+                Ok(Completed::Publish(Published {
                     baseline: original,
                     path,
                     text: edited,
                     revision,
-                }));
+                }))
             }
         }
-        Ok(None)
     }
 }
 #[derive(Clone)]
@@ -296,7 +303,7 @@ impl Workspace {
         })
         .detach();
     }
-    fn finish_transfer(&mut self, result: Result<Option<Published>, String>) {
+    fn finish_transfer(&mut self, result: Result<Completed, String>) {
         let Some(Record {
             mut row,
             publishing,
@@ -305,9 +312,21 @@ impl Workspace {
             return;
         };
         match result {
-            Ok(published) => {
+            Ok(completed) => {
                 row.state = "已完成";
-                if let (Some(file), Some(published)) = (publishing, published) {
+                if let Completed::Download(info) = &completed {
+                    let bytes = info.bytes;
+                    if info.reconnected {
+                        row.state = "重连完成";
+                        row.label = format!(
+                            "重连后核对前缀 {} B  ·  共 {bytes} B  ·  {}",
+                            info.verified_prefix, row.label
+                        );
+                    } else {
+                        row.label.push_str(&format!("  ·  {bytes} B"));
+                    }
+                }
+                if let (Some(file), Completed::Publish(published)) = (publishing, completed) {
                     row.label = format!("已发布  {}  {}", file.host, published.path);
                     if !self
                         .tabs
@@ -558,7 +577,7 @@ impl Workspace {
             self.status = "远程编辑上限为 1 MiB，可按 Enter 下载".into();
             return;
         }
-        self.read_remote(file, cx);
+        self.read_remote(file, None, cx);
     }
 }
 

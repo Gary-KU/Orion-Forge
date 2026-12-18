@@ -15,6 +15,9 @@ const MAX_FILES: usize = 2048;
 const MAX_ENTRIES: usize = 20_000;
 const BUDGET: &str = "CSS 搜索超出上限，请打开更小的项目目录";
 
+#[cfg(windows)]
+mod parents;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Definition {
     pub path: PathBuf,
@@ -336,18 +339,18 @@ pub fn source_text(root: &Path, path: &Path) -> Option<String> {
 }
 
 fn allowed_file(root: &Path, path: &Path) -> bool {
-    let (Some(root), Some(path)) = (local(root), local(path)) else {
-        return false;
-    };
-    let Ok(relative) = path.strip_prefix(root) else {
-        return false;
-    };
-    root.parent().is_some()
+    location(root, path).is_some_and(|(root, path)| safe_path(root, path))
+}
+
+fn location<'a>(root: &'a Path, path: &'a Path) -> Option<(&'a Path, &'a Path)> {
+    let (root, path) = (local(root)?, local(path)?);
+    let relative = path.strip_prefix(root).ok()?;
+    (root.parent().is_some()
         && !relative.as_os_str().is_empty()
         && !relative
             .components()
-            .any(|part| part.as_os_str().to_string_lossy().starts_with('.'))
-        && safe_path(root, path)
+            .any(|part| part.as_os_str().to_string_lossy().starts_with('.')))
+    .then_some((root, path))
 }
 
 /// Returns all matching declarations, with stable ordering. Cancellation discards
@@ -412,8 +415,8 @@ fn project_matches(
         }
         files.push(entry.into_path());
     }
-    // Revalidate every ancestor directly before opening each file. Parallelize
-    // independent checks rather than caching a previously safe parent path.
+    // Revalidate every ancestor directly before opening each file. Windows
+    // can reuse pinned directory handles, but never a previous safety result.
     let bytes = AtomicUsize::new(MAX_TOTAL);
     let results = AtomicUsize::new(LIMIT);
     let reserve = |budget: &AtomicUsize, n| {
@@ -427,15 +430,29 @@ fn project_matches(
         let mut hits = Vec::new();
         let mut buffer = Vec::new();
         let finder = memchr::memmem::Finder::new(name);
+        #[cfg(windows)]
+        let mut parents = parents::Batch::default();
         for path in chunk {
             if cancelled() {
                 return Ok(Vec::new());
             }
-            if !allowed(root, path) {
+            #[cfg(windows)]
+            let Some(file) = parents.open(root, path) else {
+                continue;
+            };
+            #[cfg(not(windows))]
+            let file = {
+                if !allowed(root, path) {
+                    continue;
+                }
+                let Ok(file) = File::open(path) else { continue };
+                file
+            };
+            let meta = file.metadata().map_err(|e| e.to_string())?;
+            #[cfg(windows)]
+            if !parents::visible(&meta) {
                 continue;
             }
-            let Ok(file) = File::open(path) else { continue };
-            let meta = file.metadata().map_err(|e| e.to_string())?;
             if !meta.is_file() || meta.len() > MAX_FILE as u64 {
                 return Err(BUDGET.into());
             }

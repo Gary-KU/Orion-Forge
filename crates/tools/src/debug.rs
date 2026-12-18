@@ -1,4 +1,4 @@
-//! Blocking local debugger for one authorized program and one source breakpoint.
+//! Blocking local debugger for one authorized program and one source file.
 //! A worker owns the session, including shutdown. Never call it on the UI thread.
 use crate::{
     DapClient, Message,
@@ -24,14 +24,15 @@ const STOP: Duration = Duration::from_secs(2);
 const MAX_FRAMES: usize = 24;
 const MAX_VARIABLES: usize = 64;
 const CANCELLED: &str = "已取消调试";
+pub const MAX_BREAKPOINTS: usize = 64;
 
 #[derive(Clone, Debug)]
 pub struct Launch {
     pub adapter: PathBuf,
     pub program: PathBuf,
     pub source: PathBuf,
-    /// One-based line in the saved source file.
-    pub line: u32,
+    /// Strictly increasing one-based lines in the saved source file.
+    pub lines: Vec<u32>,
 }
 
 #[derive(Debug)]
@@ -120,8 +121,17 @@ fn native(path: &Path) -> bool {
 
 impl Launch {
     pub fn validate(&self) -> Result<(), String> {
-        if self.line == 0 || self.line > i32::MAX as u32 {
-            return Err("断点必须是有效行号".into());
+        if self.lines.is_empty()
+            || self.lines.len() > MAX_BREAKPOINTS
+            || self
+                .lines
+                .iter()
+                .any(|&line| line == 0 || line > i32::MAX as u32)
+            || self.lines.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(format!(
+                "请提供 1 至 {MAX_BREAKPOINTS} 个按升序排列且不重复的有效断点行号"
+            ));
         }
         if !regular(&self.source) {
             return Err("断点源文件须为本机普通文件的绝对路径".into());
@@ -257,6 +267,28 @@ fn display(value: &Value) -> String {
     text
 }
 
+// DAP replies in request order. Never continue with a partial set or let
+// a silently relocated breakpoint disagree with the editor gutter.
+fn verify_breakpoints(lines: &[u32], body: &Value) -> Result<(), String> {
+    let replies = body["breakpoints"]
+        .as_array()
+        .filter(|items| items.len() == lines.len())
+        .ok_or("调试器确认的断点数量不符")?;
+    for (&line, point) in lines.iter().zip(replies) {
+        if point["verified"] != true {
+            return Err(format!(
+                "第 {line} 行断点未解析，请检查调试符号、可执行行及 LLDB 配套组件（如 lldb-server）"
+            ));
+        }
+        if let Some(actual) = point.get("line")
+            && actual.as_u64() != Some(u64::from(line))
+        {
+            return Err(format!("调试器未精确定位第 {line} 行，请改选可执行行"));
+        }
+    }
+    Ok(())
+}
+
 impl Driver<'_> {
     fn check(&self) -> Result<(), String> {
         if self.cancel.load(Ordering::Acquire) {
@@ -335,37 +367,47 @@ impl Driver<'_> {
             .map_err(transport_error)?;
         // Some adapters answer launch only after configurationDone. LLDB can
         // also send its initialized event after the launch response.
-        let (mut launched, mut requested, mut configured) = (false, false, false);
-        while !(self.ended || launched && configured) {
-            if self.initialized && !requested {
+        #[derive(PartialEq)]
+        enum Setup {
+            Waiting,
+            Sent,
+            Verified,
+            Done,
+        }
+        let mut setup = Setup::Waiting;
+        let mut launched = false;
+        while !(self.ended || launched && setup == Setup::Done) {
+            if self.initialized && setup == Setup::Waiting {
                 self.check()?;
                 self.client
                     .set_breakpoints(
                         ordinary(&launch.source).to_str().ok_or("无效源码路径")?,
-                        &[launch.line],
+                        &launch.lines,
                     )
                     .map_err(transport_error)?;
-                requested = true;
+                setup = Setup::Sent;
             }
             let Some((command, body)) = self.receive(Some(end))? else {
                 continue;
             };
             match command.as_str() {
                 "launch" => launched = true,
-                "setBreakpoints" => {
-                    if body["breakpoints"][0]["verified"] != true {
-                        return Err("断点未解析，请检查调试符号、可执行行及 LLDB 配套组件（如 lldb-server）".into());
-                    }
+                "setBreakpoints" if setup == Setup::Sent => {
+                    verify_breakpoints(&launch.lines, &body)?;
                     if supports_done {
                         self.check()?;
                         self.client.configuration_done().map_err(transport_error)?;
+                        setup = Setup::Verified;
                     } else {
-                        configured = true;
+                        setup = Setup::Done;
                     }
                 }
-                "configurationDone" => configured = true,
+                "configurationDone" if setup == Setup::Verified => setup = Setup::Done,
                 _ => return Err("调试器配置应答异常".into()),
             }
+        }
+        if matches!(setup, Setup::Waiting | Setup::Sent) {
+            return Err("调试器在确认断点前退出".into());
         }
         Ok(())
     }
@@ -497,7 +539,7 @@ mod tests {
             adapter: exe.clone(),
             program: exe,
             source: Path::new(env!("CARGO_MANIFEST_DIR")).join("src/debug.rs"),
-            line: 1,
+            lines: vec![1],
         }
     }
 
@@ -505,10 +547,17 @@ mod tests {
     fn verify_all_paths_and_one_based_lines_before_launch() {
         let config = launch();
         config.validate().unwrap();
-        for line in [0, u32::MAX] {
+        for lines in [
+            vec![],
+            vec![0],
+            vec![1, u32::MAX],
+            vec![1, 1],
+            vec![2, 1],
+            (1..=MAX_BREAKPOINTS as u32 + 1).collect(),
+        ] {
             assert!(
                 Launch {
-                    line,
+                    lines,
                     ..config.clone()
                 }
                 .validate()
@@ -544,9 +593,28 @@ mod tests {
     #[test]
     fn cancelled_start_does_not_validate_or_launch() {
         let mut config = launch();
-        config.line = 0;
+        config.lines.clear();
         let cancel = Arc::new(AtomicBool::new(true));
         assert!(matches!(Session::start_cancellable(config,cancel), Err(e) if e==CANCELLED));
+    }
+
+    #[test]
+    fn every_requested_breakpoint_must_match_its_reply() {
+        let first = json!({"verified":true,"line":3});
+        let second = json!({"verified":true});
+        let validate = |points: Value| verify_breakpoints(&[3, 8], &json!({"breakpoints":points}));
+        assert!(validate(json!([first, second])).is_ok());
+        for reply in [
+            json!(null),
+            json!([first]),
+            json!([first, second, second]),
+            json!([first, {}]),
+            json!([first,{"verified":false}]),
+            json!([first,{"verified":true,"line":9}]),
+            json!([first,{"verified":true,"line":"8"}]),
+        ] {
+            assert!(validate(reply).is_err());
+        }
     }
 
     #[test]

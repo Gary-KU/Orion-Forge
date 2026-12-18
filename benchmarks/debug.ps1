@@ -30,7 +30,9 @@ try {
     if (!$p.WaitForExit(65000)) { throw 'Fixture timed out' }
     $lines = Get-Content -LiteralPath $output
     $lines
-    if ($p.ExitCode -ne 0 -or $lines -notcontains 'DAP UI: relaunch=true shift_f5=true stopped=true') {
+    if ($p.ExitCode -ne 0 -or
+        $lines -notcontains 'DAP UI: relaunch=true shift_f5=true stopped=true' -or
+        $lines -notcontains 'DAP UI: multiple=true shift_f9=true cleared=true') {
         throw "Debugger test incomplete, exit $($p.ExitCode)"
     }
     'debugger_exit=0'

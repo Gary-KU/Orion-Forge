@@ -142,6 +142,30 @@ pub fn sftp(destination: &str) -> Result<CommandSpec, String> {
     connection(Protocol::Sftp, destination)
 }
 
+/// The remote login shell sees a single fixed command. Paths and query text
+/// are sent as framed data on stdin, never interpolated into the command.
+pub fn search_agent(destination: &str) -> Result<CommandSpec, String> {
+    let mut spec = connection(Protocol::BatchSftp, destination)?;
+    let ssh = ssh(destination)?;
+    #[cfg(windows)]
+    if !std::path::Path::new(&ssh.program).is_absolute() {
+        return Err("需要 Windows OpenSSH 客户端".into());
+    }
+    spec.program = ssh.program;
+    spec.args.pop();
+    if let Some(flag) = spec.args.iter_mut().find(|arg| *arg == "-P") {
+        *flag = "-p".into();
+    }
+    spec.args.splice(
+        0..0,
+        ["-T", "-x", "-o", "RemoteCommand=none"].map(str::to_owned),
+    );
+    spec.args.push(ssh.args.last().ok_or("无效主机")?.clone());
+    spec.args
+        .push("./.local/bin/forge-remote-agent --stdio".into());
+    Ok(spec)
+}
+
 /// Only list concrete Host entries. Leave Include, Match, keys and options to OpenSSH.
 fn parse_aliases(config: &str) -> Vec<String> {
     let mut names = BTreeMap::new();

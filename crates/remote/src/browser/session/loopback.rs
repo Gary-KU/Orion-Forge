@@ -30,6 +30,7 @@ impl Drop for Fixture {
             "host.pub",
             "known_hosts",
             "export/sample.txt",
+            "export/blob.bin",
             "rclone.conf",
         ] {
             let _ = fs::remove_file(root.join(file));
@@ -65,6 +66,8 @@ fn encrypted_sftp_with_pinned_host_and_ephemeral_identity() {
     keygen(root, "client");
     fs::create_dir(root.join("export")).unwrap();
     fs::write(root.join("export/sample.txt"), "测试 🌱").unwrap();
+    let data: Vec<u8> = (0..900_000).map(|i| (i % 251) as u8).collect();
+    fs::write(root.join("export/blob.bin"), &data).unwrap();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let addr = listener.local_addr().unwrap();
     drop(listener);
@@ -114,7 +117,7 @@ fn encrypted_sftp_with_pinned_host_and_ephemeral_identity() {
         assert!(Instant::now() < deadline, "fixture did not listen");
         thread::sleep(Duration::from_millis(20));
     }
-    let open = || {
+    let command = || {
         let ssh = subsystem(&format!("fixture@{addr}")).unwrap();
         let mut cmd = Command::new(ssh.get_program());
         cmd.current_dir(root)
@@ -133,8 +136,9 @@ fn encrypted_sftp_with_pinned_host_and_ephemeral_identity() {
                 "client",
             ])
             .args(ssh.get_args());
-        Channel::connect(cmd, Instant::now() + Duration::from_secs(10))
+        cmd
     };
+    let open = || Channel::connect(command(), Instant::now() + Duration::from_secs(10));
     let pin = |file: &str| {
         let key = fs::read_to_string(root.join(file)).unwrap();
         fs::write(
@@ -152,8 +156,9 @@ fn encrypted_sftp_with_pinned_host_and_ephemeral_identity() {
     let start = Instant::now();
     let mut wire = open().unwrap_or_else(|e| panic!("handshake: {}", e.message()));
     let first = wire.list(".").unwrap();
-    assert_eq!(first.len(), 1);
-    assert_eq!(first[0].name, "sample.txt");
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[0].name, "blob.bin");
+    assert_eq!(first[1].name, "sample.txt");
     let cold = start.elapsed().as_micros();
     assert_eq!(wire.read_text("./sample.txt").unwrap(), "测试 🌱");
     let mut times = [0; 9];
@@ -167,5 +172,30 @@ fn encrypted_sftp_with_pinned_host_and_ephemeral_identity() {
     println!(
         "loopback OpenSSH: wrong_key_rejected=true publickey=true read_utf8=true first_list_us={cold} reused_n=9 reused_p50_us={}",
         times[4]
+    );
+    drop(wire);
+    #[cfg(windows)]
+    let local = root.join("payload");
+    #[cfg(unix)]
+    let local = root.canonicalize().unwrap().join("payload");
+    let mut interrupted = false;
+    let report = super::download::fetch(
+        || Ok(command()),
+        "./blob.bin",
+        &local,
+        |channel, _| {
+            if !interrupted {
+                channel.interrupt_fixture();
+                interrupted = true;
+            }
+        },
+    )
+    .unwrap();
+    assert!(report.reconnected);
+    assert_eq!(report.verified_prefix, super::channel::WINDOW_BYTES as u64);
+    assert_eq!(fs::read(local).unwrap(), data);
+    println!(
+        "loopback SFTP download: bytes={} verified_prefix={} reconnect=true identical=true",
+        report.bytes, report.verified_prefix
     );
 }

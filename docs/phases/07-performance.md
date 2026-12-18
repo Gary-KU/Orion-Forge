@@ -2,6 +2,12 @@
 
 [阶段索引](README.md) · [Windows 测量记录](../performance/windows.md) · [原始输出](../performance/verification.txt)
 
+## 0.8 交替测试
+
+[同机对照](../performance/0.8-windows.md) · [原始输出](../performance/0.8-results.txt) · [Windows 目录句柄复用](../adr/0010-css.md)
+
+三组配对的千文件 CSS 查询均命中 32 处。短批次复用后 P50 约为原来的四分之一。计时分布随并行构建与磁盘负载变化，保留所有组，不按不同时间点的最快与最慢值计算比率。
+
 ## 0.7 SFTP 和本机调试
 
 [本机实测](../performance/0.7-windows.md) · [命令输出](../performance/0.7-results.txt) · [调试回归脚本](../../benchmarks/debug.ps1)

@@ -1,6 +1,7 @@
 //! One sequential SFTP v3 subsystem per browser worker. Authentication and
 //! encryption stay in OpenSSH. Only idempotent requests enter read_retry.
 mod channel;
+pub(super) mod download;
 #[cfg(test)]
 mod loopback;
 mod packet;

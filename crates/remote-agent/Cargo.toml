@@ -1,0 +1,14 @@
+[package]
+name = "forge-remote-agent"
+version = "0.8.0"
+edition = "2024"
+
+[dependencies]
+forge-project = { path = "../project" }
+forge-remote = { path = "../remote" }
+forge-tools = { path = "../tools" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

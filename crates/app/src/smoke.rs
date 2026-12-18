@@ -135,6 +135,9 @@ pub fn run(
             if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-sftp")) {
                 platform::sftp(window, &view, cx).await;
             }
+            if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-agent")) {
+                agent_smoke::run(window, &view, cx).await;
+            }
             if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-dap")) {
                 platform::debugger(window, &view, cx).await;
             }
@@ -509,6 +512,7 @@ async fn remote_workflow(window: AnyWindowHandle, view: &Entity<Workspace>, cx: 
     }
 }
 
+mod agent_smoke;
 async fn settle(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
     for _ in 0..300 {
         draw(window, cx);

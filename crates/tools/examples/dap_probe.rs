@@ -57,7 +57,7 @@ fn probe(launch: Launch, cancel: Arc<AtomicBool>) -> Result<(), String> {
     let result = (|| {
         let first = paused(outcome, "breakpoint", start.elapsed())?;
         if first.reason != "breakpoint"
-            || first.line != launch.line
+            || first.line != launch.lines[0]
             || !first
                 .source
                 .as_ref()
@@ -92,10 +92,11 @@ fn main() -> Result<(), String> {
         adapter: PathBuf::from(args.next().ok_or(USAGE)?),
         program: PathBuf::from(args.next().ok_or(USAGE)?),
         source: PathBuf::from(args.next().ok_or(USAGE)?),
-        line: args
-            .next()
-            .and_then(|s| s.to_str()?.parse().ok())
-            .ok_or(USAGE)?,
+        lines: vec![
+            args.next()
+                .and_then(|s| s.to_str()?.parse().ok())
+                .ok_or(USAGE)?,
+        ],
     };
     if args.next().is_some() {
         return Err(USAGE.into());
