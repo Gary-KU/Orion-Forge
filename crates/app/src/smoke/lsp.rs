@@ -43,6 +43,88 @@ fn activate(view: &Entity<Workspace>, relative: &str, cx: &mut AsyncApp) {
     .unwrap();
 }
 
+pub(super) async fn clang(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
+    assert_eq!(std::env::var("FORGETERM_LSP_SMOKE").as_deref(), Ok("1"));
+    let root = std::env::temp_dir().join(format!("ft-clang-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let main = root.join("main.cpp");
+    let header = root.join("answer.hpp");
+    let usage = "int main() { /* 🌱 */ return ";
+    fs::write(
+        &main,
+        format!("#include \"answer.hpp\"\n{usage}answer(); }}\n"),
+    )
+    .unwrap();
+    fs::write(&header, "inline int answer() { return 42; }\n").unwrap();
+    view.update(cx, |s, cx| s.open_project(root.clone(), cx))
+        .unwrap();
+    settle(window, view, cx).await;
+    activate(view, "main.cpp", cx);
+    settle(window, view, cx).await;
+    view.update(cx, |s, _| {
+        let Content::Code(ed) = &mut s.tabs[s.active].content else {
+            panic!("failed to open C++ file")
+        };
+        ed.doc.set_cursor(1, usage.chars().count() + 1);
+    })
+    .unwrap();
+    press(window, view, "f12", false, cx);
+    settle(window, view, cx).await;
+    view.update(cx, |s, cx| {
+        assert!(
+            matches!(
+                &s.picker,
+                Some(picker::Picker {
+                    items: picker::Choices::Trust(_),
+                    selected: 0
+                })
+            ),
+            "{}",
+            s.status
+        );
+        s.pick(1, cx);
+    })
+    .unwrap();
+    settle(window, view, cx).await;
+    view.update(cx, |s, cx| {
+        assert_eq!(
+            s.tabs[s.active].local_key(),
+            Some(layout::local_key(&header)),
+            "{}",
+            s.status
+        );
+        assert!(matches!(&s.tabs[s.active].content, Content::Code(ed) if ed.doc.cursor()==(0,11)));
+        s.act(Action::Back, cx);
+        assert_eq!(s.tabs[s.active].local_key(), Some(layout::local_key(&main)));
+    })
+    .unwrap();
+    press(window, view, "f12", true, cx);
+    settle(window, view, cx).await;
+    view.update(cx, |s, _| {
+        let Some(picker::Picker {
+            items: picker::Choices::Definitions(list),
+            ..
+        }) = &s.picker
+        else {
+            panic!("references: {}", s.status)
+        };
+        assert!(list.entries.iter().any(|hit| layout::local_key(&hit.path)
+            == layout::local_key(&main)
+            && hit.row == 1
+            && hit.column == usage.chars().count()));
+        eprintln!(
+            "clangd: definition=answer.hpp:1:12 back=true references={} utf16=true",
+            list.entries.len()
+        );
+        s.language_worker = Default::default();
+    })
+    .unwrap();
+    for file in [main, header] {
+        fs::remove_file(file).unwrap();
+    }
+    fs::remove_dir(root).unwrap();
+}
+
 pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
     assert_eq!(std::env::var("FORGETERM_LSP_SMOKE").as_deref(), Ok("1"));
     let root = std::env::temp_dir().join(format!("forge navigation 测试 {}", std::process::id()));

@@ -79,6 +79,7 @@ impl Workspace {
                 Mode::AddSsh
                     | Mode::AddSftp
                     | Mode::Browse
+                    | Mode::Mkdir(_)
                     | Mode::Ssh
                     | Mode::Sftp
                     | Mode::Find
@@ -132,6 +133,12 @@ impl Workspace {
         if m.alt && k == "f4" {
             return;
         }
+        if k == "f5" && m.shift && self.debugger.active() {
+            self.end_debug();
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if self.picker.is_some() {
             self.picker_key(k, cx);
             cx.stop_propagation();
@@ -161,7 +168,7 @@ impl Workspace {
             match k {
                 "escape" => {
                     if let Some(Prompt {
-                        mode: Mode::Upload(_, _, picker),
+                        mode: Mode::Upload(_, _, picker) | Mode::Mkdir(picker),
                         ..
                     }) = self.prompt.take()
                     {
@@ -186,6 +193,19 @@ impl Workspace {
                 }
                 _ => return,
             }
+        } else if editor && k == "f5" {
+            self.act(
+                if m.shift {
+                    Action::EndDebug
+                } else {
+                    Action::Debug
+                },
+                cx,
+            );
+        } else if editor && k == "f9" {
+            self.act(Action::Breakpoint, cx);
+        } else if editor && k == "f10" {
+            self.act(Action::Step, cx);
         } else if editor && m.alt && k == "left" {
             self.act(Action::Back, cx);
         } else if editor && k == "f12" {

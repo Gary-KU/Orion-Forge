@@ -58,13 +58,20 @@ fn button(
         }))
 }
 impl Editor {
-    fn frame(&self, grid: (u16, u16)) -> Frame {
+    fn frame(&self, grid: (u16, u16), breakpoint: Option<u32>) -> Frame {
         let (row, col) = self.doc.cursor();
         let mut lines = Vec::new();
         for n in self.top..(self.top + grid.1 as usize).min(self.doc.line_count()) {
+            let marked = breakpoint.is_some_and(|line| line as usize == n + 1);
             let mut line = vec![Run {
-                text: format!("{:>5}  ", n + 1),
-                fg: if n == row { MINT } else { 0x637693 },
+                text: format!("{:>5}{} ", n + 1, if marked { '●' } else { ' ' }),
+                fg: if marked {
+                    0xff826d
+                } else if n == row {
+                    MINT
+                } else {
+                    0x637693
+                },
                 bg: BG,
             }];
             let mut x = 0usize;
@@ -338,11 +345,70 @@ impl Workspace {
                     "⇧ F12",
                     Action::References,
                     cx,
-                ));
+                ))
+                .child(button(34, "断点".into(), "F9", Action::Breakpoint, cx))
+                .child(button(35, "调试".into(), "F5", Action::Debug, cx));
         }
         panel
     }
 
+    fn debug_panel(&self, cx: &mut Context<Self>) -> Div {
+        let paused = self.debugger.paused();
+        let mut panel =
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap_1()
+                .child(header(if paused.is_some() {
+                    "调试   ·   已暂停"
+                } else {
+                    "调试   ·   运行中"
+                }));
+        if let Some(location) = self.debugger.description() {
+            panel = panel.child(
+                div()
+                    .mx_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(BG))
+                    .text_color(rgb(0xff967d))
+                    .text_size(px(12.))
+                    .child(location),
+            );
+        }
+        if paused.is_some() {
+            panel = panel
+                .child(button(41, "继续".into(), "F5", Action::Debug, cx))
+                .child(button(42, "单步跳过".into(), "F10", Action::Step, cx));
+        }
+        panel = panel.child(button(43, "停止调试".into(), "⇧ F5", Action::EndDebug, cx));
+        if let Some(pause) = paused {
+            for (name, items) in [("局部变量", &pause.variables), ("调用栈", &pause.frames)]
+            {
+                panel = panel.child(header(name));
+                if items.is_empty() {
+                    panel = panel.child(div().px_4().text_color(rgb(DIM)).child("暂不可用"));
+                }
+                for item in items {
+                    panel = panel.child(
+                        div()
+                            .mx_2()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgb(0x1b2837))
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .whitespace_normal()
+                            .child(item.clone()),
+                    );
+                }
+            }
+        }
+        panel
+    }
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut sidebar = div()
             .id("side")
@@ -417,6 +483,30 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
+        if self.debugger.active() {
+            side = side.child(self.debug_panel(cx));
+        } else if let Some(tab) = self.tabs.get(self.active)
+            && let Content::Code(ed) = &tab.content
+        {
+            if tab.remote_file().is_some() {
+                side = side.child(header("远程文件")).child(button(
+                    44,
+                    "打开所在目录".into(),
+                    "SFTP",
+                    Action::RemoteParent,
+                    cx,
+                ));
+            } else {
+                let mark = match self.debugger.line(ed) {
+                    Some(line) => format!("断点 · 第 {line} 行"),
+                    None => "设置断点".to_owned(),
+                };
+                side = side
+                    .child(header("本地调试"))
+                    .child(button(39, mark, "F9", Action::Breakpoint, cx))
+                    .child(button(40, "选择程序并调试".into(), "F5", Action::Debug, cx));
+            }
+        }
         if !self.project.hits.is_empty() {
             side = side.child(
                 div()
@@ -622,7 +712,10 @@ impl Workspace {
     fn picker_view(&self, p: &picker::Picker, cx: &mut Context<Self>) -> Div {
         let total = p.len();
         let base = p.selected / 6 * 6;
-        let trust = matches!(&p.items, picker::Choices::Trust(_));
+        let trust = matches!(
+            &p.items,
+            picker::Choices::Trust(_) | picker::Choices::Launch(_)
+        );
         let mut menu = div()
             .absolute()
             .left(px(12.))
@@ -634,7 +727,17 @@ impl Workspace {
             .rounded_lg()
             .border_1()
             .border_color(rgb(0x384f69));
-        if let picker::Choices::Trust(prompt) = &p.items {
+        let details = match &p.items {
+            picker::Choices::Trust(prompt) => {
+                Some((["服务", "目录"].as_slice(), prompt.paths().to_vec()))
+            }
+            picker::Choices::Launch(request) => Some((
+                ["调试器", "程序", "断点"].as_slice(),
+                request.paths().to_vec(),
+            )),
+            _ => None,
+        };
+        if let Some((labels, paths)) = details {
             menu = menu.child(
                 div()
                     .px_2()
@@ -644,7 +747,7 @@ impl Workspace {
                     .text_color(rgb(0xffce85))
                     .child(p.title()),
             );
-            for (i, path) in prompt.paths().into_iter().enumerate() {
+            for (i, path) in paths.into_iter().enumerate() {
                 menu = menu.child(
                     div()
                         .flex()
@@ -657,11 +760,7 @@ impl Workspace {
                         .mb_1()
                         .text_size(px(12.))
                         .line_height(px(17.))
-                        .child(div().flex_none().text_color(rgb(BLUE)).child(if i == 0 {
-                            "服务"
-                        } else {
-                            "目录"
-                        }))
+                        .child(div().flex_none().text_color(rgb(BLUE)).child(labels[i]))
                         .child(
                             div()
                                 .id(("trust-path", i))
@@ -698,8 +797,20 @@ impl Workspace {
         }
         let files = matches!(&p.items, picker::Choices::Files { .. });
         if files {
-            let mut tools = div().flex().px_2().items_center().gap_2().h(px(28.));
-            for (id, key, title) in [(0, "u", "↑ 上传  U"), (1, "r", "刷新  R")] {
+            let mut tools = div()
+                .flex()
+                .flex_wrap()
+                .px_2()
+                .items_center()
+                .gap_2()
+                .min_h(px(28.));
+            for (id, key, title) in [
+                (0, "u", "上传 U"),
+                (1, "r", "刷新 R"),
+                (2, "n", "新建 N"),
+                (3, "s", self.file_worker.sort_label()),
+                (4, "d", "断开 D"),
+            ] {
                 tools = tools.child(
                     div()
                         .id(("file-tool", id as usize))
@@ -794,6 +905,7 @@ impl Workspace {
             Mode::Restore(_) => ("合并已保存的本地布局？保留当前标签", p.value.clone()),
             Mode::Publish => ("在私有目录发布新修订？保留原件", p.value.clone()),
             Mode::Upload(..) => ("上传到私有目录？若目标存在将停止", p.value.clone()),
+            Mode::Mkdir(_) => ("新建远程目录 · 仅输入一级目录名", p.value.clone()),
             Mode::AddSsh => ("收藏 SSH   名称 | user@host:port", p.value.clone()),
             Mode::AddSftp => ("收藏 SFTP   名称 | user@host:port", p.value.clone()),
             Mode::DeleteProfile => ("移除本地收藏？", p.value.clone()),
@@ -847,6 +959,18 @@ impl Workspace {
                             .child("Enter 确认   ·   Esc 取消"),
                     ),
             )
+            .children(match &p.mode {
+                Mode::Mkdir(panel) => match &panel.items {
+                    picker::Choices::Files { host, dir, .. } => Some(
+                        div()
+                            .mt_2()
+                            .text_color(rgb(DIM))
+                            .child(format!("目标   {host}   ·   {dir}")),
+                    ),
+                    _ => None,
+                },
+                _ => None,
+            })
             .child(
                 div()
                     .mt_2()
@@ -1003,7 +1127,7 @@ impl Render for Workspace {
                         n
                     );
                 }
-                Rc::new(ed.frame(self.grid))
+                Rc::new(ed.frame(self.grid, self.debugger.line(ed)))
             }
             None => Rc::new(Frame {
                 lines: vec![vec![Run {
@@ -1034,7 +1158,7 @@ impl Render for Workspace {
                     }
                     s.frame.clone()
                 }
-                Content::Code(ed) => Rc::new(ed.frame(self.grid)),
+                Content::Code(ed) => Rc::new(ed.frame(self.grid, self.debugger.line(ed))),
             });
         let body = div()
             .relative()
@@ -1049,7 +1173,7 @@ impl Render for Workspace {
             .when(
                 !matches!(
                     self.picker.as_ref().map(|p| &p.items),
-                    Some(picker::Choices::Trust(_))
+                    Some(picker::Choices::Trust(_) | picker::Choices::Launch(_))
                 ),
                 |d| d.on_scroll_wheel(cx.listener(Self::wheel)),
             )

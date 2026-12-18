@@ -16,7 +16,7 @@
 | 文件 | 必需配置 | 限制 |
 |---|---|---|
 | TS、TSX、JS、JSX 及对应 ESM/CJS 扩展 | `FORGETERM_TS_SERVER` 指向 typescript-language-server 的 lib/cli.mjs，`FORGETERM_TSSERVER_PATH` 指向 TypeScript SDK 的 lib/tsserver.js，`FORGETERM_NODE` 指向 node.exe | Node 运行独立语言服务。Windows 可用 Program Files 下的默认 Node。测试使用 4.3.4、5.3.2 和 Node 24.14.1 |
-| C、C++ 与常用头文件 | `FORGETERM_CLANGD` 指向 clangd | 关闭后台索引和 clangd 配置加载，未加载编译单元的引用可能缺失。本轮用协议测试进程验证 |
+| C、C++ 与常用头文件 | `FORGETERM_CLANGD` 指向 clangd | 关闭后台索引和 clangd 配置加载，未加载编译单元的引用可能缺失。0.7 用 clangd 21.1.8 实测头文件定义、返回、引用和 UTF-16 坐标 |
 | Rust | `FORGETERM_RUST_ANALYZER` 指向 rust-analyzer，若 cargo 和 rustc 不在同一目录，另设 `FORGETERM_CARGO` 和 `FORGETERM_RUSTC` | 请求关闭编译脚本、过程宏和保存时检查。实机工具链组合待验证 |
 
 **只授权可信项目。** 外部服务器可以访问本机文件、读取项目配置和执行代码。路径检查限制 ForgeTerm 采用哪些结果，无法约束外部服务器的全部行为。请将 SDK 和服务器一并纳入信任判断。远程快照不进入项目语言服务。

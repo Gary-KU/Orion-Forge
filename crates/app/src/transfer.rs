@@ -558,34 +558,7 @@ impl Workspace {
             self.status = "远程编辑上限为 1 MiB，可按 Enter 下载".into();
             return;
         }
-        let ticket = self.ticket("正在读取远程文本…");
-        cx.spawn(async move |this, cx| {
-            let target = file.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move { browser::read_text(&target.host, &target.path) })
-                .await;
-            if ticket.upgrade().is_none() {
-                return;
-            }
-            let _ = this.update(cx, |s, cx| {
-                s.operation = None;
-                if let Some(index) = s.tabs.iter().position(|t| t.remote_file() == Some(&file)) {
-                    s.select(index);
-                    cx.notify();
-                    return;
-                }
-                match result.and_then(|t| Tab::from_remote(file, t)) {
-                    Ok(tab) => {
-                        s.tabs.push(tab);
-                        s.select(s.tabs.len() - 1);
-                    }
-                    Err(err) => s.status = err,
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.read_remote(file, cx);
     }
 }
 

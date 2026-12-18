@@ -1,0 +1,477 @@
+//! One lazy command queue per window. All subsystem I/O, including teardown,
+//! stays on its owning thread. Accepted directory creation is never replayed.
+use super::*;
+use crate::picker::{Choices, Picker};
+use forge_remote::browser::{self, Entry, ReadSession};
+use std::{
+    path::Path,
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
+    },
+    time::Duration,
+};
+
+const IDLE: Duration = Duration::from_secs(60);
+const BUSY: &str = "远程文件请求正在排队，请稍后再试";
+const STOPPED: &str = "远程文件服务已中断，请重新打开目录并核对远端状态";
+
+type Job = Box<dyn FnOnce(&mut ReadSession, &AtomicU64) + Send>;
+type Reply<T> = Result<T, String>;
+
+#[derive(Clone, Copy, Default)]
+enum Sort {
+    #[default]
+    Name,
+    Largest,
+}
+
+impl Sort {
+    fn list(self, session: &mut ReadSession, host: &str, dir: &str) -> Reply<Vec<Entry>> {
+        let mut entries = session.list(host, dir)?;
+        // The subsystem returns directories first, already in name order.
+        if matches!(self, Self::Largest) {
+            self.apply(&mut entries);
+        }
+        Ok(entries)
+    }
+
+    fn apply(self, entries: &mut [Entry]) {
+        entries.sort_unstable_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| match self {
+                    Self::Largest if !a.is_dir => b.size.cmp(&a.size),
+                    _ => std::cmp::Ordering::Equal,
+                })
+                .then_with(|| a.name.cmp(&b.name))
+        });
+    }
+}
+
+#[derive(Default)]
+pub struct Worker {
+    queue: Option<SyncSender<Job>>,
+    connections: Arc<AtomicU64>,
+    sort: Sort,
+}
+
+impl Worker {
+    /// The GPUI fixture uses the local subsystem directly, never a network host.
+    pub fn local_fixture(server: &Path, root: &Path) -> Reply<Self> {
+        let mut worker = Self::default();
+        worker.start(ReadSession::local_fixture(server, root)?)?;
+        Ok(worker)
+    }
+
+    pub fn connections(&self) -> u64 {
+        self.connections.load(Ordering::Acquire)
+    }
+
+    pub fn sort_label(&self) -> &'static str {
+        match self.sort {
+            Sort::Name => "名称 S",
+            Sort::Largest => "大小 S",
+        }
+    }
+
+    pub fn toggle_sort(&mut self, panel: &mut Picker) -> &'static str {
+        let Choices::Files { entries, .. } = &mut panel.items else {
+            return "";
+        };
+        self.sort = match self.sort {
+            Sort::Name => Sort::Largest,
+            Sort::Largest => Sort::Name,
+        };
+        let selected = panel
+            .selected
+            .checked_sub(1)
+            .and_then(|i| entries.get(i))
+            .map(|entry| entry.name.clone());
+        self.sort.apply(entries);
+        panel.selected = selected
+            .and_then(|name| entries.iter().position(|e| e.name == name))
+            .map_or(0, |i| i + 1);
+        match self.sort {
+            Sort::Name => "目录优先，按名称升序排列",
+            Sort::Largest => "目录优先，文件按大小降序排列",
+        }
+    }
+
+    fn start(&mut self, mut session: ReadSession) -> Reply<()> {
+        // One running job and at most one waiting. A stalled host never makes
+        // GPUI wait for a permit or accumulate an unbounded backlog.
+        let (tx, rx) = mpsc::sync_channel::<Job>(1);
+        let count = self.connections.clone();
+        std::thread::Builder::new()
+            .name("sftp-browser".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    job(&mut session, &count);
+                    loop {
+                        match rx.recv_timeout(IDLE) {
+                            Ok(next) => next(&mut session, &count),
+                            Err(RecvTimeoutError::Timeout) => {
+                                session.reset();
+                                break;
+                            }
+                            Err(RecvTimeoutError::Disconnected) => {
+                                session.reset();
+                                return;
+                            }
+                        }
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        self.queue = Some(tx);
+        Ok(())
+    }
+
+    fn submit<T: Send + 'static>(
+        &mut self,
+        cancel_if_stale: Option<Weak<()>>,
+        work: impl FnOnce(&mut ReadSession) -> Reply<T> + Send + 'static,
+    ) -> Reply<async_channel::Receiver<Reply<T>>> {
+        if self.queue.is_none() {
+            self.start(ReadSession::default())?;
+        }
+        let (reply, rx) = async_channel::bounded(1);
+        let job: Job = Box::new(move |session, count| {
+            if cancel_if_stale.is_some_and(|ticket| ticket.upgrade().is_none()) {
+                return;
+            }
+            let result = work(session);
+            count.store(session.connections(), Ordering::Release);
+            let _ = reply.try_send(result);
+        });
+        match self.queue.as_ref().ok_or(STOPPED)?.try_send(job) {
+            Ok(()) => Ok(rx),
+            Err(TrySendError::Full(_)) => Err(BUSY.into()),
+            Err(TrySendError::Disconnected(_)) => {
+                // Recreate on the next explicit request. Never replay this job.
+                self.queue = None;
+                Err(STOPPED.into())
+            }
+        }
+    }
+}
+
+enum Request {
+    Read,
+    Commit,
+}
+
+fn new_path(dir: &str, name: &str, entries: &[Entry]) -> Reply<String> {
+    let path = browser::directory_path(dir, name)?;
+    if entries.iter().any(|e| e.name == name) {
+        return Err("已存在同名文件或目录，请更换名称".into());
+    }
+    Ok(path)
+}
+
+impl Workspace {
+    fn file_request<T: Send + 'static>(
+        &mut self,
+        kind: Request,
+        status: &str,
+        work: impl FnOnce(&mut ReadSession) -> Reply<T> + Send + 'static,
+        done: impl FnOnce(&mut Self, Reply<T>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let ticket = self.ticket(status);
+        // Navigation can skip a queued read. Once a write or a disconnect is
+        // accepted, Esc hides its result without revoking the operation.
+        let cancel = matches!(kind, Request::Read).then(|| ticket.clone());
+        let rx = match self.file_worker.submit(cancel, work) {
+            Ok(rx) => rx,
+            Err(err) => {
+                self.operation = None;
+                done(self, Err(err));
+                cx.notify();
+                return;
+            }
+        };
+        cx.spawn(async move |this, cx| {
+            let result = rx.recv().await.unwrap_or_else(|_| Err(STOPPED.into()));
+            if ticket.upgrade().is_none() {
+                return;
+            }
+            let _ = this.update(cx, |s, cx| {
+                s.operation = None;
+                done(s, result);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn browse(&mut self, host: String, dir: String, cx: &mut Context<Self>) {
+        let order = self.file_worker.sort;
+        self.file_request(
+            Request::Read,
+            "正在读取远程目录…",
+            move |session| {
+                let entries = order.list(session, &host, &dir)?;
+                Ok((host, dir, entries))
+            },
+            |s, result| match result {
+                Ok((host, dir, entries)) => {
+                    s.status = format!(
+                        "{} 项  ·  Enter 下载或进入目录    E 编辑    N 新建    S 排序    D 断开",
+                        entries.len()
+                    );
+                    s.picker = Some(Picker::new(Choices::Files { host, dir, entries }));
+                }
+                Err(err) => s.status = err,
+            },
+            cx,
+        );
+    }
+
+    pub fn read_remote(&mut self, file: RemoteFile, cx: &mut Context<Self>) {
+        let target = file.clone();
+        self.file_request(
+            Request::Read,
+            "正在读取远程文本…",
+            move |session| session.read_text(&target.host, &target.path),
+            move |s, result| {
+                if let Some(i) = s.tabs.iter().position(|t| t.remote_file() == Some(&file)) {
+                    s.select(i);
+                    return;
+                }
+                match result.and_then(|text| Tab::from_remote(file, text)) {
+                    Ok(tab) => {
+                        s.tabs.push(tab);
+                        s.select(s.tabs.len() - 1);
+                    }
+                    Err(err) => s.status = err,
+                }
+            },
+            cx,
+        );
+    }
+
+    pub fn disconnect_files(&mut self, cx: &mut Context<Self>) {
+        self.file_request(
+            Request::Commit,
+            "正在断开远程文件连接…",
+            |session| {
+                session.reset();
+                Ok(())
+            },
+            |s, result| {
+                s.status = match result {
+                    Ok(()) => "已断开远程文件连接，独立传输和终端不受影响".into(),
+                    Err(err) => err,
+                }
+            },
+            cx,
+        );
+    }
+
+    pub fn create_directory(&mut self, mut panel: Picker, name: String, cx: &mut Context<Self>) {
+        let Choices::Files { host, dir, entries } = &panel.items else {
+            return;
+        };
+        let path = match new_path(dir, &name, entries) {
+            Ok(path) => path,
+            Err(err) => {
+                self.status = err;
+                self.prompt = Some(Prompt {
+                    mode: Mode::Mkdir(Box::new(panel)),
+                    value: name,
+                });
+                return;
+            }
+        };
+        let (host, dir) = (host.clone(), dir.clone());
+        let order = self.file_worker.sort;
+        self.file_request(
+            Request::Commit,
+            "正在新建远程目录…  Esc 仅隐藏进度",
+            move |session| {
+                session.mkdir(&host, &path)?;
+                // Listing may be retried independently. Never repeat the mkdir.
+                order
+                    .list(session, &host, &dir)
+                    .map_err(|e| format!("目录已创建，刷新失败，请按 R 重试。{e}"))
+            },
+            move |s, result| {
+                match result {
+                    Ok(fresh) => {
+                        panel.selected = fresh
+                            .iter()
+                            .position(|e| e.is_dir && e.name == name)
+                            .map_or(0, |i| i + 1);
+                        if let Choices::Files { entries, .. } = &mut panel.items {
+                            *entries = fresh;
+                        }
+                        s.status = format!("已创建远程目录  {name}");
+                    }
+                    Err(err) => s.status = err,
+                }
+                s.picker = Some(panel);
+            },
+            cx,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BUSY, Choices, Entry, Picker, Sort, Worker, new_path};
+    use std::{
+        sync::{Arc, mpsc},
+        time::Duration,
+    };
+
+    fn rows() -> Vec<Entry> {
+        let mut entries = vec![
+            Entry {
+                name: "src".into(),
+                is_dir: true,
+                size: 16,
+            },
+            Entry {
+                name: "doc".into(),
+                is_dir: true,
+                size: 0,
+            },
+            Entry {
+                name: "a.rs".into(),
+                is_dir: false,
+                size: 3,
+            },
+            Entry {
+                name: "c.rs".into(),
+                is_dir: false,
+                size: 9,
+            },
+            Entry {
+                name: "b.rs".into(),
+                is_dir: false,
+                size: 9,
+            },
+        ];
+        Sort::Name.apply(&mut entries);
+        entries
+    }
+
+    #[test]
+    fn sorting_keeps_selection_and_parent_and_orders_ties_by_name() {
+        let mut worker = Worker::default();
+        let mut panel = Picker::new(Choices::Files {
+            host: "test".into(),
+            dir: "./subdir".into(),
+            entries: rows(),
+        });
+        panel.selected = 3;
+        assert_eq!(panel.label(panel.selected).0, "a.rs");
+        worker.toggle_sort(&mut panel);
+        assert_eq!(panel.selected, 5);
+        assert_eq!(panel.label(0).0, "上级目录");
+        let names: Vec<_> = (1..panel.len()).map(|i| panel.label(i).0).collect();
+        assert_eq!(names, ["doc/", "src/", "b.rs", "c.rs", "a.rs"]);
+        panel.selected = 0;
+        worker.toggle_sort(&mut panel);
+        assert_eq!(panel.selected, 0);
+        assert_eq!(panel.label(3).0, "a.rs");
+        assert!(worker.queue.is_none());
+    }
+
+    #[test]
+    fn directory_preflight_rejects_occupied_names_and_escapes() {
+        let entries = rows();
+        for name in ["", "..", "../logs", "a.rs", "doc", "nested/logs", "x\\y"] {
+            assert!(new_path("./dir", name, &entries).is_err(), "{name:?}");
+        }
+        assert_eq!(
+            new_path("./dir", "新目录", &entries).unwrap(),
+            "./dir/新目录"
+        );
+    }
+
+    #[test]
+    fn occupied_worker_rejects_overflow_and_discards_stale_waiting_read() {
+        let mut worker = Worker::default();
+        let (entered, ready) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let wait = Duration::from_secs(5);
+        let first = worker
+            .submit(None, move |_| {
+                entered.send(()).unwrap();
+                gate.recv_timeout(wait).map_err(|e| e.to_string())
+            })
+            .unwrap();
+        ready.recv_timeout(wait).unwrap();
+        let token = Arc::new(());
+        let second = worker
+            .submit(Some(Arc::downgrade(&token)), |_| Ok(1))
+            .unwrap();
+        assert!(matches!(worker.submit(None, |_| Ok(())),Err(err) if err==BUSY));
+        drop(token);
+        release.send(()).unwrap();
+        first.recv_blocking().unwrap().unwrap();
+        assert!(second.recv_blocking().is_err());
+        assert_eq!(
+            worker
+                .submit(None, |_| Ok(3))
+                .unwrap()
+                .recv_blocking()
+                .unwrap()
+                .unwrap(),
+            3
+        );
+    }
+
+    #[test]
+    fn failed_worker_is_replaced_only_on_the_next_request() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        drop(rx);
+        let mut worker = Worker {
+            queue: Some(tx),
+            ..Worker::default()
+        };
+        assert!(
+            worker
+                .submit(None, |_| -> Result<(), String> {
+                    panic!("unexpected replay")
+                })
+                .is_err()
+        );
+        assert!(worker.queue.is_none());
+        assert_eq!(
+            worker
+                .submit(None, |_| Ok(42))
+                .unwrap()
+                .recv_blocking()
+                .unwrap()
+                .unwrap(),
+            42
+        );
+    }
+
+    #[test]
+    fn accepted_command_runs_even_when_the_panel_closes() {
+        let mut worker = Worker::default();
+        let (sent, received) = mpsc::channel();
+        let wait = Duration::from_secs(5);
+        let (release, gate) = mpsc::channel();
+        let reply = worker
+            .submit(None, move |_| {
+                gate.recv_timeout(wait).map_err(|e| e.to_string())?;
+                sent.send(()).map_err(|e| e.to_string())
+            })
+            .unwrap();
+        drop(reply);
+        drop(worker);
+        release.send(()).unwrap();
+        received.recv_timeout(wait).unwrap();
+        assert_eq!(
+            received.recv_timeout(wait),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+}

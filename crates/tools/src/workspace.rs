@@ -54,7 +54,7 @@ pub fn language(path: &Path) -> Option<&'static str> {
     Some(mapping(path)?.0)
 }
 
-fn ordinary(path: &Path) -> &Path {
+pub(crate) fn ordinary(path: &Path) -> &Path {
     #[cfg(windows)]
     if let Some(raw) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
         return Path::new(raw);
@@ -62,7 +62,7 @@ fn ordinary(path: &Path) -> &Path {
     path
 }
 
-fn local(path: &Path) -> bool {
+pub(crate) fn local(path: &Path) -> bool {
     let path = ordinary(path);
     if !path.is_absolute() || path.to_str().is_none_or(|s| s.starts_with("//")) {
         return false;

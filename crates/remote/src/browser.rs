@@ -11,10 +11,12 @@ use std::{
 #[cfg(all(test, windows))]
 mod openssh_tests;
 mod revision;
+mod session;
 mod transport;
 use transport::{execute, read_retry, run};
 type Client<'a> = dyn Fn() -> Result<Command, String> + 'a;
 pub use revision::{UploadSnapshot, publish, read_text, upload_new};
+pub use session::{ReadSession, directory_path};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -44,6 +46,12 @@ fn client(destination: &str) -> Result<Command, String> {
 // The SFTP command language has separate quoting, option and glob parsers.
 // Restrict inputs before quoting, including names returned by an untrusted peer.
 fn remote_path(path: &str) -> Result<String, String> {
+    validate_remote_path(path)?;
+    let prefix = if path.starts_with('-') { "./" } else { "" };
+    Ok(format!("\"{prefix}{path}\""))
+}
+
+fn validate_remote_path(path: &str) -> Result<(), String> {
     if path.is_empty()
         || path.len() > 1024
         || path.starts_with('~')
@@ -52,8 +60,7 @@ fn remote_path(path: &str) -> Result<String, String> {
     {
         return Err("远端路径为空、过长或含通配符、引号、反斜杠等不支持的字符".into());
     }
-    let prefix = if path.starts_with('-') { "./" } else { "" };
-    Ok(format!("\"{prefix}{path}\""))
+    Ok(())
 }
 
 fn parse(bytes: &[u8]) -> Result<Vec<Entry>, String> {

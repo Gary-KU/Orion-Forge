@@ -2,6 +2,12 @@
 
 [阶段索引](README.md) · [Windows 测量记录](../performance/windows.md) · [原始输出](../performance/verification.txt)
 
+## 0.7 SFTP 和本机调试
+
+[本机实测](../performance/0.7-windows.md) · [命令输出](../performance/0.7-results.txt) · [调试回归脚本](../../benchmarks/debug.ps1)
+
+分别测量启动本地 SFTP 子进程、复用子进程和 SSH 回环加密连接。前两项采用同一目录的九次列举，回环单独记录首次和九次热请求。DAP 分别记录命中、单步与退出。窗口自测检查光标和生命周期，未测显示器呈现延迟。
+
 ## 0.6 项目导航
 
 [Windows 记录](../performance/0.6-windows.md) · [原始输出](../performance/0.6-results.txt) · [固定样本生成器](../../crates/project/examples/navigation_bench.rs)

@@ -1,10 +1,10 @@
-# ForgeTerm 0.6.0 · Windows x64 研发预览
+# ForgeTerm 0.7.0 · Windows x64 研发预览
 
 Orion Forge 仓库中的 Rust 原生终端和编辑工作区。使用 GPUI、Alacritty 终端内核和 Rope 文本缓冲区。
 
 ## 安装与首次启动
 
-运行 **ForgeTerm-Setup-0.6.0-x64.exe**，或解压便携包后运行 **ForgeTerm.exe**。安装版只为当前用户添加开始菜单快捷方式和卸载项。安装器不会创建桌面图标或设置开机自启。[0.4.1 安装向导截图](docs/media/installer.png) · [打包与卸载说明](packaging/README.md) · [本版验证](docs/performance/0.6-windows.md)
+运行 **ForgeTerm-Setup-0.7.0-x64.exe**，或解压便携包后运行 **ForgeTerm.exe**。安装版只为当前用户添加开始菜单快捷方式和卸载项。安装器不会创建桌面图标或设置开机自启。[0.4.1 安装向导截图](docs/media/installer.png) · [打包与卸载说明](packaging/README.md) · [本版验证](docs/performance/0.7-windows.md)
 
 ![首次选择默认终端](docs/media/welcome.png)
 
@@ -13,6 +13,8 @@ Orion Forge 仓库中的 Rust 原生终端和编辑工作区。使用 GPUI、Ala
 3. 再次启动会直达默认终端。在侧栏点「欢迎与启动设置」可以重新选择，也可以运行 `ForgeTerm.exe --welcome`。方向键或 Tab 切换，Enter 继续，Backspace 返回，Esc 取消。直接传入文件路径时沿用旧版启动行为。
 
 ## 版本记录
+
+**0.7 支持复用图形 SFTP 连接和本地图形调试。** 从「远程文件」进入同一主机的多个目录，按 E 读取文本时沿用已有连接。按 N 新建目录、S 排序、D 断开。调试本机程序时，用 F9 在已保存的源文件中设置断点，F5 选择程序并确认。安装包不含调试工具，使用前请阅读[LLDB 配置和权限](docs/phases/06-remote-debug.md)。
 
 **0.6 加入项目文件树、跨文件定义跳转与引用查找。** 在「打开项目目录」中选中 [navigation 样例](crates/app/tests/fixtures/navigation)。从文件树打开 panel.css，将光标放到 `--accent` 上，按 F12 跳到 tokens.css 第 2 行，再按 Shift+F12 查看使用位置。按 Enter 跳转，Alt+← 返回。这个样例可以离线使用。TypeScript 等语言需要[配置本机语言服务](docs/phases/05-editor.md)。
 
@@ -47,7 +49,7 @@ Orion Forge 仓库中的 Rust 原生终端和编辑工作区。使用 GPUI、Ala
 | 编辑 | Ctrl+O 打开已有 UTF-8 文件，Ctrl+S 保存，Ctrl+Z / Ctrl+Y 撤销与重做，Ctrl+F 查找。Ctrl+Shift+W 关闭标签，脏文件先确认 |
 | 大文件 | 超过 16 MiB 自动切换为 64 KiB 只读分块查看。Ctrl+PgUp / PgDn 翻块，Ctrl+Home / End 首尾块。行号和查找限定于当前块。超长行可能跨块，非 UTF-8 字节以替代字符显示 |
 | 项目 | 打开目录后点击「项目文件」中的目录展开或收起，单击文件打开。后续终端和 Git 使用新工作目录。Ctrl+Shift+F 搜索区分大小写的文本，最多列出 100 项结果。Git 状态需要 git |
-| 调试和语言服务 | [forge-tools](crates/tools/README.md) 提供 LSP 和 DAP 示例。调试器面板仍待接入。可选外部服务由使用者提供 |
+| 本机调试 | 将 `FORGETERM_LLDB_DAP` 设为可信 lldb-dap 的绝对路径。每窗口一个断点。暂停后侧栏显示调用栈和局部变量，F10 单步跳过，F5 继续，Shift+F5 停止。见 [Rust 样例](benchmarks/debuggee.rs) |
 
 ## 构建与验证
 

@@ -1,4 +1,5 @@
 //! Language and debug protocol clients for stdio child processes.
+pub mod debug;
 pub mod lsp;
 pub mod transport;
 pub mod workspace;
@@ -42,11 +43,15 @@ pub struct DapClient {
 
 impl DapClient {
     pub fn spawn(adapter: &mut Command) -> io::Result<Self> {
-        Ok(Self {
-            tool: ToolProcess::spawn(adapter)?,
+        Ok(Self::from_tool(ToolProcess::spawn(adapter)?))
+    }
+
+    fn from_tool(tool: ToolProcess) -> Self {
+        Self {
+            tool,
             next_seq: 1,
             pending: HashMap::new(),
-        })
+        }
     }
 
     fn send(&mut self, mut packet: Value) -> io::Result<u64> {
@@ -70,14 +75,16 @@ impl DapClient {
     }
 
     pub fn initialize(&mut self, adapter_id: &str) -> io::Result<u64> {
-        self.request(
-            "initialize",
-            json!({
-                "clientID":"forgeterm", "clientName":"ForgeTerm", "adapterID":adapter_id,
-                "pathFormat":"path", "linesStartAt1":true, "columnsStartAt1":true,
-                "supportsRunInTerminalRequest":false, "supportsStartDebuggingRequest":false,
-            }),
-        )
+        let mut options = json!({
+            "clientID":"forgeterm", "clientName":"ForgeTerm", "adapterID":adapter_id,
+            "pathFormat":"path", "linesStartAt1":true, "columnsStartAt1":true,
+            "supportsRunInTerminalRequest":false, "supportsStartDebuggingRequest":false,
+        });
+        // LLVM lldb-dap's InitializeRequestHandler normally sources init scripts.
+        if adapter_id == "lldb-dap" {
+            options["$__lldb_sourceInitFile"] = json!(false);
+        }
+        self.request("initialize", options)
     }
 
     pub fn launch(&mut self, arguments: Value) -> io::Result<u64> {

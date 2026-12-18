@@ -1,4 +1,6 @@
 //! This test binary is its own independent stdio adapter when spawned with --mock.
+#[path = "protocol/debugger.rs"]
+mod debugger;
 use forge_tools::{
     DapClient, Message,
     transport::{read_frame, write_frame},
@@ -66,6 +68,7 @@ fn ok(client: &mut DapClient, expected: u64) {
 fn main() {
     let exe = env::current_exe().unwrap();
     match env::args().nth(1).as_deref() {
+        Some("--repl-mode") => return debugger::adapter(),
         Some("--mock") => return mock(),
         Some("--stall") => return std::thread::sleep(Duration::from_secs(30)),
         _ => {}
@@ -99,4 +102,5 @@ fn main() {
         io::ErrorKind::TimedOut
     );
     println!("DAP process roundtrip and timeout cleanup passed");
+    debugger::check();
 }

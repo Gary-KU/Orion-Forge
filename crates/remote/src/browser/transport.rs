@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const DIAGNOSTIC_LIMIT: u64 = 16 * 1024;
+pub(super) const DIAGNOSTIC_LIMIT: u64 = 16 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Failure {
@@ -35,7 +35,7 @@ impl From<&str> for Failure {
 }
 
 impl Failure {
-    fn message(self) -> String {
+    pub(super) fn message(self) -> String {
         match self {
             Self::Deadline => "SFTP 操作超过时限，已停止本次命令",
             Self::HandshakeTimeout => "SSH 连接或握手超时",
@@ -51,7 +51,7 @@ impl Failure {
     // Diagnostics are untrusted and can include filenames, hostnames or
     // server-provided banners. Return only fixed categories. Unknown errors,
     // authentication and host key failures never trigger an automatic retry.
-    fn classify(bytes: &[u8]) -> Self {
+    pub(super) fn classify(bytes: &[u8]) -> Self {
         if bytes.len() as u64 > DIAGNOSTIC_LIMIT {
             return Self::from(FAILED);
         }
@@ -107,7 +107,7 @@ pub(super) fn run(cmd: Command, batch: String, timeout: Duration) -> Result<Vec<
     execute(cmd, &batch, timeout, None).map_err(Failure::message)
 }
 
-fn collect(
+pub(super) fn collect(
     mut stream: impl Read + Send + 'static,
     cap: u64,
 ) -> Result<mpsc::Receiver<io::Result<Vec<u8>>>, Failure> {

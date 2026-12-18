@@ -129,6 +129,15 @@ pub fn run(
                 std::process::exit(25)
             }
             remote_workflow(window, &view, cx).await;
+            if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-clang")) {
+                lsp::clang(window, &view, cx).await;
+            }
+            if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-sftp")) {
+                platform::sftp(window, &view, cx).await;
+            }
+            if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-dap")) {
+                platform::debugger(window, &view, cx).await;
+            }
             if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-lsp")) {
                 lsp::run(window, &view, cx).await;
             }
@@ -150,6 +159,7 @@ pub fn run(
 }
 
 mod lsp;
+mod platform;
 
 async fn navigation(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
     let root = std::env::args_os()

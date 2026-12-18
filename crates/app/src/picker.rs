@@ -6,6 +6,7 @@ use forge_remote::{
     profiles::{self, Profile},
 };
 pub enum Choices {
+    Launch(debug::Confirm),
     Trust(language::Permission),
     Definitions(language::Targets),
     Transfers(Vec<transfer::Row>),
@@ -31,7 +32,7 @@ impl Picker {
     }
     pub fn len(&self) -> usize {
         match &self.items {
-            Choices::Trust(_) => 2,
+            Choices::Trust(_) | Choices::Launch(_) => 2,
             Choices::Definitions(targets) => targets.entries.len(),
             Choices::Hosts(list) => list.len(),
             Choices::Transfers(rows) => rows.len(),
@@ -42,6 +43,7 @@ impl Picker {
     pub fn title(&self) -> String {
         match &self.items {
             Choices::Trust(prompt) => prompt.title(),
+            Choices::Launch(_) => "调试将以当前用户权限运行下列程序，仅运行可信文件".into(),
             Choices::Definitions(targets) => targets.title(),
             Choices::Transfers(_) => "传输队列   ·   Delete 取消等待项".into(),
             Choices::Hosts(_) => "收藏会话   ·   Enter 连接   ·   Delete 移除".into(),
@@ -52,6 +54,13 @@ impl Picker {
     pub fn label(&self, n: usize) -> (String, String) {
         match &self.items {
             Choices::Trust(prompt) => prompt.label(n),
+            Choices::Launch(_) => {
+                if n == 0 {
+                    ("取消".into(), "Esc".into())
+                } else {
+                    ("启动调试".into(), "Enter".into())
+                }
+            }
             Choices::Definitions(targets) => targets.label(n),
             Choices::Transfers(rows) => (rows[n].label.clone(), rows[n].state.into()),
             Choices::Hosts(list) => {
@@ -120,34 +129,6 @@ impl Workspace {
     pub fn store_profile(&mut self, value: &str, sftp: bool) {
         self.profile_list(parse_profile(value, sftp).and_then(profiles::add));
     }
-    pub fn browse(&mut self, host: String, dir: String, cx: &mut Context<Self>) {
-        let ticket = self.ticket("正在读取远程目录…");
-        cx.spawn(async move |this, cx| {
-            let (h, d) = (host.clone(), dir.clone());
-            let result = cx
-                .background_executor()
-                .spawn(async move { browser::list(&h, &d) })
-                .await;
-            if ticket.upgrade().is_none() {
-                return;
-            }
-            let _ = this.update(cx, |s, cx| {
-                s.operation = None;
-                match result {
-                    Ok(entries) => {
-                        s.status = format!(
-                            "{} 项  ·  Enter 下载或进入目录    E 编辑    U 上传    R 刷新",
-                            entries.len()
-                        );
-                        s.picker = Some(Picker::new(Choices::Files { host, dir, entries }));
-                    }
-                    Err(e) => s.status = e,
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
     pub fn pick(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(p) = self.picker.take() else { return };
         if index >= p.len() {
@@ -155,6 +136,11 @@ impl Workspace {
         }
         self.status.clear();
         match p.items {
+            Choices::Launch(request) => {
+                if index == 1 {
+                    self.start_debug(request, cx);
+                }
+            }
             Choices::Trust(prompt) => {
                 if index == 1 {
                     prompt.allow(self, cx);
@@ -233,8 +219,21 @@ impl Workspace {
             "home" => p.selected = 0,
             "end" => p.selected = last,
             "enter" => self.pick(idx, cx),
-            "tab" if !matches!(&p.items, Choices::Trust(_)) => self.pick(idx, cx),
+            "tab" if !matches!(&p.items, Choices::Trust(_) | Choices::Launch(_)) => {
+                self.pick(idx, cx)
+            }
             "e" => self.edit_remote(idx, cx),
+            "s" if matches!(&p.items, Choices::Files { .. }) => {
+                self.status = self.file_worker.toggle_sort(p).into();
+            }
+            "n" if matches!(&p.items, Choices::Files { .. }) => {
+                if let Some(panel) = self.picker.take() {
+                    self.dismiss();
+                    self.status.clear();
+                    self.ask(Mode::Mkdir(Box::new(panel)));
+                }
+            }
+            "d" if matches!(&p.items, Choices::Files { .. }) => self.disconnect_files(cx),
             "r" | "u" => {
                 if let Choices::Files { host, dir, .. } = &p.items {
                     let (host, dir) = (host.clone(), dir.clone());

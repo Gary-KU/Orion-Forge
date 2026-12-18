@@ -116,15 +116,18 @@ impl ToolProcess {
         Ok(proc)
     }
 
-    /// Attach only project language servers, before sending their first initialize
-    /// request. Their later compiler/tsserver children inherit the private job.
+    /// Attach project language and debug adapters before sending their first
+    /// initialize request. Their later child processes inherit the private job.
     /// An assignment error drops and reaps the direct child without sending any data.
     pub(crate) fn spawn_project(command: &mut Command) -> io::Result<Self> {
         let process = Self::spawn(command)?;
         #[cfg(windows)]
         {
             let mut process = process;
-            process.job = Some(project_job(&process.child)?);
+            process.job =
+                Some(project_job(&process.child).map_err(|e| {
+                    io::Error::other(format!("Windows Job Object 进程绑定失败 ({e})"))
+                })?);
             Ok(process)
         }
         #[cfg(not(windows))]

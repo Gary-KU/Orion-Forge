@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 mod connect;
+mod debug;
+mod files;
 mod input;
 mod language;
 mod layout;
@@ -46,6 +48,7 @@ impl Tab {
     }
 }
 enum Mode {
+    Mkdir(Box<picker::Picker>),
     Restore(Box<layout::Layout>),
     Upload(RemoteFile, Upload, Box<picker::Picker>),
     Publish,
@@ -68,6 +71,8 @@ struct Prompt {
     value: String,
 }
 struct Workspace {
+    file_worker: files::Worker,
+    debugger: debug::Debugger,
     language_worker: language::Worker,
     navigation: language::Navigation,
     welcome: Option<welcome::Guide>,
@@ -99,6 +104,11 @@ struct Workspace {
 }
 #[derive(Clone)]
 enum Action {
+    Breakpoint,
+    Debug,
+    Step,
+    EndDebug,
+    RemoteParent,
     Welcome,
     SaveLayout,
     RestoreLayout,
@@ -309,6 +319,7 @@ impl Workspace {
             return;
         };
         match mode {
+            Mode::Mkdir(picker) => self.create_directory(*picker, value, cx),
             Mode::Restore(snapshot) => self.restore_layout(*snapshot, cx),
             Mode::Publish => self.publish(cx),
             Mode::Upload(file, source, picker) => {
@@ -371,8 +382,19 @@ impl Workspace {
             self.dismiss();
         }
         match action {
+            Action::Breakpoint => self.toggle_breakpoint(),
+            Action::Debug => self.debug_command(false, cx),
+            Action::Step => self.debug_command(true, cx),
+            Action::EndDebug => self.end_debug(),
+            Action::RemoteParent => {
+                if let Some(file) = self.tabs.get(self.active).and_then(Tab::remote_file) {
+                    let dir = file.path.rsplit_once('/').map_or(".", |(d, _)| d);
+                    self.browse(file.host.clone(), dir.to_owned(), cx);
+                }
+            }
             Action::Welcome => {
                 if self.prompt.is_some()
+                    || self.debugger.active()
                     || self.picker.is_some()
                     || self.operation.is_some()
                     || self.restoring
@@ -528,6 +550,9 @@ fn main() {
     let smoke = measure
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-navigation"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-lsp"))
+        || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-sftp"))
+        || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-dap"))
+        || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-clang"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-workspace"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-css"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-test"));
@@ -567,6 +592,8 @@ fn main() {
                     let focus = cx.focus_handle();
                     window.focus(&focus);
                     let mut s = Workspace {
+                        file_worker: Default::default(),
+                        debugger: Default::default(),
                         language_worker: Default::default(),
                         navigation: Default::default(),
                         welcome: launch.show.then(|| welcome::Guide::new(powershell, false)),
