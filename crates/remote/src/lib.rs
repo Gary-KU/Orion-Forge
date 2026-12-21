@@ -145,6 +145,17 @@ pub fn sftp(destination: &str) -> Result<CommandSpec, String> {
 /// The remote login shell sees a single fixed command. Paths and query text
 /// are sent as framed data on stdin, never interpolated into the command.
 pub fn search_agent(destination: &str) -> Result<CommandSpec, String> {
+    agent_command(destination, AgentOperation::Search)
+}
+
+#[derive(Clone, Copy)]
+pub enum AgentOperation {
+    Search,
+    Save,
+    Language,
+}
+
+pub fn agent_command(destination: &str, operation: AgentOperation) -> Result<CommandSpec, String> {
     let mut spec = connection(Protocol::BatchSftp, destination)?;
     let ssh = ssh(destination)?;
     #[cfg(windows)]
@@ -161,8 +172,14 @@ pub fn search_agent(destination: &str) -> Result<CommandSpec, String> {
         ["-T", "-x", "-o", "RemoteCommand=none"].map(str::to_owned),
     );
     spec.args.push(ssh.args.last().ok_or("无效主机")?.clone());
-    spec.args
-        .push("./.local/bin/forge-remote-agent --stdio".into());
+    spec.args.push(
+        match operation {
+            AgentOperation::Search => "./.local/bin/forge-remote-agent --stdio",
+            AgentOperation::Save => "./.local/bin/forge-remote-agent --save-stdio",
+            AgentOperation::Language => "./.local/bin/forge-remote-agent --intel-stdio",
+        }
+        .into(),
+    );
     Ok(spec)
 }
 

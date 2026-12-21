@@ -17,7 +17,10 @@ use transport::{execute, read_retry, run};
 type Client<'a> = dyn Fn() -> Result<Command, String> + 'a;
 pub use revision::{UploadSnapshot, publish, read_text, upload_new};
 pub use session::download::{DownloadReport, download, download_with_report};
-pub use session::{ReadSession, directory_path};
+pub use session::{
+    ProjectRoot, ProjectUpload, ReadSession, directory_path, valid_project_binding,
+    valid_project_directory, valid_project_target, validate_directory, validate_hint_file,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {

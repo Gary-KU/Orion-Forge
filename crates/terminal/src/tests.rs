@@ -26,7 +26,7 @@ fn split_utf8_sgr_and_cursor() {
     let frame = Frame::capture(&term, false);
     let line = &frame.lines[0];
     assert_eq!(line[0].text, "中a\u{301}");
-    assert_eq!((line[0].fg, line[0].bg), (0xd7dfeb, 0x10151d));
+    assert_eq!((line[0].fg, line[0].bg), (0xe6e3dc, 0x131314));
     assert_eq!((line[1].fg, line[1].bg), (0x010203, 0xff0000));
     assert_eq!((line[2].fg, line[2].bg), (0xff0000, 0x010203));
     assert_eq!(frame.cursor, Some((5, 0)));
@@ -98,6 +98,35 @@ fn conpty_interactive_resize_input_and_exit() {
     assert_eq!(terminal.take_io_error(), None);
 }
 
+#[cfg(windows)]
+#[test]
+fn conpty_passes_cwd_hints() {
+    use std::time::{Duration, Instant};
+    // cmd's $E emits ESC; the child receives no shell integration files.
+    let args = [
+        "/d",
+        "/q",
+        "/k",
+        r"prompt $E]7;file://localhost/home/forge$E\$G",
+    ]
+    .map(String::from);
+    let mut term =
+        Terminal::spawn_with_directory_tracking("cmd.exe", &args, &std::env::temp_dir(), 80, 15)
+            .unwrap();
+    let wait_for = |path: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while term.working_directory().as_deref() != Some(path) {
+            assert!(
+                Instant::now() < deadline,
+                "missing ConPTY directory report for {path}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait_for("/home/forge");
+    assert!(term.send(b"exit\r"));
+}
+
 #[test]
 fn damage_tracks_scroll_resize_cursor_and_ansi() {
     let mut term = Term::new(Config::default(), &Size(20, 5), VoidListener);
@@ -160,9 +189,8 @@ fn dropping_a_live_terminal_closes_the_reader() {
     }
 }
 
-#[test]
-fn errors_are_private_coalesced_and_wake_once() {
-    let (sender, _rx) = sync_channel(1);
+fn memory_terminal() -> (Terminal, std::sync::mpsc::Receiver<Vec<u8>>) {
+    let (sender, rx) = sync_channel(1);
     let input = Input {
         sender,
         pending: Arc::new(AtomicUsize::new(0)),
@@ -178,6 +206,79 @@ fn errors_are_private_coalesced_and_wake_once() {
         killer: None,
         master: Arc::new(Mutex::new(None)),
     };
+    (terminal, rx)
+}
+
+#[test]
+fn silent_open_is_opt_in_coalesced_and_wakes_even_with_a_dirty_frame() {
+    let stream = concat!(
+        "\x1b]7;file://localhost/home/test\x07",
+        "\x1b]777;ForgeTerm-Open;v1;D;0;0;/old\x07",
+        "\x1b]2;ForgeTerm-Open;v1;F;120;5;/home/test/a.c\x1b\\",
+        "\x1b]7;file://localhost/home/test\x07",
+    );
+    for track in [false, true] {
+        let (terminal, rx) = memory_terminal();
+        if track {
+            terminal.enable_directory_tracking();
+        }
+        let before = terminal.snapshot();
+        assert_eq!(terminal.wakeups.try_recv(), Ok(()));
+        assert!(terminal.is_dirty());
+        terminal.screen.read(stream.as_bytes(), true);
+        assert_eq!(terminal.snapshot().lines, before.lines);
+        assert!(rx.try_recv().is_err());
+        if track {
+            assert_eq!(terminal.wakeups.try_recv(), Ok(()));
+            assert_eq!(terminal.working_directory().as_deref(), Some("/home/test"));
+            assert_eq!(
+                terminal.take_open_target(),
+                Some(OpenTarget {
+                    path: "/home/test/a.c".into(),
+                    line: Some(120),
+                    col: Some(5),
+                    kind: OpenKind::File,
+                })
+            );
+        } else {
+            assert_eq!(terminal.working_directory(), None);
+        }
+        assert!(terminal.wakeups.is_empty());
+        assert_eq!(terminal.take_open_target(), None);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn conpty_relays_marked_open_title() {
+    use std::time::{Duration, Instant};
+    let args = [
+        "/d",
+        "/q",
+        "/k",
+        "title ForgeTerm-Open;v1;F;12;3;/src/main.c",
+    ]
+    .map(String::from);
+    let mut term =
+        Terminal::spawn_with_directory_tracking("cmd.exe", &args, &std::env::temp_dir(), 80, 15)
+            .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let target = loop {
+        if let Some(target) = term.take_open_target() {
+            break target;
+        }
+        assert!(Instant::now() < deadline, "missing ConPTY open title");
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(target.path, "/src/main.c");
+    assert_eq!((target.line, target.col), (Some(12), Some(3)));
+    assert_eq!(term.working_directory(), None);
+    assert!(term.send(b"exit\r"));
+}
+
+#[test]
+fn errors_are_private_coalesced_and_wake_once() {
+    let (terminal, _rx) = memory_terminal();
     assert!(terminal.is_dirty());
     assert_eq!(terminal.wakeups.try_recv(), Ok(()));
     terminal.screen.mark_changed();
@@ -203,22 +304,7 @@ fn failed_io_is_reported_without_raw_error_text() {
             Err(std::io::Error::other("sensitive detail"))
         }
     }
-    let (sender, _rx) = sync_channel(1);
-    let input = Input {
-        sender,
-        pending: Arc::new(AtomicUsize::new(0)),
-    };
-    let (notify, wakeups) = async_channel::bounded(1);
-    let size = Size(20, 4);
-    let screen = Screen::new(size, &input, notify);
-    let terminal = Terminal {
-        screen,
-        input,
-        size,
-        wakeups,
-        killer: None,
-        master: Arc::new(Mutex::new(None)),
-    };
+    let (terminal, _rx) = memory_terminal();
     assert!(terminal.changed());
     terminal.screen.write_failed();
     assert!(terminal.changed());
@@ -228,4 +314,190 @@ fn failed_io_is_reported_without_raw_error_text() {
     assert!(message.contains("读取失败") && message.contains("写入失败"));
     assert!(!message.contains("sensitive"));
     assert_eq!(terminal.take_io_error(), None);
+}
+
+#[test]
+fn themed_ansi_does_not_recolor_truecolor_or_osc_overrides() {
+    let mut term = Term::new(Config::default(), &Size(30, 3), VoidListener);
+    let mut parser: Processor = Processor::default();
+    parser.advance(
+        &mut term,
+        b"\x1b[31mA\x1b[38;2;244;112;124mB\x1b[38;5;1mC\x1b[0mD",
+    );
+    let mut p = Palette {
+        foreground: 0xe6e3dc,
+        background: 0x131314,
+        ..Default::default()
+    };
+    p.ansi[1] = 0xc8645b;
+    let mut f = Frame::default();
+    f.refresh_with(&mut term, false, &p);
+    assert_eq!(
+        f.lines[0].iter().map(|r| r.fg).collect::<Vec<_>>(),
+        [0xc8645b, 0xf4707c, 0xc8645b, 0xe6e3dc]
+    );
+    assert!(f.lines[0].iter().all(|r| r.bg == p.background));
+    parser.advance(&mut term, b"\x1b]4;1;rgb:12/34/56\x07\x1b[31mE");
+    f.refresh_with(&mut term, false, &p);
+    assert_eq!(
+        f.lines[0]
+            .iter()
+            .find(|r| r.text.starts_with('E'))
+            .unwrap()
+            .fg,
+        0x123456
+    );
+}
+
+#[test]
+fn live_history_resizes_the_primary_buffer_even_from_an_alternate_screen() {
+    let (terminal, _rx) = memory_terminal();
+    let mut parser: Processor = Processor::default();
+    let mut feed = |bytes: &[u8]| parser.advance(&mut *terminal.screen.term.lock().unwrap(), bytes);
+    let history = || terminal.screen.term.lock().unwrap().history_size();
+    assert_eq!(terminal_config(usize::MAX).scrolling_history, MAX_HISTORY);
+    assert_eq!(terminal_config(50_000).osc52, Osc52::Disabled);
+    terminal.set_history(5);
+    feed(b"0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9");
+    assert_eq!(history(), 5);
+    feed(b"\x1b[?1049halt");
+    assert_eq!(history(), 0);
+    let alt = terminal.snapshot();
+    terminal.changed();
+    terminal.set_history(2);
+    assert!(terminal.changed());
+    assert_eq!(terminal.snapshot(), alt);
+    feed(b"\x1b[?1049l");
+    assert_eq!(history(), 2);
+    terminal.set_history(10);
+    assert_eq!(history(), 2);
+    feed(b"\r\n10\r\n11");
+    assert_eq!(history(), 4);
+}
+
+#[test]
+fn clear_view_retains_scrollback_and_never_writes_to_a_child() {
+    let (mut terminal, rx) = memory_terminal();
+    let mut parser: Processor = Processor::default();
+    parser.advance(
+        &mut *terminal.screen.term.lock().unwrap(),
+        b"first\r\nsecond",
+    );
+    terminal.changed();
+    assert!(terminal.clear_view());
+    assert!(terminal.changed());
+    let cleared = terminal.snapshot();
+    assert_eq!(cleared.cursor, Some((0, 0)));
+    assert!(
+        cleared
+            .lines
+            .iter()
+            .flatten()
+            .all(|run| run.text.trim().is_empty())
+    );
+    terminal.scroll(3);
+    assert!(terminal.snapshot().lines[0][0].text.starts_with("first"));
+    parser.advance(
+        &mut *terminal.screen.term.lock().unwrap(),
+        b"\x1b[?1049halt",
+    );
+    let alt = terminal.snapshot();
+    assert!(!terminal.clear_view());
+    assert_eq!(terminal.snapshot(), alt);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn recent_diagnostics_join_wraps_and_retain_scrolled_errors() {
+    let mut term = Term::new(Config::default(), &Size(16, 3), VoidListener);
+    let mut parser: Processor = Processor::default();
+    parser.advance(
+        &mut term,
+        b"drivers/gpu/a.c:123:4: error: broken\r\n2\r\n3\r\n4\r\n\x1b[8msecret\x1b[0m",
+    );
+    let rows = super::render::recent_rows(&term);
+    assert!(
+        rows.iter()
+            .any(|r| r == "drivers/gpu/a.c:123:4: error: broken"),
+        "{rows:?}"
+    );
+    assert!(!rows.join("").contains("secret"));
+}
+
+#[test]
+fn pty_clear_tracks_absolute_echo_damage_and_scrollback_with_full_history() {
+    let (mut terminal, rx) = memory_terminal();
+    terminal.set_history(2);
+    let mut parser: Processor = Processor::default();
+    let mut frame = Frame::default();
+    let mut feed = |terminal: &Terminal, bytes: &[u8], frame: &mut Frame| {
+        parser.advance(&mut *terminal.screen.term.lock().unwrap(), bytes);
+        terminal.update_frame(frame);
+        assert_eq!(*frame, terminal.snapshot());
+    };
+    feed(&terminal, b"a\r\nb\r\nc\r\nd\r\ne\r\n$ ", &mut frame);
+    assert!(terminal.clear_display(true));
+    for (bytes, x) in [(b"\x1b[4;3Hh", 3), (b"\x1b[4;4Hu", 4)] {
+        feed(&terminal, bytes, &mut frame);
+        assert_eq!(frame.cursor, Some((x, 0)));
+        assert!(frame.lines[1..].iter().all(Vec::is_empty));
+    }
+    assert!(frame.lines[0][0].text.starts_with("$ hu"));
+    assert_eq!(
+        terminal
+            .screen
+            .term
+            .lock()
+            .unwrap()
+            .grid()
+            .cursor
+            .point
+            .line
+            .0,
+        3
+    );
+    assert!(terminal.clear_display(true));
+    terminal.scroll(1);
+    feed(&terminal, b"", &mut frame);
+    assert_eq!(frame.cursor, Some((4, 1)));
+    assert!(frame.lines[0][0].text.starts_with('e'));
+    terminal.scroll(4);
+    assert!(terminal.snapshot().lines[0][0].text.starts_with('a'));
+    terminal.scroll(-5);
+    feed(&terminal, b"\r\nout\r\n$ ", &mut frame);
+    assert_eq!(frame.cursor, Some((2, 2)));
+    assert!(frame.lines[0][0].text.starts_with("$ hu"));
+    feed(&terminal, b"\r\nlast", &mut frame);
+    assert_eq!(frame.cursor, Some((4, 3)));
+    feed(&terminal, b"\r\nnormal", &mut frame);
+    assert!(frame.lines[0][0].text.starts_with("out"));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn pty_clear_preserves_wrapped_input_then_yields_to_fullscreen_and_home() {
+    let (mut terminal, rx) = memory_terminal();
+    let mut parser: Processor = Processor::default();
+    let screen = terminal.screen.clone();
+    let mut feed = |bytes: &[u8]| {
+        parser.advance(&mut *screen.term.lock().unwrap(), bytes);
+    };
+    feed(b"prev\r\n$ 01234567890123456789");
+    assert!(terminal.clear_display(true));
+    assert_eq!(terminal.snapshot().cursor, Some((2, 1)));
+    assert!(terminal.snapshot().lines[0][0].text.starts_with("$ 0123"));
+    terminal.scroll(1);
+    assert_eq!(terminal.snapshot().cursor, Some((2, 2)));
+    assert!(terminal.send(b"x"));
+    assert_eq!(rx.try_recv().unwrap(), b"x");
+    assert_eq!(terminal.snapshot().cursor, Some((2, 1)));
+    feed(b"\x1b[Htop");
+    assert_eq!(terminal.snapshot().cursor, Some((3, 0)));
+    feed(b"\x1b[3;1H$ ");
+    assert!(terminal.clear_display(true));
+    feed(b"\x1b[?1049h\x1b[Halt");
+    assert!(!terminal.clear_display(true));
+    assert!(terminal.snapshot().lines[0][0].text.starts_with("alt"));
+    feed(b"\x1b[?1049l");
+    assert_eq!(terminal.snapshot().cursor, Some((2, 2)));
 }

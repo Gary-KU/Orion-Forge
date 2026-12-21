@@ -1,8 +1,36 @@
 # ForgeTerm 技术文档 · 阶段索引
 
-[使用说明](../../README.md) · [0.4 真实验收](../performance/0.4-windows.md) · [本轮架构决策](../adr/0004-workspace.md) · [0.3 历史记录](../performance/0.3-windows.md) · [0.2 验收记录](../performance/0.2-windows.md) · [0.1 历史结果](../performance/windows.md)
+[使用说明](../../README.md) · [0.4 真实验收](../performance/0.4-windows.md) · [0.4 工作区决策](../adr/0004-workspace.md) · [0.3 历史记录](../performance/0.3-windows.md) · [0.2 验收记录](../performance/0.2-windows.md) · [0.1 历史结果](../performance/windows.md)
 
-**当前为 0.8.0 Windows x64 研发预览，附可选 Linux x86-64 搜索代理。** [0.8 验收](../performance/0.8-windows.md) · [目录句柄](../adr/0010-css.md) · [中断恢复](../adr/0011-download.md) · [搜索代理](../adr/0012-agent.md)
+**[0.14.0 · 编译反馈、历史、日志与挂载上传](14-kernel.md)**
+
+**[0.13.3 · 从编辑器返回 SSH 与动效设置](13-3-motion.md)** · [动效性能对照](../performance/0.13.3-motion.md)
+
+**[0.13.2 · 挂载工程与 SSH 编辑](13-2-projects.md)**
+
+**[0.13.1 · 安装位置与 SSH 启动](13-1-setup-and-ft.md)** · [进阶使用](../guides/productivity.md)
+
+**RK3566 · 0.12.0 研发预览**
+
+- [A · 编辑器与设置](rk3566-a.md) · [B · 远程开发](rk3566-b.md) · [C · 设备工作流与验收](rk3566-c.md)
+- [排版、清屏、主题、更新与打包验收](rk3566-d.md) · [ADR 0021](../adr/0021-rk3566.md) · [本轮文件清单](rk3566-changes.md)
+
+**0.12 本地实验**
+
+- 04　[快速切换、阻尼与密集侧栏](12-motion.md) · [ADR 0020](../adr/0020-motion.md)
+- 03　[多会话标题复用与七组截图对比](12-captions.md) · [ADR 0019](../adr/0019-shared-captions.md)
+- 02　[停止换图、大幅 JPEG 与二十对性能复测](12-preview.md) · [ADR 0018](../adr/0018-preview-queue.md)
+- 01　[换图缓存、阅读保护与十轮性能复测](12-background.md) · [ADR 0017](../adr/0017-background-preview.md)
+
+**0.11.0 Windows x64 研发预览**　[终端与编辑器联动](11-native-workspace.md) · [设置与迁移](../architecture/preferences-011.md) · [设计决策](../adr/0016-ft-editor.md) · [验收记录](../performance/0.11-windows.md)
+
+**同阶段实验**　[0.11 多标签与可读性实验](11-density.md) · [100 标签基准](../performance/0.11-density.md)
+
+**0.10.0** [多标签、设置与远端保存](10-appearance-and-save.md) · [验收](../performance/0.10-windows.md) · [设计取舍](../adr/0014-appearance-save.md)
+
+[SSH 终端与远程编辑](09-remote-workspace.md) · [0.9 验收](../performance/0.9-windows.md) · [会话与目录边界](../adr/0013-ssh-workspace.md) · [0.8 工作台视觉预览](08-ui-preview.md)
+
+[0.8 验收](../performance/0.8-windows.md) · [目录句柄](../adr/0010-css.md) · [中断恢复](../adr/0011-download.md) · [搜索代理](../adr/0012-agent.md)
 
 [0.7 验收](../performance/0.7-windows.md) · [SFTP 与调试决策](../adr/0009-subsystem-debug.md) · [0.6 验收](../performance/0.6-windows.md) · [项目导航决策](../adr/0008-project-navigation.md) · [0.5 验收](../performance/0.5-windows.md) · [语言服务决策](../adr/0006-language.md) · [0.4.1 安装与引导验证](../performance/0.4.1-windows.md)。
 
@@ -17,6 +45,8 @@
 | [06 远程开发与调试](06-remote-debug.md) | **0.8 新增** | Linux 只读搜索代理、结果定位、本地多断点 | 远程调试、语言服务、会话恢复 |
 | [07 性能与回归](07-performance.md) | **0.8 实测** | 0.7 与 0.8 交替测量、调试交互、100 会话 | 物理呈现、广域网和大型仓库分析 |
 | [08 审计与发布](08-release.md) | 研发预览 | 依赖、许可证、测试及本机构建 | 27 项许可材料、长稳、签名、跨平台验证 |
+| [09 SSH 工作区](09-remote-workspace.md) | **0.9 新增** | 提示符报告目录、选定范围内跟随、切回原 PTY、终端编辑并排 | 异地链路、远程语言服务、发布冲突比较 |
+| [10 标签与远端保存](10-appearance-and-save.md) | **0.10 新增** | 标题消歧、主题与键位、差异检查、Linux 文件替换、单文档 CSS | 异地联调、独立桌面平台、长时间稳定性 |
 
 ## 按职责查阅
 

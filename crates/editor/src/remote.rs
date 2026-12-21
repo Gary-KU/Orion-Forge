@@ -1,7 +1,7 @@
 //! Memory-only documents and editor coordinates at external service boundaries.
 use super::Document;
 
-const EXPORT_LIMIT: usize = 1024 * 1024;
+pub(super) const EXPORT_LIMIT: usize = 1024 * 1024;
 const BOM: char = '\u{feff}';
 
 impl Document {
@@ -46,6 +46,9 @@ impl Document {
     pub fn mark_published(&mut self, revision: u64) {
         if self.local.is_none() && revision < self.next_revision {
             self.saved_revision = revision;
+            if self.state.revision == revision {
+                self.explicit_newline |= self.line_count() > 1;
+            }
         }
     }
 

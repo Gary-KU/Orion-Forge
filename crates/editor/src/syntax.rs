@@ -70,6 +70,8 @@ pub struct Syntax {
 }
 
 impl Syntax {
+    /// True only for incremental grammars. Line-local highlighters do not
+    /// require a parser, background work, or a full document snapshot.
     pub fn supported(path: &Path) -> bool {
         Grammar::for_path(path).is_some()
     }

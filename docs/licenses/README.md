@@ -65,5 +65,5 @@
 
 脚本调用 `cargo metadata --locked --filter-platform x86_64-pc-windows-msvc --format-version 1 --offline`，使用默认功能，排除工作区成员，纳入依赖图中的构建、开发和传递依赖。按包名、版本和来源去重，不保证所有清单项都进入最终 EXE。只匹配 crate 顶层普通文件 LICENSE*、COPYING* 和 NOTICE*，忽略大小写。未递归扫描内嵌第三方源码、资源、字体、工具链和外部程序。若随包分发这些内容，应另做清点。
 
-- Cargo.lock SHA-256 为 `db8795792f7ba99345d8434f3f52c64e8fd9e373de7b1c9150fbfae79b532d48`。
+- Cargo.lock SHA-256 为 `ca3d774438a73edf60035d6b4305406846eadbc4b2d7474f0ef9bc43c5933622`。
 - notices.zip SHA-256 为 `44f41e42834b72665836ba7bf3873688588f635990133864b9d1db60be348d8a`。

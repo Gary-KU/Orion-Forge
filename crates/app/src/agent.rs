@@ -135,8 +135,9 @@ impl Workspace {
             .iter()
             .position(|t| t.remote_file() == Some(&file))
         {
-            self.select(i);
-            self.reveal_remote_match(location);
+            if self.activate_remote(i, self.remote_owner(&file.host)) {
+                self.reveal_remote_match(location);
+            }
         } else {
             self.read_remote(file, location, cx);
         }

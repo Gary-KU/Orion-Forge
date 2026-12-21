@@ -44,7 +44,7 @@ fn include(entry: &ignore::DirEntry) -> bool {
     public_name(&entry.file_name().to_string_lossy())
 }
 
-fn public_name(name: &str) -> bool {
+pub fn public_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     !matches!(
         name.as_str(),
@@ -84,7 +84,7 @@ fn public_name(name: &str) -> bool {
         .any(|s| name.ends_with(s))
 }
 
-fn binary_or_private(buffer: &[u8]) -> bool {
+pub fn binary_or_private(buffer: &[u8]) -> bool {
     buffer.contains(&0)
         || memchr::memmem::find(buffer, b"PRIVATE KEY-----").is_some()
         || memchr::memmem::find(buffer, b"BEGIN PGP PRIVATE KEY").is_some()

@@ -1,0 +1,219 @@
+ForgeTerm 0.9.0 / 2026-12-21 / Windows 10.0.26300 x64 / i5-14400
+Selected original output. Cargo paths replaced with <stage> or <target>.
+
+[fmt]
+>>> cargo fmt --all --check
+exit=0
+
+[clippy]
+>>> cargo clippy --workspace --locked --offline --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized] target(s) in 7.27s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+exit=0
+
+[test]
+>>> cargo test --locked --offline --workspace --all-targets
+    Finished `test` profile [unoptimized] target(s) in 9.62s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test browser::session::directory::tests::realpath_maps_the_login_root_and_reuses_the_subsystem ... ignored, requires FORGETERM_TEST_SFTP_SERVER local OpenSSH subsystem
+test browser::session::directory::tests::relative_hints_do_not_open_a_connection ... ok
+test browser::session::directory::tests::realpath_reply_requires_exactly_one_valid_absolute_name ... ok
+test browser::session::directory::tests::login_root_has_an_exact_posix_component_boundary ... ok
+test result: ok. 33 passed; 0 failed; 9 ignored; 0 measured; 0 filtered out; finished in 0.50s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.36s
+test cwd::tests::ignore_prompt_text_titles_and_nested_sequences ... ok
+test cwd::tests::reject_invalid_or_oversize_cwd_without_leaving_an_old_hint ... ok
+test cwd::tests::reports_span_every_chunk_boundary_and_decode_utf8_once ... ok
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 17 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test bridge::tests::same_host_different_shells_never_alias ... ok
+test bridge::follow::tests::opt_in_and_exact_subtree_are_both_required ... ok
+test result: ok. 51 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.11s
+exit=0
+
+[subsystem]
+>>> cargo test --locked --offline -p forge-remote --lib -- --ignored --exact --test-threads=1 browser::revision::tests::local_revision_conflict_and_exclusive_upload browser::session::directory::tests::realpath_maps_the_login_root_and_reuses_the_subsystem browser::session::download::tests::recover_one_interruption_and_refuse_mixed_versions browser::session::tests::compare_fresh_and_reused_listings browser::session::tests::real_v3_reuses_connection_and_retries_only_reads browser::tests::local_subsystem
+    Finished `test` profile [unoptimized] target(s) in 0.62s
+test browser::session::directory::tests::realpath_maps_the_login_root_and_reuses_the_subsystem ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 36 filtered out; finished in 9.71s
+exit=0
+
+[sshoptions]
+>>> cargo test --offline --locked -p forge-remote --lib -- --ignored --exact browser::openssh_tests::effective_options_and_private_host_file --nocapture
+    Finished `test` profile [unoptimized] target(s) in 0.87s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 41 filtered out; finished in 0.25s
+exit=0
+
+[sessions]
+>>> cargo test --locked --offline -p forge-terminal -- hundred_live_sessions --ignored --nocapture
+    Finished `test` profile [unoptimized] target(s) in 3.81s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 0.00s
+100 concurrently live shells ready in 2.0002483s
+us enqueue to observed arithmetic result, p50=29248 p95=31877 p99=31907 max=31924
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.48s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+
+[listing]
+>>> cargo test --offline --locked -p forge-remote --lib -- --ignored --exact browser::session::tests::compare_fresh_and_reused_listings --nocapture
+    Finished `test` profile [unoptimized] target(s) in 0.94s
+SFTP v3 local list us fresh=[129296, 94302, 116324, 86669, 93807, 111162, 97020, 115183, 95956] reused=[52906, 52727, 16810, 40112, 52186, 51346, 47317, 66383, 66476]
+SFTP v3 local list n=9 children=9 requests=18 fresh_p50_us=97020 reused_p50_us=52186
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 41 filtered out; finished in 1.43s
+exit=0
+
+[release]
+>>> cargo build --release --offline --locked -p forgeterm
+    Finished `release` profile [optimized] target(s) in 1m 19s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+exit=0
+
+[agentbuild]
+>>> cargo build --release --offline --locked -p forge-remote-agent
+    Finished `release` profile [optimized] target(s) in 12.11s
+exit=0
+
+[terminalbench]
+>>> cargo run --locked --offline --release -p forge-terminal --example terminal_bench
+    Finished `release` profile [optimized] target(s) in 25.98s
+VTE only ASCII: 1298.81 MB/s
+ASCII          71.81 MiB/s (1048530 B/sample)
+VTE only UTF-8: 695.77 MB/s
+UTF-8          94.05 MiB/s (1048524 B/sample)
+VTE only ANSI: 251.80 MB/s
+ANSI           78.42 MiB/s (1048528 B/sample)
+one row: full 45.722 us, incremental 0.813 us, 56.21x
+scroll: full 44.283 us, incremental 26.476 us, 1.67x
+exit=0
+
+[bash]
+SKIP symbolic links on this filesystem
+PASS Bash hook: real prompts, idempotence, UTF-8, status, string/array, OSC 7, opt-in title
+exit=0
+
+[release-test]
+SFTP destination prefill verified, no connection submitted
+split view (49, 31), origin Point { x: 252px, y: 64px }, tabs 2, split Some(0)
+remote fixture: failure=true intact=true protected=true
+forgeterm.exe --smoke-test exit=0
+
+[release-sftp]
+SFTP destination prefill verified, no connection submitted
+split view (49, 31), origin Point { x: 252px, y: 64px }, tabs 2, split Some(0)
+remote fixture: failure=true intact=true protected=true
+sftp UI: sorted=true traversal_rejected=true mkdir=true read_utf8=true parent=true reused=1 after_disconnect=2
+forgeterm.exe --smoke-sftp exit=0
+
+[release-navigation]
+SFTP destination prefill verified, no connection submitted
+split view (49, 31), origin Point { x: 252px, y: 64px }, tabs 2, split Some(0)
+remote fixture: failure=true intact=true protected=true
+project jump: 已定位定义   行 2   列 3    Alt ← 返回
+css references: picker=true unicode_jump=true
+navigation: back=true multiple=true dirty_reused=true stale_discarded=true cancelled=true
+forgeterm.exe --smoke-navigation "<stage>/source/crates/app/tests/fixtures/navigation" exit=0
+
+[release-agent]
+SFTP destination prefill verified, no connection submitted
+split view (49, 31), origin Point { x: 252px, y: 64px }, tabs 2, split Some(0)
+remote fixture: failure=true intact=true protected=true
+remote agent UI: root_blocked=true cancel=true hidden=true hits=1 line=2 stale=true reused_sftp=1
+forgeterm.exe --smoke-agent exit=0
+
+[workspace]
+SFTP destination prefill verified, no connection submitted
+split view (49, 31), origin Point { x: 252px, y: 64px }, tabs 2, split Some(0)
+remote fixture: failure=true intact=true protected=true
+save: 已保存布局  ·  2 个本地文件  ·  不含正文、终端和远程连接
+layout: local=2 shell=1 split=2 dirty_preserved=true syntax=rust,css incremental=true
+workspace_exit=0
+
+[bridge-release-1]
+SFTP destination prefill verified, no connection submitted
+split view (49, 31), origin Point { x: 252px, y: 64px }, tabs 2, split Some(0)
+remote fixture: failure=true intact=true protected=true
+bridge: bash_osc7=true before_confirm=0 follow_cd=kernel/drivers out_of_scope_stopped=true sftp_connections=1 editor_switch=true split=true identical_host=true dirty_kept=true cancel_save=true traversal_rejected=true stale_rejected=true
+forgeterm.exe --smoke-bridge exit=0
+
+[bridge-release-2]
+SFTP destination prefill verified, no connection submitted
+split view (49, 31), origin Point { x: 252px, y: 64px }, tabs 2, split Some(0)
+remote fixture: failure=true intact=true protected=true
+bridge: bash_osc7=true before_confirm=0 follow_cd=kernel/drivers out_of_scope_stopped=true sftp_connections=1 editor_switch=true split=true identical_host=true dirty_kept=true cancel_save=true traversal_rejected=true stale_rejected=true
+forgeterm.exe --smoke-bridge exit=0
+
+[bridge-release-3]
+SFTP destination prefill verified, no connection submitted
+split view (49, 31), origin Point { x: 252px, y: 64px }, tabs 2, split Some(0)
+remote fixture: failure=true intact=true protected=true
+bridge: bash_osc7=true before_confirm=0 follow_cd=kernel/drivers out_of_scope_stopped=true sftp_connections=1 editor_switch=true split=true identical_host=true dirty_kept=true cancel_save=true traversal_rejected=true stale_rejected=true
+forgeterm.exe --smoke-bridge exit=0
+
+[bridge-release-4]
+SFTP destination prefill verified, no connection submitted
+split view (49, 31), origin Point { x: 252px, y: 64px }, tabs 2, split Some(0)
+remote fixture: failure=true intact=true protected=true
+bridge: bash_osc7=true before_confirm=0 follow_cd=kernel/drivers out_of_scope_stopped=true sftp_connections=1 editor_switch=true split=true identical_host=true dirty_kept=true cancel_save=true traversal_rejected=true stale_rejected=true
+forgeterm.exe --smoke-bridge exit=0
+
+[bridge-release-5]
+SFTP destination prefill verified, no connection submitted
+split view (49, 31), origin Point { x: 252px, y: 64px }, tabs 2, split Some(0)
+remote fixture: failure=true intact=true protected=true
+bridge: bash_osc7=true before_confirm=0 follow_cd=kernel/drivers out_of_scope_stopped=true sftp_connections=1 editor_switch=true split=true identical_host=true dirty_kept=true cancel_save=true traversal_rejected=true stale_rejected=true
+forgeterm.exe --smoke-bridge exit=0
+
+[inspect]
+SFTP destination prefill verified, no connection submitted
+split view (49, 31), origin Point { x: 252px, y: 64px }, tabs 2, split Some(0)
+remote fixture: failure=true intact=true protected=true
+inspect: paired
+bridge: bash_osc7=true before_confirm=0 follow_cd=kernel/drivers out_of_scope_stopped=true sftp_connections=1 editor_switch=true split=true identical_host=true dirty_kept=true cancel_save=true traversal_rejected=true stale_rejected=true
+
+[verification]
+extract_exit=0
+nonempty_dir_rejected=true exit=7
+verified=integrations/forgeterm.bash sha256=D1C3CF0E3CE81EEC9589DED280E8AC0995FBDEDF7156BF034B1E4D8C5E7923CA
+verified=integrations/README.md sha256=04E9B8FC8621C2B1BB28126E2C55AA7FA7DDADA5F4F9305D332D50726550D957
+verified_files=7 registry_presence_unchanged=true shortcut_presence_unchanged=true
+smoke_exit=0
+
+[measure]
+
+FirstFrameProbe   : first_result_us=301826
+                    app_us=249192 window_us=270870 pty_begin_us=885 pty_ready_us=21093 attached_us=270942 event_loop_us=278270 prompt_us=278272 result_us=300023
+
+WorkingSetMiB     : 60.54
+PeakWorkingSetMiB : 60.54
+PrivateBytesMiB   : 77.37
+CpuMs             : 0
+ElapsedMs         : 5023.8748
+Exit              : 0
+
+
+[startup.csv]
+"Round","Mode","first_result_us","app_us","window_us","pty_begin_us","pty_ready_us","attached_us","event_loop_us","prompt_us","result_us"
+"1","serial","320134","193802","217147","217156","237585","238157","250388","287778","317633"
+"1","parallel","237189","180881","198835","967","22206","198927","207144","207148","235575"
+"1","parallel","232730","181584","203602","1116","21257","203688","210301","210305","231138"
+"1","serial","296070","169587","187238","187246","208085","208196","216155","259380","292746"
+"2","serial","319886","183008","205496","205507","228745","228860","238259","283184","314856"
+"2","parallel","243152","190307","211667","946","19239","211760","219752","219756","241188"
+"2","parallel","241561","177319","200165","937","21732","200262","209387","209391","239797"
+"2","serial","312484","189199","210309","210322","235858","235971","242853","289571","309548"
+"3","serial","309927","182910","207145","207156","228019","228149","234996","271112","307710"
+"3","parallel","229732","184874","204098","3029","26557","204190","211567","211571","228499"
+"3","parallel","225204","164804","186526","982","18675","186617","195098","195103","223627"
+"3","serial","350384","225123","253056","253073","274349","274521","283138","318447","348411"

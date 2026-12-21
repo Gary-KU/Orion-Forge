@@ -10,15 +10,45 @@ param(
 $ErrorActionPreference = 'Stop'
 $Setup = (Get-Item -LiteralPath $Setup).FullName
 $Executable = (Get-Item -LiteralPath $Executable).FullName
-$root = (Resolve-Path -LiteralPath $WorkDir).ProviderPath
+$allowedRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp\eda_work'
+function Get-VerificationDirectory([string] $Path) {
+    $dir = Get-Item -LiteralPath $Path -Force
+    if ($dir -isnot [IO.DirectoryInfo]) { throw 'Expected a local work directory' }
+    $full = $dir.FullName.TrimEnd('\')
+    if ($full -ne $allowedRoot -and -not $full.StartsWith($allowedRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Verification requires a directory under $allowedRoot"
+    }
+    for ($item = $dir; $null -ne $item; $item = $item.Parent) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Linked work directory rejected: $($item.FullName)"
+        }
+    }
+    return $full
+}
+
+function Assert-VerificationTree([IO.DirectoryInfo] $Directory) {
+    foreach ($item in $Directory.GetFileSystemInfos()) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Linked verification item rejected: $($item.FullName)"
+        }
+        if ($item -is [IO.DirectoryInfo]) { Assert-VerificationTree $item }
+    }
+}
+
+$root = Get-VerificationDirectory $WorkDir
 $scratch = Join-Path $root ("ft-verify-" + [guid]::NewGuid().ToString('N'))
 $destination = Join-Path $scratch '预览 测试'
 $registration = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{90047B01-4CBC-412C-B064-5C50DD711708}_is1'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'ForgeTerm.lnk'
+$secondKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{28D8448F-FB11-4E2A-A13D-A78C2D7E88BD}_is1'
+$secondLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'ForgeTerm 2.lnk'
+$otherRegistered = Test-Path -LiteralPath $secondKey
+$otherLinked = Test-Path -LiteralPath $secondLink
 $registered = Test-Path -LiteralPath $registration
 $linked = Test-Path -LiteralPath $shortcut
 $oldTemp = $env:TEMP
 $oldTmp = $env:TMP
+$oldProfile = $env:FORGETERM_CONFIG_DIR
 
 function Invoke-Extraction([string] $LogName) {
     $log = Join-Path $scratch $LogName
@@ -31,7 +61,9 @@ function Invoke-Extraction([string] $LogName) {
 
 New-Item -ItemType Directory -Path $scratch | Out-Null
 try {
+    if ((Get-VerificationDirectory $scratch) -ne $scratch) { throw 'Unexpected scratch path' }
     $env:TEMP = $env:TMP = $scratch
+    $env:FORGETERM_CONFIG_DIR = Join-Path $scratch 'profile'
     $exit = Invoke-Extraction 'extract.log'
     if ($exit -ne 0) { throw "Extraction failed with code $exit" }
     Write-Output "extract_exit=$exit"
@@ -43,18 +75,24 @@ try {
     Write-Output "nonempty_dir_rejected=true exit=$retry"
 
     $expected = @{ 'ForgeTerm.exe' = $Executable }
+    foreach ($file in 'forgeterm.bash', 'README.md') {
+        $expected["integrations/$file"] = "$PSScriptRoot/../integrations/$file"
+    }
     foreach ($file in 'notices.zip', 'packages.csv', 'files.csv', 'README.md') {
         $expected["docs/licenses/$file"] = "$PSScriptRoot/../docs/licenses/$file"
     }
+    Assert-VerificationTree (Get-Item -LiteralPath (Get-VerificationDirectory $destination))
     $actual = @(Get-ChildItem -LiteralPath $destination -Recurse -File -Force)
     if ($actual.Count -ne $expected.Count) { throw "Unexpected file count $($actual.Count)" }
     foreach ($file in $expected.Keys) {
-        $hash = (Get-FileHash -LiteralPath "$destination/$file").Hash
-        if ($hash -ne (Get-FileHash -LiteralPath $expected[$file]).Hash) {
+        $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$destination/$file").Hash
+        if ($hash -ne (Get-FileHash -Algorithm SHA256 -LiteralPath $expected[$file]).Hash) {
             throw "Hash mismatch: $file"
         }
+        if ($file -like 'integrations/*') { Write-Output "verified=$file sha256=$hash" }
     }
-    if ($registered -ne (Test-Path -LiteralPath $registration) -or $linked -ne (Test-Path -LiteralPath $shortcut)) {
+    if ($registered -ne (Test-Path -LiteralPath $registration) -or $linked -ne (Test-Path -LiteralPath $shortcut) -or
+        $otherRegistered -ne (Test-Path -LiteralPath $secondKey) -or $otherLinked -ne (Test-Path -LiteralPath $secondLink)) {
         throw 'Extraction changed installation or shortcut presence'
     }
     Write-Output "verified_files=$($actual.Count) registry_presence_unchanged=true shortcut_presence_unchanged=true"
@@ -68,8 +106,11 @@ try {
 } finally {
     $env:TEMP = $oldTemp
     $env:TMP = $oldTmp
-    $actualPath = (Resolve-Path -LiteralPath $scratch).ProviderPath
-    if ($actualPath -eq $scratch -and (Split-Path -Path $actualPath -Parent) -eq $root) {
-        Remove-Item -LiteralPath $actualPath -Recurse -Force
+    $env:FORGETERM_CONFIG_DIR = $oldProfile
+    $actualPath = Get-VerificationDirectory $scratch
+    if ($actualPath -ne $scratch -or [IO.Path]::GetDirectoryName($actualPath) -ne $root) {
+        throw 'Unexpected cleanup path'
     }
+    Assert-VerificationTree (Get-Item -LiteralPath $actualPath)
+    Remove-Item -LiteralPath $actualPath -Recurse -Force
 }

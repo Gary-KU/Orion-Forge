@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="320" height="240" viewBox="0 0 320 240" fill="none" stroke="black"
+     stroke-linejoin="round" stroke-linecap="round">
+  <!-- Parallel projection. Each body's silhouette clips the layer behind it:
+       GPUI tints the alpha mask, so an opaque background cannot hide a line. -->
+  <defs>
+    <clipPath id="under-lid">
+      <path d="M0 0H28V75L176 139.5Q184 143 192 139.5L292 96V0H320V240H0Z"/>
+    </clipPath>
+    <clipPath id="under-board">
+      <path d="M0 0H28V110L176 174.5Q184 178 192 174.5L292 131V0H320V240H0Z"/>
+    </clipPath>
+    <path id="surface" d="M32 52.5L128 10.5Q136 7 144 10.5L288 73.5Q296 77 288 80.5L192 122.5Q184 126 176 122.5L32 59.5Q24 56 32 52.5Z"/>
+    <path id="bevel" d="M28 56Q28 57.75 32 59.5L176 122.5Q184 126 192 122.5L288 80.5Q292 78.75 292 77"/>
+    <g id="shell">
+      <path fill="black" fill-opacity=".10" stroke="none" d="M28 56L184 124V141L28 73Z"/>
+      <path fill="black" fill-opacity=".23" stroke="none" d="M184 124L292 77V94L184 141Z"/>
+      <use xlink:href="#surface" fill="black" fill-opacity=".045" stroke-width="1.55"/>
+      <use xlink:href="#bevel" y="2.5" stroke-width=".8" opacity=".74"/>
+      <use xlink:href="#bevel" y="14" stroke-width=".8" opacity=".54"/>
+      <use xlink:href="#bevel" y="17" stroke-width="1.4"/>
+      <path d="M28 56V73M292 77V94" stroke-width="1.45"/>
+      <path d="M179 124V140M189 124V140" opacity=".52"/>
+    </g>
+    <g id="screw">
+      <ellipse rx="4.9" ry="2.25" stroke-width="1.1"/>
+      <ellipse rx="3.4" ry="1.36" stroke-width=".78" opacity=".56"/>
+      <path d="M-1.9 .8 1.9-.8" stroke-width="1.25"/>
+    </g>
+    <g id="post">
+      <path d="M-4 0V9C-4 11.7 4 11.7 4 9V0" fill="black" fill-opacity=".14"/>
+      <ellipse rx="4" ry="1.85"/>
+      <ellipse rx="1.55" ry=".7" fill="black" stroke="none"/>
+      <path d="M-2 2V9" opacity=".55"/>
+    </g>
+    <g id="vents" stroke-width="2.05">
+      <path d="M0 0L-11 4.8125M6 2.625L-5 7.438M12 5.25L1 10.06M18 7.875L7 12.69M24 10.5L13 15.31M30 13.125L19 17.94"/>
+    </g>
+    <g id="fins" stroke-width="1.3">
+      <path d="M0 0V7M4 0V7M8 0V7M12 0V7M16 0V7M20 0V7"/>
+    </g>
+    <g id="chip">
+      <path d="M0 0L20 8.75L32 3.5L12-5.25Z" fill="black" fill-opacity=".23"/>
+      <path d="M0 0V3L20 11.75L32 6.5V3.5M20 8.75V11.75"/>
+      <path d="M4 5L1 6.3M8 6.75L5 8M12 8.5L9 9.8M16 10.25L13 11.5" opacity=".7"/>
+    </g>
+  </defs>
+
+  <!-- Tray, bearing collars and the return lip of its milled recess. -->
+  <g clip-path="url(#under-board)">
+    <g transform="translate(0 86)" opacity=".78">
+      <use xlink:href="#shell"/>
+      <use xlink:href="#surface" transform="translate(33.6 13.965) scale(.79)" stroke-width="1.2"/>
+      <use xlink:href="#surface" transform="translate(33.6 18.965) scale(.79)" opacity=".6"/>
+      <use xlink:href="#post" x="47" y="47"/>
+      <use xlink:href="#post" x="184" y="106"/>
+      <use xlink:href="#post" x="273" y="68"/>
+      <g transform="matrix(1 -.4375 0 1 206 121)">
+        <use xlink:href="#fins"/><use xlink:href="#fins" x="24"/><use xlink:href="#fins" x="48"/>
+      </g>
+    </g>
+  </g>
+
+  <!-- I/O board and paired memory packages. -->
+  <g clip-path="url(#under-lid)">
+    <g transform="translate(0 46)" opacity=".85">
+      <use xlink:href="#surface" fill="black" fill-opacity=".07" stroke-width="1.2"/>
+      <use xlink:href="#bevel" y="6" stroke-width="1.35"/>
+      <path d="M28 56V62M292 77V83M181 124V130M187 124V130"/>
+      <path d="M57 58L78 48.8 125 69.4H141L218 103M64 61L79 54.4 118 71.5H136L213 105M71 64L81 59.6 114 74H130L207 107.7M224 68L245 77.2 202 96M232 67L254 76.6 204 98.5" opacity=".54" stroke-width=".88"/>
+      <use xlink:href="#chip" x="82" y="66"/>
+      <use xlink:href="#chip" x="112" y="79.125"/>
+      <use xlink:href="#chip" x="142" y="92.25"/>
+      <use xlink:href="#screw" x="47" y="56"/>
+      <use xlink:href="#screw" x="184" y="116"/>
+      <use xlink:href="#screw" x="273" y="77"/>
+      <g transform="matrix(1 -.4375 0 1 207 117.75)">
+        <path d="M0 0V4M4 0V4M8 0V4M12 0V4M16 0V4M20 0V4M24 0V4M28 0V4M32 0V4M36 0V4M40 0V4M44 0V4M48 0V4M52 0V4M56 0V4" stroke-width="1.9"/>
+      </g>
+    </g>
+  </g>
+  <path stroke-dasharray="3 3" stroke-width=".95" opacity=".7"
+        d="M47 83V97M184 145V157M273 104V118M47 121V129M184 180V188M273 142V150"/>
+
+  <!-- The upper enclosure, heat slots, status lamp and recessed ports. -->
+  <use xlink:href="#shell"/>
+  <use xlink:href="#surface" transform="translate(8 3.325) scale(.95)" opacity=".52" stroke-width=".85"/>
+  <use xlink:href="#screw" x="47" y="56"/>
+  <use xlink:href="#screw" x="136" y="17"/>
+  <use xlink:href="#screw" x="184" y="116"/>
+  <use xlink:href="#screw" x="273" y="77"/>
+  <g opacity=".81">
+    <use xlink:href="#vents" x="187" y="36"/>
+    <use xlink:href="#vents" x="223" y="51.75"/>
+  </g>
+  <g transform="matrix(1 .4375 0 1 28 66)">
+    <circle cx="18" r="2.2" fill="black" stroke="none"/>
+    <rect x="34" y="-2.55" width="16" height="5.1" rx="2.25" stroke-width="1.25"/>
+    <path d="M38 0H46" stroke-width="1.2"/>
+    <path d="M108 0H136" opacity=".42"/>
+  </g>
+  <g transform="matrix(1 -.4375 0 1 206 121)">
+    <use xlink:href="#fins"/><use xlink:href="#fins" x="24"/><use xlink:href="#fins" x="48"/>
+  </g>
+  <path transform="matrix(1 .4375 -1 .4375 155 68)" stroke-width="6.5" stroke-linecap="square" stroke-linejoin="miter" d="M-26-15L-10 0 -26 15M1 15H30"/>
+</svg>

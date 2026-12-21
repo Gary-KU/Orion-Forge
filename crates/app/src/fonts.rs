@@ -1,0 +1,122 @@
+//! Workbench metrics stay fixed when focus moves between panes.
+use crate::appearance::{Face, Typography};
+
+/// GPUI resolves this to the platform's UI family, including locale fallbacks.
+pub(crate) const UI: &str = ".SystemUIFont";
+
+/// Paths, accelerators and ordinals use the same stable monospace family.
+pub(crate) fn mono() -> &'static str {
+    Face::default().name()
+}
+
+pub(crate) const FIELD_SIZE: f32 = 15.;
+pub(crate) const FIELD_LINE: f32 = 21.;
+pub(crate) const ORDINAL_SIZE: f32 = 11.;
+
+// Reserve the same advance in the tab strip and the sessions column. The latter
+// rounds the column once, then right-aligns the actual shaped run inside it.
+pub(crate) fn ordinal_width(digits: usize) -> f32 {
+    digits as f32 * 6.1
+}
+
+pub(crate) fn pane(ty: &Typography, editor: bool) -> Face {
+    if editor { ty.editor } else { ty.terminal }
+}
+
+impl Face {
+    /// Logical pixels per terminal column. Keep font shaping, IME, pointer
+    /// coordinates and the PTY on one grid. GPUI applies DPI scaling once.
+    pub(crate) fn cell(self) -> f32 {
+        // Monospace advance in em. In particular, Consolas at 13 px needs
+        // 7 px, while Cascadia Mono at the same size needs 8 px.
+        let advance = match self.name() {
+            "Consolas" => 1126. / 2048.,
+            "Cascadia Mono" => 1200. / 2048.,
+            "Lucida Console" => 1234. / 2048.,
+            "DejaVu Sans Mono" | "Menlo" => 1233. / 2048.,
+            "Courier New" => 1229. / 2048.,
+            _ => 0.6,
+        };
+        (f32::from(self.size) * advance).round()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_and_face_selection_are_local_to_each_pane_role() {
+        let controls = mono();
+        let mut ty = Typography {
+            editor: Face {
+                family: 1,
+                size: 19,
+                height: 26,
+            },
+            terminal: Face {
+                family: 2,
+                size: 14,
+                height: 19,
+            },
+            ..Typography::default()
+        };
+        let shell = pane(&ty, false);
+        ty.editor.zoom(2);
+        assert_eq!(pane(&ty, false), shell);
+        let code = pane(&ty, true);
+        assert_eq!((code.family, code.size, code.height), (1, 21, 28));
+        ty.terminal.zoom(-1);
+        assert_eq!(pane(&ty, true), code);
+        assert_eq!(pane(&ty, false).size, 13);
+        assert_eq!(mono(), controls);
+    }
+
+    #[test]
+    fn terminal_starts_in_cascadia_and_reset_does_not_touch_editor() {
+        let mut ty = Typography::default();
+        let f = ty.terminal;
+        assert_eq!(
+            (f.name(), f.size, f.height, f.cell()),
+            ("Cascadia Mono", 14, 18, 8.)
+        );
+        assert_eq!(Face::for_pane(false), f);
+        ty.terminal = Face::COMPACT;
+        ty.terminal.zoom(3);
+        ty.terminal.reset_zoom(false);
+        assert_eq!(ty.terminal, Face { family: 0, ..f });
+        assert_eq!(ty.editor, Face::default());
+    }
+
+    #[test]
+    fn compact_session_column_keeps_its_pixel_budget() {
+        assert_eq!(ordinal_width(2).round(), 12.);
+        assert_eq!(ordinal_width(3).round(), 18.);
+        assert_eq!(ordinal_width(4).round(), 24.);
+    }
+
+    #[test]
+    fn compact_uses_the_consolas_grid_and_zoom_preserves_leading() {
+        let mut f = Face::COMPACT;
+        assert_eq!((f.name(), f.size, f.height), ("Consolas", 13, 15));
+        assert_eq!(f.cell(), 7.);
+        assert_eq!(Face { family: 1, ..f }.cell(), 8.);
+        assert_eq!(Face::default().cell(), 9.);
+        f.zoom(1);
+        assert_eq!((f.cell(), f.height), (8., 16));
+        f.zoom(-1);
+        assert_eq!(f, Face::COMPACT);
+        for family in 0..Face::FAMILIES.len() {
+            let mut face = Face {
+                family: family as u8,
+                ..f
+            };
+            let mut last = 0.;
+            for size in 10..=30 {
+                face.size = size;
+                assert!(face.cell() >= last && face.cell() >= 5.);
+                last = face.cell();
+            }
+        }
+    }
+}

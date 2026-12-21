@@ -42,36 +42,46 @@ impl Tab {
                 .to_string_lossy()
                 .into_owned(),
             content: Content::Code(Box::new(Editor {
+                log: Default::default(),
                 doc,
                 origin: Origin::Local(path),
                 read_id: Rc::new(()),
                 top: 0,
                 left: 0,
+                wrap_start: 0,
+                wrap_column: 0,
                 colors: Default::default(),
             })),
         }
     }
 }
 
-fn capture(cwd: &Path, tabs: &[Tab], active: usize, split: Option<usize>) -> Layout {
+use crate::tiles::Tree;
+fn capture(cwd: &Path, tabs: &[Tab], active: usize, split: Option<&Tree>) -> Layout {
     let mut state = Layout {
         cwd: cwd.to_owned(),
         files: Vec::new(),
         active: 0,
         split: None,
     };
+    let mut positions = vec![None; tabs.len()];
     for (i, tab) in tabs.iter().enumerate() {
         if let Some(file) = tab.position() {
             if i == active {
                 state.active = state.files.len();
             }
-            if Some(i) == split {
-                state.split = Some(state.files.len());
-            }
+            positions[i] = Some(state.files.len());
             state.files.push(file);
         }
     }
-    state.split = state.split.filter(|i| *i != state.active);
+    state.split = split
+        .and_then(|t| t.remap(&|i| positions.get(i).copied().flatten()))
+        .filter(|t| matches!(t, Tree::Cut { .. }));
+    if let Some(t) = &state.split
+        && !t.contains(state.active)
+    {
+        state.active = t.leaves()[0].unwrap();
+    }
     state
 }
 
@@ -116,7 +126,7 @@ fn load_documents(
     Ok(Loaded { layout, docs })
 }
 
-fn merge(tabs: &mut Vec<Tab>, snapshot: Loaded) -> (Option<usize>, Option<usize>, usize) {
+fn merge(tabs: &mut Vec<Tab>, snapshot: Loaded) -> (Option<usize>, Option<Tree>, usize) {
     let Loaded { layout, docs } = snapshot;
     let mut mapped = Vec::with_capacity(docs.len());
     for (loc, doc) in layout.files.into_iter().zip(docs) {
@@ -146,18 +156,56 @@ fn merge(tabs: &mut Vec<Tab>, snapshot: Loaded) -> (Option<usize>, Option<usize>
         .or_else(|| mapped.iter().flatten().next().copied());
     let split = layout
         .split
-        .and_then(|i| mapped.get(i).copied().flatten())
-        .filter(|i| Some(*i) != active);
+        .and_then(|t| t.remap(&|i| mapped.get(i).copied().flatten()))
+        .filter(|t| matches!(t, Tree::Cut { .. }));
+    let active = if let Some(t) = &split {
+        active.filter(|&i| t.contains(i)).or(t.leaves()[0])
+    } else {
+        active
+    };
     (active, split, mapped.iter().flatten().count())
 }
 
 impl Workspace {
+    pub(crate) fn save_resume(&self) -> Result<(), String> {
+        layout::save_resume(&capture(
+            &self.cwd,
+            &self.tabs,
+            self.active,
+            self.split.as_ref(),
+        ))
+    }
+    pub(crate) fn auto_restore(&mut self, cx: &mut Context<Self>) {
+        let ticket = self.ticket("正在读取上次工作区…");
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async { layout::load_resume() })
+                .await;
+            if ticket.upgrade().is_none() {
+                return;
+            }
+            let _ = this.update(cx, |s, cx| {
+                s.operation = None;
+                s.status.clear();
+                match result {
+                    Ok(Some(state)) if s.tabs.is_empty() && s.prompt.is_none() => {
+                        s.restore_layout(state, cx)
+                    }
+                    Err(e) => s.status = e,
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     pub fn save_layout(&mut self, cx: &mut Context<Self>) {
         if self.saving_layout {
             self.status = "正在保存布局".into();
             return;
         }
-        let state = capture(&self.cwd, &self.tabs, self.active, self.split);
+        let state = capture(&self.cwd, &self.tabs, self.active, self.split.as_ref());
         let count = state.files.len();
         self.saving_layout = true;
         self.status = "正在保存本地布局…".into();
@@ -247,7 +295,7 @@ impl Workspace {
                         let total = loaded.layout.files.len();
                         let (active, split, count) = merge(&mut s.tabs, loaded);
                         if let Some(i) = active {
-                            s.split = None;
+                            s.single();
                             s.select(i);
                             s.split = split;
                             s.reveal_layout = true;
@@ -268,6 +316,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use super::Tree;
     use super::{Content, Document, Layout, Loaded, Location, RemoteFile, Tab, capture, merge};
     use std::path::Path;
     fn loc(name: &str) -> Location {
@@ -290,13 +339,16 @@ mod tests {
             cwd: ".".into(),
             files: vec![loc("gone"), loc("other.rs"), loc("open.rs")],
             active: 1,
-            split: Some(2),
+            split: Some(Tree::pair(1, 2, false, 50)),
         };
         let loaded = Loaded {
             layout,
             docs: vec![None, Some(document()), Some(document())],
         };
-        assert_eq!(merge(&mut tabs, loaded), (Some(1), Some(0), 2));
+        assert_eq!(
+            merge(&mut tabs, loaded),
+            (Some(1), Some(Tree::pair(1, 0, false, 50)), 2)
+        );
         assert_eq!(tabs[0].position().unwrap().col, 3);
         assert!(tabs[0].dirty());
         assert_eq!(tabs[1].position().unwrap().row, 1);
@@ -350,9 +402,12 @@ mod tests {
             Tab::local_document("a.rs".into(), document()),
             Tab::local_document("b.rs".into(), document()),
         ];
-        let layout = capture(Path::new("."), &tabs, 2, Some(1));
+        let layout = capture(Path::new("."), &tabs, 2, Some(&Tree::pair(2, 1, false, 50)));
         assert_eq!(layout.files.len(), 2);
-        assert_eq!((layout.active, layout.split), (1, Some(0)));
+        assert_eq!(
+            (layout.active, layout.split),
+            (1, Some(Tree::pair(1, 0, false, 50)))
+        );
         assert_eq!(layout.files[0].path, Path::new("a.rs"));
     }
 }

@@ -70,7 +70,12 @@ impl Picker {
             Choices::Hosts(list) => {
                 let p = &list[n];
                 (
-                    format!("{}    {}", p.name, p.destination),
+                    format!(
+                        "{}    {}    {}",
+                        p.name,
+                        p.group.as_deref().unwrap_or("未分组"),
+                        p.destination
+                    ),
                     if p.sftp { "SFTP".into() } else { "SSH".into() },
                 )
             }
@@ -94,14 +99,25 @@ impl Picker {
     }
 }
 fn parse_profile(value: &str, sftp: bool) -> Result<Profile, String> {
+    if value.contains(char::is_control) {
+        return Err("收藏不能包含控制字符".into());
+    }
     let (name, host) = value
         .trim()
         .split_once('|')
         .ok_or("请用 | 分隔收藏名称与地址")?;
+    let (host, group) = match host.split_once('|') {
+        Some((host, path)) => {
+            profiles::validate_group(path.trim())?;
+            (host, Some(path.trim().to_owned()))
+        }
+        None => (host, None),
+    };
     Ok(Profile {
         name: name.trim().into(),
         destination: host.trim().into(),
         sftp,
+        group,
     })
 }
 impl Workspace {
@@ -119,6 +135,9 @@ impl Workspace {
         ticket
     }
     pub fn profile_list(&mut self, result: Result<Vec<Profile>, String>) {
+        if let Ok(list) = &result {
+            self.saved.install(list.clone());
+        }
         match result {
             Err(e) => self.status = e,
             Ok(list) if list.is_empty() => {
@@ -131,7 +150,33 @@ impl Workspace {
         }
     }
     pub fn store_profile(&mut self, value: &str, sftp: bool) {
-        self.profile_list(parse_profile(value, sftp).and_then(profiles::add));
+        let result = parse_profile(value, sftp).and_then(|mut profile| {
+            if profile.group.is_none() {
+                profile.group.clone_from(&self.saved.target);
+            }
+            profiles::add(profile)
+        });
+        if result.is_err() {
+            self.prompt = Some(Prompt {
+                mode: if sftp { Mode::AddSftp } else { Mode::AddSsh },
+                value: value.into(),
+            });
+        } else {
+            self.saved.set_filter(String::new());
+        }
+        self.profile_list(result);
+    }
+    pub(crate) fn connect_profile(&mut self, item: &Profile, cx: &mut Context<Self>) {
+        if item.sftp {
+            self.browse(item.destination.clone(), ".".into(), cx);
+        } else {
+            self.launch_session(
+                item.name.clone(),
+                remote::ssh(&item.destination),
+                Some((item.destination.clone(), bridge::Protocol::Ssh)),
+                cx,
+            );
+        }
     }
     pub fn pick(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(p) = self.picker.take() else { return };
@@ -159,19 +204,7 @@ impl Workspace {
                     selected: index,
                 });
             }
-            Choices::Hosts(list) => {
-                let item = &list[index];
-                if item.sftp {
-                    self.browse(item.destination.clone(), ".".into(), cx);
-                } else {
-                    self.launch_session(
-                        item.name.clone(),
-                        remote::ssh(&item.destination),
-                        true,
-                        cx,
-                    );
-                }
-            }
+            Choices::Hosts(list) => self.connect_profile(&list[index], cx),
             Choices::Files { host, dir, entries } => {
                 if index == 0 {
                     let parent = dir.rsplit_once('/').map_or(".", |(path, _)| path);
@@ -201,7 +234,7 @@ impl Workspace {
                 }) = self.tabs.get_mut(self.active)
                 {
                     if e.doc.complete(stamp, prefix, &items[index]) {
-                        e.reveal(self.grid);
+                        e.reveal(self.grid, &self.prefs);
                     } else {
                         self.status = "文档已变化，已丢弃过期建议".into();
                     }
@@ -228,6 +261,20 @@ impl Workspace {
                 self.pick(idx, cx)
             }
             "e" => self.edit_remote(idx, cx),
+            "l" if matches!(&p.items, Choices::Files { .. }) => {
+                if let Choices::Files { host, dir, entries } = &p.items
+                    && let Some(file) = idx.checked_sub(1).and_then(|i| entries.get(i))
+                    && !file.is_dir
+                {
+                    let file = RemoteFile {
+                        host: host.clone(),
+                        path: format!("{dir}/{}", file.name),
+                    };
+                    self.open_log(file, cx);
+                } else {
+                    self.status = "请选择普通文件查看日志".into();
+                }
+            }
             "f" if matches!(&p.items, Choices::Files { .. }) => {
                 if matches!(&p.items,Choices::Files {dir,..} if dir==".") {
                     self.status = "请进入项目子目录再搜索，登录目录不允许整盘扫描".into();
@@ -288,6 +335,19 @@ mod tests {
         assert_eq!(p.name, "服务器 A");
         assert_eq!(p.destination, "dev@build:22");
         assert!(p.sftp);
+        assert_eq!(p.group, None);
+        let grouped = parse_profile("开发板 | board | RK3566/开发板", false).unwrap();
+        assert_eq!(grouped.destination, "board");
+        assert_eq!(grouped.group.as_deref(), Some("RK3566/开发板"));
+        for invalid in [
+            "主机|host|",
+            "主机|host|a//b",
+            "主机|host|a|b",
+            "主机|host|a/..",
+            "主机|host|a\tb",
+        ] {
+            assert!(parse_profile(invalid, false).is_err());
+        }
         assert!(parse_profile("host", false).is_err());
     }
     #[test]

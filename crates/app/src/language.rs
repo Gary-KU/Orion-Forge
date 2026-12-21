@@ -1,11 +1,13 @@
 //! A lazy worker owns each window's language processes. Project navigation
 //! rechecks the active document and the selected target before moving the caret.
 use super::*;
+mod remote_intel;
 mod source;
 use forge_editor::SyntaxInput;
 use forge_project::css::{self, Definition};
 use forge_tools::desktop::{self, CssSession};
 use forge_tools::workspace::{self, Feature, Session};
+pub(super) use remote_intel::RemoteRequest;
 use std::{
     collections::VecDeque,
     path::Path,
@@ -251,13 +253,13 @@ fn matches_in(text: &str, name: &str, feature: Feature) -> Result<Vec<(usize, us
 }
 
 #[derive(Clone)]
-struct Place {
+pub(crate) struct Place {
     id: Weak<()>,
     stamp: Stamp,
 }
 
 impl Place {
-    fn at(e: &Editor) -> Self {
+    pub(crate) fn at(e: &Editor) -> Self {
         Self {
             id: Rc::downgrade(&e.read_id),
             stamp: e.doc.stamp(),
@@ -274,14 +276,24 @@ pub struct Navigation {
     root: Option<PathBuf>,
     access: Option<source::Access>,
     history: VecDeque<Place>,
+    future: VecDeque<Place>,
 }
 impl Navigation {
     pub fn set_root(&mut self, root: PathBuf) {
         self.history.clear();
+        self.future.clear();
         self.access = None;
         self.root = Some(root);
     }
-    fn record(&mut self, origin: Place) {
+    pub(crate) fn record(&mut self, origin: Place) {
+        self.future.clear();
+        if self
+            .history
+            .back()
+            .is_some_and(|old| old.id.ptr_eq(&origin.id) && old.stamp == origin.stamp)
+        {
+            return;
+        }
         if self.history.len() == 64 {
             self.history.pop_front();
         }
@@ -460,7 +472,7 @@ impl Workspace {
                 };
                 self.status = match e.doc.jump_utf16(row, col) {
                     Ok(()) => {
-                        e.reveal(self.grid);
+                        e.reveal(self.grid, &self.prefs);
                         self.navigation.record(origin);
                         format!("已定位定义   行 {}   列 {}", row + 1, e.doc.cursor().1 + 1)
                     }
@@ -499,22 +511,71 @@ impl Workspace {
         }
     }
 
+    fn location(&self) -> Option<Place> {
+        match &self.tabs.get(self.active)?.content {
+            Content::Shell(sh) => Some(Place {
+                id: Rc::downgrade(&sh.id),
+                stamp: (0, 0, 0),
+            }),
+            Content::Code(e) => Some(Place::at(e)),
+        }
+    }
+    pub(crate) fn remember_location(&mut self) {
+        if let Some(origin) = self.location() {
+            self.navigation.record(origin);
+        }
+    }
+    pub(crate) fn can_navigate(&self, forward: bool) -> bool {
+        !(if forward {
+            &self.navigation.future
+        } else {
+            &self.navigation.history
+        })
+        .is_empty()
+    }
     pub fn navigate_back(&mut self) {
-        while let Some(place) = self.navigation.history.pop_back() {
-            let Some(index) = self.tabs.iter().position(|t| {
-                matches!(&t.content,Content::Code(e)
-                if place.id.ptr_eq(&Rc::downgrade(&e.read_id)) && e.doc.stamp().0 == place.stamp.0)
+        self.travel(false);
+    }
+    pub(crate) fn travel(&mut self, forward: bool) {
+        let current = self.location();
+        while let Some(place) = (if forward {
+            &mut self.navigation.future
+        } else {
+            &mut self.navigation.history
+        })
+        .pop_back()
+        {
+            if current
+                .as_ref()
+                .is_some_and(|p| p.id.ptr_eq(&place.id) && p.stamp == place.stamp)
+            {
+                continue;
+            }
+            let Some(index) = self.tabs.iter().position(|t| match &t.content {
+                Content::Shell(sh) => place.id.ptr_eq(&Rc::downgrade(&sh.id)),
+                Content::Code(e) => place.id.ptr_eq(&Rc::downgrade(&e.read_id)),
             }) else {
                 continue;
             };
+            if let Some(now) = current {
+                let dest = if forward {
+                    &mut self.navigation.history
+                } else {
+                    &mut self.navigation.future
+                };
+                if dest.len() >= 64 {
+                    dest.pop_front();
+                }
+                dest.push_back(now);
+            }
             self.select(index);
             if let Content::Code(e) = &mut self.tabs[index].content {
                 e.doc.set_cursor(place.stamp.1, place.stamp.2);
-                e.reveal(self.grid);
+                e.reveal(self.grid, &self.prefs);
             }
             return;
         }
-        self.status = "没有可返回的有效位置".into();
+        self.status = "没有更多有效跳转位置".into();
     }
 
     pub fn jump_to_target(&mut self, targets: Targets, index: usize, cx: &mut Context<Self>) {
@@ -590,7 +651,7 @@ impl Workspace {
                 s.select(i);
                 if let Content::Code(e) = &mut s.tabs[i].content {
                     e.doc.set_cursor(hit.row, hit.column);
-                    e.reveal(s.grid);
+                    e.reveal(s.grid, &s.prefs);
                     s.status = format!(
                         "已定位{noun}   行 {}   列 {}    Alt ← 返回",
                         hit.row + 1,

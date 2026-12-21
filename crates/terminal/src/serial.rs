@@ -101,6 +101,9 @@ pub(super) fn open(port: &str, baud: u32, size: Size) -> Result<Terminal, String
     };
     let (notify, wakeups) = async_channel::bounded(1);
     let screen = Screen::new(size, &input, notify);
+    screen
+        .serial
+        .get_or_init(|| super::SerialLog::new(Arc::downgrade(&screen)));
     let incoming = screen.clone();
     thread::Builder::new()
         .name("serial-read".into())

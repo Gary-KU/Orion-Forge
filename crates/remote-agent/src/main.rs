@@ -1,4 +1,4 @@
-//! One read-only search per SSH exec channel. No listener and no shell.
+//! One capability per SSH exec channel. No listener or shell interpolation.
 use forge_tools::transport::{read_frame, write_frame};
 use std::{
     io::{self, Read},
@@ -10,8 +10,19 @@ use std::{
 
 fn main() -> io::Result<()> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new("--stdio")) || args.next().is_some() {
-        return Err(io::Error::other("usage: forge-remote-agent --stdio"));
+    let mode = args.next();
+    if args.next().is_some() {
+        return Err(io::Error::other("expected one operation"));
+    }
+    match mode.as_deref().and_then(|m| m.to_str()) {
+        Some("--save-stdio") => return forge_remote_agent::save::serve(),
+        Some("--intel-stdio") => return forge_remote_agent::intel::serve(),
+        Some("--stdio") => {}
+        _ => {
+            return Err(io::Error::other(
+                "expected --stdio, --save-stdio or --intel-stdio",
+            ));
+        }
     }
     let request = read_frame(&mut io::stdin().take(16 * 1024))?;
     let closed = Arc::new(AtomicBool::new(false));

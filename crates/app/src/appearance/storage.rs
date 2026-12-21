@@ -1,0 +1,512 @@
+//! Read v1 through v3 as migration sources. Only write v4 after explicit Apply.
+//! A damaged newer generation must never fall back to an older file.
+use super::{Face, Options, Typography, layout};
+use std::{
+    path::{Path, PathBuf},
+    str::FromStr,
+};
+
+const OLD: &str = "workbench-v1";
+const V2: &str = "workbench-v2";
+const V3: &str = "workbench-v3";
+const FILE: &str = "workbench-v4";
+const INVALID: &str = "工作区偏好无效或版本不兼容，已保留原文件";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Version {
+    V2,
+    V3,
+    V4,
+}
+
+impl Version {
+    fn magic(self) -> &'static str {
+        match self {
+            Self::V2 => "ForgeTerm/Workbench/2",
+            Self::V3 => "ForgeTerm/Workbench/3",
+            Self::V4 => "ForgeTerm/Workbench/4",
+        }
+    }
+}
+
+pub(super) fn directory() -> Result<PathBuf, String> {
+    let dir = layout::config_directory()?;
+    layout::inspect(&dir, false, true)?;
+    if !dir.try_exists().map_err(|e| e.to_string())? {
+        let _guard = layout::lock(&dir, true)?;
+    }
+    layout::check_directory(&dir)?;
+    Ok(dir)
+}
+
+fn read(dir: &Path, file: &str) -> Result<Option<Vec<u8>>, String> {
+    let path = dir.join(file);
+    layout::inspect(&path, true, true)?;
+    layout::read_bytes(&path)
+}
+
+fn flag(v: &str) -> Result<bool, String> {
+    match v {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(INVALID.into()),
+    }
+}
+fn number<T: FromStr>(v: &str) -> Result<T, String> {
+    v.parse().map_err(|_| INVALID.into())
+}
+fn fields<'a, const N: usize>(
+    lines: &mut std::str::Lines<'a>,
+    name: &str,
+) -> Result<[&'a str; N], String> {
+    let mut columns = lines.next().ok_or(INVALID)?.split('\t');
+    if columns.next() != Some(name) {
+        return Err(INVALID.into());
+    }
+    let values = std::array::from_fn(|_| columns.next().unwrap_or_default());
+    if columns.next().is_some() || values.contains(&"") {
+        return Err(INVALID.into());
+    }
+    Ok(values)
+}
+fn face([family, size, height]: [&str; 3]) -> Result<Face, String> {
+    let face = Face {
+        family: number(family)?,
+        size: number(size)?,
+        height: number(height)?,
+    };
+    if face != face.bounded() {
+        return Err(INVALID.into());
+    }
+    Ok(face)
+}
+
+impl Options {
+    fn encode(self) -> String {
+        self.encode_version(Version::V4)
+    }
+    fn encode_version(self, version: Version) -> String {
+        let flags: String = self
+            .flags()
+            .map(|v| if v { '1' } else { '0' })
+            .into_iter()
+            .collect();
+        let t = self.ty.terminal;
+        let e = self.ty.editor;
+        let mut record = format!(
+            concat!(
+                "{}\nworkspace\t{}\t{}\n",
+                "terminal\t{}\t{}\t{}\t{}\t{}\n",
+                "editor\t{}\t{}\t{}\t{}\t{}\n",
+                "ft-tab\t{}\n",
+                "terminal-face\t{}\t{}\t{}\n",
+                "editor-face\t{}\t{}\t{}\n"
+            ),
+            version.magic(),
+            flags,
+            u8::from(self.restore),
+            self.shell,
+            self.cursor,
+            self.history,
+            u8::from(self.auto_copy),
+            u8::from(self.right_paste),
+            self.ty.tab_width,
+            u8::from(self.ty.spaces),
+            u8::from(self.ty.numbers),
+            u8::from(self.wrap),
+            u8::from(self.crlf),
+            u8::from(self.ft_tab),
+            t.family,
+            t.size,
+            t.height,
+            e.family,
+            e.size,
+            e.height,
+        );
+        if version != Version::V2 {
+            record.push_str(if self.ty.auto_indent {
+                "indent-auto\t1\n"
+            } else {
+                "indent-auto\t0\n"
+            });
+        }
+        if version == Version::V4 {
+            record.push_str(if self.rich_motion {
+                "rich-motion\t1\n"
+            } else {
+                "rich-motion\t0\n"
+            });
+        }
+        record
+    }
+
+    fn decode_record(bytes: &[u8], version: Version) -> Result<Self, String> {
+        if bytes.len() > 512 {
+            return Err(INVALID.into());
+        }
+        let data = std::str::from_utf8(bytes).map_err(|_| INVALID)?;
+        let mut lines = data.lines();
+        if lines.next() != Some(version.magic()) {
+            return Err(INVALID.into());
+        }
+        let [flags, restore] = fields(&mut lines, "workspace")?;
+        let [shell, cursor, history, auto_copy, right_paste] = fields(&mut lines, "terminal")?;
+        let [tab, spaces, numbers, wrap, crlf] = fields(&mut lines, "editor")?;
+        let [ft_tab] = fields(&mut lines, "ft-tab")?;
+        let mut prefs = Self {
+            restore: flag(restore)?,
+            shell: number(shell)?,
+            cursor: number(cursor)?,
+            history: number(history)?,
+            auto_copy: flag(auto_copy)?,
+            right_paste: flag(right_paste)?,
+            wrap: flag(wrap)?,
+            crlf: flag(crlf)?,
+            ft_tab: flag(ft_tab)?,
+            ty: Typography {
+                auto_indent: false,
+                tab_width: number(tab)?,
+                spaces: flag(spaces)?,
+                numbers: flag(numbers)?,
+                terminal: face(fields(&mut lines, "terminal-face")?)?,
+                editor: face(fields(&mut lines, "editor-face")?)?,
+            },
+            ..Self::decode(flags.as_bytes())?
+        };
+        prefs.ty.auto_indent = if version == Version::V2 {
+            // v2 did not distinguish untouched controls from an explicit
+            // four-space default. Preserve every non-default combination.
+            prefs.ty.tab_width == 4 && prefs.ty.spaces
+        } else {
+            let [automatic] = fields(&mut lines, "indent-auto")?;
+            flag(automatic)?
+        };
+        if version == Version::V4 {
+            let [rich] = fields(&mut lines, "rich-motion")?;
+            prefs.rich_motion = flag(rich)?;
+        }
+        if (prefs.rich_motion && prefs.reduce_motion)
+            || prefs.shell > 4
+            || prefs.cursor > 2
+            || !matches!(prefs.history, 2_000 | 10_000 | 50_000)
+            || !matches!(prefs.ty.tab_width, 2 | 4 | 8)
+            || prefs.encode_version(version) != data
+        {
+            return Err(INVALID.into());
+        }
+        Ok(prefs)
+    }
+
+    fn load_at(dir: &Path) -> Result<(Self, Option<Vec<u8>>), String> {
+        if let Some(bytes) = read(dir, FILE)? {
+            let value = Self::decode_record(&bytes, Version::V4)?;
+            return Ok((value, Some(bytes)));
+        }
+        for (name, version) in [(V3, Version::V3), (V2, Version::V2)] {
+            if let Some(bytes) = read(dir, name)? {
+                return Ok((Self::decode_record(&bytes, version)?, None));
+            }
+        }
+        let value = read(dir, OLD)?
+            .as_deref()
+            .map(Self::decode)
+            .transpose()?
+            .unwrap_or_default();
+        Ok((value, None))
+    }
+
+    pub fn read() -> Result<Self, String> {
+        Self::load_at(&layout::config_directory()?).map(|(value, _)| value)
+    }
+    fn save_at(mut self, dir: &Path, baseline: Option<Typography>) -> Result<(), String> {
+        let _guard = layout::lock(dir, true)?;
+        let (current, before) = Self::load_at(dir)?;
+        // Ctrl+/- changes only the running window. Applying a different
+        // setting must not make an untouched temporary zoom permanent.
+        if let Some(initial) = baseline {
+            if self.ty.terminal == initial.terminal {
+                self.ty.terminal = current.ty.terminal;
+            }
+            if self.ty.editor == initial.editor {
+                self.ty.editor = current.ty.editor;
+            }
+        }
+        if before.is_some() && current == self {
+            return Ok(());
+        }
+        let bytes = self.encode();
+        Self::decode_record(bytes.as_bytes(), Version::V4)?;
+        layout::commit(dir, FILE, before.as_deref(), bytes.as_bytes())
+    }
+    pub(super) fn save(self, baseline: Option<Typography>) -> Result<(), String> {
+        self.save_at(&layout::config_directory()?, baseline)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        hash::{BuildHasher, RandomState},
+    };
+
+    #[test]
+    fn all_groups_round_trip_and_obey_bounds() {
+        for (history, cursor, tab_width) in [(2_000, 0, 2), (10_000, 1, 4), (50_000, 2, 8)] {
+            for shell in 0..=4 {
+                let prefs = Options {
+                    dense: true,
+                    hide_figure: true,
+                    ft_tab: true,
+                    wrap: true,
+                    restore: true,
+                    auto_copy: true,
+                    right_paste: true,
+                    crlf: true,
+                    history,
+                    cursor,
+                    shell,
+                    ty: Typography {
+                        auto_indent: shell % 2 == 0,
+                        tab_width,
+                        spaces: false,
+                        numbers: false,
+                        terminal: Face {
+                            family: 1,
+                            size: 10,
+                            height: 12,
+                        },
+                        editor: Face {
+                            family: 3,
+                            size: 30,
+                            height: 48,
+                        },
+                    },
+                    ..Options::default()
+                };
+                assert_eq!(
+                    Options::decode_record(prefs.encode().as_bytes(), Version::V4).unwrap(),
+                    prefs
+                );
+            }
+        }
+        let valid = Options::default().encode();
+        for bad in [
+            valid.replace(Version::V4.magic(), "ForgeTerm/Workbench/5"),
+            valid.replace("rich-motion\t0", "rich-motion\t2"),
+            valid.replace("rich-motion\t0\n", ""),
+            valid.replace("indent-auto\t1", "indent-auto\t2"),
+            valid.replace("\t10000\t", "\t12345\t"),
+            valid.replace("editor\t4", "editor\t3"),
+            valid.replace("ft-tab\t0", "ft-tab\t2"),
+            valid.replace("terminal\t0", "terminal\t5"),
+            valid.replace("terminal-face\t1", "terminal-face\t9"),
+            valid.replace("\t14\t18", "\t14\t15"),
+            valid.replace("\t16\t21", "\t16\t17"),
+            valid.replace("\t16\t21", "\t0\t21"),
+            valid.trim_end().to_owned(),
+            format!("{valid}extra\n"),
+        ] {
+            assert!(
+                Options::decode_record(bad.as_bytes(), Version::V4).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn v3_motion_and_other_preferences_survive_migration_and_subsequent_saves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let legacy = dir.join(V3);
+        let current = dir.join(FILE);
+        let mut prior = Options {
+            hide_status: true,
+            reduce_motion: true,
+            dense: true,
+            ft_tab: true,
+            history: 50_000,
+            ..Default::default()
+        };
+        prior.ty.terminal = Face::COMPACT;
+        prior.ty.auto_indent = false;
+        let bytes = prior.encode_version(Version::V3);
+        fs::write(&legacy, &bytes).unwrap();
+        let (mut prefs, previous) = Options::load_at(&dir).unwrap();
+        assert_eq!(prefs, prior);
+        assert!(!prefs.rich_motion && previous.is_none() && !current.exists());
+        prefs.save_at(&dir, None).unwrap();
+        assert_eq!(Options::load_at(&dir).unwrap().0, prior);
+        let baseline = prefs.ty;
+        prefs.reduce_motion = false;
+        prefs.rich_motion = true;
+        prefs.ty.editor.zoom(1);
+        prefs.save_at(&dir, Some(baseline)).unwrap();
+        assert_eq!(Options::load_at(&dir).unwrap().0, prefs);
+        let baseline = prefs.ty;
+        prefs.wrap = true;
+        prefs.ty.terminal = Face::TERMINAL;
+        prefs.save_at(&dir, Some(baseline)).unwrap();
+        assert_eq!(Options::load_at(&dir).unwrap().0, prefs);
+        assert_eq!(fs::read_to_string(&legacy).unwrap(), bytes);
+        assert_eq!(fs::read_to_string(&current).unwrap(), prefs.encode());
+        prefs.reduce_motion = true;
+        let conflict = prefs.encode();
+        assert!(prefs.save_at(&dir, None).is_err());
+        fs::write(&current, &conflict).unwrap();
+        assert!(Options::load_at(&dir).is_err());
+        assert!(prior.save_at(&dir, None).is_err());
+        assert_eq!(fs::read_to_string(current).unwrap(), conflict);
+    }
+
+    #[test]
+    fn damaged_v3_never_falls_back_to_v2_or_creates_v4() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let prefs = Options::default();
+        fs::write(dir.join(V2), prefs.encode_version(Version::V2)).unwrap();
+        fs::write(dir.join(V3), b"broken").unwrap();
+        assert!(Options::load_at(&dir).is_err());
+        assert!(prefs.save_at(&dir, None).is_err());
+        assert_eq!(fs::read(dir.join(V3)).unwrap(), b"broken");
+        assert!(!dir.join(FILE).exists());
+    }
+
+    #[test]
+    fn compact_and_custom_fonts_roundtrip_without_renumbering_existing_families() {
+        assert_eq!(
+            &Face::FAMILIES[..4],
+            &["Consolas", "Cascadia Mono", "JetBrains Mono", "Courier New"]
+        );
+        for family in 0..Face::FAMILIES.len() {
+            let custom = Face {
+                family: family as u8,
+                size: 17,
+                height: 22,
+            };
+            for (terminal, editor) in [(Face::COMPACT, custom), (custom, Face::COMPACT)] {
+                let mut options = Options::default();
+                options.ty.terminal = terminal;
+                options.ty.editor = editor;
+                let stored = options.encode();
+                assert_eq!(
+                    Options::decode_record(stored.as_bytes(), Version::V4).unwrap(),
+                    options
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_is_retained_and_neither_corrupt_file_is_replaced() {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "ft-opts-{}-{:016x}",
+            std::process::id(),
+            RandomState::new().hash_one(0)
+        ));
+        fs::create_dir(&dir).unwrap();
+        let old = dir.join(OLD);
+        let new = dir.join(FILE);
+        let mut prefs = Options::default();
+        assert_eq!(Options::load_at(&dir).unwrap().0, prefs);
+        fs::write(&old, b"01x00").unwrap();
+        assert!(prefs.save_at(&dir, None).is_err());
+        assert!(!new.exists());
+        assert_eq!(fs::read(&old).unwrap(), b"01x00");
+        fs::write(&old, b"10010").unwrap();
+        prefs = Options::load_at(&dir).unwrap().0;
+        assert!(prefs.hide_numbers && prefs.dense && !prefs.ft_tab);
+        assert_eq!(prefs.history, 10_000);
+        prefs.ft_tab = true;
+        prefs.ty.editor.size = 18;
+        prefs.save_at(&dir, None).unwrap();
+        assert_eq!(fs::read(&old).unwrap(), b"10010");
+        assert_eq!(Options::load_at(&dir).unwrap().0, prefs);
+        {
+            let _lock = layout::lock(&dir, false).unwrap();
+            assert!(Options::default().save_at(&dir, None).is_err());
+        }
+        assert_eq!(Options::load_at(&dir).unwrap().0, prefs);
+        let mut draft = prefs;
+        draft.ty.editor.zoom(3);
+        let initial = draft.ty;
+        draft.ty.terminal.zoom(1);
+        draft.wrap = true;
+        draft.save_at(&dir, Some(initial)).unwrap();
+        let saved = Options::load_at(&dir).unwrap().0;
+        assert!(saved.wrap);
+        assert_eq!(saved.ty.terminal, draft.ty.terminal);
+        assert_eq!(saved.ty.editor, prefs.ty.editor);
+        fs::write(&new, b"10000").unwrap();
+        assert!(Options::load_at(&dir).is_err());
+        assert!(prefs.save_at(&dir, None).is_err());
+        assert_eq!(fs::read(&new).unwrap(), b"10000");
+        for path in [old, new, dir.join("workspace.lock")] {
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn explicit_v2_indentation_survives_migration_and_a_corrupt_v4_blocks_write() {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "ft-indent-{}-{:016x}",
+            std::process::id(),
+            RandomState::new().hash_one(0)
+        ));
+        fs::create_dir(&dir).unwrap();
+        let old = dir.join(V2);
+        let new = dir.join(FILE);
+        let mut prefs = Options::default();
+        fs::write(&old, b"damaged").unwrap();
+        assert!(prefs.save_at(&dir, None).is_err());
+        assert!(!new.exists());
+        assert_eq!(fs::read(&old).unwrap(), b"damaged");
+        fs::write(&old, prefs.encode_version(Version::V2)).unwrap();
+        assert!(Options::load_at(&dir).unwrap().0.ty.auto_indent);
+        prefs.ty.spaces = false;
+        prefs.ty.tab_width = 2;
+        let previous = prefs.encode_version(Version::V2);
+        fs::write(&old, &previous).unwrap();
+        let (mut loaded, bytes) = Options::load_at(&dir).unwrap();
+        assert!(bytes.is_none() && !loaded.ty.auto_indent);
+        assert_eq!((loaded.ty.tab_width, loaded.ty.spaces), (2, false));
+        loaded.ty.auto_indent = true;
+        loaded.save_at(&dir, None).unwrap();
+        assert_eq!(Options::load_at(&dir).unwrap().0, loaded);
+        assert_eq!(fs::read_to_string(&old).unwrap(), previous);
+        fs::write(&new, b"bad").unwrap();
+        assert!(Options::load_at(&dir).is_err());
+        assert!(loaded.save_at(&dir, None).is_err());
+        assert_eq!(fs::read(&new).unwrap(), b"bad");
+        for path in [old, new, dir.join("workspace.lock")] {
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn zoom_keeps_family_and_valid_leading() {
+        let mut face = Face {
+            family: 1,
+            ..Face::default()
+        };
+        face.zoom(i8::MAX);
+        assert_eq!((face.size, face.height), (30, 35));
+        face.zoom(i8::MIN);
+        assert_eq!((face.size, face.height), (10, 15));
+        face.reset_zoom(true);
+        assert_eq!(
+            (face.size, face.height, face.name()),
+            (16, 21, "Cascadia Mono")
+        );
+        face = Face {
+            family: 3,
+            size: 30,
+            height: 48,
+        };
+        face.zoom(1);
+        assert_eq!(face.height, 48);
+    }
+}

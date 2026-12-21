@@ -1,6 +1,8 @@
 //! ForgeTerm artwork. Build with `rustc --edition=2024 -O icon.rs` and pass the
 //! output directory to the resulting executable. No fonts or assets required.
 use std::{env, fs, io, path::PathBuf};
+#[path = "../crates/app/src/landscape/north.rs"]
+mod north;
 
 const SIZES: [usize; 10] = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
 
@@ -17,28 +19,43 @@ fn distance(x: f64, y: f64, a: (f64, f64), b: (f64, f64)) -> f64 {
     ((x - a.0 - u * t).powi(2) + (y - a.1 - v * t).powi(2)).sqrt()
 }
 
+const PAPER: Color = [245., 243., 238.];
+const GRAPHITE: Color = [32., 32., 34.];
+const BRASS: Color = [207., 148., 85.];
+
 fn sample(x: f64, y: f64, small: bool) -> Option<Color> {
-    let dx = ((x - 128.).abs() - 64.).max(0.);
-    let dy = ((y - 128.).abs() - 64.).max(0.);
-    let inset = 58. - (dx * dx + dy * dy).sqrt();
+    let dx = ((x - 128.).abs() - 72.).max(0.);
+    let dy = ((y - 128.).abs() - 72.).max(0.);
+    let inset = 50. - (dx * dx + dy * dy).sqrt();
     if inset < 0. {
         return None;
     }
 
-    let navy = [9., 30., 54.];
-    let radius = if small { 13.5 } else { 12. };
-    if distance(x, y, (62., 80.), (113., 126.)) < radius
-        || distance(x, y, (113., 126.), (62., 172.)) < radius
-        || distance(x, y, (126., 172.), (194., 172.)) < radius
+    // The same 24-unit mark as the workspace. Increase the smaller strokes
+    // at notification-area sizes so the check and the cursor stay distinct.
+    let scale = if small { 8.9 } else { 8.4 };
+    let x = (x - 128.) / scale + 12.35;
+    let y = (y - 128.) / scale + 12.;
+    let r = if small { 1.83 } else { 1.7 };
+    if distance(x, y, (4.5, 5.4), (11.1, 12.)) < r || distance(x, y, (11.1, 12.), (4.5, 18.6)) < r {
+        return Some(PAPER);
+    }
+    let check = if small { 1.23 } else { 0.97 };
+    if distance(x, y, (15.3, 5.7), (17.6, 8.1)) < check
+        || distance(x, y, (17.6, 8.1), (21.1, 4.6)) < check
+        || ((y - 18.6).abs() < r && x + y > 32.1 && x <= 20.2)
+        || (x - 20.2).powi(2) + (y - 18.6).powi(2) < r * r
     {
-        return Some(navy);
+        return Some(BRASS);
     }
 
-    let t = (0.36 * x + 0.64 * y) / 256.;
-    let mint = mix([167., 255., 216.], [71., 232., 210.], 2. * t);
-    let base = mix(mint, [64., 147., 255.], 2. * t - 1.);
-    let rim = mix([255.; 3], [0., 78., 160.], y / 256.);
-    Some(mix(base, rim, 0.38 * (1. - inset / 2.)))
+    // A narrow edge distinguishes the tile on a dark Windows taskbar.
+    let edge = if small { 5. } else { 1.8 };
+    Some(if inset < edge {
+        [93., 90., 86.]
+    } else {
+        GRAPHITE
+    })
 }
 
 fn raster(n: usize) -> Vec<[u8; 4]> {
@@ -127,6 +144,10 @@ fn png(n: usize, pixels: &[[u8; 4]]) -> Vec<u8> {
         raw.push(0);
         raw.extend(row.as_flattened());
     }
+    finish(out, &raw)
+}
+
+fn finish(mut out: Vec<u8>, raw: &[u8]) -> Vec<u8> {
     let mut stream = vec![0x78, 0x01];
     let blocks = raw.chunks(u16::MAX as usize);
     let last = blocks.len() - 1;
@@ -138,7 +159,7 @@ fn png(n: usize, pixels: &[[u8; 4]]) -> Vec<u8> {
         stream.extend(block);
     }
     let (mut a, mut b) = (1u32, 0u32);
-    for byte in raw {
+    for &byte in raw {
         a = (a + byte as u32) % 65521;
         b = (b + a) % 65521;
     }
@@ -148,54 +169,86 @@ fn png(n: usize, pixels: &[[u8; 4]]) -> Vec<u8> {
     out
 }
 
-// Two densities of orbital lines connect the terminal with distant hosts.
-fn wizard() -> Vec<u8> {
-    let mut pixels = Vec::with_capacity(328 * 628);
-    let logo = raster(128);
-    let mint = [110., 255., 222.];
-    let blue = [92., 171., 255.];
-    for row in 0..628 {
-        for col in 0..328 {
-            let x = col as f64 - 163.5;
-            let y = row as f64 - 313.5;
-            let d = (x * x + y * y).sqrt();
-            let mut color = mix([6., 17., 39.], [19., 48., 86.], (y + 314.) / 628.);
-            let glow =
-                |u: f64, v: f64, r: f64| (-((x - u).powi(2) + (y - v).powi(2)) / r.powi(2)).exp();
-            color = mix(color, [15., 177., 165.], 0.29 * glow(182., -288., 165.));
-            color = mix(color, [27., 115., 240.], 0.5 * glow(-212., 254., 185.));
-            color = mix(color, [28., 148., 176.], 0.4 * glow(0., -6., 97.));
-            let grid = |v: f64| ((v + 14.).rem_euclid(28.) - 14.).abs();
-            color = mix(color, blue, 0.17 * (1.6 - grid(x).max(grid(y))));
-            for (r, tint, a) in [
-                (98., mint, 0.35),
-                (128., blue, 0.34),
-                (194., mint, 0.20),
-                (270., blue, 0.2),
-            ] {
-                color = mix(color, tint, a * (1. - (d - r).abs()));
+fn art(width: usize, height: usize, mist: bool) -> Vec<u8> {
+    let mut pixels = vec![0; 4 * width * height];
+    north::paint(&mut pixels, width as u32, height as u32, mist, &|| false).unwrap();
+    pixels
+}
+
+// The installation plate keeps the terminal mark in the calm upper sky.
+fn wizard(dark: bool) -> Vec<u8> {
+    const WIDTH: usize = 328;
+    const HEIGHT: usize = 628;
+    const SIZE: usize = 68;
+    let mark = raster(SIZE);
+    let mut art = art(WIDTH, HEIGHT, false);
+    if dark {
+        // Preserve the paper sun and cedar while printing a cooler dusk.
+        for pixel in art.chunks_exact_mut(4) {
+            let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(f64::from);
+            let veil = if r > b + 28. { 0.2 } else { 0.43 };
+            let dusk = mix([r, g, b], [21., 37., 45.], veil);
+            for i in 0..3 {
+                pixel[i] = dusk[i] as u8;
             }
-            for (u, v, tint) in [
-                (78.4, -58.8, mint),
-                (-102.4, 76.8, blue),
-                (-116.4, -155.2, blue),
-                (116.4, 155.2, mint),
-                (-75.6, 259.2, blue),
-                (75.6, -259.2, mint),
-            ] {
-                let dist = ((x - u).powi(2) + (y - v).powi(2)).sqrt();
-                color = mix(color, tint, 0.35 * glow(u, v, 8.));
-                color = mix(color, tint, 3.5 - dist);
-            }
-            if (100..228).contains(&col) && (250..378).contains(&row) {
-                let [r, g, b, a] = logo[(row - 250) * 128 + col - 100];
-                color = mix(color, [r as f64, g as f64, b as f64], a as f64 / 255.);
-            }
-            let [r, g, b] = color.map(|v| v.round() as u8);
-            pixels.push([r, g, b, 255]);
         }
     }
-    png(328, &pixels)
+    for row in 0..SIZE {
+        for col in 0..SIZE {
+            let at = 4 * ((row + 24) * WIDTH + 24 + col);
+            let [r, g, b, a] = mark[row * SIZE + col];
+            let c = mix(
+                std::array::from_fn(|i| art[at + i] as f64),
+                [r as f64, g as f64, b as f64],
+                a as f64 / 255.,
+            );
+            for i in 0..3 {
+                art[at + i] = c[i].round() as u8;
+            }
+        }
+    }
+    png(WIDTH, art.as_chunks::<4>().0)
+}
+
+// One indexed print per screen. Group similar hues by luminance and store
+// their mean ink. Each full-resolution app plate costs one byte per pixel.
+fn poster(mist: bool) -> Vec<u8> {
+    const W: usize = 720;
+    const H: usize = 872;
+    let art = art(W, H, mist);
+    let mut sums = [[0u32; 4]; 256];
+    let mut raw = Vec::with_capacity((W + 1) * H);
+    for row in art.chunks_exact(W * 4) {
+        raw.push(0);
+        for pixel in row.chunks_exact(4) {
+            let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(u32::from);
+            let hue = if r > b + 48 {
+                3
+            } else if r > b + 12 {
+                2
+            } else if b > r + 15 {
+                0
+            } else {
+                1
+            };
+            let i = (hue * 64 + (r + g * 2 + b) / 16) as usize;
+            for (sum, c) in sums[i].iter_mut().zip([r, g, b, 1]) {
+                *sum += c;
+            }
+            raw.push(i as u8);
+        }
+    }
+    let palette = sums
+        .into_iter()
+        .flat_map(|[r, g, b, n]| [r, g, b].map(|c| ((c + n / 2) / n.max(1)) as u8))
+        .collect::<Vec<_>>();
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = (W as u32).to_be_bytes().to_vec();
+    header.extend((H as u32).to_be_bytes());
+    header.extend([8, 3, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &header);
+    chunk(&mut out, b"PLTE", &palette);
+    finish(out, &raw)
 }
 
 fn main() -> io::Result<()> {
@@ -223,5 +276,8 @@ fn main() -> io::Result<()> {
     }
     ico.extend(frames);
     fs::write(dir.join("ForgeTerm.ico"), ico)?;
-    fs::write(dir.join("wizard.png"), wizard())
+    fs::write(dir.join("wizard.png"), wizard(false))?;
+    fs::write(dir.join("wizard-dark.png"), wizard(true))?;
+    fs::write(dir.join("fjord.png"), poster(false))?;
+    fs::write(dir.join("forest.png"), poster(true))
 }

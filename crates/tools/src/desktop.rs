@@ -158,6 +158,7 @@ fn server_command() -> Result<Command, String> {
         .and_then(|s| s.to_str())
         .unwrap_or_default();
     let mut cmd = if extension.eq_ignore_ascii_case("js") {
+        #[cfg(windows)]
         let node = env::var_os("FORGETERM_NODE")
             .map(PathBuf::from)
             .or_else(|| {
@@ -169,6 +170,18 @@ fn server_command() -> Result<Command, String> {
                     && installed(p)
             })
             .ok_or("请通过 FORGETERM_NODE 指定可信 node.exe 的绝对路径")?;
+        // A remote account may opt into a trusted installation. Never search
+        // PATH or resolve a runtime relative to a checkout on the server.
+        #[cfg(not(windows))]
+        let node = {
+            let path = env::var_os("FORGETERM_NODE")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/usr/bin/node"));
+            if path.file_name() != Some(std::ffi::OsStr::new("node")) || !installed(&path) {
+                return Err("请通过 FORGETERM_NODE 指定可信 node 的绝对路径".into());
+            }
+            path
+        };
         let mut command = Command::new(node);
         command.arg(&server);
         command

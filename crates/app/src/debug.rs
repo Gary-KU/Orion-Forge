@@ -352,7 +352,7 @@ impl Workspace {
             commands: Some(tx),
             paused: None,
         });
-        self.project.show_tree = false;
+        self.reveal_section(Section::Tools);
         self.status = "正在调试   Shift+F5 停止".into();
         cx.spawn(async move |this, cx| {
             loop {
@@ -389,7 +389,7 @@ impl Workspace {
                                 && pause.line as usize <= ed.doc.line_count()
                             {
                                 ed.doc.set_cursor(pause.line as usize - 1, 0);
-                                ed.reveal(s.grid);
+                                ed.reveal(s.grid, &s.prefs);
                             }
                             s.status = format!(
                                 "暂停   {}   行 {}    F10 单步    F5 继续    Shift+F5 停止",

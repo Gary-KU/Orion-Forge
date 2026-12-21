@@ -7,6 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod intel;
+pub mod save;
 mod scan;
 
 const VERSION: u16 = 1;

@@ -1,4 +1,5 @@
-//! A window, live local sessions and a visible frame. No network or profile access.
+//! Local windows by default. Only --smoke-bridge --live-read-only with
+//! explicit environment parameters opts into real SSH and SFTP reads.
 use super::*;
 use std::time::Duration;
 fn draw(window: AnyWindowHandle, cx: &mut AsyncApp) {
@@ -89,8 +90,18 @@ pub fn run(
             }
             let ok = view
                 .update(cx, |s, cx| {
+                    // Exercise the destination hand-off on the disposable local PTY.
+                    // Cancel before submission. No test data goes on the network.
+                    let Some(Tab{content:Content::Shell(shell),..})=s.tabs.first_mut() else{return false;};
+                    let destination="dev@build.invalid:2944";
+                    shell.reconnect=Some(Connection {command:remote::ssh(destination).unwrap(),destination:destination.to_owned()});
+                    s.act(Action::Browse,cx);
+                    let valid=matches!(s.prompt.take(), Some(Prompt{mode:Mode::Browse,value}) if value==destination);
+                    if let Content::Shell(shell)=&mut s.tabs[0].content { shell.reconnect=None; }
+                    if !valid {return false;}
+                    eprintln!("SFTP destination prefill verified, no connection submitted");
                     s.act(Action::Split, cx);
-                    s.tabs.len() == 2 && s.split == Some(0)
+                    s.tabs.len() == 2 && s.other() == Some(0)
                 })
                 .unwrap_or(false);
             if !ok {
@@ -111,7 +122,7 @@ pub fn run(
                         return false;
                     }
                     s.act(Action::Select(0), cx);
-                    if s.split != Some(1) {
+                    if s.other() != Some(1) {
                         return false;
                     }
                     s.act(Action::Close, cx);
@@ -129,6 +140,35 @@ pub fn run(
                 std::process::exit(25)
             }
             remote_workflow(window, &view, cx).await;
+            if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--smoke-backdrop")){
+                appearance_smoke::backdrop(window,&view,cx).await;
+            }
+            if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--smoke-settings")){
+                appearance_smoke::settings(window,&view,cx).await;
+            }
+            if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--smoke-editor")){
+                editor_smoke::run(window,&view,cx).await;
+            }
+            if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--smoke-appearance")){
+                if std::env::args_os().nth(2).as_deref()==Some(std::ffi::OsStr::new("--motion-compare")) {
+                    motion_compare::run(window,&view,cx).await;
+                } else {
+                    appearance_smoke::run(window,&view,cx).await;
+                }
+            }
+            if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--smoke-hosts")){
+                hosts_smoke::run(window,&view,cx).await;
+            }
+            if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--smoke-intel")){
+                intel_smoke::run(window,&view,cx).await;
+            }
+            if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-bridge")) {
+                if live_ssh_enabled() {
+                    live_ssh::run(window,&view,cx).await;
+                } else {
+                    bridge_smoke::run(window,&view,cx).await;
+                }
+            }
             if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-clang")) {
                 lsp::clang(window, &view, cx).await;
             }
@@ -336,11 +376,14 @@ async fn css(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncAp
         s.tabs.push(Tab {
             name: "fixture.css".into(),
             content: Content::Code(Box::new(Editor {
+                log: Default::default(),
                 colors: Default::default(),
                 doc,
                 origin: Origin::Local(path),
                 read_id: Rc::new(()),
                 left: 0,
+                wrap_start: 0,
+                wrap_column: 0,
                 top: 0,
             })),
         });
@@ -470,9 +513,13 @@ async fn remote_workflow(window: AnyWindowHandle, view: &Entity<Workspace>, cx: 
         assert_eq!(s.active, 1);
         s.insert("x");
         s.act(Action::Save, cx);
+    })
+    .unwrap();
+    settle(window, view, cx).await;
+    view.update(cx, |s, _| {
         assert!(matches!(
             s.prompt.as_ref().map(|p| &p.mode),
-            Some(Mode::Publish)
+            Some(Mode::Publish(_))
         ));
     })
     .unwrap();
@@ -513,6 +560,18 @@ async fn remote_workflow(window: AnyWindowHandle, view: &Entity<Workspace>, cx: 
 }
 
 mod agent_smoke;
+mod appearance_smoke;
+mod bridge_smoke;
+mod live_ssh;
+pub(crate) fn live_ssh_enabled() -> bool {
+    std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-bridge"))
+        && std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--live-read-only"))
+}
+mod editor_smoke;
+mod hosts_smoke;
+mod intel_smoke;
+mod motion_compare;
+mod motion_smoke;
 async fn settle(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
     for _ in 0..300 {
         draw(window, cx);
@@ -560,7 +619,7 @@ async fn workspace(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut A
         }
         s.select(1);
         s.act(Action::Split, cx);
-        assert_eq!(s.split, Some(2));
+        assert_eq!(s.other(), Some(2));
         s.act(Action::SaveLayout, cx);
     })
     .unwrap();
@@ -587,7 +646,7 @@ async fn workspace(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut A
     .unwrap();
     settle(window, view, cx).await;
     view.update(cx, |s, cx| {
-        assert_eq!((s.tabs.len(), s.active, s.split), (3, 1, Some(2)));
+        assert_eq!((s.tabs.len(), s.active, s.other()), (3, 1, Some(2)));
         for (index, col) in [(1, 4), (2, 2)] {
             let Content::Code(e) = &s.tabs[index].content else {
                 unreachable!()

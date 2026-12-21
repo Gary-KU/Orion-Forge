@@ -1,0 +1,423 @@
+//! Shortcut editing shares the settings draft. Capturing and persistence are
+//! handled by the workspace's keyboard and Apply handlers.
+use super::*;
+use crate::{bindings::COMMANDS, icons::icon};
+
+fn matches_query(query: &str, name: &str, binding: &str) -> bool {
+    let keys = binding.to_ascii_lowercase();
+    let name = name.to_ascii_lowercase();
+    // A trailing second '+' denotes the zoom key; a single interior '+'
+    // continues to separate modifiers in queries like Ctrl+Shift+T.
+    let query = query.trim().replace('＋', "+");
+    if (query == "+" || query.ends_with("++")) && !binding.ends_with('+') {
+        return false;
+    }
+    let split = |c: char| c.is_whitespace() || c == '+';
+    query.split(split).filter(|s| !s.is_empty()).all(|part| {
+        let token = match part {
+            "control" | "⌃" => "ctrl",
+            "⇧" => "shift",
+            "option" | "⌥" => "alt",
+            "=" | "plus" => return binding.ends_with('+'),
+            "slash" => "/",
+            "minus" => "-",
+            word => word,
+        };
+        // A single 's' in Ctrl+S must not match 'Shift'. Function keys
+        // also need exact matches, otherwise F1 includes F10 through F12.
+        name.contains(token)
+            || keys.split(split).any(|key| {
+                key == token
+                    || (token.len() > 1
+                        && token.chars().all(|c| c.is_ascii_alphabetic())
+                        && key.starts_with(token))
+            })
+    })
+}
+
+fn keycap(key: &str, p: Palette, compact: bool) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .justify_center()
+        .items_center()
+        .min_w(px(if compact { 22. } else { 25. }))
+        .h(px(if compact { 21. } else { 24. }))
+        .px(px(6.))
+        .rounded(px(4.))
+        .bg(rgb(p.canvas))
+        .border_1()
+        .border_color(rgba(p.edge))
+        .text_size(px(12.))
+        .text_color(rgb(p.primary))
+        .child(key.to_owned())
+}
+
+fn shortcut(label: &str, p: Palette, compact: bool) -> Div {
+    let mut keys = div().flex().items_center().flex_none().gap(px(4.));
+    for key in label.split('+').filter(|k| !k.is_empty()) {
+        keys = keys.child(keycap(key.trim(), p, compact));
+    }
+    if label.ends_with('+') {
+        keys = keys.child(keycap("+", p, compact));
+    }
+    keys
+}
+
+impl Workspace {
+    fn shortcut_toolbar(
+        &self,
+        prompt: &Prompt,
+        compact: bool,
+        custom: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.theme.palette();
+        let current = self.appearance.recording;
+        let field_height = if compact { 34. } else { 40. };
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .gap_2()
+            .h(px(field_height));
+        let can_clear = !prompt.value.is_empty() || !self.marked.is_empty();
+        if let Some(&(name, _)) = current.and_then(|i| COMMANDS.get(i)) {
+            toolbar
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .px_3()
+                        .h_full()
+                        .rounded(px(6.))
+                        .bg(rgba(p.soft))
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(rgb(p.accent)),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(rgb(p.accent))
+                                .child("按下新快捷键"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(name),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("cancel-binding")
+                        .cursor_pointer()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .h_full()
+                        .rounded(px(6.))
+                        .px_2()
+                        .gap_2()
+                        .text_color(rgb(p.secondary))
+                        .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                        .child("取消")
+                        .child(keycap("Esc", p, compact))
+                        .on_click(cx.listener(|s, _, window, cx| {
+                            window.focus(&s.focus);
+                            s.appearance.recording = None;
+                            s.appearance.error.clear();
+                            cx.notify();
+                            cx.stop_propagation();
+                        })),
+                )
+        } else {
+            toolbar
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            self.prompt_input(prompt, "搜索命令或快捷键", cx)
+                                .h(px(field_height))
+                                .pl(px(35.))
+                                .pr(px(34.))
+                                .border_color(rgba(p.edge)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(px(11.))
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .child(icon("search", 15., p.secondary)),
+                        )
+                        .when(can_clear, |d| {
+                            d.child(
+                                div()
+                                    .id("clear-key-filter")
+                                    .absolute()
+                                    .top_0()
+                                    .right(px(3.))
+                                    .h_full()
+                                    .w(px(30.))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .justify_center()
+                                    .items_center()
+                                    .child(icon("close", 14., p.secondary))
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        if s.appearance_open()
+                                            && let Some(prompt) = &mut s.prompt
+                                        {
+                                            prompt.value.clear();
+                                            s.marked.clear();
+                                            s.appearance.error.clear();
+                                            window.focus(&s.focus);
+                                            cx.notify();
+                                        }
+                                        cx.stop_propagation();
+                                    })),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .id("reset-all-bindings")
+                        .flex_none()
+                        .px_3()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(rgba(p.hairline))
+                        .text_color(rgb(if custom > 0 { p.primary } else { p.muted }))
+                        .child("全部还原")
+                        .when(custom > 0, |d| {
+                            d.cursor_pointer()
+                                .hover(move |s| s.bg(rgb(p.hover)))
+                                .on_click(cx.listener(|s, _, window, cx| {
+                                    if s.appearance_open() && !s.appearance.saving {
+                                        window.focus(&s.focus);
+                                        s.keys = Default::default();
+                                        s.appearance.error.clear();
+                                        cx.notify();
+                                    }
+                                    cx.stop_propagation();
+                                }))
+                        }),
+                )
+        }
+    }
+    fn shortcut_row(
+        &self,
+        i: usize,
+        label: &str,
+        default: &str,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.theme.palette();
+        let current = self.appearance.recording;
+        let name = COMMANDS[i].0;
+        let recording = current == Some(i);
+
+        let changed = label != default;
+        div()
+            .id(("shortcut-row", i))
+            .flex()
+            .items_center()
+            .w_full()
+            .flex_none()
+            .h(px(if compact { 36. } else { 43. }))
+            .px_2()
+            .gap_2()
+            .rounded(px(5.))
+            .cursor_pointer()
+            .overflow_hidden()
+            .when(recording, |d| d.bg(rgba(p.soft)))
+            .when(!recording, |d| d.hover(move |h| h.bg(rgb(p.hover))))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(2.))
+                    .h(px(14.))
+                    .rounded_full()
+                    .when(changed || recording, |d| d.bg(rgb(p.accent))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(rgb(if recording { p.accent } else { p.primary }))
+                    .child(name),
+            )
+            .when(changed && !recording && !compact, |d| {
+                d.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.secondary))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(format!("原为  {default}")),
+                )
+            })
+            .when(recording, |d| {
+                d.child(
+                    div()
+                        .text_color(rgb(p.accent))
+                        .text_size(px(12.))
+                        .child("等待输入…"),
+                )
+            })
+            .when(!recording, |d| d.child(shortcut(label, p, compact)))
+            .child(div().flex_none().w(px(46.)).flex().justify_end().when(
+                changed && !recording,
+                |d| {
+                    d.child(
+                        div()
+                            .id(("reset-key", i))
+                            .h(px(26.))
+                            .flex()
+                            .items_center()
+                            .px_2()
+                            .rounded(px(4.))
+                            .text_size(px(12.))
+                            .text_color(rgb(p.secondary))
+                            .child("还原")
+                            .hover(move |h| h.bg(rgb(p.active)).text_color(rgb(p.primary)))
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                if s.appearance_open() && !s.appearance.saving {
+                                    window.focus(&s.focus);
+                                    s.appearance.recording = None;
+                                    s.appearance.error = s.keys.reset(i).err().unwrap_or_default();
+                                    cx.notify();
+                                }
+                                cx.stop_propagation();
+                            })),
+                    )
+                },
+            ))
+            .on_click(cx.listener(move |s, _, window, cx| {
+                if s.appearance_open() && !s.appearance.saving {
+                    window.focus(&s.focus);
+                    s.marked.clear();
+                    s.appearance.error.clear();
+                    s.appearance.recording = (s.appearance.recording != Some(i)).then_some(i);
+                    cx.notify();
+                }
+                cx.stop_propagation();
+            }))
+    }
+
+    pub(crate) fn hotkeys_panel(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+        let p = self.theme.palette();
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .text_size(px(13.))
+            .text_color(rgb(p.primary));
+        let Some(prompt) = self.prompt.as_ref() else {
+            return panel;
+        };
+        let current = self.appearance.recording;
+        let query = prompt.value.to_ascii_lowercase();
+
+        let defaults = crate::bindings::Bindings::default();
+        let mut custom = 0;
+        let mut rows = Vec::with_capacity(COMMANDS.len());
+        for (i, &(name, _)) in COMMANDS.iter().enumerate() {
+            let label = self.keys.label(i);
+            let default = defaults.label(i);
+            custom += usize::from(label != default);
+            if current == Some(i) || matches_query(&query, name, &label) {
+                rows.push(self.shortcut_row(i, &label, &default, compact, cx));
+            }
+        }
+        let toolbar = self.shortcut_toolbar(prompt, compact, custom, cx);
+        let count = rows.len();
+        panel = panel.child(toolbar).child(
+            div()
+                .flex_none()
+                .flex()
+                .justify_between()
+                .items_center()
+                .px_2()
+                .h(px(if compact { 29. } else { 36. }))
+                .text_size(px(12.))
+                .text_color(rgb(p.secondary))
+                .child(if custom == 0 {
+                    format!("{count} 项命令")
+                } else {
+                    format!("{count} 项命令   ·   已自定义 {custom} 项")
+                })
+                .child(div().mr(px(54.)).child(if current.is_some() {
+                    "Ctrl 加字母、数字、Tab、, / + −"
+                } else {
+                    "当前快捷键"
+                })),
+        );
+        if count == 0 {
+            return panel.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(rgb(p.secondary))
+                    .child("没有匹配的命令，试试 Ctrl 或命令名称"),
+            );
+        }
+        panel.child(
+            div()
+                .id(("shortcut-list", count))
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .overflow_y_scroll()
+                .children(rows),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches_query;
+
+    #[test]
+    fn filter_matches_tokens_in_any_order_without_confusing_modifiers() {
+        assert!(matches_query("shift 终端", "打开终端", "Ctrl+Shift+T"));
+        assert!(matches_query("⇧+ctrl+t", "打开终端", "Ctrl+Shift+T"));
+        assert!(matches_query("ctrl＋s", "保存", "Ctrl+S"));
+        assert!(!matches_query("ctrl+s", "打开终端", "Ctrl+Shift+T"));
+        assert!(!matches_query("f1", "定义", "F12"));
+        assert!(matches_query("ctrl++", "放大字号", "Ctrl++"));
+        assert!(matches_query("ctrl＋=", "放大字号", "Ctrl++"));
+        assert!(!matches_query("ctrl++", "缩小字号", "Ctrl+-"));
+        assert!(!matches_query("+", "打开终端", "Ctrl+Shift+T"));
+        assert!(matches_query("ctrl+slash", "切换行注释", "Ctrl+/"));
+    }
+}

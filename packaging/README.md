@@ -1,14 +1,34 @@
 # ForgeTerm Windows x64 安装包
 
-使用 [Inno Setup](https://jrsoftware.org/isdl.php) 构建按用户安装的离线 EXE。程序和安装器都不需要 Python、Qt 或 PowerShell 运行。PowerShell 用于构建和验证。用户从开始菜单打开 ForgeTerm，工作目录默认为用户主目录。首次使用的引导由应用内的 GPUI 窗口显示。
+使用 [Inno Setup](https://jrsoftware.org/isdl.php) 构建按用户安装的离线 EXE。程序和安装器都不需要 Python、Qt 或 PowerShell 运行。PowerShell 用于构建和验证。从开始菜单打开 ForgeTerm 直接进入工作台，工作目录默认为用户主目录。点击左下角「启动设置」可以选择默认终端。
 
 ## 安装与卸载
 
 - 双击安装包，按系统界面语言显示中文或英文向导。命令行参数 `/LANG=zhcn` 和 `/LANG=english` 可指定语言。
-- 预设路径为 `%LOCALAPPDATA%\Programs\ForgeTerm`，可以另选空的本地目录。安装器会检查系统中的 `vcruntime140.dll`。缺少时请安装 [Microsoft Visual C++ x64 运行库](https://aka.ms/vs/17/release/vc_redist.x64.exe)。这项检查不能替代完整的设备兼容性测试。
+- 首次安装预选 `%LOCALAPPDATA%\Programs\ForgeTerm`。已有安装时仍会显示「选择安装位置」，预选已登记的主安装目录。可直接编辑路径，点「浏览」选目录，或点「默认位置」「主安装位置」「副安装位置」切换。只显示已登记版本对应的按钮。继续前核对路径下方的说明和「准备安装」页中的最终位置。
+- 安装器会检查系统中的 `vcruntime140.dll`。缺少时请安装 [Microsoft Visual C++ x64 运行库](https://aka.ms/vs/17/release/vc_redist.x64.exe)。这项检查不能替代完整的设备兼容性测试。
 - 不需要管理员权限。安装器添加开始菜单快捷方式和系统卸载项，不创建桌面图标，不设置开机自启。最后一步可以取消勾选「启动 ForgeTerm」。
-- 升级前请退出 ForgeTerm。升级沿用已登记的安装目录。如需更改安装位置，请先通过 Windows 设置中的「已安装的应用」卸载。卸载只移除安装器写入的程序、许可文件和快捷方式，保留用户配置和工作区数据。
+- 安装目录的 `integrations` 文件夹附带 `forgeterm.bash` 和 `README.md`。如需从 SSH 提示符获取当前目录，可按[可选 Bash 集成说明](../integrations/README.md)在远端交互式 Bash 中自行加载。安装器只在本机放置文件，不连接远端，不执行脚本，也不修改 shell 配置。
+- 升级前请保存工作，等待文件传输和录制结束，再退出对应程序。安装器不会主动关闭或重启现有会话。卸载保留个人配置和工作区数据。
 - 此预览包未签名。所附 [第三方许可清单](../docs/licenses/README.md) 尚有待复核项目。
+
+### 在原位置升级或保留两份
+
+| 选择 | 结果 |
+| --- | --- |
+| 已登记的安装位置，包括 0.6.0 的原目录 | 在该位置升级，沿用对应的卸载记录与快捷方式 |
+| 只有一份安装时选择另一个本地空目录或新目录 | 原版本继续保留。新副本拥有独立的安装目录、开始菜单项和卸载项 |
+| 两份都已登记时选择第三个位置 | 安装器会阻止写入。可返回选择其中一份升级，或先从 Windows「已安装的应用」卸载不再需要的一份 |
+
+主安装的开始菜单项为 **ForgeTerm**，副安装为 **ForgeTerm 2**。两者默认共享 `%APPDATA%\ForgeTerm` 中的用户设置。不要同时用两个版本编辑同一工作区或配置。只剩副安装时会预选其目录，副安装的标识和快捷方式保持不变。两个目录不能互相嵌套。请避开磁盘根目录、网络盘、符号链接和目录联接。
+
+命令行原位升级时可明确指定已登记的路径。例如 `ForgeTerm-Setup-0.13.1-x64.exe /VERYSILENT /NORESTART /DIR="D:\Apps\ForgeTerm"`。请先确认该路径与原安装目录一致，传入新的空目录可能会安装第二份。
+
+### 安装登记和主程序校验
+
+[目录策略](destination.iss) 根据当前用户的两项 Inno 安装登记匹配目录。在进入下一步和写入前重新检查。主安装保留旧版 AppId `{90047B01-4CBC-412C-B064-5C50DD711708}`，副安装使用 `{28D8448F-FB11-4E2A-A13D-A78C2D7E88BD}`。同一目录的升级沿用原 [AppId](https://jrsoftware.org/inno-setup/documentation/topic_setup_appid.htm) 和[卸载日志](https://jrsoftware.org/inno-setup/documentation/topic_appendnotes.htm)。卸载日志用于移除已安装文件，不能恢复升级前的程序版本。
+
+构建脚本以 `/DPayloadSHA256` 传入主程序文件的 SHA-256。只在已登记目录原位升级且现有 `ForgeTerm.exe` 摘要完全一致时跳过该文件的替换，仍更新配套文件和登记。全新安装与隔离解包总是释放主程序。此比较不能验证安装包发布者的身份。
 
 ## 构建
 
@@ -23,20 +43,22 @@
 以下示例假定已将 NuGet 包解压到工作目录中的 `iscc`，把语言文件放在工作目录根，并将 `$project` 改为工程的绝对路径。准备空的输出目录，打包脚本使用 `crates/app/Cargo.toml` 中的版本号。传入的可执行文件应来自同一版本的构建。
 
 ~~~powershell
-Set-Location -LiteralPath (Join-Path $env:TEMP 'eda_work')
+Set-Location -LiteralPath (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp\eda_work')
 $work = (Get-Location).Path
 $project = 'D:\src\ForgeTerm'
 $exe = "$project\ForgeTerm.exe"
 $release = "$work\release"
 New-Item -ItemType Directory -Path $release
 & "$project\packaging\build.ps1" -Executable $exe -Iscc "$work\iscc\tools\ISCC.exe" -ChineseFile "$work\ChineseSimplified.isl" -OutputDir $release
-& "$project\packaging\verify.ps1" -Setup "$release\ForgeTerm-Setup-0.8.0-x64.exe" -Executable $exe -WorkDir $work -SmokeTest
+& "$project\packaging\verify.ps1" -Setup "$release\ForgeTerm-Setup-0.13.1-x64.exe" -Executable $exe -WorkDir $work -SmokeTest
 ~~~
 
-安装器使用仓库内的 `ForgeTerm.ico`、`ForgeTerm.png` 和 `wizard.png`。如需重新生成图标和插图，请用 `rustc --edition=2024 -O` 编译 [icon.rs](icon.rs)，将目标目录传给生成的程序。浅色与深色模式分别指定安装向导图片。
+安装器使用仓库内的 `ForgeTerm.ico`、`ForgeTerm.png` 和 `wizard.png`。如需重新生成图标和插图，请用 `rustc --edition=2024 -O` 编译 [icon.rs](icon.rs)，将目标目录传给生成的程序。浅色与深色模式使用同一套安装向导图片。
 
 ## 验证边界
 
-[verify.ps1](verify.ps1) 在临时工作目录内调用实际安装包的 `/VERYSILENT /EXTRACTONLY=1 /DIR="完整目标路径"`，逐项比较程序及四份许可文件的 SHA-256，检查中文路径、非空目录拒绝策略、卸载项和快捷方式的存在状态。指定 `-SmokeTest` 时还会运行解包后的 `ForgeTerm.exe --smoke-test`，需要 Windows 图形会话。测试结束后清理本次创建的临时子目录。
+[verify.ps1](verify.ps1) 要求 `-WorkDir` 是 `%LOCALAPPDATA%\Temp\eda_work` 或其子目录，路径中不能包含重解析点。脚本在独立的临时子目录内调用实际安装包的 `/VERYSILENT /EXTRACTONLY=1 /DIR="完整目标路径"`，按字节核对主程序、两份集成资源和四份许可文件的 SHA-256。全部通过时输出 `verified_files=7`。脚本还检查中文路径、非空目录拒绝策略、卸载项和快捷方式的存在状态。
 
-解包模式跳过运行库检测、安装登记、快捷方式、卸载器和自动启动。还需在独立 Windows 测试环境验证真实安装、原地升级、系统卸载项和注销后的启动。
+指定 `-SmokeTest` 时还会用隔离的配置目录运行解包后的 `ForgeTerm.exe --smoke-test`，需要 Windows 图形会话。测试结束后脚本核对清理路径及目录树，确认无重解析点才删除本次创建的临时子目录。
+
+解包模式要求静默执行并明确指定本地空目录，跳过运行库检测、安装登记、快捷方式、卸载器和自动启动。请在独立 Windows 测试环境另行核对旧版升级时的目录页、原位静默升级、双版本并存、第三目录拒绝，以及卸载一份后另一份仍可启动和升级。

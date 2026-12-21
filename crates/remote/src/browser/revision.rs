@@ -76,7 +76,7 @@ pub fn read_text(destination: &str, remote: &str) -> Result<String, String> {
     read(&|| client(destination), remote)
 }
 
-fn nonce() -> String {
+pub(super) fn nonce() -> String {
     let random = RandomState::new();
     format!("{:016x}{:016x}", random.hash_one(0), random.hash_one(1))
 }
@@ -252,6 +252,10 @@ impl UploadSnapshot {
 
     pub fn size(&self) -> u64 {
         self.size
+    }
+
+    pub(super) fn open_payload(&self) -> Result<fs::File, String> {
+        fs::File::open(self.local.0.join("payload")).map_err(|_| "无法读取本地上传快照".into())
     }
 
     fn send(&self, open: &Client<'_>, remote: &str) -> Result<(), String> {

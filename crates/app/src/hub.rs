@@ -1,0 +1,543 @@
+//! Application-owned SSH entries and workbench menus. System SSH files are
+//! discovery inputs only. A failed write never advances the visible model.
+use super::*;
+use crate::icons::icon;
+use hosts::{HostBook, HostEntry};
+
+mod field;
+mod guide;
+mod history;
+mod query;
+mod shortcuts;
+pub(crate) use query::SearchAction;
+mod menu;
+mod panel;
+mod rows;
+pub(crate) use rows::HostDrag;
+
+#[derive(Default)]
+pub(crate) struct Hub {
+    filled: std::rc::Weak<()>,
+    shortcuts: shortcuts::Panel,
+    book: HostBook,
+    aliases: Vec<String>,
+    pub(crate) entries: Vec<HostEntry>,
+    pub(crate) busy: bool,
+    collapsed: bool,
+    page: Page,
+    error: String,
+    caret: usize,
+    selected: bool,
+    menu_index: usize,
+}
+
+#[derive(Clone, Default)]
+pub(crate) enum Page {
+    #[default]
+    Hosts,
+    Hidden,
+    Commands,
+    History(history::Search),
+    Guide,
+    Edit {
+        original: Option<HostEntry>,
+        other: String,
+        address: bool,
+    },
+    Goto,
+    Query {
+        replace: bool,
+        address: bool,
+        other: String,
+        case: bool,
+    },
+    Confirm(HostEntry),
+    Menu {
+        kind: Menu,
+        at: Point<Pixels>,
+    },
+}
+#[derive(Clone)]
+pub(crate) enum Menu {
+    Surface,
+    Bar(usize),
+    Host(HostEntry),
+}
+#[derive(Clone)]
+pub(crate) enum Op {
+    Action(Action),
+    Edit(Option<HostEntry>),
+    Remove(HostEntry),
+    Restore(String),
+    Reset(String),
+    Directory(bool),
+    Reload,
+    Submit,
+    Cancel,
+    Paste,
+    Clear,
+    Cut,
+    SelectText,
+    GotoLine,
+    Field(bool),
+    Search(SearchAction),
+    Sidebar,
+    Settings,
+    Guide,
+    Commands,
+    RightTools,
+    EnableFt,
+    AutoFt,
+    ForgetProjects(String),
+    HostFt(HostEntry, bool),
+    Split(bool),
+    Divide(bool),
+    Maximize,
+    Detach,
+    Preset(bool),
+    Single,
+    FocusPeer,
+    Cycle(bool),
+    Files(String),
+    Move(String, bool),
+}
+
+impl Workspace {
+    pub(crate) fn hub_open(&self) -> bool {
+        matches!(self.prompt.as_ref().map(|p| &p.mode), Some(Mode::Hub))
+    }
+    pub(crate) fn load_hosts(&mut self, cx: &mut Context<Self>) {
+        if self.hub.busy {
+            return;
+        }
+        self.hub.busy = true;
+        cx.spawn(async move |this, cx| {
+            let (aliases, book) = cx
+                .background_executor()
+                .spawn(async { (remote::aliases(), HostBook::load()) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.hub.busy = false;
+                match book {
+                    Ok(book) => {
+                        s.set_host_book(aliases, book);
+                        s.hub.error.clear();
+                    }
+                    Err(e) => {
+                        s.status = e.clone();
+                        s.hub.error = e;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub(crate) fn set_host_book(&mut self, aliases: Vec<String>, book: HostBook) {
+        self.hub.entries = book.entries(&aliases);
+        self.hub.book = book;
+        self.hub.aliases = aliases;
+    }
+    pub(crate) fn show_hub(&mut self, page: Page, value: String, cx: &mut Context<Self>) {
+        if self.hub.busy && self.hub_open() {
+            return;
+        }
+        if self.picker.is_some() || (self.prompt.is_some() && !self.hub_open()) {
+            return;
+        }
+        self.hub.caret = value.len();
+        self.hub.selected = false;
+        self.hub.menu_index = 0;
+        self.hub.page = page;
+        self.hub.error.clear();
+        self.marked.clear();
+        if !matches!(self.hub.page, Page::Menu { .. }) {
+            self.selection = None;
+        }
+        self.prompt = Some(Prompt {
+            mode: Mode::Hub,
+            value,
+        });
+        cx.notify()
+    }
+    fn close_hub(&mut self) {
+        if self.hub_open() {
+            self.prompt = None;
+        }
+        self.marked.clear();
+        self.hub.page = Page::Hosts;
+        self.hub.error.clear();
+    }
+    fn save_hosts(
+        &mut self,
+        book: HostBook,
+        note: &'static str,
+        close: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.hub.busy {
+            return;
+        }
+        self.hub.busy = true;
+        self.hub.error.clear();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { book.save().map(|_| book) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.hub.busy = false;
+                match result {
+                    Ok(book) => {
+                        s.hub.entries = book.entries(&s.hub.aliases);
+                        s.hub.book = book;
+                        if close {
+                            s.close_hub();
+                        }
+                        s.status = note.into();
+                    }
+                    Err(err) => s.host_error(format!("{err}，请刷新主机列表")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn host_error(&mut self, e: String) {
+        self.hub.error = e.clone();
+        self.status = e;
+    }
+    pub(crate) fn move_host(&mut self, source: &str, target: &str, cx: &mut Context<Self>) {
+        if self.hub.busy || source == target {
+            return;
+        }
+        let mut ids: Vec<_> = self
+            .hub
+            .entries
+            .iter()
+            .filter(|h| !h.hidden)
+            .map(|h| h.id.clone())
+            .collect();
+        let (Some(src), Some(dst)) = (
+            ids.iter().position(|i| i == source),
+            ids.iter().position(|i| i == target),
+        ) else {
+            return;
+        };
+        let id = ids.remove(src);
+        ids.insert(dst, id);
+        let mut next = self.hub.book.clone();
+        match next.reorder(&ids, &self.hub.aliases) {
+            Ok(()) => self.save_hosts(next, "已保存 SSH 主机顺序", false, cx),
+            Err(e) => self.host_error(e),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn accept_hub(&mut self, cx: &mut Context<Self>) {
+        if self.hub.busy || !self.marked.is_empty() {
+            return;
+        }
+        let Some(prompt) = &self.prompt else { return };
+        let mut next = self.hub.book.clone();
+        let (result, note) = match &self.hub.page {
+            Page::Edit {
+                original,
+                other,
+                address,
+            } => {
+                let (label, addr) = if *address {
+                    (other, &prompt.value)
+                } else {
+                    (&prompt.value, other)
+                };
+                if addr.trim().is_empty() && !*address {
+                    self.hub_action(Op::Field(true), cx);
+                    return;
+                }
+                (
+                    next.upsert(
+                        original.as_ref().map(|h| h.id.as_str()),
+                        label.trim(),
+                        addr.trim(),
+                        &self.hub.aliases,
+                    ),
+                    "已保存 SSH 主机",
+                )
+            }
+            Page::Confirm(h) => (
+                next.remove(&h.id, &self.hub.aliases),
+                if h.imported {
+                    "已从 ForgeTerm 移除，可在主机管理中恢复"
+                } else {
+                    "已删除本地主机"
+                },
+            ),
+            Page::Menu { kind, .. } => {
+                if let Some(item) = self.menu_items(kind).get(self.hub.menu_index)
+                    && item.enabled
+                {
+                    self.hub_action(item.op.clone(), cx);
+                }
+                return;
+            }
+            Page::Goto | Page::Query { .. } => {
+                self.search_action(SearchAction::Next, cx);
+                cx.notify();
+                return;
+            }
+            Page::Hosts | Page::Hidden | Page::Guide | Page::Commands | Page::History(_) => return,
+        };
+        match result {
+            Ok(()) => {
+                self.hub.collapsed = false;
+                self.save_hosts(next, note, true, cx);
+            }
+            Err(e) => self.host_error(e),
+        }
+        cx.notify();
+    }
+    pub(crate) fn cycle_tab(&mut self, previous: bool) {
+        let n = self.tabs.len();
+        if n != 0 {
+            self.select((self.active + if previous { n - 1 } else { 1 }) % n);
+        }
+    }
+
+    pub(crate) fn hub_action(&mut self, op: Op, cx: &mut Context<Self>) {
+        if self.hub.busy
+            && !matches!(
+                op,
+                Op::Cancel
+                    | Op::Action(_)
+                    | Op::Settings
+                    | Op::Guide
+                    | Op::Sidebar
+                    | Op::Cycle(_)
+                    | Op::FocusPeer
+                    | Op::Split(_)
+            )
+        {
+            return;
+        }
+        match op {
+            Op::Edit(original) => {
+                let value = original
+                    .as_ref()
+                    .map(|h| h.label.clone())
+                    .unwrap_or_default();
+                let other = original
+                    .as_ref()
+                    .map(|h| h.destination.clone())
+                    .unwrap_or_default();
+                self.show_hub(
+                    Page::Edit {
+                        original,
+                        other,
+                        address: false,
+                    },
+                    value,
+                    cx,
+                )
+            }
+            Op::Directory(hidden) => self.show_hub(
+                if hidden { Page::Hidden } else { Page::Hosts },
+                String::new(),
+                cx,
+            ),
+            Op::Reload => self.load_hosts(cx),
+            Op::Cancel => self.close_hub(),
+            Op::Search(a) => self.search_action(a, cx),
+            Op::Field(to_address) => {
+                if self.marked.is_empty()
+                    && let Page::Edit { address, other, .. }
+                    | Page::Query {
+                        address,
+                        other,
+                        replace: true,
+                        ..
+                    } = &mut self.hub.page
+                    && let Some(p) = &mut self.prompt
+                    && *address != to_address
+                {
+                    std::mem::swap(other, &mut p.value);
+                    *address = to_address;
+                    self.hub.caret = p.value.len();
+                    self.hub.selected = false;
+                }
+            }
+            Op::Submit => self.accept_hub(cx),
+            Op::Remove(h) => self.show_hub(Page::Confirm(h), String::new(), cx),
+            Op::Move(id, down) => {
+                let ids: Vec<_> = self
+                    .hub
+                    .entries
+                    .iter()
+                    .filter(|h| !h.hidden)
+                    .map(|h| h.id.clone())
+                    .collect();
+                if let Some(i) = ids.iter().position(|s| s == &id)
+                    && let Some(dst) = i
+                        .checked_add_signed(if down { 1 } else { -1 })
+                        .and_then(|n| ids.get(n))
+                {
+                    self.close_hub();
+                    self.move_host(&id, dst, cx);
+                }
+            }
+            Op::Restore(_) | Op::Reset(_) => {
+                let mut next = self.hub.book.clone();
+                let result = match op {
+                    Op::Restore(id) => next.restore(&id, &self.hub.aliases),
+                    Op::Reset(id) => next.reset(&id, &self.hub.aliases),
+                    _ => unreachable!(),
+                };
+                match result {
+                    Ok(()) => self.save_hosts(
+                        next,
+                        "已恢复 SSH 主机",
+                        matches!(self.hub.page, Page::Menu { .. }),
+                        cx,
+                    ),
+                    Err(e) => self.host_error(e),
+                }
+            }
+            Op::Action(action) => {
+                self.close_hub();
+                self.act(action, cx);
+            }
+            Op::GotoLine => {
+                self.close_hub();
+                self.editor_prompt(None, cx);
+            }
+            Op::Cut => {
+                self.close_hub();
+                self.copy_code(true, cx);
+            }
+            Op::SelectText => {
+                self.close_hub();
+                if let Content::Code(e) = &mut self.tabs[self.active].content {
+                    e.doc.select_all();
+                    e.reveal(self.grid, &self.prefs);
+                }
+            }
+            Op::Clear => {
+                self.close_hub();
+                self.board.scroll = None;
+                self.terminal_drag = false;
+                if let Content::Shell(sh) = &self.tabs[self.active].content {
+                    self.selection = None;
+                    self.link_hover = None;
+                    self.status = if sh.term.clear_view() {
+                        "已清屏 · 回滚记录仍可用"
+                    } else {
+                        "全屏终端程序运行中，未清屏"
+                    }
+                    .into();
+                }
+            }
+            Op::Paste => {
+                self.close_hub();
+                self.paste(cx);
+            }
+            Op::Files(destination) => {
+                self.close_hub();
+                self.ask(Mode::Browse);
+                if let Some(p) = &mut self.prompt {
+                    p.value = destination;
+                }
+            }
+            Op::Sidebar => {
+                self.close_hub();
+                self.toggle_sidebar(cx);
+            }
+            Op::Commands => {
+                self.close_hub();
+                self.show_commands(cx);
+            }
+            Op::RightTools => {
+                self.close_hub();
+                self.right_tools = !self.right_tools;
+                self.reveal_layout = true;
+            }
+            Op::HostFt(entry, enable) => {
+                self.close_hub();
+                self.set_auto_ft(entry.destination, enable, enable.then_some(entry.label), cx);
+            }
+            Op::ForgetProjects(host) => {
+                self.close_hub();
+                self.status = match project_grants::forget(&host) {
+                    Ok(()) => {
+                        for tab in &mut self.tabs {
+                            if let Some(d) = tab.desk_mut()
+                                && d.host == host
+                            {
+                                d.scope = None;
+                                d.folder = None;
+                            }
+                        }
+                        self.dismiss();
+                        format!("{host} · 已撤销项目授权，已打开的草稿仍保留")
+                    }
+                    Err(e) => e,
+                };
+            }
+            Op::AutoFt => {
+                self.close_hub();
+                self.toggle_auto_ft(false, cx);
+            }
+            Op::EnableFt => {
+                self.close_hub();
+                self.confirm_ft(cx);
+            }
+            Op::Guide => {
+                self.close_hub();
+                self.show_hub(Page::Guide, String::new(), cx);
+            }
+            Op::Settings => {
+                self.close_hub();
+                self.open_appearance(cx);
+            }
+            Op::Split(stack) => {
+                self.close_hub();
+                if self.split.is_none() {
+                    self.act(Action::Split, cx);
+                }
+                if let Some(tiles::Tree::Cut { down, .. }) = &mut self.split {
+                    *down = stack;
+                }
+                self.reveal_layout = true;
+            }
+            Op::Divide(down) => {
+                self.close_hub();
+                self.split_here(down);
+            }
+            Op::Maximize => {
+                self.close_hub();
+                self.toggle_max();
+            }
+            Op::Single => {
+                self.close_hub();
+                self.single();
+            }
+            Op::Detach => {
+                self.close_hub();
+                self.detach_pane(false);
+            }
+            Op::Preset(triple) => {
+                self.close_hub();
+                self.preset(triple);
+            }
+            Op::FocusPeer => {
+                self.close_hub();
+                self.next_tile(false);
+            }
+            Op::Cycle(prev) => {
+                self.close_hub();
+                self.cycle_tab(prev);
+            }
+        }
+        cx.notify();
+    }
+}

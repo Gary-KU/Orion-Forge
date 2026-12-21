@@ -1,6 +1,10 @@
 //! First launch is a GPUI view, not a second window or an extra PTY.
 use super::*;
-use std::{ffi::OsStr, sync::Arc};
+use crate::{icons::icon, theme::Palette};
+use std::ffi::OsStr;
+
+mod columns;
+pub(crate) use columns::{right_default, save_right};
 
 pub struct Launch {
     pub show: bool,
@@ -34,6 +38,7 @@ enum Page {
 #[derive(Clone, Copy)]
 enum Intent {
     Select(usize),
+    Columns(bool),
     Next,
     Back,
     Cancel,
@@ -48,6 +53,7 @@ enum Finish {
 struct Draft {
     page: Page,
     powershell: bool,
+    right: bool,
     start: usize,
     reopened: bool,
 }
@@ -65,6 +71,7 @@ impl Draft {
         let count = if self.page == Page::Shell { 2 } else { 4 };
         let at = self.selected();
         Some(match key {
+            "2" | "3" if self.page == Page::Shell => Intent::Columns(key == "3"),
             "enter" | "space" => Intent::Next,
             "backspace" => Intent::Back,
             "escape" => Intent::Cancel,
@@ -78,6 +85,7 @@ impl Draft {
 
     fn apply(&mut self, intent: Intent) -> Option<Finish> {
         match intent {
+            Intent::Columns(right) => self.right = right,
             Intent::Select(i) if self.page == Page::Shell => self.powershell = i == 1,
             Intent::Select(i) => self.start = i,
             Intent::Back => self.page = Page::Shell,
@@ -91,13 +99,28 @@ impl Draft {
 
 pub struct Guide {
     draft: Draft,
-    icon: Arc<Image>,
     error: Option<String>,
+}
+
+pub(crate) fn plate(width: f32, height: f32, forest: bool) -> Div {
+    div()
+        .flex_none()
+        .w(px(width))
+        .h(px(height))
+        .rounded(px(5.))
+        .overflow_hidden()
+        .child(
+            img(backdrop::cover(forest))
+                .size_full()
+                .object_fit(ObjectFit::Cover),
+        )
 }
 
 impl Workspace {
     pub fn new_terminal(&self) -> Action {
-        if self.powershell {
+        if self.prefs.shell != 0 {
+            Action::PreferredShell
+        } else if self.powershell {
             Action::PowerShell
         } else {
             Action::Cmd
@@ -114,12 +137,22 @@ impl Workspace {
         };
         let reopened = guide.draft.reopened;
         let choice = guide.draft.powershell;
+        let right = guide.draft.right;
         if let Finish::Start(_) = finish {
+            if let Err(e) = columns::check() {
+                guide.error = Some(format!("无法保存布局。{e}。按 Esc 退出引导"));
+                return;
+            }
             if let Err(e) = layout::save_shell(choice) {
                 guide.error = Some(format!("无法保存启动设置。{e}。按 Esc 退出引导"));
                 return;
             }
             self.powershell = choice;
+            if let Err(e) = save_right(right) {
+                guide.error = Some(format!("终端已保存，布局保存失败。{e}。按 Esc 退出引导"));
+                return;
+            }
+            self.right_tools = right;
         }
         self.welcome = None;
         self.marked.clear();
@@ -133,9 +166,23 @@ impl Workspace {
         self.act(action, cx);
     }
 
-    fn guide_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn guide_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.hub_open() {
+            self.hub_key(event, cx);
+            return;
+        }
         let key = &event.keystroke;
         let m = key.modifiers;
+        if key.key == "f1" && !m.alt && !m.platform && !m.shift {
+            self.key(event, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if m.alt || m.control || m.platform {
             return;
         }
@@ -150,257 +197,324 @@ impl Workspace {
     }
 }
 
-const INK: u32 = 0x10223c;
-const MUTED: u32 = 0x526682;
-const BLUE: u32 = 0x0966df;
-
-// The artwork scales with the window. It only paints while the guide is visible.
-fn ribbon() -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        |bounds, _, window, _| {
-            let width = f32::from(bounds.size.width);
-            let height = f32::from(bounds.size.height);
-            let segments = (width / 6.).ceil().clamp(96., 400.) as usize;
-            for (layer, from, to) in [(0., 0x04c4b03a, 0x697afe36), (1., 0x149df733, 0x946be838)] {
-                let mut wave = PathBuilder::stroke(px(1.1));
-                for line in 0..24 {
-                    let t = line as f32 / 23.;
-                    for n in 0..=segments {
-                        let x = n as f32 / segments as f32;
-                        let phase = x * 8.4 + layer * 2.8 + t * 1.45;
-                        let y =
-                            0.5 + 0.27 * phase.sin() + (t - 0.5) * 0.27 * (x * 12. + layer).cos();
-                        let p = bounds.origin + point(px(x * width), px(y * height));
-                        if n == 0 {
-                            wave.move_to(p);
-                        } else {
-                            wave.line_to(p);
-                        }
-                    }
-                }
-                if let Ok(path) = wave.build() {
-                    window.paint_path(
-                        path,
-                        linear_gradient(
-                            90.,
-                            linear_color_stop(rgba(from), 0.),
-                            linear_color_stop(rgba(to), 1.),
-                        ),
-                    );
-                }
-            }
-        },
-    )
-    .size_full()
-}
-
 impl Guide {
+    /// Exercise the real first-page transition without saving or starting a shell.
+    pub(crate) fn preview_start(&mut self) {
+        assert_eq!(self.draft.page, Page::Shell);
+        assert_eq!(self.draft.apply(Intent::Next), None);
+        assert_eq!(self.draft.page, Page::Start);
+    }
+
     pub fn new(powershell: bool, reopened: bool) -> Self {
         Self {
             draft: Draft {
                 page: Page::Shell,
                 powershell,
+                right: false,
                 start: 0,
                 reopened,
             },
-            icon: Arc::new(Image::from_bytes(
-                ImageFormat::Png,
-                include_bytes!("../../../packaging/ForgeTerm.png").to_vec(),
-            )),
             error: None,
         }
+    }
+
+    pub(crate) fn with_right(mut self, right: bool) -> Self {
+        self.draft.right = right;
+        self
+    }
+
+    fn choices(&self, p: Palette, compact: bool, cx: &mut Context<Workspace>) -> Div {
+        let system = if cfg!(windows) { "CMD" } else { "Shell" };
+        let shell = if self.draft.powershell {
+            "PowerShell"
+        } else {
+            system
+        };
+        let system_caption = if cfg!(windows) {
+            "命令提示符与批处理"
+        } else {
+            "系统默认命令行"
+        };
+        let terminals = [
+            ("terminal", system, system_caption),
+            ("powershell", "PowerShell", "脚本与自动化"),
+        ];
+        let actions = [
+            ("terminal", "本地终端", shell),
+            ("server", "连接 SSH", "输入主机地址"),
+            ("folder", "打开项目", "选择本地目录"),
+            ("file", "打开文件", "编辑文本或代码"),
+        ];
+        let (columns, options) = match self.draft.page {
+            Page::Shell => (1, terminals.as_slice()),
+            Page::Start => (2, actions.as_slice()),
+        };
+
+        // The two rows stay fixed between steps. Reading order matches Draft::key.
+        let mut group = div()
+            .flex_none()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .rounded(px(7.))
+            .overflow_hidden()
+            .border_1()
+            .border_color(rgba(p.edge))
+            .bg(rgb(p.surface));
+        for (row, cells) in options.chunks(columns).enumerate() {
+            let mut line = div()
+                .flex()
+                .h(px(if compact { 62. } else { 79. }))
+                .when(row > 0, |d| d.border_t_1().border_color(rgba(p.hairline)));
+            for (column, &(glyph, name, description)) in cells.iter().enumerate() {
+                let index = row * columns + column;
+                let chosen = self.draft.selected() == index;
+                let fg = if chosen { p.accent } else { p.secondary };
+                line = line.child(
+                    div()
+                        .id(("welcome-option", index))
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(if compact { 7. } else { 11. }))
+                        .px(px(if compact { 11. } else { 16. }))
+                        .when(column > 0, |d| {
+                            d.border_l_1().border_color(rgba(p.hairline))
+                        })
+                        .when(chosen, |d| d.bg(rgba(p.soft)))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(if chosen { p.active } else { p.hover })))
+                        .active(move |s| s.bg(rgb(p.active)))
+                        .child(icon(glyph, if compact { 18. } else { 21. }, fg))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .flex()
+                                .flex_col()
+                                .whitespace_nowrap()
+                                .gap(px(3.))
+                                .child(
+                                    div()
+                                        .text_size(px(if compact { 14. } else { 15. }))
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .text_color(rgb(p.secondary))
+                                        .child(description),
+                                ),
+                        )
+                        .when(chosen, |d| d.child(icon("check", 17., p.accent)))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.guide_action(Intent::Select(index), cx)
+                        })),
+                );
+            }
+            group = group.child(line);
+        }
+        group
     }
 
     pub fn render(
         &self,
         focus: &FocusHandle,
         viewport: Size<Pixels>,
+        p: Palette,
         cx: &mut Context<Workspace>,
     ) -> Div {
-        let compact = viewport.height < px(570.);
+        let w = f32::from(viewport.width);
+        let h = f32::from(viewport.height);
+        let compact = w < 900. || h < 590.;
+        let width = (w - if compact { 40. } else { 96. }).clamp(0., 976.);
+        let art = width >= 588. && h >= 360.;
+        let gap = if art { (width * 0.064).min(70.) } else { 0. };
+        let art_width = if art {
+            (width * 0.416)
+                .min(width - gap - 362.)
+                .min((h - 72.) * 0.85)
+        } else {
+            0.
+        };
         let first = self.draft.page == Page::Shell;
-        let system = if cfg!(windows) { "CMD" } else { "Shell" };
-        let title = if first {
-            "欢迎使用 ForgeTerm"
+        let (title, detail) = if first {
+            (
+                "终端与布局",
+                "方向键选择默认终端，按 2 或 3 切换工作区布局。",
+            )
         } else {
-            "从哪里开始？"
+            ("从哪里开始？", "按 F1 查看远程编辑指南 · ft main.c:120")
         };
-        let subtitle = if first {
-            "选择默认终端，稍后可在工作区侧栏更改。"
-        } else {
-            "选择本次操作。下次启动会直接打开默认终端。"
+        let (secondary, back) = match (first, self.draft.reopened) {
+            (false, _) => ("上一步", Intent::Back),
+            (true, true) => ("返回工作区", Intent::Cancel),
+            (true, false) => ("本次跳过", Intent::Cancel),
         };
-        let options: &[(&str, &str)] = if first {
-            &[(system, "系统命令行"), ("PowerShell", "脚本与自动化")]
-        } else {
-            &[
-                (
-                    "本地终端",
-                    if self.draft.powershell {
-                        "PowerShell"
-                    } else {
-                        system
-                    },
-                ),
-                ("连接 SSH", "输入远程主机地址"),
-                ("打开项目", "选择本地目录"),
-                ("打开文件", "编辑文本或代码"),
-            ]
-        };
-        let mut choices = div().w(px(492.)).flex().flex_col().gap_2();
-        for (row, pair) in options.chunks(2).enumerate() {
-            let mut line = div().flex().gap_3();
-            for (col, &(name, caption)) in pair.iter().enumerate() {
-                let index = row * 2 + col;
-                let chosen = self.draft.selected() == index;
-                let mut card = div()
-                    .id(("welcome-option", index))
-                    .flex_1()
-                    .flex()
-                    .h(px(if compact { 46. } else { 74. }))
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .rounded_xl()
-                    .border_1()
-                    .cursor_pointer()
-                    .bg(rgb(if chosen { 0xe8f3ff } else { 0xffffff }))
-                    .border_color(rgb(if chosen { BLUE } else { 0xdbe4f0 }))
-                    .hover(|s| s.border_color(rgb(0x549fff)))
-                    .on_click(
-                        cx.listener(move |s, _, _, cx| s.guide_action(Intent::Select(index), cx)),
-                    );
-                let text = div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if chosen { BLUE } else { INK }))
-                            .child(name),
-                    )
-                    .when(!compact, |d| {
-                        d.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(MUTED))
-                                .child(caption),
-                        )
-                    });
-                card = card.child(text).child(
-                    div()
-                        .size(px(17.))
-                        .rounded_full()
-                        .border_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .border_color(rgb(if chosen { BLUE } else { 0xc0cde0 }))
-                        .when(chosen, |d| {
-                            d.child(div().size(px(9.)).rounded_full().bg(rgb(BLUE)))
-                        }),
-                );
-                line = line.child(card);
-            }
-            choices = choices.child(line);
-        }
-        let mut dots = div().flex().gap_2().justify_center();
-        for active in [first, !first] {
-            dots = dots.child(
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(icon("logo", 24., p.accent))
+            .child(
                 div()
-                    .rounded_full()
-                    .h(px(6.))
-                    .w(px(if active { 20. } else { 6. }))
-                    .bg(rgb(if active { BLUE } else { 0xc6d2e1 })),
+                    .text_size(px(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("ForgeTerm"),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.secondary))
+                    .child("启动设置"),
+            )
+            .child(
+                div()
+                    .font_family(fonts::mono())
+                    .text_size(px(12.))
+                    .text_color(rgb(p.secondary))
+                    .child(if first { "01 / 02" } else { "02 / 02" }),
             );
-        }
-        let secondary = if !first {
-            "上一步"
-        } else if self.draft.reopened {
-            "返回工作区"
-        } else {
-            "仅本次跳过"
-        };
-        let back = if first { Intent::Cancel } else { Intent::Back };
-        let icon = px(if compact { 54. } else { 88. });
-        div()
-            .size_full()
+
+        let intro = div()
             .flex()
             .flex_col()
-            .justify_center()
-            .items_center()
-            .track_focus(focus)
-            .on_key_down(cx.listener(Workspace::guide_key))
-            .font_family("Microsoft YaHei UI")
-            .text_size(px(14.))
-            .text_color(rgb(INK))
-            .bg(rgb(0xf5f8fc))
-            .gap(px(if compact { 6. } else { 16. }))
+            .gap(px(if compact { 5. } else { 9. }))
             .child(
                 div()
-                    .relative()
-                    .w_full()
-                    .h(px(if compact { 66. } else { 124. }))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(div().absolute().inset_0().child(ribbon()))
-                    .child(
-                        div()
-                            .size(icon)
-                            .rounded(px(f32::from(icon) * 0.25))
-                            .shadow_lg()
-                            .child(img(self.icon.clone()).size_full()),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(if compact { 24. } else { 34. }))
-                            .child(title),
-                    )
-                    .child(div().text_color(rgb(MUTED)).child(subtitle)),
-            )
-            .child(choices)
-            .child(dots)
-            .child(
-                div()
-                    .id("welcome-continue")
-                    .cursor_pointer()
-                    .rounded_full()
-                    .text_color(rgb(0xffffff))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(208.))
-                    .h(px(if compact { 36. } else { 46. }))
+                    .text_size(px(if compact { 25. } else { 34. }))
+                    .line_height(px(if compact { 34. } else { 45. }))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(16.))
-                    .bg(rgb(BLUE))
-                    .hover(|s| s.bg(rgb(0x0057c8)))
-                    .child(if first { "下一步" } else { "开始使用" })
-                    .on_click(cx.listener(|s, _, _, cx| s.guide_action(Intent::Next, cx))),
+                    .child(title),
             )
+            .child(
+                div()
+                    .text_color(rgb(p.secondary))
+                    .line_height(px(20.))
+                    .text_size(px(if compact { 12. } else { 14. }))
+                    .child(detail),
+            );
+
+        let button_height = px(if compact { 34. } else { 40. });
+        let footer = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .when(!compact, |d| {
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.secondary))
+                        .child("方向键选择 · Enter 确认"),
+                )
+            })
+            .child(div().flex_1())
             .child(
                 div()
                     .id("welcome-back")
+                    .flex()
+                    .flex_none()
+                    .items_center()
                     .cursor_pointer()
-                    .text_color(rgb(MUTED))
-                    .hover(|s| s.text_color(rgb(BLUE)))
+                    .h(button_height)
+                    .px(px(12.))
+                    .rounded(px(5.))
+                    .text_color(rgb(p.secondary))
+                    .hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                    .active(move |s| s.bg(rgb(p.active)))
                     .child(secondary)
                     .on_click(cx.listener(move |s, _, _, cx| s.guide_action(back, cx))),
             )
-            .when_some(self.error.as_ref(), |d, error| {
-                d.child(div().text_color(rgb(0xb12b31)).child(error.clone()))
+            .child(
+                div()
+                    .id("welcome-continue")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .cursor_pointer()
+                    .h(button_height)
+                    .gap(px(12.))
+                    .px(px(17.))
+                    .rounded(px(5.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .bg(rgb(p.primary))
+                    .text_color(rgb(p.canvas))
+                    .hover(|s| s.opacity(0.9))
+                    .active(|s| s.opacity(0.78))
+                    .child(if first {
+                        "下一步"
+                    } else {
+                        "保存并开始"
+                    })
+                    .child(icon("arrow", 16., p.canvas))
+                    .on_click(cx.listener(|s, _, _, cx| s.guide_action(Intent::Next, cx))),
+            );
+
+        let choices = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(if compact {
+                13.
+            } else if first {
+                20.
+            } else {
+                28.
+            }))
+            .child(header)
+            .child(div().flex().gap(px(4.)).children((0..2).map(|i| {
+                let active = i == usize::from(!first);
+                div().h(px(1.5)).flex_1().bg(if active {
+                    rgba((p.accent << 8) | 0xff)
+                } else {
+                    rgba(p.edge)
+                })
+            })))
+            .child(intro)
+            .child(self.choices(p, compact, cx))
+            .when(first, |d| d.child(self.columns(p, compact, cx)))
+            .when_some(self.error.as_ref(), |d, e| {
+                d.child(div().text_color(rgb(p.error)).child(e.clone()))
             })
+            .child(footer);
+
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .track_focus(focus)
+            .on_key_down(cx.listener(Workspace::guide_key))
+            .font_family(fonts::UI)
+            .text_size(px(13.))
+            .text_color(rgb(p.primary))
+            .bg(rgb(p.canvas))
+            .child(
+                div()
+                    .id("welcome-page")
+                    .overflow_y_scroll()
+                    .max_h(px((h - 12.).max(0.)))
+                    .w(px(width))
+                    .flex()
+                    .items_center()
+                    .gap(px(gap))
+                    .when(art, |d| {
+                        let art_height = (art_width * 1.22)
+                            .max(if compact { 300. } else { 438. })
+                            .min(h - 38.);
+                        d.child(plate(art_width, art_height, !first))
+                    })
+                    .child(choices),
+            )
     }
 }
 
@@ -446,6 +560,7 @@ mod tests {
         let mut draft = Draft {
             page: Page::Shell,
             powershell: false,
+            right: false,
             start: 0,
             reopened: true,
         };
@@ -458,5 +573,19 @@ mod tests {
         assert_eq!(draft.apply(Intent::Cancel), Some(Finish::Return));
         assert_eq!(draft.apply(Intent::Next), None);
         assert_eq!(draft.apply(Intent::Next), Some(Finish::Start(3)));
+    }
+
+    #[test]
+    fn column_choice_is_independent_of_shell_and_survives_back() {
+        let mut draft = super::Guide::new(true, false).draft;
+        assert!(!draft.right);
+        draft.apply(draft.key("3", false).unwrap());
+        draft.apply(Intent::Next);
+        assert!(draft.key("2", false).is_none());
+        draft.apply(Intent::Back);
+        assert!(draft.right && draft.powershell);
+        draft.apply(draft.key("2", false).unwrap());
+        assert!(!draft.right && draft.powershell);
+        assert!(super::Guide::new(false, true).with_right(true).draft.right);
     }
 }

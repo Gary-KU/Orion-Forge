@@ -6,16 +6,22 @@ pub(super) const VERSION: u8 = 2;
 pub(super) const OPEN: u8 = 3;
 pub(super) const CLOSE: u8 = 4;
 pub(super) const READ: u8 = 5;
+pub(super) const WRITE: u8 = 6;
 pub(super) const LSTAT: u8 = 7;
 pub(super) const FSTAT: u8 = 8;
 pub(super) const OPENDIR: u8 = 11;
 pub(super) const READDIR: u8 = 12;
+pub(super) const REMOVE: u8 = 13;
 pub(super) const MKDIR: u8 = 14;
+pub(super) const RMDIR: u8 = 15;
+pub(super) const REALPATH: u8 = 16;
 pub(super) const STATUS: u8 = 101;
 pub(super) const HANDLE: u8 = 102;
 pub(super) const DATA: u8 = 103;
 pub(super) const NAME: u8 = 104;
 pub(super) const ATTRS: u8 = 105;
+pub(super) const EXTENDED: u8 = 200;
+pub(super) const HARDLINK: &[u8] = b"hardlink@openssh.com";
 
 pub(super) fn put(out: &mut Vec<u8>, data: &[u8]) {
     out.extend_from_slice(&(data.len() as u32).to_be_bytes());
@@ -97,16 +103,18 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub(super) fn negotiate(data: &[u8]) -> Result<()> {
+pub(super) fn negotiate(data: &[u8]) -> Result<bool> {
     let mut r = Reader(data);
     if r.take(1)? != [VERSION] || r.u32()? != 3 {
         return Err("服务器不支持 SFTP v3".into());
     }
+    let mut hardlink = false;
     while r.len() > 0 {
-        r.string()?;
-        r.string()?;
+        let name = r.string()?;
+        let version = r.string()?;
+        hardlink |= name == HARDLINK && version == b"1";
     }
-    Ok(())
+    Ok(hardlink)
 }
 
 pub(super) fn decode(data: &[u8], id: u32, expect: u8) -> Result<Option<Reader<'_>>> {
@@ -124,7 +132,7 @@ pub(super) fn decode(data: &[u8], id: u32, expect: u8) -> Result<Option<Reader<'
             0 if expect == STATUS => Ok(Some(Reader(&[]))),
             1 if matches!(expect, DATA | NAME) => Ok(None),
             0 | 1 => Err(BAD.into()),
-            2 => Err("远端文件或目录不存在".into()),
+            2 => Err(Failure::NotFound),
             3 => Err("远端访问被拒绝".into()),
             6 | 7 => Err(Failure::Disconnected),
             8 => Err("服务器不支持此 SFTP 操作".into()),

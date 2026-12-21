@@ -20,6 +20,7 @@ pub(super) enum Failure {
     Disconnected,
     HostKey,
     Authentication,
+    NotFound,
     Other(String),
 }
 
@@ -43,6 +44,7 @@ impl Failure {
             Self::Disconnected => "SSH 连接中断",
             Self::HostKey => "SSH 主机指纹未通过校验，请核实服务器身份",
             Self::Authentication => "SFTP 认证或访问被拒绝，请检查密钥和文件权限",
+            Self::NotFound => "远端文件或目录不存在",
             Self::Other(text) => return text,
         }
         .into()

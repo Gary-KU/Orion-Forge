@@ -1,18 +1,25 @@
 //! One sequential SFTP v3 subsystem per browser worker. Authentication and
 //! encryption stay in OpenSSH. Only idempotent requests enter read_retry.
 mod channel;
+mod directory;
 pub(super) mod download;
 #[cfg(test)]
 mod loopback;
 mod packet;
+mod project;
 #[cfg(test)]
 mod tests;
 
 use super::{Entry, MAX_ENTRIES, MAX_OUTPUT, read_retry, transport::Failure};
 use channel::Channel;
+pub use directory::validate_directory;
 use packet::{
     ATTRS, CLOSE, DATA, FSTAT, HANDLE, LSTAT, MKDIR, NAME, OPEN, OPENDIR, READ, READDIR, Reader,
     STATUS, put,
+};
+pub use project::{
+    ProjectRoot, ProjectUpload, valid_project_binding, valid_project_directory,
+    valid_project_target,
 };
 use std::{
     path::{Path, PathBuf},
@@ -113,6 +120,41 @@ impl ReadSession {
         read_retry(|| self.run(host, |wire| wire.list(dir)))
     }
 
+    /// Only an established session may follow a directory notification.
+    /// An expired or disconnected channel always requires new user action.
+    pub fn list_connected(
+        &mut self,
+        host: &str,
+        dir: &str,
+    ) -> std::result::Result<Vec<Entry>, String> {
+        validate(dir, true)?;
+        self.require_connection(host)?;
+        self.run(host, |wire| wire.list(dir))
+            .map_err(|e| e.message())
+    }
+
+    /// A terminal hint must never establish or retry an SSH connection.
+    pub fn read_connected(
+        &mut self,
+        host: &str,
+        path: &str,
+    ) -> std::result::Result<String, String> {
+        validate_hint_file(path)?;
+        self.require_connection(host)?;
+        self.run(host, |wire| wire.read_literal(path))
+            .map_err(|e| e.message())
+    }
+    fn require_connection(&self, host: &str) -> std::result::Result<(), String> {
+        if !self
+            .active
+            .as_ref()
+            .is_some_and(|(current, _)| current == host)
+        {
+            return Err("SFTP 连接已断开，请手动刷新或重新打开远程项目".into());
+        }
+        Ok(())
+    }
+
     pub fn read_text(&mut self, host: &str, path: &str) -> std::result::Result<String, String> {
         validate(path, false)?;
         read_retry(|| self.run(host, |wire| wire.read_text(path)))
@@ -151,6 +193,27 @@ fn subsystem(destination: &str) -> Result<Command> {
         .arg(ssh.args.last().ok_or(BAD)?)
         .arg("sftp");
     Ok(cmd)
+}
+
+/// Only the final component of a read-only ft request can be a literal
+/// POSIX colon name. Local downloads, uploads and directory scopes stay strict.
+pub fn validate_hint_file(path: &str) -> std::result::Result<(), String> {
+    if !path.contains(':') {
+        return validate(path, false);
+    }
+    let (dir, leaf) = path.rsplit_once('/').ok_or(PATH_ERROR)?;
+    if path.len() > 1024
+        || leaf.len() > 255
+        || dir.contains(':')
+        || !leaf.contains(':')
+        || leaf.starts_with(':')
+        || leaf.ends_with(':')
+        || leaf.contains("::")
+        || !leaf.split(':').all(valid_component)
+    {
+        return Err(PATH_ERROR.to_string());
+    }
+    validate(&path.replace(':', "_"), false)
 }
 
 fn valid_component(s: &str) -> bool {
@@ -253,6 +316,9 @@ impl Channel {
     }
 
     fn list(&mut self, dir: &str) -> Result<Vec<Entry>> {
+        self.list_literal(dir, None)
+    }
+    fn list_literal(&mut self, dir: &str, literal: Option<&str>) -> Result<Vec<Entry>> {
         self.check_directories(dir)?;
         let handle = self.handle(OPENDIR, dir)?;
         let mut files = Vec::new();
@@ -278,7 +344,7 @@ impl Channel {
                 };
                 if (!attrs.directory() && !attrs.regular())
                     || name.len() > 1024
-                    || !valid_component(name)
+                    || (!valid_component(name) && literal != Some(name))
                 {
                     continue;
                 }
@@ -296,6 +362,22 @@ impl Channel {
         self.close_handle(handle)?;
         sort_unique(&mut files)?;
         Ok(files)
+    }
+
+    fn read_literal(&mut self, path: &str) -> Result<String> {
+        // A colon is legal on POSIX. Never treat a Windows alternate
+        // stream as a directory entry, or carry this name to local I/O.
+        if path.contains(':') {
+            let leaf = path.rsplit('/').next().ok_or(PATH_ERROR)?;
+            if !self
+                .list_literal(parent(path), Some(leaf))?
+                .iter()
+                .any(|e| !e.is_dir && e.name == leaf)
+            {
+                return Err(PATH_ERROR.into());
+            }
+        }
+        self.read_text(path)
     }
 
     fn read_text(&mut self, path: &str) -> Result<String> {

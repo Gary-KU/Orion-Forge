@@ -1,5 +1,8 @@
-//! Lightweight, line-local lexer for the dark editor palette.
+//! Lightweight, line-local lexers. The active palette resolves the token colors.
 //! The rendering contract is lossless: joining all spans restores the input.
+mod fallback;
+pub use fallback::highlight_for_path;
+
 pub(super) const TEXT: u32 = 0xd7dfeb;
 pub(super) const KEYWORD: u32 = 0xd4a0ff;
 pub(super) const TYPE: u32 = 0x66d8cb;
@@ -90,10 +93,15 @@ fn token(input: &str, first: char) -> (usize, u32) {
     (first.len_utf8(), TEXT)
 }
 
-pub fn highlight(mut line: &str) -> Vec<(String, u32)> {
+pub fn highlight(line: &str) -> Vec<(String, u32)> {
+    lex(line, token)
+}
+
+fn lex(mut line: &str, mut next: impl FnMut(&str, char) -> (usize, u32)) -> Vec<(String, u32)> {
     let mut runs: Vec<(String, u32)> = Vec::new();
     while let Some(first) = line.chars().next() {
-        let (len, color) = token(line, first);
+        let (len, color) = next(line, first);
+        debug_assert!(len > 0 && line.is_char_boundary(len));
         let (text, rest) = line.split_at(len);
         match runs.last_mut() {
             Some((existing, previous)) if *previous == color => existing.push_str(text),

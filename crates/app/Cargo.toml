@@ -1,9 +1,31 @@
 [package]
 name = "forgeterm"
-version = "0.8.0"
+version = "0.14.0"
 edition = "2024"
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61.3", features = ["UI_Notifications", "Data_Xml_Dom", "Win32_System_WinRT"] }
+windows-sys = {version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_Media_Audio", "Win32_Foundation", "Win32_Security_Cryptography"]}
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["process"] }
+
 [dependencies]
+base64 = "0.22.1"
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+sha2 = "0.10.9"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ring = "0.17"
+tempfile = "3"
+hyper = { version = "1", features = ["client", "http1"] }
+http-body-util = "0.1"
+hyper-util = { version = "0.1", features = ["client-legacy", "tokio", "http1"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["native-tokio", "http1", "ring", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "1", features = ["rt", "net", "time"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 async-channel = "2"
 gpui = "0.2.2"
 forge-terminal = {path = "../terminal"}

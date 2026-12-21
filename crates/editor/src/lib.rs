@@ -1,13 +1,20 @@
 //! UTF-8 editing with Unicode scalar coordinates and persistent rope snapshots.
 //! Keep the original bytes of existing line breaks, including mixed LF/CRLF.
+mod brackets;
 mod copy;
+pub mod diff;
+mod drafts;
+mod edit;
 mod highlight;
-mod pages;
+pub mod pages;
 mod remote;
+mod search;
 mod syntax;
 pub use copy::FileCopy;
-pub use highlight::highlight;
+pub use edit::{indent_for_path, tab_advance};
+pub use highlight::{highlight, highlight_for_path};
 use ropey::Rope;
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,6 +27,10 @@ struct Snapshot {
     text: Rope,
     row: usize,
     col: usize,
+    anchor: Option<(usize, usize)>,
+    // Sorted additional selections (or collapsed carets) in Rope scalars.
+    // The primary cursor remains the target for navigation and reveal.
+    secondary: Vec<std::ops::Range<usize>>,
     revision: u64,
 }
 
@@ -41,6 +52,7 @@ pub struct Document {
     bom: bool,
     has_lone_cr: bool,
     newline: &'static str,
+    explicit_newline: bool,
     undo: VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
 }
@@ -88,7 +100,8 @@ impl Document {
         } else {
             input
         };
-        let newline = match body.split_once('\n') {
+        let first_line = body.split_once('\n');
+        let newline = match first_line {
             Some((first, _)) if first.ends_with('\r') => "\r\n",
             _ => "\n",
         };
@@ -104,6 +117,8 @@ impl Document {
                 text,
                 row: 0,
                 col: 0,
+                anchor: None,
+                secondary: Vec::new(),
                 revision: 0,
             },
             saved_revision: 0,
@@ -114,9 +129,27 @@ impl Document {
             // contains a lone CR. Insertions normalize every new line break.
             has_lone_cr: body.split('\r').skip(1).any(|s| !s.starts_with('\n')),
             newline,
+            explicit_newline: first_line.is_some(),
             undo: VecDeque::new(),
             redo: Vec::new(),
         }
+    }
+
+    /// A default only affects future line breaks in a document with no prior
+    /// convention. Never rewrite loaded bytes or create an undo checkpoint.
+    pub fn set_default_crlf(&mut self, yes: bool) {
+        if self.page.is_none()
+            && !self.explicit_newline
+            && !self.has_lone_cr
+            && self.line_count() == 1
+        {
+            self.newline = if yes { "\r\n" } else { "\n" };
+        }
+    }
+
+    /// Which ending the editor will use for an inserted line break.
+    pub fn uses_crlf(&self) -> bool {
+        self.newline == "\r\n"
     }
 
     pub fn dirty(&self) -> bool {
@@ -139,6 +172,7 @@ impl Document {
         Self::write_file(local, &self.state.text, self.bom).map_err(|e| e.to_string())?;
         local.baseline = self.state.text.clone();
         self.saved_revision = self.state.revision;
+        self.explicit_newline |= self.line_count() > 1;
         Ok(())
     }
 
@@ -188,11 +222,21 @@ impl Document {
     /// Iterate Unicode scalars without allocating a complete line. CRLF and
     /// LF terminators are excluded, matching line() and syntax line slices.
     pub fn line_chars(&self, row: usize) -> impl Iterator<Item = char> + '_ {
+        self.line_chars_from(row, 0)
+    }
+
+    /// Start directly at a scalar offset, without traversing the hidden
+    /// prefix of long lines. Both out-of-range rows and columns are empty.
+    pub fn line_chars_from(&self, row: usize, start: usize) -> impl Iterator<Item = char> + '_ {
         self.state
             .text
             .get_line(row)
             .into_iter()
-            .flat_map(move |line| line.chars().take(self.width(row)))
+            .flat_map(move |line| {
+                let width = self.width(row);
+                let start = start.min(width);
+                line.chars_at(start).take(width - start)
+            })
     }
 
     pub fn line(&self, row: usize) -> String {
@@ -220,6 +264,8 @@ impl Document {
     /// A prefix replacement is exactly one undo step. Ignore stale replies.
     pub fn complete(&mut self, stamp: (u64, usize, usize), prefix: usize, value: &str) -> bool {
         if self.page.is_some()
+            || self.selection().is_some()
+            || !self.state.secondary.is_empty()
             || self.stamp() != stamp
             || prefix > self.state.col
             || value.is_empty()
@@ -240,6 +286,7 @@ impl Document {
     }
 
     pub fn set_cursor(&mut self, row: usize, col: usize) {
+        self.clear_selection();
         self.state.row = row.min(self.line_count() - 1);
         self.state.col = col.min(self.width(self.state.row));
         self.preferred_col = self.state.col;
@@ -255,6 +302,15 @@ impl Document {
     }
 
     pub fn move_by(&mut self, dx: i32, dy: i32) {
+        if dy == 0
+            && matches!(dx, -1 | 1)
+            && let Some((start, end)) = self.selection()
+        {
+            let (row, col) = if dx < 0 { start } else { end };
+            self.set_cursor(row, col);
+            return;
+        }
+        self.clear_selection();
         if dy != 0 {
             let row = self
                 .state
@@ -286,45 +342,6 @@ impl Document {
         }
     }
 
-    /// Case-sensitive literal search, starting one character after the cursor.
-    /// Match across rope chunks without flattening the document. The second
-    /// pass includes the cursor so a single occurrence remains selectable.
-    pub fn find_next(&mut self, query: &str) -> bool {
-        if query.is_empty() || query.len() > self.state.text.len_bytes() {
-            return false;
-        }
-        let pattern: Vec<char> = query.chars().collect();
-        let mut prefix = vec![0; pattern.len()];
-        for i in 1..pattern.len() {
-            let mut j = prefix[i - 1];
-            while j > 0 && pattern[i] != pattern[j] {
-                j = prefix[j - 1];
-            }
-            prefix[i] = j + usize::from(pattern[i] == pattern[j]);
-        }
-        let len = self.state.text.len_chars();
-        let cursor = self.offset();
-        let ranges = [
-            (cursor.saturating_add(1).min(len), len),
-            (0, (cursor + pattern.len()).min(len)),
-        ];
-        for (begin, end) in ranges {
-            let mut j = 0;
-            for (index, ch) in self.state.text.slice(begin..end).chars().enumerate() {
-                while j > 0 && ch != pattern[j] {
-                    j = prefix[j - 1];
-                }
-                if ch == pattern[j] {
-                    j += 1;
-                    if j == pattern.len() {
-                        self.seek(begin + index + 1 - j);
-                        return true;
-                    }
-                }
-            }
-        }
-        false
-    }
     fn checkpoint(&mut self) {
         if self.undo.len() == UNDO_LIMIT {
             self.undo.pop_front();
@@ -335,31 +352,68 @@ impl Document {
         self.next_revision += 1;
     }
 
-    pub fn insert(&mut self, s: &str) {
-        if self.page.is_some() || s.is_empty() {
+    fn normalize<'a>(&self, s: &'a str) -> Cow<'a, str> {
+        if !s.contains(['\r', '\n']) {
+            return Cow::Borrowed(s);
+        }
+        let lf = s.replace("\r\n", "\n").replace('\r', "\n");
+        Cow::Owned(if self.newline == "\n" {
+            lf
+        } else {
+            lf.replace('\n', self.newline)
+        })
+    }
+
+    fn replace_range(&mut self, range: std::ops::Range<usize>, input: &str) {
+        // Pasting a selection back onto itself only collapses the selection.
+        // Preserve the saved revision and any pending redo in that case.
+        if !range.is_empty() && !input.is_empty() && self.state.text.slice(range.clone()) == input {
+            self.seek(range.end);
             return;
         }
-        let normalized;
-        let input = if s.contains(['\r', '\n']) {
-            let lf = s.replace("\r\n", "\n").replace('\r', "\n");
-            normalized = if self.newline == "\n" {
-                lf
-            } else {
-                lf.replace('\n', self.newline)
-            };
-            &normalized
-        } else {
-            s
-        };
-        let start = self.offset();
         self.checkpoint();
-        self.state.text.insert(start, input);
-        self.seek(start + input.chars().count());
+        if !range.is_empty() {
+            self.state.text.remove(range.clone());
+        }
+        if !input.is_empty() {
+            self.state.text.insert(range.start, input);
+        }
+        self.seek(range.start + input.chars().count());
+    }
+
+    pub fn insert(&mut self, s: &str) {
+        let _ = self.insert_checked(s);
+    }
+
+    pub fn insert_checked(&mut self, s: &str) -> Result<(), String> {
+        if s.is_empty() {
+            return Ok(());
+        }
+        if self.page.is_some() {
+            return Err("大文件以只读分页模式打开".into());
+        }
+        if !self.state.secondary.is_empty() {
+            return self.replace_multiple(&self.normalize(s), 0);
+        }
+        let selected = self.selection_offsets().unwrap_or_else(|| {
+            let at = self.offset();
+            at..at
+        });
+        self.replace_range(selected, &self.normalize(s));
+        Ok(())
     }
 
     /// A whole CRLF is one logical cursor step and one undo action.
     fn erase(&mut self, direction: i32) {
         if self.page.is_some() {
+            return;
+        }
+        if !self.state.secondary.is_empty() {
+            let _ = self.replace_multiple("", direction);
+            return;
+        }
+        if let Some(range) = self.selection_offsets() {
+            self.replace_range(range, "");
             return;
         }
         let start = self.offset();
@@ -368,9 +422,7 @@ impl Document {
         let end = self.offset();
         self.set_cursor(original.0, original.1);
         if start != end {
-            self.checkpoint();
-            self.state.text.remove(start.min(end)..start.max(end));
-            self.seek(start.min(end));
+            self.replace_range(start.min(end)..start.max(end), "");
         }
     }
 
@@ -453,6 +505,42 @@ mod tests {
         fs::write(&path, input).unwrap();
         let doc = Document::open(&path).unwrap();
         (dir, path, doc)
+    }
+
+    #[test]
+    fn default_eol_is_only_a_hint_for_unmarked_documents() {
+        for input in ["", "empty line", "\u{feff}中"] {
+            let mut doc = Document::from_remote(input).unwrap();
+            doc.set_default_crlf(true);
+            assert!(doc.uses_crlf());
+            assert!(!doc.dirty());
+            assert_eq!(doc.export_text().unwrap(), input);
+            doc.set_cursor(0, usize::MAX);
+            doc.newline();
+            doc.set_default_crlf(false);
+            assert_eq!(doc.export_text().unwrap(), format!("{input}\r\n"));
+            assert!(doc.uses_crlf());
+        }
+        for (input, crlf) in [("a\r\nb\n", true), ("a\nb\r\n", false), ("a\rb", false)] {
+            let mut doc = Document::from_remote(input).unwrap();
+            doc.set_default_crlf(!crlf);
+            assert_eq!(doc.uses_crlf(), crlf);
+            assert_eq!(doc.export_text().unwrap(), input);
+            doc.select_all();
+            doc.delete();
+            doc.set_default_crlf(!crlf);
+            assert_eq!(doc.uses_crlf(), crlf);
+        }
+    }
+
+    #[test]
+    fn line_suffix_is_scalar_indexed_and_never_includes_a_terminator() {
+        let doc = Document::from_remote(&format!("{}中🙂\r\nabc\n", "x".repeat(10_000))).unwrap();
+        assert_eq!(doc.line_chars_from(0, 10_000).collect::<String>(), "中🙂");
+        assert_eq!(doc.line_chars_from(1, 2).collect::<String>(), "c");
+        for (row, start) in [(0, 10_002), (1, usize::MAX), (2, 0), (usize::MAX, 1)] {
+            assert_eq!(doc.line_chars_from(row, start).next(), None);
+        }
     }
 
     #[test]

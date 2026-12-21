@@ -1,132 +1,163 @@
 use super::*;
-use crate::input::{cell_width, columns};
+use crate::input::columns;
+use appearance::Face;
 use forge_terminal::Run;
-pub const W: f32 = 9.;
-pub const H: f32 = 21.;
-const BG: u32 = 0x10151d;
-const EDGE: u32 = 0x263344;
-const SIDE: u32 = 0x151d29;
-const FG: u32 = 0xd7dfeb;
-const DIM: u32 = 0x91a2ba;
-const MINT: u32 = 0x60dfc4;
-const BLUE: u32 = 0x80baff;
-const BAR: f32 = 202.;
-const TOP: f32 = 46.;
-const BOTTOM: f32 = 28.;
+impl Workspace {
+    pub(crate) fn face(&self, index: usize) -> Face {
+        let editor = matches!(
+            self.tabs.get(index).map(|t| &t.content),
+            Some(Content::Code(_))
+        );
+        fonts::pane(&self.prefs.ty, editor)
+    }
+}
+pub const H: f32 = fonts::FIELD_LINE;
+use crate::theme::Palette;
+mod chrome;
+mod explorer;
+mod gallery;
+pub(crate) mod labels;
+mod panes;
+use panes::{INSET_X, INSET_Y, Panes, pane_at, text_origin};
+#[derive(Default)]
+pub(super) struct Captions {
+    keys: Vec<(String, String, String)>,
+    width: usize,
+    names: Vec<SharedString>,
+    side: Vec<SharedString>,
+    numbers: Vec<SharedString>,
+}
+impl Captions {
+    fn refresh(&mut self, tabs: &[Tab], width: usize) {
+        const SIDE_WIDTH: usize = 16;
+        let same =
+            self.keys.len() == tabs.len()
+                && self.keys.iter().zip(tabs).all(|((a, b, c), t)| {
+                    labels::identity(t) == (a.as_str(), b.as_str(), c.as_str())
+                });
+        if same && self.width == width {
+            return;
+        }
+        // GPUI turns owned Strings into SharedString during element construction.
+        // Convert once on invalidation so both text elements share their data
+        // across frames. Only strip labels depend on the window width.
+        let captions = |columns| {
+            labels::captions(tabs, columns)
+                .into_iter()
+                .map(SharedString::from)
+                .collect::<Vec<_>>()
+        };
+        if !same {
+            self.keys = tabs
+                .iter()
+                .map(|t| {
+                    let (a, b, c) = labels::identity(t);
+                    (a.to_owned(), b.to_owned(), c.to_owned())
+                })
+                .collect();
+            self.side = captions(SIDE_WIDTH);
+            self.numbers.truncate(tabs.len());
+            for i in self.numbers.len()..tabs.len() {
+                self.numbers.push(format!("{:02}", i + 1).into());
+            }
+        }
+        self.width = width;
+        self.names = if width == SIDE_WIDTH {
+            self.side.clone()
+        } else {
+            captions(width)
+        };
+    }
+}
+mod home;
+mod hotkeys;
+mod review_panel;
+pub(crate) mod switcher;
+const BAR: f32 = 238.;
+pub(crate) fn navigation_width() -> f32 {
+    BAR - 25.
+}
+const TOP: f32 = 84.;
+const BOTTOM: f32 = 30.;
+/// Height of the merged menu / caption row.
+pub(crate) const CAPTION: f32 = 32.;
+
+/// Native minimize / maximize / close hit areas drawn in the client area.
+/// Windows performs the actions itself (HTMINBUTTON etc.), so the elements
+/// only need visuals and hover feedback.
+pub(crate) fn caption_buttons(p: Palette, maxed: bool) -> Div {
+    let key = |id: &'static str, glyph: &'static str, area: WindowControlArea, close: bool| {
+        div()
+            .id(id)
+            .flex_none()
+            .w(px(46.))
+            .h(px(CAPTION))
+            .flex()
+            .items_center()
+            .justify_center()
+            .window_control_area(area)
+            .hover(move |d| {
+                if close {
+                    d.bg(rgb(0xc42b1c))
+                } else {
+                    d.bg(rgb(p.hover))
+                }
+            })
+            .active(move |d| {
+                if close {
+                    d.bg(rgb(0xb22a1c))
+                } else {
+                    d.bg(rgb(p.active))
+                }
+            })
+            .child(icons::icon(glyph, 14., p.secondary))
+    };
+    div()
+        .flex()
+        .flex_none()
+        .h(px(CAPTION))
+        .child(key("caption-min", "win-min", WindowControlArea::Min, false))
+        .child(key(
+            "caption-max",
+            if maxed { "win-restore" } else { "win-max" },
+            WindowControlArea::Max,
+            false,
+        ))
+        .child(key(
+            "caption-close",
+            "close",
+            WindowControlArea::Close,
+            true,
+        ))
+}
+
+/// Drag strip with window controls for full-window pages (welcome guide).
+pub(crate) fn caption_overlay(p: Palette, maxed: bool) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(px(CAPTION))
+        .flex()
+        .child(
+            div()
+                .id("caption-drag")
+                .flex_1()
+                .h_full()
+                .window_control_area(WindowControlArea::Drag),
+        )
+        .child(caption_buttons(p, maxed))
+}
+
+fn overlay_width(room: f32) -> f32 {
+    (room - 48.).clamp(0., 540.)
+}
 
 fn box_at(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
     Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
 }
-fn header(label: &'static str) -> Div {
-    div()
-        .px_4()
-        .pt_4()
-        .pb_2()
-        .text_size(px(11.))
-        .text_color(rgb(DIM))
-        .child(label)
-}
-fn button(
-    id: usize,
-    label: String,
-    shortcut: &'static str,
-    action: Action,
-    cx: &mut Context<Workspace>,
-) -> impl IntoElement {
-    div()
-        .id(("command", id))
-        .flex()
-        .flex_none()
-        .mx_2()
-        .px_2()
-        .h(px(32.))
-        .items_center()
-        .justify_between()
-        .rounded_md()
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(0x233348)))
-        .child(div().overflow_hidden().whitespace_nowrap().child(label))
-        .child(
-            div()
-                .text_size(px(11.))
-                .text_color(rgb(DIM))
-                .child(shortcut),
-        )
-        .on_click(cx.listener(move |s, _, w, cx| {
-            w.focus(&s.focus);
-            s.act(action.clone(), cx);
-        }))
-}
-impl Editor {
-    fn frame(&self, grid: (u16, u16), breakpoints: &[u32]) -> Frame {
-        let (row, col) = self.doc.cursor();
-        let mut lines = Vec::new();
-        for n in self.top..(self.top + grid.1 as usize).min(self.doc.line_count()) {
-            let marked = breakpoints.binary_search(&((n + 1) as u32)).is_ok();
-            let mut line = vec![Run {
-                text: format!("{:>5}{} ", n + 1, if marked { '●' } else { ' ' }),
-                fg: if marked {
-                    0xff826d
-                } else if n == row {
-                    MINT
-                } else {
-                    0x637693
-                },
-                bg: BG,
-            }];
-            let mut x = 0usize;
-            let mut start = 0;
-            let mut end = 0;
-            for (i, ch) in self.doc.line_chars(n).enumerate() {
-                x += cell_width(ch);
-                if x > self.left + grid.0 as usize {
-                    break;
-                }
-                if x <= self.left {
-                    start = i + 1;
-                }
-                end = i + 1;
-            }
-            if let Some(tree) = self.colors.at(self.doc.stamp().0) {
-                for (text, fg) in tree.line_slice(n, start..end) {
-                    line.push(Run {
-                        text: text.replace('\t', "    "),
-                        fg,
-                        bg: BG,
-                    });
-                }
-            } else {
-                let fragment: String = self
-                    .doc
-                    .line_chars(n)
-                    .skip(start)
-                    .take(end - start)
-                    .collect();
-                for (text, fg) in forge_editor::highlight(&fragment.replace('\t', "    ")) {
-                    line.push(Run { text, fg, bg: BG });
-                }
-            }
-            lines.push(line);
-        }
-        let cursor = (row >= self.top && row < self.top + grid.1 as usize).then(|| {
-            (
-                7 + self
-                    .doc
-                    .line_chars(row)
-                    .take(col)
-                    .map(cell_width)
-                    .sum::<usize>()
-                    .saturating_sub(self.left),
-                row - self.top,
-            )
-        });
-        Frame {
-            lines,
-            cursor,
-            exited: false,
-        }
-    }
-}
+mod code;
 // Keep printable ASCII in one shaping call. Anchor fallback graphemes to
 // terminal columns so font metrics never shift the subsequent ASCII run.
 fn grid_runs(text: &str, mut emit: impl FnMut(usize, &str)) {
@@ -154,41 +185,46 @@ fn grid_runs(text: &str, mut emit: impl FnMut(usize, &str)) {
         emit(start, &text[p..]);
     }
 }
-fn paint_text(text: String, fg: u32, at: Point<Pixels>, w: &mut Window, cx: &mut App) {
+fn paint_text(text: &str, fg: u32, at: Point<Pixels>, face: Face, w: &mut Window, cx: &mut App) {
     if text.is_ascii() {
-        paint_span(text, fg, at, w, cx);
+        paint_span(text, fg, at, face, w, cx);
         return;
     }
-    grid_runs(&text, |col, segment| {
+    grid_runs(text, |col, segment| {
         paint_span(
-            segment.into(),
+            segment,
             fg,
-            point(at.x + px(col as f32 * W), at.y),
+            point(at.x + px(col as f32 * face.cell()), at.y),
+            face,
             w,
             cx,
         );
     });
 }
-fn paint_span(text: String, fg: u32, at: Point<Pixels>, w: &mut Window, cx: &mut App) {
+fn paint_span(text: &str, fg: u32, at: Point<Pixels>, face: Face, w: &mut Window, cx: &mut App) {
     if text.trim().is_empty() {
         return;
     }
     let run = TextRun {
         len: text.len(),
-        font: font("Consolas"),
+        font: font(face.name()),
         color: rgb(fg).into(),
         background_color: None,
         underline: None,
         strikethrough: None,
     };
-    let width = text.is_ascii().then(|| px(W));
-    let line = w
-        .text_system()
-        .shape_line(text.into(), px(16.36), &[run], width);
-    let _ = line.paint(at, px(H), w, cx);
+    let width = text.is_ascii().then(|| px(face.cell()));
+    let line = w.text_system().shape_line(
+        SharedString::new(text),
+        px(f32::from(face.size)),
+        &[run],
+        width,
+    );
+    let _ = line.paint(at, px(f32::from(face.height)), w, cx);
 }
 impl Workspace {
     fn project_panel(&self, cx: &mut Context<Self>) -> Div {
+        let skin = self.theme.palette();
         let root = self
             .cwd
             .file_name()
@@ -224,8 +260,8 @@ impl Workspace {
                             .cursor_pointer()
                             .flex_none()
                             .text_size(px(12.))
-                            .text_color(rgb(BLUE))
-                            .hover(|s| s.text_color(rgb(FG)))
+                            .text_color(rgb(skin.secondary))
+                            .hover(|s| s.text_color(rgb(skin.primary)))
                             .child(if self.project.tree_busy() {
                                 "读取中"
                             } else {
@@ -239,22 +275,16 @@ impl Workspace {
                             })),
                     ),
             )
-            .child(button(
-                31,
-                "全文搜索".into(),
-                "Ctrl ⇧ F",
-                Action::Search,
-                cx,
-            ));
+            .child(self.button(31, "全文搜索".into(), "Ctrl ⇧ F", Action::Search, cx));
 
         if self.project.rows.is_empty() {
-            panel = panel.child(div().flex_1().child(header("没有可见文件")));
+            panel = panel.child(div().flex_1().child(self.header("没有可见文件")));
         } else {
             panel = panel.child(
                 uniform_list(
                     "project-rows",
                     self.project.rows.len(),
-                    cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                    cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
                         let active = s.tabs.get(s.active).and_then(|tab| match &tab.content {
                             Content::Code(ed) => match &ed.origin {
                                 Origin::Local(path) => path.strip_prefix(&s.cwd).ok(),
@@ -273,16 +303,16 @@ impl Workspace {
                                 .unwrap_or_default()
                                 .to_string_lossy()
                                 .into_owned();
-                            let icon = if s.project.loading(&relative) {
-                                "…"
-                            } else if row.expanded {
-                                "▾"
-                            } else if row.entry.is_dir {
-                                "▸"
-                            } else {
-                                "·"
-                            };
                             let current = active == Some(relative.as_path());
+                            let tint = if current { skin.accent } else { skin.secondary };
+                            let glyph = if s.project.loading(&relative) {
+                                crate::icons::icon("clock", 14., tint)
+                            } else if row.entry.is_dir {
+                                s.motion.chevron(row.expanded, 14., tint, |b|
+                                    matches!(b, crate::motion::Branch::Folder(path) if path == &relative))
+                            } else {
+                                crate::icons::icon("file", 14., tint)
+                            };
                             items.push(
                                 div()
                                     .id(("project-row", i))
@@ -293,19 +323,11 @@ impl Workspace {
                                     .pr_2()
                                     .h(px(28.))
                                     .cursor_pointer()
-                                    .when(current, |d| d.bg(rgb(0x233e4e)).text_color(rgb(MINT)))
-                                    .hover(|d| d.bg(rgb(0x26394d)))
-                                    .child(
-                                        div()
-                                            .w(px(12.))
-                                            .flex_none()
-                                            .text_color(rgb(if row.entry.is_dir {
-                                                BLUE
-                                            } else {
-                                                DIM
-                                            }))
-                                            .child(icon),
-                                    )
+                                    .when(current, |d| {
+                                        d.bg(rgba(skin.soft)).text_color(rgb(skin.accent))
+                                    })
+                                    .hover(|d| d.bg(rgb(skin.hover)))
+                                    .child(glyph)
                                     .child(
                                         div()
                                             .min_w_0()
@@ -338,33 +360,27 @@ impl Workspace {
             Some(Content::Code(_))
         ) {
             panel = panel
-                .child(button(32, "转到定义".into(), "F12", Action::Definition, cx))
-                .child(button(
-                    33,
-                    "查找引用".into(),
-                    "⇧ F12",
-                    Action::References,
-                    cx,
-                ))
-                .child(button(34, "断点".into(), "F9", Action::Breakpoint, cx))
-                .child(button(35, "调试".into(), "F5", Action::Debug, cx));
+                .child(self.button(32, "转到定义".into(), "F12", Action::Definition, cx))
+                .child(self.button(33, "查找引用".into(), "⇧ F12", Action::References, cx))
+                .child(self.button(34, "断点".into(), "F9", Action::Breakpoint, cx))
+                .child(self.button(35, "调试".into(), "F5", Action::Debug, cx));
         }
         panel
     }
 
     fn debug_panel(&self, cx: &mut Context<Self>) -> Div {
+        let skin = self.theme.palette();
         let paused = self.debugger.paused();
-        let mut panel =
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap_1()
-                .child(header(if paused.is_some() {
-                    "调试   ·   已暂停"
-                } else {
-                    "调试   ·   运行中"
-                }));
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_1()
+            .child(self.header(if paused.is_some() {
+                "调试   ·   已暂停"
+            } else {
+                "调试   ·   运行中"
+            }));
         if let Some(location) = self.debugger.description() {
             panel = panel.child(
                 div()
@@ -372,24 +388,29 @@ impl Workspace {
                     .px_2()
                     .py_1()
                     .rounded_md()
-                    .bg(rgb(BG))
-                    .text_color(rgb(0xff967d))
+                    .bg(rgb(skin.canvas))
+                    .text_color(rgb(skin.error))
                     .text_size(px(12.))
                     .child(location),
             );
         }
         if paused.is_some() {
             panel = panel
-                .child(button(41, "继续".into(), "F5", Action::Debug, cx))
-                .child(button(42, "单步跳过".into(), "F10", Action::Step, cx));
+                .child(self.button(41, "继续".into(), "F5", Action::Debug, cx))
+                .child(self.button(42, "单步跳过".into(), "F10", Action::Step, cx));
         }
-        panel = panel.child(button(43, "停止调试".into(), "⇧ F5", Action::EndDebug, cx));
+        panel = panel.child(self.button(43, "停止调试".into(), "⇧ F5", Action::EndDebug, cx));
         if let Some(pause) = paused {
             for (name, items) in [("局部变量", &pause.variables), ("调用栈", &pause.frames)]
             {
-                panel = panel.child(header(name));
+                panel = panel.child(self.header(name));
                 if items.is_empty() {
-                    panel = panel.child(div().px_4().text_color(rgb(DIM)).child("暂不可用"));
+                    panel = panel.child(
+                        div()
+                            .px_4()
+                            .text_color(rgb(skin.secondary))
+                            .child("暂不可用"),
+                    );
                 }
                 for item in items {
                     panel = panel.child(
@@ -398,7 +419,7 @@ impl Workspace {
                             .px_2()
                             .py_1()
                             .rounded_md()
-                            .bg(rgb(0x1b2837))
+                            .bg(rgb(skin.elevated))
                             .text_size(px(12.))
                             .line_height(px(17.))
                             .whitespace_normal()
@@ -409,321 +430,8 @@ impl Workspace {
         }
         panel
     }
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut sidebar = div()
-            .id("side")
-            .flex()
-            .flex_col()
-            .w(px(BAR))
-            .h_full()
-            .flex_none()
-            .bg(rgb(SIDE))
-            .border_r_1()
-            .border_color(rgb(EDGE))
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .h(px(TOP))
-                    .items_center()
-                    .gap_2()
-                    .px_4()
-                    .border_b_1()
-                    .border_color(rgb(EDGE))
-                    .child(
-                        div()
-                            .font_family("Consolas")
-                            .text_size(px(20.))
-                            .text_color(rgb(MINT))
-                            .child(">_"),
-                    )
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(16.))
-                            .child("ForgeTerm"),
-                    ),
-            );
-        if self.project.has_tree {
-            let mut switch = div().flex().flex_none().mx_2().mt_2().gap_1();
-            for (tree, text) in [(true, "项目文件"), (false, "工作区")] {
-                switch = switch.child(
-                    div()
-                        .id(("sidebar-page", usize::from(tree)))
-                        .flex()
-                        .flex_1()
-                        .items_center()
-                        .justify_center()
-                        .rounded_md()
-                        .h(px(30.))
-                        .cursor_pointer()
-                        .text_color(rgb(DIM))
-                        .when(tree == self.project.show_tree, |d| {
-                            d.bg(rgb(0x233e4e)).text_color(rgb(MINT))
-                        })
-                        .hover(|d| d.bg(rgb(0x26394d)))
-                        .child(text)
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            w.focus(&s.focus);
-                            s.project.show_tree = tree;
-                            cx.notify();
-                        })),
-                );
-            }
-            sidebar = sidebar.child(switch);
-            if self.project.show_tree {
-                return sidebar.child(self.project_panel(cx));
-            }
-        }
-        let mut side = div()
-            .id("workspace-actions")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll();
-        if self.debugger.active() {
-            side = side.child(self.debug_panel(cx));
-        } else if let Some(tab) = self.tabs.get(self.active)
-            && let Content::Code(ed) = &tab.content
-        {
-            if tab.remote_file().is_some() {
-                side = side.child(header("远程文件")).child(button(
-                    44,
-                    "打开所在目录".into(),
-                    "SFTP",
-                    Action::RemoteParent,
-                    cx,
-                ));
-            } else {
-                let lines = self.debugger.lines(ed);
-                let mark = if lines
-                    .binary_search(&((ed.doc.cursor().0 + 1) as u32))
-                    .is_ok()
-                {
-                    "移除当前断点"
-                } else {
-                    "设置断点"
-                };
-                side = side
-                    .child(header("本地调试"))
-                    .child(button(39, mark.into(), "F9", Action::Breakpoint, cx))
-                    .when(!lines.is_empty(), |d| {
-                        d.child(button(
-                            45,
-                            format!("清除全部 · {}", lines.len()),
-                            "⇧ F9",
-                            Action::ClearBreakpoints,
-                            cx,
-                        ))
-                    })
-                    .child(button(40, "选择程序并调试".into(), "F5", Action::Debug, cx));
-            }
-        }
-        if !self.project.hits.is_empty() {
-            side = side.child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .h(px(32.))
-                    .text_size(px(12.))
-                    .text_color(rgb(DIM))
-                    .child(format!("项目结果 · {}", self.project.hits.len()))
-                    .child(
-                        div()
-                            .id("clear-search-results")
-                            .cursor_pointer()
-                            .hover(|d| d.text_color(rgb(FG)))
-                            .child("清除")
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                w.focus(&s.focus);
-                                s.project.hits.clear();
-                                cx.notify();
-                            })),
-                    ),
-            );
-            for (i, hit) in self.project.hits.iter().enumerate() {
-                let path = hit.path.strip_prefix(&self.cwd).unwrap_or(&hit.path);
-                let title = format!("{}  {}", path.display(), hit.row + 1);
-                side = side.child(button(2000 + i, title, "", Action::Hit(i), cx));
-            }
-        }
-        side = side.child(header("工作区"));
-        for (i, (label, key, act)) in [
-            (
-                "命令提示符",
-                if self.powershell { "" } else { "Ctrl ⇧ T" },
-                Action::Cmd,
-            ),
-            (
-                "PowerShell",
-                if self.powershell { "Ctrl ⇧ T" } else { "" },
-                Action::PowerShell,
-            ),
-            ("新窗口", "", Action::NewWindow),
-            ("打开文件", "Ctrl O", Action::Open),
-            ("打开项目目录", "", Action::Folder),
-            ("全文搜索", "Ctrl ⇧ F", Action::Search),
-            (
-                if self.split.is_some() {
-                    "合并视图"
-                } else {
-                    "左右分屏"
-                },
-                "",
-                Action::Split,
-            ),
-            ("保存布局", "", Action::SaveLayout),
-            ("恢复布局", "", Action::RestoreLayout),
-            ("Git 状态", "", Action::Git),
-            ("ADB Shell", "", Action::Adb),
-            ("欢迎与启动设置", "", Action::Welcome),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            side = side.child(button(i + 1000, label.into(), key, act, cx));
-        }
-        side = side
-            .child(header("会话管理"))
-            .child(button(16, "我的收藏".into(), "›", Action::Favorites, cx))
-            .child(button(17, "收藏 SSH".into(), "+", Action::AddSsh, cx))
-            .child(button(18, "收藏 SFTP".into(), "+", Action::AddSftp, cx))
-            .child(header("远程连接"))
-            .child(button(19, "远程文件".into(), "SFTP", Action::Browse, cx))
-            .child(button(21, "传输队列".into(), "⇅", Action::Transfers, cx))
-            .child(button(6, "新建 SSH".into(), "+", Action::Ssh, cx))
-            .child(button(7, "新建 SFTP".into(), "+", Action::Sftp, cx))
-            .child(button(14, "Telnet".into(), "明文", Action::Telnet, cx))
-            .child(button(13, "串口".into(), "COM", Action::Serial, cx));
-        for (i, host) in self.aliases.iter().enumerate() {
-            side = side.child(button(
-                i + 4000,
-                host.clone(),
-                "SSH",
-                Action::Host(host.clone()),
-                cx,
-            ));
-        }
-        side = side.child(header("当前标签"));
-        if let Some(Content::Code(ed)) = self.tabs.get(self.active).map(|t| &t.content) {
-            side = side
-                .child(button(
-                    20,
-                    "代码补全".into(),
-                    "Ctrl Space",
-                    Action::Complete,
-                    cx,
-                ))
-                .child(button(22, "转到定义".into(), "F12", Action::Definition, cx))
-                .child(button(
-                    26,
-                    "查找引用".into(),
-                    "⇧ F12",
-                    Action::References,
-                    cx,
-                ))
-                .child(button(25, "返回上一位置".into(), "Alt ←", Action::Back, cx))
-                .child(button(
-                    8,
-                    if ed.origin.remote().is_some() {
-                        "发布新修订"
-                    } else {
-                        "保存"
-                    }
-                    .into(),
-                    "Ctrl S",
-                    Action::Save,
-                    cx,
-                ))
-                .child(button(
-                    23,
-                    "另存副本".into(),
-                    "Ctrl ⇧ S",
-                    Action::SaveCopy,
-                    cx,
-                ))
-                .child(button(9, "查找".into(), "Ctrl F", Action::Find, cx));
-        } else {
-            if matches!(self.tabs.get(self.active).map(|t|&t.content), Some(Content::Shell(s)) if s.frame.exited && s.reconnect.is_some())
-            {
-                side = side.child(button(
-                    24,
-                    "重新连接".into(),
-                    "新标签",
-                    Action::Reconnect,
-                    cx,
-                ));
-            }
-            side = side
-                .child(button(15, "十六进制发送".into(), "HEX", Action::Hex, cx))
-                .child(button(
-                    10,
-                    "复制选区或屏幕".into(),
-                    "Ctrl ⇧ C",
-                    Action::Copy,
-                    cx,
-                ));
-        }
-        side = side.child(button(11, "关闭标签".into(), "Ctrl ⇧ W", Action::Close, cx));
-        sidebar.child(side)
-    }
-    fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut bar = div()
-            .id("tabs")
-            .flex()
-            .flex_none()
-            .w_full()
-            .h(px(TOP))
-            .overflow_x_scroll()
-            .items_center()
-            .bg(rgb(0x121a25))
-            .border_b_1()
-            .border_color(rgb(EDGE));
-        for (i, t) in self.tabs.iter().enumerate() {
-            let active = i == self.active;
-            let title = format!("{}{}", if t.dirty() { "● " } else { "" }, t.name);
-            bar = bar.child(
-                div()
-                    .id(("tab", i))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h_full()
-                    .px_4()
-                    .gap_2()
-                    .cursor_pointer()
-                    .bg(rgb(if active { BG } else { 0x121a25 }))
-                    .border_t_2()
-                    .border_color(rgb(if active { MINT } else { 0x121a25 }))
-                    .hover(|s| s.bg(rgb(0x1d2939)))
-                    .child(
-                        div()
-                            .font_family("Consolas")
-                            .text_color(rgb(if active { MINT } else { DIM }))
-                            .child(format!("{:02}", i + 1)),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(188.))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_color(rgb(if active { FG } else { DIM }))
-                            .child(title),
-                    )
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        w.focus(&s.focus);
-                        s.act(Action::Select(i), cx);
-                    })),
-            );
-        }
-        bar.child(button(12, "＋".into(), "", self.new_terminal(), cx))
-    }
-    fn picker_view(&self, p: &picker::Picker, cx: &mut Context<Self>) -> Div {
+    fn picker_view(&self, p: &picker::Picker, compact: bool, cx: &mut Context<Self>) -> Div {
+        let skin = self.theme.palette();
         let total = p.len();
         let base = p.selected / 6 * 6;
         let trust = matches!(
@@ -731,16 +439,12 @@ impl Workspace {
             picker::Choices::Trust(_) | picker::Choices::Launch(_)
         );
         let mut menu = div()
-            .absolute()
-            .left(px(12.))
-            .right(px(12.))
-            .top(px(12.))
-            .bg(rgb(0x182434))
+            .bg(rgb(skin.elevated))
             .p_2()
-            .shadow_lg()
-            .rounded_lg()
+            .shadow_md()
+            .rounded(px(9.))
             .border_1()
-            .border_color(rgb(0x384f69));
+            .border_color(rgba(skin.edge));
         let details = match &p.items {
             picker::Choices::Trust(prompt) => {
                 Some((["服务", "目录"].as_slice(), prompt.paths().to_vec()))
@@ -758,7 +462,7 @@ impl Workspace {
                     .py_1()
                     .whitespace_normal()
                     .line_height(px(18.))
-                    .text_color(rgb(0xffce85))
+                    .text_color(rgb(skin.warn))
                     .child(p.title()),
             );
             for (i, path) in paths.into_iter().enumerate() {
@@ -768,19 +472,24 @@ impl Workspace {
                         .items_start()
                         .gap_2()
                         .rounded_md()
-                        .bg(rgb(BG))
+                        .bg(rgb(skin.canvas))
                         .px_2()
                         .py_1()
                         .mb_1()
                         .text_size(px(12.))
                         .line_height(px(17.))
-                        .child(div().flex_none().text_color(rgb(BLUE)).child(labels[i]))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(rgb(skin.secondary))
+                                .child(labels[i]),
+                        )
                         .child(
                             div()
                                 .id(("trust-path", i))
                                 .flex_1()
                                 .min_w_0()
-                                .max_h(px(51.))
+                                .max_h(px(if compact { 34. } else { 51. }))
                                 .overflow_y_scroll()
                                 .child(div().w_full().whitespace_normal().child(path)),
                         ),
@@ -799,14 +508,15 @@ impl Workspace {
                         div()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_color(rgb(MINT))
+                            .text_color(rgb(skin.accent))
                             .child(p.title()),
                     )
-                    .child(div().flex_none().text_color(rgb(DIM)).child(format!(
-                        "{} / {}    Esc",
-                        p.selected + 1,
-                        total
-                    ))),
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(rgb(skin.secondary))
+                            .child(format!("{} / {}    Esc", p.selected + 1, total)),
+                    ),
             );
         }
         let files = matches!(&p.items, picker::Choices::Files { .. });
@@ -830,8 +540,8 @@ impl Workspace {
                     div()
                         .id(("file-tool", id as usize))
                         .cursor_pointer()
-                        .text_color(rgb(BLUE))
-                        .hover(|s| s.text_color(rgb(FG)))
+                        .text_color(rgb(skin.secondary))
+                        .hover(|s| s.text_color(rgb(skin.primary)))
                         .child(title)
                         .on_click(cx.listener(move |s, _, w, cx| {
                             w.focus(&s.focus);
@@ -855,8 +565,12 @@ impl Workspace {
                     .justify_between()
                     .cursor_pointer()
                     .rounded_md()
-                    .bg(rgb(if p.selected == i { 0x2d475e } else { 0x182434 }))
-                    .hover(|s| s.bg(rgb(0x293e54)))
+                    .bg(if p.selected == i {
+                        rgba(skin.soft)
+                    } else {
+                        rgb(skin.elevated)
+                    })
+                    .hover(|s| s.bg(rgb(skin.hover)))
                     .child(
                         div()
                             .flex_1()
@@ -876,8 +590,8 @@ impl Workspace {
                                 .rounded_md()
                                 .px_2()
                                 .flex_none()
-                                .text_color(rgb(BLUE))
-                                .hover(|s| s.bg(rgb(0x36516b)))
+                                .text_color(rgb(skin.secondary))
+                                .hover(|s| s.bg(rgb(skin.active)))
                                 .child("编辑")
                                 .on_click(cx.listener(move |s, _, w, cx| {
                                     cx.stop_propagation();
@@ -890,7 +604,7 @@ impl Workspace {
                     .child(
                         div()
                             .flex_none()
-                            .text_color(rgb(MINT))
+                            .text_color(rgb(skin.accent))
                             .text_size(px(11.))
                             .child(detail),
                     )
@@ -904,174 +618,484 @@ impl Workspace {
             div()
                 .pt_1()
                 .px_2()
-                .text_color(rgb(DIM))
+                .text_color(rgb(skin.secondary))
                 .text_size(px(11.))
                 .child(if trust {
                     "滚轮查看路径    ↑ ↓ 选择    Enter 确认    Esc 取消"
                 } else if files {
-                    "↑ ↓ 选择    Enter 下载或进入目录    E 编辑"
+                    "↑ ↓ 选择    Enter 下载或进入目录    E 编辑    L 日志"
                 } else {
                     "↑ ↓ 选择    PgUp / PgDn 翻页    Enter 确认"
                 }),
         )
     }
-    fn prompt_view(&self, p: &Prompt) -> Div {
-        let (label, value) = match &p.mode {
-            Mode::Restore(_) => ("合并已保存的本地布局？保留当前标签", p.value.clone()),
-            Mode::Publish => ("在私有目录发布新修订？保留原件", p.value.clone()),
-            Mode::Upload(..) => ("上传到私有目录？若目标存在将停止", p.value.clone()),
-            Mode::Mkdir(_) => ("新建远程目录 · 仅输入一级目录名", p.value.clone()),
-            Mode::AgentSearch(_) => (
-                "远程搜索 · Enter 通过 SSH 启动 ~/.local/bin/forge-remote-agent",
-                p.value.clone(),
-            ),
-            Mode::AddSsh => ("收藏 SSH   名称 | user@host:port", p.value.clone()),
-            Mode::AddSftp => ("收藏 SFTP   名称 | user@host:port", p.value.clone()),
-            Mode::DeleteProfile => ("移除本地收藏？", p.value.clone()),
-            Mode::Browse => (
-                "浏览 SFTP    已知主机与公钥    user@host:port",
-                p.value.clone(),
-            ),
-            Mode::Ssh => ("SSH    user@host:port", p.value.clone()),
-            Mode::Sftp => ("SFTP    user@host:port", p.value.clone()),
-            Mode::Search => ("全文搜索    留空列出文件", p.value.clone()),
-            Mode::Telnet => (
-                "Telnet 明文传输    host:23    请勿发送敏感信息",
-                p.value.clone(),
-            ),
-            Mode::Hex => (
-                "发送原始字节    例 41 42 0D    Enter 立即发送",
-                p.value.clone(),
-            ),
-            Mode::Serial => ("串口    COM3 115200    ·    8N1", p.value.clone()),
-            Mode::Find => ("查找下一个匹配项", p.value.clone()),
-            Mode::Paste => (
-                "包含控制字符，粘贴可能执行命令。确认发送？",
-                format!(
-                    "{} 字节   {}",
-                    p.value.len(),
-                    p.value.chars().take(64).collect::<String>().escape_debug()
-                ),
-            ),
-            Mode::Discard => ("是否放弃未保存的修改？", "确认后将关闭文件".to_owned()),
-        };
+    pub(crate) fn overlay(&self, room: f32, top: f32, panel: Div) -> Div {
         div()
             .absolute()
-            .top(px(62.))
-            .left(px(24.))
-            .right(px(24.))
-            .bg(rgb(0x1b2636))
-            .p_4()
-            .rounded_lg()
-            .shadow_lg()
+            .inset_0()
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px((top - self.motion.overlay_y().round()).max(0.)))
+            .occlude()
+            .bg(rgba((self.theme.palette().canvas << 8) | 0x62))
+            .child(panel.w(px(overlay_width(room))))
+    }
+
+    pub(crate) fn prompt_input(
+        &self,
+        p: &Prompt,
+        hint: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let skin = self.theme.palette();
+        let focus = self.focus.clone();
+        let entity = cx.entity();
+        let empty = p.value.is_empty() && self.marked.is_empty();
+        let text = if empty {
+            hint.to_owned()
+        } else {
+            format!("{}{}", p.value, self.marked)
+        };
+        let field = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let run = TextRun {
+                    len: text.len(),
+                    font: font(fonts::mono()),
+                    color: rgb(if empty { skin.secondary } else { skin.primary }).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = window.text_system().shape_line(
+                    text.into(),
+                    px(fonts::FIELD_SIZE),
+                    &[run],
+                    None,
+                );
+                // Input is append-only. Keep the tail visible and anchor the OS
+                // candidate window to the actual glyph advance, even in split view.
+                let advance = if empty { px(0.) } else { line.width };
+                let inset = (advance + px(2.) - bounds.size.width).max(px(0.));
+                let x = bounds.left() - inset;
+                let caret = Bounds::new(
+                    point(x + advance, bounds.top() + px(1.)),
+                    size(px(1.5), px(H - 2.)),
+                );
+                let origin = point(if empty { x + px(3.) } else { x }, bounds.top());
+                let _ = line.paint(origin, px(H), window, cx);
+                window.paint_quad(fill(caret, rgb(skin.accent)));
+                entity.update(cx, |s, _| s.ime = caret);
+                window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+            },
+        )
+        .w_full()
+        .h(px(H));
+
+        div()
+            .flex()
+            .items_center()
+            .bg(rgb(skin.canvas))
             .border_1()
-            .border_color(rgb(0x385066))
+            .border_color(rgb(skin.accent))
+            .rounded(px(6.))
+            .h(px(40.))
+            .px(px(12.))
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, w, _| w.focus(&s.focus)),
+            )
+            .child(div().flex_1().min_w_0().overflow_hidden().child(field))
+    }
+
+    fn prompt_view(&self, p: &Prompt, cx: &mut Context<Self>) -> Div {
+        let skin = self.theme.palette();
+        let (glyph, label, hint, submit) = match &p.mode {
+            Mode::Restore(_) => ("layout", "合并已保存的本地布局？保留当前标签", "", "合并"),
+            Mode::Keys
+            | Mode::Appearance
+            | Mode::Hub
+            | Mode::Switch(_)
+            | Mode::Quick(_)
+            | Mode::SerialLog(_)
+            | Mode::Publish(_) => {
+                unreachable!("custom review panel")
+            }
+            Mode::Replace(_) => (
+                "upload",
+                "原位保存并保留备份",
+                "输入大写 SAVE 后确认",
+                "保存原文件",
+            ),
+            Mode::Intel(_) => ("code", "发送当前文档给远程语言服务？", "", "本次允许"),
+            Mode::Upload(..) => ("upload", "上传到私有目录？若目标存在将停止", "", "上传"),
+            Mode::DropUpload(offer) if offer.authorizing() => {
+                ("upload", "允许写入挂载项目？", "", "仅本次上传")
+            }
+            Mode::DropUpload(_)
+                if p.value.starts_with('/')
+                    && self.desk().is_some_and(|d| {
+                        d.scope.as_ref().is_some_and(|scope| {
+                            scope.root().starts_with('/') && scope.resolve_ft(&p.value).is_some()
+                        })
+                    }) =>
+            {
+                (
+                    "upload",
+                    "挂载项目 · 核对后需单独授权",
+                    "远程路径，含文件名",
+                    "核对路径",
+                )
+            }
+            Mode::DropUpload(_) => ("upload", "确认 SFTP 上传", "远程路径，含文件名", "确认上传"),
+            Mode::Mkdir(_) => ("folder", "新建远程目录", "仅输入一级目录名", "新建"),
+            Mode::AgentSearch(_) => ("search", "远程搜索", "输入搜索内容", "搜索"),
+            Mode::AddSsh => (
+                "star",
+                "收藏 SSH",
+                "名称 | user@host:port | 可选分组",
+                "收藏",
+            ),
+            Mode::AddSftp => (
+                "star",
+                "收藏 SFTP",
+                "名称 | user@host:port | 可选分组",
+                "收藏",
+            ),
+            Mode::FilterProfiles => (
+                "search",
+                "筛选收藏会话",
+                "名称、分组、主机或协议",
+                "保留筛选",
+            ),
+            Mode::DeleteProfile => ("trash", "移除本地收藏？", "", "移除"),
+            Mode::ConfirmFollow => ("link", "跟随 SSH 目录变化？", "", "启用跟随"),
+            Mode::RemoteDirectory { .. } => (
+                "folder",
+                "核对远程项目",
+                "~ 或 ~/projects/demo",
+                "核对并打开",
+            ),
+            Mode::Browse => ("folder", "浏览 SFTP", "user@host:port", "浏览"),
+            Mode::Ssh => ("server", "连接 SSH", "user@host:port", "连接"),
+            Mode::Sftp => ("transfer", "连接 SFTP", "user@host:port", "连接"),
+            Mode::Search => ("search", "全文搜索", "输入关键词，留空列出文件", "搜索"),
+            Mode::Telnet => ("globe", "连接 Telnet", "host:23", "连接"),
+            Mode::Hex => ("code", "发送原始字节", "41 42 0D", "发送"),
+            Mode::Serial => ("plug", "连接串口 · 8N1", "COM3 115200", "连接"),
+            Mode::EnableFt(_) => ("terminal", "仅在可信 Bash 的空提示符下启用", "", "发送命令"),
+            Mode::ConfirmFtProject(_) => ("folder", "信任并记住这个远程项目？", "", "授权并打开"),
+            Mode::Paste(_) => (
+                "terminal",
+                "包含控制字符，粘贴可能执行命令。确认发送？",
+                "",
+                "发送",
+            ),
+            Mode::Discard => ("file", "是否放弃未保存的修改？", "", "放弃修改"),
+        };
+        let note = match &p.mode {
+            Mode::DropUpload(offer) => Some(offer.note()),
+            Mode::ConfirmFtProject(_) => Some(
+                "仅记住此 SSH 主机和实际项目目录的读取权限。更换主机或目录需重新授权。Esc 取消。",
+            ),
+            Mode::EnableFt(_) => {
+                Some("先完成 SSH 登录，确认没有正在运行的程序。仅本次会话生效，不修改启动文件。")
+            }
+            Mode::Paste(_) => Some(
+                "按 Esc 取消。确认后按原文发送换行，拒绝 ESC、其他不可见控制字符及方向控制符。",
+            ),
+            Mode::Replace(_) => Some(
+                "Linux 上的 forge-remote-agent 将再次比对原文，原子交换并保留隐藏备份。仅用于可信私有项目。",
+            ),
+            Mode::Intel(req) => Some(req.consent()),
+            Mode::AgentSearch(_) => Some("将通过 SSH 启动 ~/.local/bin/forge-remote-agent"),
+            Mode::ConfirmFollow => Some(
+                "仅在当前终端和远程侧栏可见时，使用现有 SFTP 连接读取下方目录及子目录列表。离开范围后停止。",
+            ),
+            Mode::RemoteDirectory { reported: true, .. } => {
+                Some("确认后记住此主机和项目的读取权限。登录根目录仅供浏览。Ctrl+U 清空")
+            }
+            Mode::RemoteDirectory { .. } => {
+                Some("可输入绝对路径或 ~/项目。软链接将先核对真实目录。Ctrl+U 清空")
+            }
+            Mode::Browse => Some("需要已知主机与公钥"),
+            Mode::AddSsh | Mode::AddSftp => {
+                Some("可选择已有分组，或在地址后加 | RK3566/开发板。最多三级。")
+            }
+            Mode::FilterProfiles => Some("空格分隔多个条件。Ctrl+U 清空，Esc 取消。"),
+            Mode::Telnet => Some("Telnet 使用明文传输，请勿发送敏感信息。"),
+            Mode::Hex => Some("按 Enter 或点击发送将立即发送原始字节。"),
+            _ => None,
+        };
+        let target = match &p.mode {
+            Mode::DropUpload(offer) => Some(offer.summary(&p.value)),
+            Mode::ConfirmFtProject(req) => Some(format!("SFTP    {}", req.host())),
+            Mode::Paste(_) | Mode::EnableFt(_) => self
+                .tabs
+                .get(self.active)
+                .map(|t| format!("发送到   {}", t.name)),
+            Mode::Replace(review) => Some(review.file.label()),
+            Mode::RemoteDirectory { host, .. } => Some(format!("SFTP    {host}")),
+            Mode::Mkdir(panel) | Mode::AgentSearch(panel) => match &panel.items {
+                picker::Choices::Files { host, dir, .. } => {
+                    Some(format!("目标   {host}   ·   {dir}"))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let input = if p.editable() {
+            self.prompt_input(p, hint, cx)
+        } else {
+            let value = match &p.mode {
+                Mode::Paste(_) => board::preview(&p.value),
+                Mode::Discard => "确认后将关闭文件".to_owned(),
+                _ => p.value.clone(),
+            };
+            div().bg(rgb(skin.canvas)).rounded(px(6.)).p_3().child(
+                div()
+                    .id("prompt-summary")
+                    .max_h(px(88.))
+                    .overflow_y_scroll()
+                    .child(div().w_full().whitespace_normal().child(value)),
+            )
+        };
+        let mount_consent = p.mount_consent();
+        let shortcut = if mount_consent {
+            "Ctrl+Shift+Enter"
+        } else if matches!(p.mode, Mode::DropUpload(_) | Mode::ConfirmFtProject(_)) {
+            "Ctrl+Enter"
+        } else {
+            "Enter"
+        };
+        let mut actions = div().flex().justify_end().gap_2();
+        for (key, title, shortcut, primary) in [
+            ("escape", "取消", "Esc", false),
+            ("enter", submit, shortcut, true),
+        ] {
+            actions = actions.child(
+                div()
+                    .id(key)
+                    .flex()
+                    .items_center()
+                    .h(px(32.))
+                    .px(px(12.))
+                    .gap(px(9.))
+                    .cursor_pointer()
+                    .rounded(px(5.))
+                    .text_color(rgb(if primary { skin.canvas } else { skin.secondary }))
+                    .when(primary, |d| {
+                        d.bg(rgb(skin.primary))
+                            .hover(|s| s.opacity(0.9))
+                            .active(|s| s.opacity(0.78))
+                    })
+                    .when(!primary, |d| {
+                        d.hover(move |s| s.bg(rgb(skin.hover)).text_color(rgb(skin.primary)))
+                            .active(move |s| s.bg(rgb(skin.active)))
+                    })
+                    .child(title)
+                    .child(
+                        div()
+                            .font_family(fonts::mono())
+                            .text_size(px(11.))
+                            .opacity(0.8)
+                            .child(shortcut),
+                    )
+                    .on_click(cx.listener(move |s, click: &gpui::ClickEvent, w, cx| {
+                        // A stale callback or the second half of a double-click
+                        // on the path check must not accept the new write grant.
+                        if primary
+                            && (mount_consent
+                                != s.prompt.as_ref().is_some_and(Prompt::mount_consent)
+                                || (mount_consent && click.click_count() != 1))
+                        {
+                            return;
+                        }
+                        w.focus(&s.focus);
+                        s.prompt_key(key, cx);
+                    })),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .bg(rgb(skin.elevated))
+            .p(px(18.))
+            .rounded(px(9.))
+            .shadow_md()
+            .border_1()
+            .border_color(rgba(skin.edge))
             .child(
                 div()
                     .flex()
-                    .justify_between()
-                    .text_color(rgb(MINT))
-                    .child(label)
-                    .child(
-                        div()
-                            .text_color(rgb(DIM))
-                            .child("Enter 确认   ·   Esc 取消"),
-                    ),
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(15.))
+                    .line_height(px(21.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(crate::icons::icon(glyph, 18., skin.accent))
+                    .child(div().flex_1().min_w_0().child(label)),
             )
-            .children(match &p.mode {
-                Mode::Mkdir(panel) | Mode::AgentSearch(panel) => match &panel.items {
-                    picker::Choices::Files { host, dir, .. } => Some(
-                        div()
-                            .mt_2()
-                            .text_color(rgb(DIM))
-                            .child(format!("目标   {host}   ·   {dir}")),
-                    ),
-                    _ => None,
-                },
-                _ => None,
+            .when_some(note, |d, text| {
+                d.child(
+                    div()
+                        .text_color(rgb(if matches!(p.mode, Mode::Telnet | Mode::Hex) {
+                            skin.warn
+                        } else {
+                            skin.secondary
+                        }))
+                        .line_height(px(18.))
+                        .child(text.to_owned()),
+                )
             })
-            .child(
-                div()
-                    .mt_2()
-                    .p_2()
-                    .bg(rgb(BG))
-                    .rounded_md()
-                    .font_family("Consolas")
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .child(format!("{value}{}▏", self.marked)),
-            )
+            .when_some(target, |d, path| {
+                d.child(
+                    div()
+                        .id("prompt-target")
+                        .max_h(px(36.))
+                        .overflow_y_scroll()
+                        .text_color(rgb(skin.secondary))
+                        .line_height(px(18.))
+                        .child(div().w_full().whitespace_normal().child(path)),
+                )
+            })
+            .child(input)
+            .when(matches!(p.mode, Mode::AddSsh | Mode::AddSftp), |d| {
+                d.child(self.profile_group_choices(p, cx))
+            })
+            .when(matches!(p.mode, Mode::FilterProfiles), |d| {
+                d.child(self.profile_matches())
+            })
+            .child(actions)
     }
 }
 impl Workspace {
     fn surface(
         &self,
         frame: Rc<Frame>,
-        active: bool,
+        index: usize,
+        shift: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let skin = self.theme.palette();
+        let active = index == self.active;
+        let face = self.face(index);
+        let cell = face.cell();
+        let height = f32::from(face.height);
+        let cursor = if matches!(
+            self.tabs.get(index).map(|t| &t.content),
+            Some(Content::Code(_))
+        ) {
+            0
+        } else {
+            self.prefs.cursor
+        };
+        let pane = !self.tabs.is_empty();
         let focus = self.focus.clone();
         let entity = cx.entity();
+        let link = if active && self.prompt.is_none() {
+            self.link_hover.clone()
+        } else {
+            None
+        };
         let selection = self
             .selection
             .filter(|_| active)
             .map(|(a, b)| (a.min(b), a.max(b)));
+        let glide = self.glide_offset(index);
         let marked = self.marked.clone();
         let prompt = self.prompt.is_some() || self.picker.is_some();
         canvas(
             |_, _, _| (),
             move |bounds, _, w, cx| {
-                if active {
+                if active && !prompt {
                     w.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
                 }
-                let left = f32::from(bounds.left()) + 14.;
-                let top = f32::from(bounds.top()) + 12.;
+                let left = f32::from(bounds.left()) + INSET_X + shift;
+                let top = f32::from(bounds.top()) + INSET_Y + glide;
+                if active && pane {
+                    w.paint_quad(fill(
+                        box_at(f32::from(bounds.left()), top, 1.5, 22.),
+                        rgb(skin.accent),
+                    ));
+                }
                 for (i, line) in frame.lines.iter().enumerate() {
-                    let y = top + H * i as f32;
+                    let y = top + height * i as f32;
                     let mut x = left;
                     for run in line {
-                        let width = columns(&run.text, usize::MAX) as f32 * W;
-                        if run.bg != BG {
-                            w.paint_quad(fill(box_at(x, y, width, H), rgb(run.bg)));
+                        let width = columns(&run.text, usize::MAX) as f32 * cell;
+                        if run.bg != skin.canvas {
+                            w.paint_quad(fill(box_at(x, y, width, height), rgb(run.bg)));
                         }
                         if let Some((a, b)) = selection
                             && i >= a.0
                             && i <= b.0
                         {
                             let start = if i == a.0 {
-                                (left + a.1 as f32 * W).max(x)
+                                (left + a.1 as f32 * cell).max(x)
                             } else {
                                 x
                             };
                             let end = if i == b.0 {
-                                (left + b.1 as f32 * W).min(x + width)
+                                (left + b.1 as f32 * cell).min(x + width)
                             } else {
                                 x + width
                             };
                             if end > start {
-                                w.paint_quad(fill(box_at(start, y, end - start, H), rgb(0x314e6b)));
+                                w.paint_quad(fill(
+                                    box_at(start, y, end - start, height),
+                                    rgba(skin.soft),
+                                ));
                             }
                         }
                         paint_text(
-                            run.text.trim_end().into(),
-                            run.fg,
+                            run.text.trim_end(),
+                            if run.bg == skin.canvas {
+                                skin.contrast(run.fg, active)
+                            } else {
+                                run.fg
+                            },
                             point(px(x), px(y)),
+                            face,
                             w,
                             cx,
                         );
                         x += width;
                     }
                 }
+                if let Some(link) = &link {
+                    let x = left + link.start as f32 * cell;
+                    let y = top + (link.row + 1) as f32 * height - 2.;
+                    w.paint_quad(fill(
+                        box_at(x, y, (link.end - link.start) as f32 * cell, 1.),
+                        rgb(skin.secondary),
+                    ));
+                }
                 if let Some((x, y)) = frame.cursor
                     && active
                     && !prompt
                     && !frame.exited
                 {
-                    let x = left + x as f32 * W;
-                    let y = top + y as f32 * H;
-                    w.paint_quad(fill(box_at(x, y + 2., 2., H - 3.), rgb(MINT)));
+                    let x = left + x as f32 * cell;
+                    let y = top + y as f32 * height;
+                    match cursor {
+                        1 => w.paint_quad(fill(
+                            box_at(x, y + 1., cell, height - 2.),
+                            rgba((skin.accent << 8) | 0x99),
+                        )),
+                        2 => w.paint_quad(fill(
+                            box_at(x, y + height - 3., cell, 2.),
+                            rgb(skin.accent),
+                        )),
+                        _ => {
+                            w.paint_quad(fill(box_at(x, y + 2., 2., height - 3.), rgb(skin.accent)))
+                        }
+                    }
                     if !marked.is_empty() {
-                        paint_text(marked, MINT, point(px(x + 2.), px(y)), w, cx);
+                        paint_text(&marked, skin.accent, point(px(x + 2.), px(y)), face, w, cx);
                     }
                 }
             },
@@ -1081,27 +1105,84 @@ impl Workspace {
 }
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_drafts(window, cx);
+        self.sync_profile_query();
         let viewport = window.viewport_size();
+        let skin = self.theme.palette();
+        let rail = if self.sidebar_hidden { 0. } else { BAR };
+        let available = f32::from(viewport.width) - rail;
+        let right = if self.right_tools && available >= 820. {
+            (available * 0.21).clamp(204., 292.)
+        } else {
+            0.
+        };
+        let room = available - right;
+        self.schedule_follow(cx);
+        let (slide, animating) = self.slide_frame(room, window);
+        let hint = self.history_hint();
+        let footer_visible = hint.is_some()
+            || self.offer_ft()
+            || self.log_recording()
+            || !self.prefs.hide_status
+            || !self.status.is_empty()
+            || self.transfers.pending() > 0;
+        let height = f32::from(viewport.height) - TOP - if footer_visible { BOTTOM } else { 0. };
         if let Some(guide) = &self.welcome {
-            return guide.render(&self.focus, viewport, cx);
+            let maxed = window.is_maximized();
+            return guide
+                .render(&self.focus, viewport, skin, cx)
+                .relative()
+                .child(caption_overlay(skin, maxed))
+                .when(self.hub_open(), |d| {
+                    d.child(self.hub_overlay(
+                        f32::from(viewport.width),
+                        f32::from(viewport.height),
+                        cx,
+                    ))
+                });
         }
-        self.grid = (
-            ((((f32::from(viewport.width) - BAR) / if self.split.is_some() { 2. } else { 1. }
-                - 28.)
-                / W) as u16)
-                .clamp(2, 512),
-            (((f32::from(viewport.height) - TOP - BOTTOM - 24.) / H) as u16).clamp(1, 256),
-        );
+        let root = self
+            .split
+            .as_ref()
+            .filter(|t| !self.maximized && t.valid(self.active, self.tabs.len()));
+        let mosaic = panes::Mosaic::new(root, self.active, room, height);
+        let slide = if root.is_some() && !self.motion.sliding_split {
+            0.
+        } else {
+            slide
+        };
+        let face = self.face(self.active);
+        let active_bounds = mosaic
+            .panes
+            .iter()
+            .find(|(i, _)| *i == self.active)
+            .unwrap()
+            .1;
+        let grid = Panes::extent(active_bounds.size, face);
+        if self.grid != grid {
+            self.selection = None;
+            self.grid = grid;
+            self.reveal_layout = true;
+        }
+        let grids: Vec<_> = mosaic
+            .panes
+            .iter()
+            .map(|&(i, b)| (i, Panes::extent(b.size, self.face(i))))
+            .collect();
         if std::mem::take(&mut self.reveal_layout) {
-            for index in [Some(self.active), self.split].into_iter().flatten() {
+            for &(index, dims) in &grids {
                 if let Some(Tab {
                     content: Content::Code(e),
                     ..
                 }) = self.tabs.get_mut(index)
                 {
-                    e.reveal(self.grid);
+                    e.reveal(dims, &self.prefs);
                 }
             }
+        }
+        // A single request per workspace frame, also when scroll and chrome overlap.
+        if self.tick_grid(&grids) || animating {
+            window.request_animation_frame();
         }
         self.schedule_syntax(cx);
         let mut label = "就绪".to_string();
@@ -1117,17 +1198,16 @@ impl Render for Workspace {
                 label = if s.frame.exited {
                     "进程已退出".into()
                 } else {
-                    format!(
-                        "终端     {} × {}     Ctrl ⇧ V 粘贴",
-                        self.grid.0, self.grid.1
-                    )
+                    format!("{} × {}     UTF-8", self.grid.0, self.grid.1)
                 };
                 s.frame.clone()
             }
             Some(Content::Code(ed)) => {
+                ed.doc.set_default_crlf(self.prefs.crlf);
                 let (r, c) = ed.doc.cursor();
                 label = format!(
-                    "UTF-8     行 {}   列 {}    /    {} 行",
+                    "UTF-8    {}     行 {}   列 {}    /    {} 行",
+                    if ed.doc.uses_crlf() { "CRLF" } else { "LF" },
                     r + 1,
                     c + 1,
                     ed.doc.line_count()
@@ -1141,65 +1221,161 @@ impl Render for Workspace {
                 }
                 if let Some((page, n)) = ed.doc.page() {
                     label = format!(
-                        "只读块 {}/{}  ·  Ctrl PgUp / PgDn  ·  Ctrl Home / End",
+                        "{} {}/{}  ·  Ctrl PgUp / PgDn    F4 追踪    Ctrl F 查找    F8 错误",
+                        if ed.log.following() {
+                            "追踪中"
+                        } else {
+                            "只读块"
+                        },
                         page + 1,
                         n
                     );
                 }
-                Rc::new(ed.frame(self.grid, self.debugger.lines(ed)))
+                Rc::new(ed.frame(
+                    self.grid,
+                    self.debugger.lines(ed),
+                    skin,
+                    self.prefs.ty,
+                    self.prefs.wrap,
+                ))
             }
-            None => Rc::new(Frame {
-                lines: vec![vec![Run {
-                    text: "Ctrl+Shift+T   New terminal      Ctrl+O   Open file".into(),
-                    fg: DIM,
-                    bg: BG,
-                }]],
-                cursor: None,
-                exited: true,
-            }),
+            None => Rc::new(Frame::default()),
         };
         let (col, row) = frame.cursor.unwrap_or_default();
-        self.origin = point(px(BAR + 14.), px(TOP + 12.));
-        self.ime = if self.prompt.is_some() {
-            box_at(BAR + 54., TOP + 120., W, H)
-        } else {
-            box_at(BAR + 14. + col as f32 * W, TOP + 12. + row as f32 * H, W, H)
-        };
-        let screen = self.surface(frame, true, cx);
-        let second = self
-            .split
-            .and_then(|i| self.tabs.get_mut(i))
-            .map(|t| match &mut t.content {
-                Content::Shell(s) => {
-                    s.term.resize(self.grid.0, self.grid.1);
-                    if s.term.changed() {
-                        s.term.update_frame(Rc::make_mut(&mut s.frame));
+        self.origin = text_origin(active_bounds, rail, slide);
+        self.origin.y += px(self.glide_offset(self.active));
+        if self.prompt.is_none() {
+            self.ime = box_at(
+                f32::from(self.origin.x) + col as f32 * face.cell(),
+                f32::from(self.origin.y) + row as f32 * f32::from(face.height),
+                face.cell(),
+                f32::from(face.height),
+            );
+        }
+        let screen = self.surface(frame, self.active, slide, cx);
+        let active = self.active;
+        let second: Vec<_> = mosaic
+            .panes
+            .iter()
+            .copied()
+            .filter(|(i, _)| *i != active)
+            .map(|(index, bounds)| {
+                let peer_grid = Panes::extent(bounds.size, self.face(index));
+                let frame = match &mut self.tabs[index].content {
+                    Content::Shell(s) => {
+                        s.term.resize(peer_grid.0, peer_grid.1);
+                        if s.term.changed() {
+                            s.term.update_frame(Rc::make_mut(&mut s.frame));
+                        }
+                        s.frame.clone()
                     }
-                    s.frame.clone()
-                }
-                Content::Code(ed) => Rc::new(ed.frame(self.grid, self.debugger.lines(ed))),
-            });
-        let body = div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .cursor_text()
-            .child(screen)
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::click_grid))
-            .on_mouse_move(cx.listener(Self::drag))
-            // Scrolling a long path must never move the selection from Cancel to Allow.
-            .when(
-                !matches!(
-                    self.picker.as_ref().map(|p| &p.items),
-                    Some(picker::Choices::Trust(_) | picker::Choices::Launch(_))
-                ),
-                |d| d.on_scroll_wheel(cx.listener(Self::wheel)),
-            )
-            .when_some(self.picker.as_ref(), |d, p| {
-                d.child(self.picker_view(p, cx))
+                    Content::Code(ed) => Rc::new(ed.frame(
+                        peer_grid,
+                        self.debugger.lines(ed),
+                        skin,
+                        self.prefs.ty,
+                        self.prefs.wrap,
+                    )),
+                };
+                let mut origin = text_origin(bounds, rail, 0.);
+                origin.y += px(self.glide_offset(index));
+                pane_at(bounds)
+                    .on_drop(self.upload_drop(index, cx))
+                    .cursor_text()
+                    .child(self.surface(frame, index, 0., cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, e, w, cx| {
+                            if s.visible().contains(&Some(index))
+                                && s.prompt.is_none()
+                                && s.picker.is_none()
+                            {
+                                s.select(index);
+                                // The next render has not yet installed the new active origin.
+                                s.origin = origin;
+                                s.grid = peer_grid;
+                                s.click_grid(e, w, cx);
+                            }
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |s, e, w, cx| {
+                            if s.visible().contains(&Some(index))
+                                && s.prompt.is_none()
+                                && s.picker.is_none()
+                            {
+                                s.select(index);
+                                s.origin = origin;
+                                s.grid = peer_grid;
+                                s.context_grid(e, w, cx)
+                            }
+                        }),
+                    )
+                    .on_scroll_wheel(cx.listener(move |s, e, _, cx| {
+                        if s.visible().contains(&Some(index))
+                            && s.prompt.is_none()
+                            && s.picker.is_none()
+                        {
+                            s.wheel_grid(index, e, cx);
+                        }
+                    }))
             })
-            .when_some(self.prompt.as_ref(), |d, p| d.child(self.prompt_view(p)));
+            .collect();
+        let body = pane_at(active_bounds)
+            .on_drop(self.upload_drop(active, cx))
+            .when(!self.tabs.is_empty(), |d| d.cursor_text())
+            .child(screen)
+            .when(
+                self.tabs.is_empty()
+                    && (self.prompt.is_none() || self.appearance_open())
+                    && self.picker.is_none(),
+                |d| d.child(self.home(room, height, cx)),
+            )
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::click_grid))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::context_grid))
+            .on_mouse_move(cx.listener(Self::drag))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::end_edit_drag))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_edit_drag))
+            .when(self.picker.is_none() && self.prompt.is_none(), |d| {
+                d.on_scroll_wheel(cx.listener(Self::wheel))
+            });
+        // Draw above both panes and consume clicks before they can move focus.
+        let appearance = self.appearance_open();
+        let overlay = if appearance || self.hub_open() {
+            None
+        } else if let Some(picker) = &self.picker {
+            let trust = matches!(
+                picker.items,
+                picker::Choices::Trust(_) | picker::Choices::Launch(_)
+            );
+            Some(
+                self.overlay(room, 12., self.picker_view(picker, height < 368., cx))
+                    // Scrolling a long path must never move the selection from Cancel to Allow.
+                    .when(!trust, |d| d.on_scroll_wheel(cx.listener(Self::wheel))),
+            )
+        } else {
+            self.prompt.as_ref().map(|prompt| {
+                if let Mode::Switch(index) = prompt.mode {
+                    return self.switcher_panel(prompt, index, room, height, cx);
+                }
+                if let Mode::SerialLog(panel) = &prompt.mode {
+                    return self.serial_log_panel(prompt, panel, room, height, cx);
+                }
+                if let Mode::Quick(files) = &prompt.mode {
+                    return self.quick_panel(prompt, files, room, height, cx);
+                }
+                if let Mode::Publish(review) = &prompt.mode {
+                    return self.review_panel(review, room, height, cx);
+                }
+                let top = if height < 410. { 18. } else { 62. };
+                self.overlay(room, top, self.prompt_view(prompt, cx))
+            })
+        };
+        let offer_ft = self.offer_ft() && hint.is_none();
+        if let Some(state) = self.indicators() {
+            label = state;
+        }
         let pending = self.transfers.pending();
         if pending > 0 {
             label = format!("⇅ {pending}    {label}");
@@ -1212,78 +1388,234 @@ impl Render for Workspace {
             .justify_between()
             .gap_3()
             .border_t_1()
-            .border_color(rgb(EDGE))
-            .bg(rgb(SIDE))
+            .border_color(rgba(skin.hairline))
+            .bg(rgb(skin.surface))
             .text_size(px(12.))
-            .px_3()
+            .px_4()
+            .when(offer_ft, |d| d.child(self.ft_tip(cx)))
+            .when_some(hint.clone(), |d, txt| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_color(rgb(skin.accent))
+                        .child(txt),
+                )
+            })
+            .when(!offer_ft && hint.is_none(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .gap_2()
+                        .items_center()
+                        .child(crate::icons::icon(
+                            if self.status.is_empty() {
+                                "folder"
+                            } else {
+                                "panel"
+                            },
+                            14.,
+                            skin.secondary,
+                        ))
+                        .child(
+                            div()
+                                .text_color(rgb(skin.secondary))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(if self.status.is_empty() {
+                                    self.tabs
+                                        .get(self.active)
+                                        .and_then(Tab::remote_file)
+                                        .map(|f| format!("{}   {}", f.host, f.path))
+                                        .unwrap_or_else(|| {
+                                            if self.project.has_tree || !self.tabs.is_empty() {
+                                                self.cwd.display().to_string()
+                                            } else {
+                                                "本地工作区".into()
+                                            }
+                                        })
+                                } else {
+                                    self.status.clone()
+                                }),
+                        ),
+                )
+            })
             .child(
                 div()
-                    .text_color(rgb(if self.status.is_empty() { DIM } else { BLUE }))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(if self.status.is_empty() {
-                        self.tabs
-                            .get(self.active)
-                            .and_then(Tab::remote_file)
-                            .map(|f| format!("SFTP    {}    {}", f.host, f.path))
-                            .unwrap_or_else(|| self.cwd.display().to_string())
-                    } else {
-                        self.status.clone()
-                    }),
-            )
-            .child(div().flex_none().text_color(rgb(MINT)).child(label));
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_color(rgb(skin.secondary))
+                    .when_some(self.completion_chip(cx), |d, chip| d.child(chip))
+                    .when(!self.right_tools && room > 680., |d| {
+                        d.child(
+                            div()
+                                .id("open-quick-commands")
+                                .cursor_pointer()
+                                .rounded(px(4.))
+                                .px_1()
+                                .hover(move |d| d.bg(rgb(skin.hover)))
+                                .child("快捷命令")
+                                .on_click(cx.listener(|s, _, _, cx| s.show_commands(cx))),
+                        )
+                    })
+                    .when(self.can_session_log(), |d| d.child(self.log_indicator(cx)))
+                    .when(self.tabs.is_empty() && self.operation.is_none(), |d| {
+                        d.child(div().size(px(5.)).rounded_full().bg(rgb(skin.ok)))
+                    })
+                    .child(label),
+            );
+        let tab_bar = self.tab_bar(room, window.is_maximized(), cx);
         div()
             .size_full()
             .flex()
-            .bg(rgb(BG))
-            .text_color(rgb(FG))
-            .font_family("Microsoft YaHei UI")
+            .bg(rgb(skin.canvas))
+            .text_color(rgb(skin.primary))
+            .font_family(fonts::UI)
             .text_size(px(13.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .child(self.sidebar(cx))
+            .when(!self.sidebar_hidden, |d| d.child(self.sidebar(cx)))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(self.tab_bar(cx))
+                    .child(tab_bar)
                     .child(
                         div()
                             .flex()
                             .flex_1()
                             .min_h_0()
-                            .child(body.min_w_0())
-                            .when_some(second, |d, frame| {
+                            .relative()
+                            .when_some(self.appearance.backdrop.image(), |d, image| {
                                 d.child(
                                     div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .h_full()
-                                        .border_l_1()
-                                        .border_color(rgb(EDGE))
+                                        .absolute()
+                                        .inset_0()
                                         .overflow_hidden()
-                                        .cursor_pointer()
-                                        .child(self.surface(frame, false, cx))
-                                        .on_mouse_down(
+                                        .opacity(
+                                            f32::from(if self.tabs.is_empty() {
+                                                self.appearance.backdrop.opacity()
+                                            } else {
+                                                self.appearance.backdrop.work_opacity(self.theme)
+                                            }) / 100.,
+                                        )
+                                        .child(img(image).size_full().object_fit(ObjectFit::Cover)),
+                                )
+                            })
+                            .child(body)
+                            .children(second)
+                            .children(mosaic.lines.into_iter().map(|(drag, line)| {
+                                let mut hit = line;
+                                let mut strip = line;
+                                strip.origin = point(px(0.), px(0.));
+                                if drag.down {
+                                    hit.origin.y -= px(3.);
+                                    hit.size.height += px(6.);
+                                    strip.origin.y = px(3.);
+                                } else {
+                                    hit.origin.x -= px(3.);
+                                    hit.size.width += px(6.);
+                                    strip.origin.x = px(3.);
+                                }
+                                pane_at(hit)
+                                    .occlude()
+                                    .cursor(if drag.down {
+                                        CursorStyle::ResizeUpDown
+                                    } else {
+                                        CursorStyle::ResizeLeftRight
+                                    })
+                                    .child(pane_at(strip).bg(rgba(skin.hairline)))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |s, _, _, cx| {
+                                            if s.prompt.is_none() && s.picker.is_none() {
+                                                s.divider_drag = Some(drag);
+                                                cx.notify();
+                                            }
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                            }))
+                            .when_some(self.divider_drag, |d, drag| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .occlude()
+                                        .cursor(if drag.down {
+                                            CursorStyle::ResizeUpDown
+                                        } else {
+                                            CursorStyle::ResizeLeftRight
+                                        })
+                                        .on_mouse_move(cx.listener(
+                                            move |s, e: &MouseMoveEvent, _, cx| {
+                                                if e.dragging() {
+                                                    let coord = if drag.down {
+                                                        f32::from(e.position.y) - TOP
+                                                    } else {
+                                                        f32::from(e.position.x) - rail
+                                                    };
+                                                    if let Some(t) = &mut s.split {
+                                                        t.set_ratio(
+                                                            drag.id,
+                                                            ((coord - drag.start) * 100.
+                                                                / drag.span.max(1.))
+                                                            .round()
+                                                                as i16,
+                                                        );
+                                                        s.reveal_layout = true;
+                                                    }
+                                                } else {
+                                                    s.divider_drag = None;
+                                                }
+                                                cx.notify();
+                                            },
+                                        ))
+                                        .on_mouse_up(
                                             MouseButton::Left,
                                             cx.listener(|s, _, _, cx| {
-                                                if let Some(i) = s.split {
-                                                    s.select(i);
-                                                    cx.notify();
-                                                }
+                                                s.divider_drag = None;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .on_mouse_up_out(
+                                            MouseButton::Left,
+                                            cx.listener(|s, _, _, cx| {
+                                                s.divider_drag = None;
+                                                cx.notify();
                                             }),
                                         ),
                                 )
-                            }),
+                            })
+                            .children(overlay),
                     )
-                    .child(footer),
+                    .when(footer_visible, |d| d.child(footer)),
             )
+            .when(right > 0., |d| d.child(self.right_column(right, cx)))
+            .when(appearance, |d| {
+                d.child(self.gallery(f32::from(viewport.width), f32::from(viewport.height), cx))
+            })
+            .when(self.hub_open(), |d| {
+                d.child(self.hub_overlay(f32::from(viewport.width), f32::from(viewport.height), cx))
+            })
     }
 }
 #[cfg(test)]
 mod layout_tests {
+    #[test]
+    fn dialog_fits_both_panes_and_stays_compact() {
+        assert_eq!(super::overlay_width(660. - super::BAR), 374.);
+        assert_eq!(super::overlay_width(660.), 540.);
+        assert_eq!(super::overlay_width(1920. - super::BAR), 540.);
+    }
     #[test]
     fn grid_anchors_after_combining_cjk_emoji() {
         let mut starts = vec![];

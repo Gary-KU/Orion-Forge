@@ -158,7 +158,7 @@ impl Worker {
     }
 }
 
-enum Request {
+pub(super) enum Request {
     Read,
     Commit,
 }
@@ -172,12 +172,23 @@ fn new_path(dir: &str, name: &str, entries: &[Entry]) -> Reply<String> {
 }
 
 impl Workspace {
-    fn file_request<T: Send + 'static>(
+    pub(super) fn file_request<T: Send + 'static>(
         &mut self,
         kind: Request,
         status: &str,
         work: impl FnOnce(&mut ReadSession) -> Reply<T> + Send + 'static,
         done: impl FnOnce(&mut Self, Reply<T>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.file_request_with_context(kind, status, work, move |s, result, _| done(s, result), cx);
+    }
+
+    pub(super) fn file_request_with_context<T: Send + 'static>(
+        &mut self,
+        kind: Request,
+        status: &str,
+        work: impl FnOnce(&mut ReadSession) -> Reply<T> + Send + 'static,
+        done: impl FnOnce(&mut Self, Reply<T>, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         let ticket = self.ticket(status);
@@ -188,7 +199,7 @@ impl Workspace {
             Ok(rx) => rx,
             Err(err) => {
                 self.operation = None;
-                done(self, Err(err));
+                done(self, Err(err), cx);
                 cx.notify();
                 return;
             }
@@ -200,7 +211,7 @@ impl Workspace {
             }
             let _ = this.update(cx, |s, cx| {
                 s.operation = None;
-                done(s, result);
+                done(s, result, cx);
                 cx.notify();
             });
         })
@@ -219,7 +230,7 @@ impl Workspace {
             |s, result| match result {
                 Ok((host, dir, entries)) => {
                     s.status = format!(
-                        "{} 项  ·  Enter 下载或进入目录    E 编辑    N 新建    S 排序    D 断开",
+                        "{} 项  ·  Enter 下载或进入目录    E 编辑    L 日志    N 新建    S 排序    D 断开",
                         entries.len()
                     );
                     s.picker = Some(Picker::new(Choices::Files { host, dir, entries }));
@@ -236,21 +247,37 @@ impl Workspace {
         location: Option<(usize, String)>,
         cx: &mut Context<Self>,
     ) {
+        let owner = self.remote_owner(&file.host);
+        let root = self.project_for(&file);
+        let expected = root.clone();
         let target = file.clone();
         self.file_request(
             Request::Read,
             "正在读取远程文本…",
-            move |session| session.read_text(&target.host, &target.path),
+            move |session| match root {
+                Some(r) => session.project_read(&r, &target.path),
+                None => session.read_text(&target.host, &target.path),
+            },
             move |s, result| {
+                if expected.is_some()
+                    && (s.project_for(&file) != expected
+                        || !s.remote_owner(&file.host).is_some_and(|current| {
+                            owner.as_ref().is_some_and(|o| current.ptr_eq(o))
+                        }))
+                {
+                    s.status = "项目或会话已切换，未打开文件".into();
+                    return;
+                }
                 if let Some(i) = s.tabs.iter().position(|t| t.remote_file() == Some(&file)) {
-                    s.select(i);
-                    s.reveal_remote_match(location);
+                    if s.activate_remote(i, owner) {
+                        s.reveal_remote_match(location);
+                    }
                     return;
                 }
                 match result.and_then(|text| Tab::from_remote(file, text)) {
                     Ok(tab) => {
                         s.tabs.push(tab);
-                        s.select(s.tabs.len() - 1);
+                        s.activate_remote(s.tabs.len() - 1, owner);
                         s.reveal_remote_match(location);
                     }
                     Err(err) => s.status = err,
@@ -261,6 +288,7 @@ impl Workspace {
     }
 
     pub fn disconnect_files(&mut self, cx: &mut Context<Self>) {
+        self.disable_all_follow();
         self.file_request(
             Request::Commit,
             "正在断开远程文件连接…",

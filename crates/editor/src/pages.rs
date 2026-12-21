@@ -9,11 +9,17 @@ pub fn read_page(file: &mut (impl Read + Seek), page: u64, len: u64) -> Result<S
     if start >= len {
         return Err(std::io::Error::other("文件页超出范围"));
     }
-    let end = (start + CHUNK).min(len);
+    let end = start.saturating_add(CHUNK).min(len);
     let base = start.saturating_sub(1);
     let mut data = vec![0; (end.saturating_add(4).min(len) - base) as usize];
     file.seek(SeekFrom::Start(base))?;
     file.read_exact(&mut data)?;
+    let visible = boundaries(start, end, len, &data);
+    Ok(String::from_utf8_lossy(&data[visible]).into_owned())
+}
+
+fn boundaries(start: u64, end: u64, len: u64, data: &[u8]) -> std::ops::Range<usize> {
+    let base = start.saturating_sub(1);
     let seam = |pos: u64| {
         let mut i = (pos - base) as usize;
         if pos == 0 || pos == len {
@@ -31,7 +37,61 @@ pub fn read_page(file: &mut (impl Read + Seek), page: u64, len: u64) -> Result<S
         }
         i
     };
-    Ok(String::from_utf8_lossy(&data[seam(start)..seam(end)]).into_owned())
+    seam(start)..seam(end)
+}
+
+mod log;
+pub use log::{LogQuery, log_range, page_index};
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+    use crate::Document;
+    #[test]
+    fn log_seam_match_is_visible_only_once() {
+        let text = format!("{}错误: FAIL\r\nnext", "a".repeat(CHUNK as usize - 2));
+        let len = text.len() as u64;
+        let page = |i, word: &str| {
+            let bytes = log_range(i, len);
+            Document::log_page(
+                i,
+                len,
+                &text.as_bytes()[bytes.start as usize..bytes.end as usize],
+                Some(LogQuery {
+                    terms: &[word],
+                    backward: false,
+                    from: None,
+                    sensitive: false,
+                }),
+            )
+            .unwrap()
+        };
+        let mut doc = page(0, "错误: fail").unwrap();
+        assert_eq!(doc.selected_text().as_deref(), Some("错误: FAIL"));
+        assert!(doc.save().is_err());
+        assert!(page(1, "错误: fail").is_none());
+        assert!(page(0, "next").is_none());
+        assert!(page(1, "next").is_some());
+    }
+    #[test]
+    fn log_bounds_and_reverse_search() {
+        assert_eq!(log_range(u64::MAX, 0), 0..0);
+        assert!(log_range(u64::MAX, u64::MAX).start > u64::MAX - CHUNK - 2);
+        let bytes = b"fail\r\nnone\r\nERROR";
+        let q = LogQuery {
+            terms: &["error", "fail"],
+            backward: true,
+            from: None,
+            sensitive: false,
+        };
+        let doc = Document::log_page(0, bytes.len() as u64, bytes, Some(q))
+            .unwrap()
+            .unwrap();
+        assert_eq!(doc.selected_text().as_deref(), Some("ERROR"));
+        assert!(Document::log_page(0, 9, b"short", None).is_err());
+        let empty = Document::log_page(u64::MAX, 0, b"", None).unwrap().unwrap();
+        assert_eq!(empty.page(), Some((0, 1)));
+    }
 }
 #[cfg(test)]
 mod tests {

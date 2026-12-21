@@ -1,6 +1,7 @@
 ﻿; Input paths and version are passed by build.ps1.
 [Setup]
-AppId={{90047B01-4CBC-412C-B064-5C50DD711708}
+AppId={code:InstallId}
+SetupMutex=ForgeTerm-User-Setup-90047B01
 AppName=ForgeTerm
 AppVersion={#AppVersion}
 AppVerName=ForgeTerm {#AppVersion} Preview
@@ -11,21 +12,26 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 PrivilegesRequired=lowest
-DefaultDirName={localappdata}\Programs\ForgeTerm
-DisableDirPage=auto
+DefaultDirName={code:InitialDirectory}
+DisableDirPage=no
+DisableReadyPage=no
+AlwaysShowDirOnReadyPage=yes
+AppendDefaultDirName=no
 AllowNetworkDrive=no
 AllowRootDirectory=no
 DirExistsWarning=no
 DisableProgramGroupPage=yes
-UsePreviousAppDir=yes
+UsePreviousAppDir=no
+UsePreviousLanguage=no
 CloseApplications=no
 RestartApplications=no
+UninstallDisplayName={code:InstalledName}
 UninstallDisplayIcon={app}\ForgeTerm.exe
 Uninstallable=not ExtractOnly
 CreateUninstallRegKey=not ExtractOnly
 WizardStyle=modern dynamic
 WizardImageFile=wizard.png
-WizardImageFileDynamicDark=wizard.png
+WizardImageFileDynamicDark=wizard-dark.png
 WizardSmallImageFile=ForgeTerm.png
 WizardSmallImageFileDynamicDark=ForgeTerm.png
 SetupIconFile=ForgeTerm.ico
@@ -42,96 +48,61 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "zhcn"; MessagesFile: "{#ChineseFile}"
 
 [Messages]
+english.WizardSelectDir=Choose a folder
+english.SelectDirDesc=Where would you like to install ForgeTerm?
+english.SelectDirLabel3=Installation folder
+english.SelectDirBrowseLabel=Edit the path or click Browse to select a local folder.
+zhcn.WizardSelectDir=选择安装位置
+zhcn.SelectDirDesc=要将 ForgeTerm 安装到哪里？
+zhcn.SelectDirLabel3=安装目录
+zhcn.SelectDirBrowseLabel=直接编辑路径，或点「浏览」选择本地文件夹。
 english.WelcomeLabel1=Welcome to ForgeTerm
-english.WelcomeLabel2=Install ForgeTerm {#AppVersion} Preview for the current user. Open local terminals, connect over SSH and edit files in one workspace.%n%nSetup adds a Start menu shortcut. It leaves your desktop and startup apps unchanged.%n%nClose any running copies of ForgeTerm before upgrading.
+english.WelcomeLabel2=ForgeTerm {#AppVersion} Preview%n%nLocal terminals, SSH sessions and code editing share one workspace.%n%nSetup installs for your account and adds a Start menu shortcut. Your desktop and startup apps stay unchanged.%n%nBefore upgrading, close ForgeTerm.
 zhcn.WelcomeLabel1=欢迎安装 ForgeTerm
-zhcn.WelcomeLabel2=ForgeTerm {#AppVersion} 预览版%n%n在同一个工作区打开本地终端、连接 SSH 和编辑文件。%n%n仅为当前用户安装，可从开始菜单打开。%n不会创建桌面图标或设置开机自启。%n%n如需升级，请先退出正在运行的 ForgeTerm。
-english.FinishedLabel=Open ForgeTerm from the Start menu. Your first launch includes a quick introduction to the workspace.
-zhcn.FinishedLabel=从开始菜单打开 ForgeTerm。首次启动会显示欢迎页，带你熟悉工作区。
+zhcn.WelcomeLabel2=ForgeTerm {#AppVersion} 预览版%n%n在同一个工作区使用本地终端、连接 SSH 和编辑代码。%n%n仅为当前用户安装，并添加开始菜单快捷方式。不会创建桌面图标或设置开机自启。%n%n升级前请先退出 ForgeTerm。
+english.FinishedLabel=Open ForgeTerm from the Start menu. On first launch, choose your default shell and where to start. You can change this later in Startup settings (启动设置).
+zhcn.FinishedLabel=从开始菜单打开 ForgeTerm。首次启动时可选择默认终端和要打开的内容，之后可在「启动设置」中更改。
 
 [CustomMessages]
 english.Launch=Launch ForgeTerm
 zhcn.Launch=启动 ForgeTerm
-english.EmptyDir=Choose an empty local folder or upgrade in the original ForgeTerm folder. To move an installation, uninstall it first.
-zhcn.EmptyDir=请选用空的本地文件夹，或在原目录升级。如需更换安装位置，请先卸载旧版。
+english.EmptyDir=Choose an empty local folder or select a registered ForgeTerm folder to upgrade.
+zhcn.EmptyDir=请选用空的本地文件夹，或选择已登记的 ForgeTerm 目录升级。
+english.Standard=Default folder
+zhcn.Standard=默认位置
+english.MainFolder=ForgeTerm folder
+zhcn.MainFolder=主安装位置
+english.OtherFolder=ForgeTerm 2 folder
+zhcn.OtherFolder=副安装位置
+english.NewFolder=New installation. Choose an empty local folder or enter a new folder name.
+zhcn.NewFolder=首次安装。请选择本地空目录，或输入要新建的目录。
+english.UpgradeFolder=Upgrade %1 here. The shortcut and uninstall entry stay with this folder. Close this copy before upgrading.
+zhcn.UpgradeFolder=在此处升级 %1，沿用原快捷方式和卸载项。升级前请退出此目录中的程序。
+english.ParallelFolder=Install %1 in another empty folder. Both copies share settings and have separate shortcuts and uninstall entries.
+zhcn.ParallelFolder=将在另一个空目录安装 %1。保留原版，两份程序共享个人设置，各有开始菜单快捷方式和卸载项。
+english.BothFull=Two copies are installed. Choose either folder to upgrade or uninstall one copy first.
+zhcn.BothFull=已安装两份。请选择主安装位置或副安装位置升级，如需换目录请先卸载其中一份。
+english.Conflict=The registered locations are invalid or have changed. Check Installed apps and reopen Setup.
+zhcn.Conflict=安装登记不完整、冲突或已变动。请核对系统中的已安装应用并重新运行安装包。
+english.Unsafe=Use a separate local folder. Drive roots, network drives, links and nested installations are not supported.
+zhcn.Unsafe=请选择独立的本地目录。不支持磁盘根目录、网络盘、链接或嵌套安装。
 english.Runtime=The Microsoft Visual C++ x64 runtime is required. Install the runtime from Microsoft and try again.
 zhcn.Runtime=缺少 Microsoft Visual C++ x64 运行库。请从微软官网安装后重试。
 
 [Files]
-Source: "{#Payload}"; DestDir: "{app}"; DestName: "ForgeTerm.exe"; Flags: ignoreversion
+Source: "{#Payload}"; DestDir: "{app}"; DestName: "ForgeTerm.exe"; Flags: ignoreversion; Check: NeedPayload
+Source: "..\integrations\forgeterm.bash"; DestDir: "{app}\integrations"; Flags: ignoreversion
+Source: "..\integrations\README.md"; DestDir: "{app}\integrations"; Flags: ignoreversion
 Source: "..\docs\licenses\notices.zip"; DestDir: "{app}\docs\licenses"; Flags: ignoreversion
 Source: "..\docs\licenses\packages.csv"; DestDir: "{app}\docs\licenses"; Flags: ignoreversion
 Source: "..\docs\licenses\files.csv"; DestDir: "{app}\docs\licenses"; Flags: ignoreversion
 Source: "..\docs\licenses\README.md"; DestDir: "{app}\docs\licenses"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\ForgeTerm"; Filename: "{app}\ForgeTerm.exe"; WorkingDir: "{%USERPROFILE}"; Check: not ExtractOnly
+Name: "{userprograms}\{code:ShortcutName}"; Filename: "{app}\ForgeTerm.exe"; AppUserModelID: "OrionForge.ForgeTerm"; WorkingDir: "{%USERPROFILE}"; Check: not ExtractOnly
 
 [Run]
 Filename: "{app}\ForgeTerm.exe"; WorkingDir: "{%USERPROFILE}"; Description: "{cm:Launch}"; Flags: postinstall nowait skipifsilent; Check: not ExtractOnly
 
 [Code]
-function ExtractOnly: Boolean;
-begin
-  Result := ExpandConstant('{param:EXTRACTONLY|0}') = '1';
-end;
-
-function InitializeSetup: Boolean;
-begin
-  { Never fall back to the real installation directory when testing. }
-  Result := not ExtractOnly or (WizardSilent and (ExpandConstant('{param:DIR|}') <> ''));
-end;
-
-function HasEntries(const Dir: String): Boolean;
-var
-  Data: TFindRec;
-begin
-  Result := False;
-  if FindFirst(AddBackslash(Dir) + '*', Data) then
-    try
-      repeat
-        if (Data.Name <> '.') and (Data.Name <> '..') then begin
-          Result := True;
-          Break;
-        end;
-      until not FindNext(Data);
-    finally
-      FindClose(Data);
-    end;
-end;
-
-function CanUseDirectory(const Dir: String): Boolean;
-var
-  Previous: String;
-begin
-  Previous := GetPreviousData('InstallFolder', '');
-  if not ExtractOnly and (Previous <> '') then
-    Result := CompareText(Previous, Dir) = 0
-  else
-    Result := not HasEntries(Dir);
-end;
-
-function NextButtonClick(CurPageID: Integer): Boolean;
-begin
-  Result := True;
-  if CurPageID = wpSelectDir then begin
-    Result := CanUseDirectory(WizardDirValue);
-    if not Result then
-      SuppressibleMsgBox(CustomMessage('EmptyDir'), mbError, MB_OK, IDOK);
-  end;
-end;
-
-function PrepareToInstall(var NeedsRestart: Boolean): String;
-begin
-  Result := '';
-  if not CanUseDirectory(ExpandConstant('{app}')) then
-    Result := CustomMessage('EmptyDir')
-  else if not ExtractOnly and not FileExists(ExpandConstant('{sys}\vcruntime140.dll')) then
-    Result := CustomMessage('Runtime');
-end;
-
-procedure RegisterPreviousData(PreviousDataKey: Integer);
-begin
-  if not ExtractOnly then
-    SetPreviousData(PreviousDataKey, 'InstallFolder', ExpandConstant('{app}'));
-end;
+#include "destination.iss"

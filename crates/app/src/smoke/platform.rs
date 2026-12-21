@@ -88,12 +88,118 @@ pub(super) async fn sftp(window: AnyWindowHandle, view: &Entity<Workspace>, cx: 
     })
     .unwrap();
     settle(window, view, cx).await;
+    log_smoke(window, view, cx, &root).await;
     fs::remove_file(root.join("a.txt")).unwrap();
     fs::remove_file(root.join("b.txt")).unwrap();
     fs::remove_dir(root.join("release files")).unwrap();
     fs::remove_dir(root).unwrap();
     eprintln!(
         "sftp UI: sorted=true traversal_rejected=true mkdir=true read_utf8=true parent=true reused=1 after_disconnect=2"
+    );
+}
+
+async fn log_smoke(
+    window: AnyWindowHandle,
+    view: &Entity<Workspace>,
+    cx: &mut AsyncApp,
+    root: &std::path::Path,
+) {
+    use crate::smoke::bridge_smoke::dispatch;
+    use std::io::Write;
+    let path = root.join("build.log");
+    let mut text = "0123456789abcdef0123456789abcd\n".repeat(35000);
+    text.replace_range(131070..131074, "seam");
+    text.replace_range(196610..196615, "ERROR");
+    text.replace_range(262154..262158, "seam");
+    text.push_str("\nend");
+    fs::write(&path, &text).unwrap();
+    view.update(cx, |s, cx| s.browse("fixture".into(), ".".into(), cx))
+        .unwrap();
+    settle(window, view, cx).await;
+    view.update(cx, |s, _| {
+        let panel = s.picker.as_mut().unwrap();
+        assert_eq!(panel.label(2).0, "build.log");
+        panel.selected = 2;
+    })
+    .unwrap();
+    let ctrl = Modifiers {
+        control: true,
+        ..Default::default()
+    };
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let plain = Modifiers::default();
+    dispatch(window, view, cx, "l", plain, false);
+    settle(window, view, cx).await;
+    view.update(cx, |s, _| {
+        assert!(s.paged(), "{}", s.status);
+        assert!(matches!(&s.tabs[s.active].content,Content::Code(e) if e.doc.page()==Some((0,17))));
+    })
+    .unwrap();
+    dispatch(window, view, cx, "f", ctrl, false);
+    view.update(cx, |s, _| s.prompt.as_mut().unwrap().value = "seam".into())
+        .unwrap();
+    for (key, modifiers, page, needle) in [
+        ("enter", plain, 1, "seam"),
+        ("f8", plain, 3, "ERROR"),
+        ("f3", plain, 4, "seam"),
+        ("f8", shift, 3, "ERROR"),
+        ("f3", shift, 1, "seam"),
+    ] {
+        dispatch(window, view, cx, key, modifiers, false);
+        settle(window, view, cx).await;
+        view.update(cx, |s, _| {
+            let Content::Code(e) = &s.tabs[s.active].content else {
+                panic!()
+            };
+            assert_eq!(e.doc.page(), Some((page, 17)), "{} / {key}", s.status);
+            assert_eq!(e.doc.selected_text().as_deref(), Some(needle));
+        })
+        .unwrap();
+    }
+    dispatch(window, view, cx, "f4", plain, false);
+    for expected in ["end", "appended"] {
+        if expected == "appended" {
+            let mut writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            writer.write_all(b"\nappended").unwrap();
+        }
+        let mut done = false;
+        for _ in 0..300 {
+            done = view
+                .update(cx, |s, _| {
+                    let Content::Code(e) = &s.tabs[s.active].content else {
+                        return false;
+                    };
+                    e.log.following()
+                        && e.doc.page() == Some((16, 17))
+                        && e.doc.line(e.doc.line_count() - 1) == expected
+                })
+                .unwrap();
+            if done {
+                break;
+            }
+            Timer::after(Duration::from_millis(20)).await;
+        }
+        assert!(done, "tail miss {expected}");
+        draw(window, cx);
+    }
+    dispatch(window, view, cx, "f4", plain, false);
+    dispatch(window, view, cx, "home", ctrl, false);
+    settle(window, view, cx).await;
+    view.update(cx, |s, cx| {
+        let Content::Code(e) = &s.tabs[s.active].content else {
+            panic!()
+        };
+        assert!(!e.log.following() && e.doc.page() == Some((0, 17)) && !e.doc.dirty());
+        s.disconnect_files(cx);
+    })
+    .unwrap();
+    settle(window, view, cx).await;
+    fs::remove_file(path).unwrap();
+    eprintln!(
+        "log UI: sftp=true pages=17 readonly=true search_across_seam=true f3_both=true f8_both=true follow_append=true stop_and_home=true"
     );
 }
 

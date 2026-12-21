@@ -1,0 +1,567 @@
+//! Native preferences. The preview is scoped to one window until Apply.
+use super::*;
+use crate::appearance::{Choice, MotionLevel};
+use crate::icons::icon;
+use crate::theme::Theme;
+use std::ops::Range;
+use std::sync::LazyLock;
+mod logs;
+mod preferences;
+mod typography;
+
+// Tokenize the fixed sample just once. Each preview resolves the same editor
+// token classes and terminal colour indices as an open workspace.
+const SOURCE: [&str; 2] = ["let n:u8 = 7;", r#"log("ok", n);"#];
+type Tokens = Vec<(Range<usize>, u32)>;
+static TOKENS: LazyLock<[Tokens; 2]> = LazyLock::new(|| {
+    SOURCE.map(|line| {
+        let mut start = 0;
+        forge_editor::highlight(line)
+            .into_iter()
+            .map(|(text, class)| {
+                let range = start..start + text.len();
+                start = range.end;
+                (range, class)
+            })
+            .collect()
+    })
+});
+
+fn sample_line(t: Palette, index: usize) -> StyledText {
+    StyledText::new(SOURCE[index]).with_highlights(
+        TOKENS[index]
+            .iter()
+            .map(|(range, class)| (range.clone(), rgb(t.ink(*class, true)).into())),
+    )
+}
+
+fn preview(t: Palette, compact: bool, family: &'static str) -> Div {
+    let inset = if compact { 8. } else { 6. };
+    let ansi = t.ansi();
+    let editor = div()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .px(px(inset))
+        .h(px(if compact { 33. } else { 47. }))
+        .children((0..SOURCE.len()).map(|i| sample_line(t, i)));
+    let shell = div()
+        .flex()
+        .items_center()
+        .px(px(inset))
+        .h(px(if compact { 19. } else { 27. }))
+        .border_t_1()
+        .border_color(rgba(t.hairline))
+        .child(StyledText::new("$ cargo test").with_highlights([
+            (0..1, rgb(ansi[10]).into()),
+            (2..7, rgb(ansi[12]).into()),
+            (8..12, rgb(ansi[11]).into()),
+        ]))
+        .child(div().ml(px(3.)).w(px(1.5)).h(px(11.)).bg(rgb(t.accent)));
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .overflow_hidden()
+        .rounded_t(px(8.))
+        .bg(rgb(t.canvas))
+        .font_family(family)
+        .text_size(px(if compact { 11. } else { 11.5 }))
+        .line_height(px(if compact { 14. } else { 17. }))
+        .text_color(rgb(t.primary))
+        .whitespace_nowrap()
+        .child(editor)
+        .child(shell)
+}
+
+fn group(p: Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(rgba(p.hairline))
+        .bg(rgb(p.surface))
+}
+
+impl Workspace {
+    fn chip(
+        &self,
+        id: usize,
+        label: &str,
+        active: bool,
+        op: Choice,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let p = self.theme.palette();
+        div()
+            .id(("setting", id))
+            .h(px(30.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(px(7.))
+            .px(px(11.))
+            .text_size(px(13.))
+            .cursor_pointer()
+            .text_color(rgb(if active { p.primary } else { p.secondary }))
+            .when(active, |d| {
+                d.bg(rgba(p.soft)).font_weight(FontWeight::SEMIBOLD)
+            })
+            .when(!active, |d| {
+                d.hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+            })
+            .active(|d| d.opacity(0.74))
+            .child(label.to_owned())
+            .on_click(cx.listener(move |s, _, w, cx| {
+                w.focus(&s.focus);
+                if !(active && matches!(op, Choice::Crlf | Choice::FtTab)) {
+                    s.style_choice(op, cx);
+                }
+            }))
+    }
+    fn motion_row(&self, compact: bool, h: f32, cx: &mut Context<Self>) -> Div {
+        let p = self.theme.palette();
+        let current = self.prefs.motion_level();
+        let hint = match current {
+            MotionLevel::Reduced => "标签、滚动和侧栏立即切换",
+            MotionLevel::Standard => "标签和侧栏切换时保留轻微缓动",
+            MotionLevel::Rich => "标签、侧栏、列表展开与搜索面板的轻过渡",
+        };
+        let mut track = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgba(p.hairline))
+            .bg(rgb(p.canvas));
+        for (id, label, level) in [
+            (37, "减少", MotionLevel::Reduced),
+            (38, "标准", MotionLevel::Standard),
+            (39, "细腻", MotionLevel::Rich),
+        ] {
+            track = track.child(self.chip(id, label, current == level, Choice::Motion(level), cx));
+        }
+        preferences::row(p, h, true)
+            .child(
+                div()
+                    .w(px(if compact { 80. } else { 128. }))
+                    .whitespace_nowrap()
+                    .child("动态效果"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.secondary))
+                    .child(hint),
+            )
+            .child(track)
+    }
+
+    fn workspace_options(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+        let p = self.theme.palette();
+        let flags = self.prefs.flags();
+        let simple = self.appearance.backdrop.minimal_tabs;
+        let h = if compact { 39. } else { 53. };
+        let mut area = group(p).child(
+            div()
+                .flex()
+                .items_center()
+                .px(px(14.))
+                .h(px(h))
+                .gap_2()
+                .child(div().flex_1().child("标签栏样式"))
+                .child(self.chip(35, "圆角滑轨", !simple, Choice::Minimal(false), cx))
+                .child(self.chip(36, "极简线条", simple, Choice::Minimal(true), cx)),
+        );
+        let motion = self.motion_row(compact, h, cx);
+        let toggle = |i: usize, name: &'static str, hint: &'static str| {
+            let enabled = flags[i] ^ matches!(i, 0 | 1 | 4);
+            self.setting_toggle(h, name, hint, enabled, Choice::Option(i), cx)
+        };
+        area = area
+            .child(toggle(0, "显示标签编号", "与侧栏序号一致，方便直接切换"))
+            .child(toggle(1, "显示状态栏", "关闭后仍显示重要消息和传输进度"))
+            .child(motion)
+            .child(toggle(3, "紧凑侧栏", "收窄操作行距，为会话列表留出空间"))
+            .child(toggle(4, "首页插图", "在宽窗口展示仪器分解图"));
+        area = area.child(self.setting_toggle(
+            h,
+            "恢复上次工作区",
+            "启动时恢复本地文件、活动位置、分屏和项目目录",
+            self.prefs.restore,
+            Choice::Restore,
+            cx,
+        ));
+        preferences::scroll("workbench-options", area)
+    }
+    fn theme_options(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+        let p = self.theme.palette();
+        let bg = &self.appearance.backdrop;
+        let gap = px(if compact { 6. } else { 8. });
+        let mut tiles = div().flex().flex_none().flex_col().gap(gap);
+        self.appearance.compact_gallery.set(compact);
+        let columns = self.appearance.gallery_columns();
+        for themes in Theme::ALL.chunks(columns) {
+            let mut row = div().flex().flex_none().gap(gap);
+            for &theme in themes {
+                let t = theme.palette();
+                let chosen = self.theme == theme;
+                row = row.child(
+                    div()
+                        .id(("swatch", theme as usize))
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .rounded(px(9.))
+                        .bg(rgb(p.surface))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(if chosen {
+                            rgba((p.accent << 8) | 255)
+                        } else {
+                            rgba(p.edge)
+                        })
+                        .cursor_pointer()
+                        .when(!chosen, |d| {
+                            d.hover(move |d| d.border_color(rgb(p.secondary)))
+                        })
+                        .active(|s| s.opacity(0.83))
+                        .child(preview(t, compact, self.prefs.ty.editor.name()))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .px(px(if compact { 7. } else { 11. }))
+                                .h(px(if compact { 25. } else { 32. }))
+                                .border_t_1()
+                                .border_color(rgba(p.hairline))
+                                .rounded_b(px(8.))
+                                .text_color(rgb(p.primary))
+                                .text_size(px(12.))
+                                .when(chosen, |d| {
+                                    d.bg(rgba(p.soft)).font_weight(FontWeight::SEMIBOLD)
+                                })
+                                .child(div().flex_1().child(theme.title()))
+                                .when(chosen, |d| {
+                                    d.child(
+                                        div()
+                                            .size(px(16.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded_full()
+                                            .bg(rgb(p.accent))
+                                            .child(icon("check", 12., p.canvas)),
+                                    )
+                                }),
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            w.focus(&s.focus);
+                            s.style_choice(Choice::Theme(theme), cx);
+                        })),
+                );
+            }
+            // Keep the last row aligned if the catalog grows by one theme.
+            tiles = tiles.child(row.children((themes.len()..columns).map(|_| div().flex_1())));
+        }
+        let setting = |title: &'static str, separator: bool| {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .px(px(if compact { 10. } else { 14. }))
+                .h(px(if compact { 35. } else { 43. }))
+                .when(separator, |d| d.border_t_1().border_color(rgba(p.hairline)))
+                .child(div().w(px(if compact { 64. } else { 84. })).child(title))
+        };
+        let mut scenes = setting("背景", false).child(self.chip(
+            10,
+            "纯色",
+            !bg.has_source(),
+            Choice::Plain,
+            cx,
+        ));
+        for (i, title) in ["雾林", "峡湾", "沙丘"].into_iter().enumerate() {
+            scenes = scenes.child(self.chip(
+                11 + i,
+                title,
+                bg.preset() == Some(i),
+                Choice::Scene(i),
+                cx,
+            ));
+        }
+        scenes = scenes.child(div().flex_1());
+        if self.appearance.can_restore_picture() {
+            scenes = scenes.child(self.chip(14, "还原背景", false, Choice::Original, cx));
+        }
+        scenes = scenes.child(self.chip(
+            15,
+            "本地图片…",
+            bg.has_source() && bg.preset().is_none(),
+            Choice::Picture,
+            cx,
+        ));
+        let mut levels = setting("可见度", true);
+        if bg.image().is_some() {
+            for (i, value) in [5, 10, 15, 20, 28, 35, 40].into_iter().enumerate() {
+                levels = levels.child(self.chip(
+                    20 + i,
+                    &format!("{value}%"),
+                    bg.opacity() == value,
+                    Choice::Strength(value),
+                    cx,
+                ));
+            }
+        } else {
+            levels = levels.child(
+                div()
+                    .pl(px(11.))
+                    .text_size(px(12.))
+                    .text_color(rgb(p.secondary))
+                    .child(
+                        bg.warning()
+                            .unwrap_or("选择自然风景或本机 PNG、JPEG 图片")
+                            .to_owned(),
+                    ),
+            );
+        }
+        let mut options = group(p).child(scenes).child(levels);
+        if cfg!(windows) {
+            options = options.child(
+                setting("提示音", true)
+                    .child(
+                        div()
+                            .pl(px(11.))
+                            .text_size(px(12.))
+                            .text_color(rgb(p.secondary))
+                            .child("木与水   ·   仅在应用设置时播放"),
+                    )
+                    .child(div().flex_1())
+                    .child(self.chip(30, "试听", false, Choice::Listen, cx))
+                    .child(self.chip(
+                        31,
+                        if bg.chime { "已开启" } else { "已关闭" },
+                        bg.chime,
+                        Choice::Chime,
+                        cx,
+                    )),
+            );
+        }
+        div().flex().flex_col().flex_1().min_h_0().child(
+            div()
+                .id("appearance-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(if compact { 8. } else { 14. }))
+                        .child(tiles)
+                        .child(options),
+                ),
+        )
+    }
+    pub(super) fn gallery(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        let p = self.theme.palette();
+        let compact = height < 556. || width < 780.;
+        let page = self.appearance.page;
+        let mut tabs = div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(if compact { 2. } else { 3. }))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgba(p.hairline))
+            .bg(rgb(p.surface));
+        for (i, label) in [
+            "外观",
+            "工作区",
+            "快捷键",
+            "终端",
+            "编辑器",
+            "远程与集成",
+            "关于",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tabs = tabs.child(self.chip(i, label, i == page, Choice::Page(i), cx));
+        }
+        let head = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .child(icon("sliders", 18., p.secondary))
+            .child(
+                div()
+                    .text_size(px(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("设置"),
+            )
+            .child(div().flex_1())
+            .child(tabs);
+        let title = if self.appearance.busy() && self.appearance.log_editor {
+            "请选择本地日志目录…".to_owned()
+        } else if self.appearance.busy() {
+            "正在准备背景…".to_owned()
+        } else if !self.appearance.error.is_empty() {
+            self.appearance.error.clone()
+        } else if !self.appearance.notice.is_empty() {
+            self.appearance.notice.clone()
+        } else if page == 0 {
+            let bg = &self.appearance.backdrop;
+            let actual = bg.work_opacity(self.theme);
+            let label = format!("{}   /   {}", self.theme.name(), bg.label());
+            if bg.image().is_some() && actual < bg.opacity() {
+                format!(
+                    "{label}   ·   阅读保护   首页 {}%   正文 {actual}%",
+                    bg.opacity()
+                )
+            } else {
+                label
+            }
+        } else {
+            match page {
+                2 => "点击命令录入快捷键，Esc 取消录制",
+                3 if self.appearance.log_editor => {
+                    "Ctrl+Alt+L 打开会话日志 · 仅记录输出，可能含敏感信息"
+                }
+                3 => "保存后更新所有终端的回滚上限，默认 Shell 用于新终端",
+                4 => "默认换行符只用于尚无换行的文档",
+                5 => "更改在应用后保存，Esc 放弃本次预览",
+                6 => "应用后保存更新偏好 · 检查与反馈需手动确认",
+                _ => "当前窗口实时预览，应用后保存",
+            }
+            .into()
+        };
+        let body = match page {
+            1 => self.workspace_options(compact, cx),
+            2 => self.hotkeys_panel(compact, cx),
+            3 => self.terminal_preferences(compact, cx),
+            4 => self.editor_preferences(compact, cx),
+            5 => self.remote_preferences(compact, cx),
+            6 => self.support_preferences(compact, cx),
+            _ => self.theme_options(compact, cx),
+        };
+        let footer = div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .gap_2()
+            .pt(px(if compact { 7. } else { 11. }))
+            .border_t_1()
+            .border_color(rgba(p.hairline))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(12.))
+                    .text_color(rgb(if self.appearance.error.is_empty() {
+                        p.secondary
+                    } else {
+                        p.error
+                    }))
+                    .child(title),
+            )
+            .when(self.appearance.busy(), |d| {
+                d.child(self.chip(41, "停止加载", false, Choice::StopPreview, cx))
+            })
+            .child(self.chip(40, "取消", false, Choice::Cancel, cx))
+            .child(
+                div()
+                    .id("apply-settings")
+                    .h(px(if compact { 31. } else { 34. }))
+                    .px(px(22.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(8.))
+                    .bg(rgb(p.accent))
+                    .text_color(rgb(p.canvas))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(self.appearance.busy(), |d| d.opacity(0.5))
+                    .child("应用")
+                    .when(!self.appearance.busy(), |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.opacity(0.90))
+                            .active(|s| s.opacity(0.78))
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                w.focus(&s.focus);
+                                s.style_choice(Choice::Apply, cx);
+                            }))
+                    }),
+            );
+        let panel = div()
+            .w(px((width - if compact { 24. } else { 40. }).clamp(0., 836.)))
+            .h(px(
+                (height - 20.).clamp(0., if compact { 400. } else { 532. })
+            ))
+            .flex()
+            .flex_col()
+            .gap(px(if compact { 8. } else { 14. }))
+            .bg(rgb(p.elevated))
+            .p(px(if compact { 12. } else { 20. }))
+            .rounded(px(14.))
+            .border_1()
+            .border_color(rgba(p.edge))
+            .shadow_md()
+            .child(head)
+            .child(body)
+            .child(footer);
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .justify_center()
+            .items_center()
+            .occlude()
+            .bg(rgba((p.canvas << 8) | 0x78))
+            .child(panel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SOURCE, TOKENS, Theme};
+
+    #[test]
+    fn sample_preserves_lexer_boundaries_and_distinct_inks() {
+        for (line, spans) in SOURCE.into_iter().zip(TOKENS.iter()) {
+            let mut offset = 0;
+            for (range, _) in spans {
+                assert_eq!(range.start, offset);
+                assert!(line.get(range.clone()).is_some());
+                offset = range.end;
+            }
+            assert_eq!(offset, line.len());
+        }
+        for theme in Theme::ALL {
+            let palette = theme.palette();
+            let colors: std::collections::HashSet<_> = TOKENS
+                .iter()
+                .flatten()
+                .map(|(_, class)| palette.ink(*class, true))
+                .collect();
+            assert!(colors.len() >= 5, "{theme:?}");
+            assert!(!colors.contains(&palette.canvas), "{theme:?}");
+        }
+    }
+}

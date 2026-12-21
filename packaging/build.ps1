@@ -23,7 +23,8 @@ if ($manifest -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') {
 $version = $Matches[1]
 $installer = Join-Path $OutputDir "ForgeTerm-Setup-$version-x64.exe"
 
-& $Iscc "/DAppVersion=$version" "/DPayload=$Executable" "/DOutputDir=$OutputDir" "/DChineseFile=$ChineseFile" "$PSScriptRoot/installer.iss"
+$payloadHash = (Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash
+& $Iscc "/DAppVersion=$version" "/DPayloadSHA256=$payloadHash" "/DPayload=$Executable" "/DOutputDir=$OutputDir" "/DChineseFile=$ChineseFile" "$PSScriptRoot/installer.iss"
 if ($LASTEXITCODE -ne 0) { throw "ISCC exited with $LASTEXITCODE" }
 
 $setup = Get-Item -LiteralPath $installer

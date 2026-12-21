@@ -1,0 +1,124 @@
+//! CPU-side visibility limits. Compute once at decode, never sample the
+//! compositor or change explicit SGR colours to compensate for a picture.
+use crate::theme::{Theme, ratio};
+
+pub(super) const TOKENS: [u32; 6] = [0x8298ad, 0xd4a0ff, 0x66d8cb, 0x83c5ff, 0xaad994, 0xf3bb87];
+
+/// Per-channel bounds also enclose bilinear interpolation and every crop.
+pub(super) struct Range {
+    low: [u8; 3],
+    high: [u8; 3],
+}
+impl Default for Range {
+    fn default() -> Self {
+        Self {
+            low: [255; 3],
+            high: [0; 3],
+        }
+    }
+}
+impl Range {
+    pub(super) fn include(&mut self, rgba: &[u8]) {
+        if rgba[3] == 0 {
+            return;
+        }
+        for (i, &v) in rgba[..3].iter().enumerate() {
+            self.low[i] = self.low[i].min(v);
+            self.high[i] = self.high[i].max(v);
+        }
+    }
+
+    fn worst(&self, t: Theme, pct: u8) -> u32 {
+        let p = t.palette();
+        let dark = ratio(p.primary, 0) > ratio(p.primary, 0xffffff);
+        let mut channels = p.canvas.to_be_bytes();
+        for (i, base) in channels[1..].iter_mut().enumerate() {
+            // Treat nonzero alpha as opaque. Round towards the foreground.
+            let source = if dark {
+                self.high[i].max(*base)
+            } else {
+                self.low[i].min(*base)
+            };
+            let v = i32::from(*base);
+            let delta = (i32::from(source) - v) * i32::from(pct);
+            *base = (v + (delta + delta.signum() * 99) / 100) as u8;
+        }
+        u32::from_be_bytes(channels)
+    }
+
+    pub(super) fn limit(&self, t: Theme) -> u8 {
+        let p = t.palette();
+        // The lowest-contrast preset ink bounds all of its brighter (dark
+        // themes) or darker (paper themes) siblings on the same canvas.
+        let weakest = p
+            .ansi()
+            .into_iter()
+            .skip(1)
+            .chain(TOKENS.map(|v| p.ink(v, true)))
+            .map(|v| p.contrast(v, false))
+            .min_by(|a, b| ratio(*a, p.canvas).total_cmp(&ratio(*b, p.canvas)))
+            .unwrap();
+        let mut lo = 0;
+        let mut hi = 41;
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            let bg = self.worst(t, mid);
+            if ratio(p.primary, bg) >= 7.0
+                && ratio(p.contrast(p.primary, false), bg) >= 4.5
+                && ratio(weakest, bg) >= 3.0
+            {
+                lo = mid;
+            } else {
+                hi = mid
+            }
+        }
+        lo
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn all_presets_survive_extreme_pixels_and_focus_changes() {
+        let mut bounds = Range::default();
+        bounds.include(&[0, 0, 0, 255]);
+        bounds.include(&[255; 4]);
+        for t in Theme::ALL {
+            let p = t.palette();
+            let cap = bounds.limit(t);
+            assert!((5..40).contains(&cap), "{t:?} {cap}");
+            for strength in [5, 10, 15, 20, 28, 35, 40] {
+                let bg = bounds.worst(t, strength.min(cap));
+                for active in [true, false] {
+                    let fg = p.contrast(p.primary, active);
+                    assert!(
+                        ratio(fg, bg) >= if active { 7.0 } else { 4.5 },
+                        "{t:?}: {strength}"
+                    );
+                    for color in p
+                        .ansi()
+                        .into_iter()
+                        .skip(1)
+                        .chain(TOKENS.map(|id| p.ink(id, true)))
+                    {
+                        assert!(
+                            ratio(p.contrast(color, active), bg) >= 3.0,
+                            "{t:?}: {color:x}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn canvas_matched_images_keep_full_range() {
+        for t in Theme::ALL {
+            let mut bounds = Range::default();
+            let [_, r, g, b] = t.palette().canvas.to_be_bytes();
+            bounds.include(&[r, g, b, 255]);
+            bounds.include(&[255 - r, 255 - g, 255 - b, 0]);
+            assert_eq!(bounds.limit(t), 40);
+        }
+    }
+}

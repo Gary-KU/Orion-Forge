@@ -10,7 +10,8 @@ use std::{
 
 const FILE: &str = "profiles.tsv";
 const LOCK: &str = "profiles.lock";
-const MAGIC: &str = "ForgeTerm/1";
+const LEGACY: &str = "ForgeTerm/1";
+const MAGIC: &str = "ForgeTerm/2";
 const MAX_SIZE: u64 = 512 * 1024;
 const MAX_COUNT: usize = 512;
 
@@ -19,6 +20,8 @@ pub struct Profile {
     pub name: String,
     pub destination: String,
     pub sftp: bool,
+    /// A display hierarchy, never a local path or an argument to OpenSSH.
+    pub group: Option<String>,
 }
 
 fn default_dir() -> Option<PathBuf> {
@@ -101,8 +104,25 @@ fn validate_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn validate_group(group: &str) -> Result<(), String> {
+    if group.chars().count() > 96
+        || group.split('/').enumerate().any(|(i, part)| {
+            i >= 3
+                || part.chars().count() > 32
+                || part.contains("..")
+                || validate_name(part).is_err()
+        })
+    {
+        return Err("分组用 / 分隔，最多三级，每级 1–32 个字符。须含文字或数字，不能有空段、首尾空格或连续的点".into());
+    }
+    Ok(())
+}
+
 fn validate(profile: &Profile) -> Result<(), String> {
     validate_name(&profile.name)?;
+    if let Some(group) = &profile.group {
+        validate_group(group)?;
+    }
     if profile.destination.len() > 512 {
         return Err("目标过长".into());
     }
@@ -123,7 +143,7 @@ fn parse(raw: &[u8]) -> Result<Vec<Profile>, String> {
         .and_then(|line| line.split_once('\t'))
         .ok_or(invalid)?;
     let count = count.parse::<usize>().map_err(|_| invalid)?;
-    if version != MAGIC || count > MAX_COUNT {
+    if !matches!(version, MAGIC | LEGACY) || count > MAX_COUNT {
         return Err(invalid.into());
     }
     let mut profiles = Vec::new();
@@ -139,6 +159,14 @@ fn parse(raw: &[u8]) -> Result<Vec<Profile>, String> {
             name: fields.next().ok_or(invalid)?.to_owned(),
             destination: fields.next().ok_or(invalid)?.to_owned(),
             sftp,
+            group: if version == LEGACY {
+                None
+            } else {
+                match fields.next().ok_or(invalid)? {
+                    "" => None,
+                    group => Some(group.to_owned()),
+                }
+            },
         };
         if fields.next().is_some()
             || profiles.len() >= count
@@ -146,7 +174,7 @@ fn parse(raw: &[u8]) -> Result<Vec<Profile>, String> {
         {
             return Err(invalid.into());
         }
-        validate(&profile)?;
+        validate(&profile).map_err(|_| invalid)?;
         profiles.push(profile);
     }
     if profiles.len() != count {
@@ -195,12 +223,16 @@ fn open_file(path: &Path, exclusive: bool) -> io::Result<File> {
 
 fn commit(dir: &Path, before: Option<&[u8]>, profiles: &[Profile]) -> Result<(), String> {
     let path = dir.join(FILE);
+    // Reads never rewrite a v1 file. A successful mutation upgrades the
+    // entire file to v2, which requires a fourth field, empty if ungrouped.
     let mut text = format!("{MAGIC}\t{}\n", profiles.len());
     for profile in profiles {
         let scheme = if profile.sftp { "sftp" } else { "ssh" };
         text.push_str(&format!(
-            "{scheme}\t{}\t{}\n",
-            profile.name, profile.destination
+            "{scheme}\t{}\t{}\t{}\n",
+            profile.name,
+            profile.destination,
+            profile.group.as_deref().unwrap_or_default()
         ));
     }
     if text.len() as u64 > MAX_SIZE {
@@ -324,6 +356,7 @@ mod tests {
             name: name.into(),
             destination: "alice@dev:2222".into(),
             sftp: false,
+            group: None,
         }
     }
 
@@ -338,6 +371,7 @@ mod tests {
             name: "文件服务器".into(),
             destination: "admin@[::1]:2222".into(),
             sftp: true,
+            group: None,
         };
         update(dir, Change::Add(second.clone())).unwrap();
         assert!(update(dir, Change::Add(demo("测试 机房-a"))).is_err());
@@ -405,6 +439,68 @@ mod tests {
     }
 
     #[test]
+    fn legacy_profiles_upgrade_only_on_successful_mutation() {
+        let dir = TestDir::new();
+        let path = dir.0.join(FILE);
+        let legacy = "ForgeTerm/1\t2\nssh\t旧主机\talice@dev:2222\nsftp\t文件\tadmin@[::1]:2222\n";
+        fs::write(&path, legacy).unwrap();
+        let before = load_at(&dir.0).unwrap();
+        assert_eq!(before[0], demo("旧主机"));
+        assert!(before[1].group.is_none() && before[1].sftp);
+        assert_eq!(before[1].destination, "admin@[::1]:2222");
+        assert!(update(&dir.0, Change::Add(demo("旧主机"))).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+        let grouped = Profile {
+            group: Some("实验室/RK3566/开发板".into()),
+            ..demo("串口机")
+        };
+        let list = update(&dir.0, Change::Add(grouped.clone())).unwrap();
+        assert_eq!(list[..2], before);
+        assert_eq!(list[2], grouped);
+        assert_eq!(load_at(&dir.0).unwrap(), list);
+        let v2 = fs::read_to_string(path).unwrap();
+        assert!(v2.starts_with("ForgeTerm/2\t3\n"));
+        assert!(v2.lines().skip(1).all(|s| s.split('\t').count() == 4));
+        update(&dir.0, Change::Remove("旧主机")).unwrap();
+        assert_eq!(load_at(&dir.0).unwrap(), [before[1].clone(), grouped]);
+    }
+
+    #[test]
+    fn group_rejects_traversal_options_and_hidden_segments() {
+        let dir = TestDir::new();
+        for group in [
+            "",
+            "/",
+            "开发板/",
+            "/开发板",
+            "A//B",
+            "A/../B",
+            "A/./B",
+            "A/ B",
+            "A /B",
+            "A/\t",
+            "A\nB",
+            "A\u{202e}B",
+            "A\0B",
+            "a/b/c/d",
+            "A\\B",
+            "-oProxyCommand=foo",
+            &"字".repeat(33),
+            &format!("{0}/{0}/{0}", "字".repeat(32)),
+        ] {
+            let profile = Profile {
+                group: Some(group.into()),
+                ..demo("group-test")
+            };
+            assert!(update(&dir.0, Change::Add(profile)).is_err(), "{group:?}");
+        }
+        assert!(!dir.0.join(FILE).exists());
+        for group in ["编译服务器", "RK3566/开发板", "A/B/树莓派 5"] {
+            assert!(validate_group(group).is_ok());
+        }
+    }
+
+    #[test]
     fn malformed_file_is_preserved() {
         let tmp = TestDir::new();
         let path = tmp.0.join(FILE);
@@ -415,10 +511,16 @@ mod tests {
             "ForgeTerm/1\t1\nssh\tA\thost\textra\n",
             "ForgeTerm/1\t2\nssh\tA\thost\nsftp\ta\thost\n",
             "ForgeTerm/1\t1\nssh\tA\tuser:pw@host\n",
+            "ForgeTerm/2\t1\nssh\tA\thost\n",
+            "ForgeTerm/2\t1\nssh\tA\thost\tB\tfoo\n",
+            "ForgeTerm/2\t1\nssh\tA\thost\tB//C\n",
+            "ForgeTerm/2\t1\nsftp\tA\tuser:pw@host\tB\n",
+            "ForgeTerm/3\t1\nssh\tA\thost\tB\n",
         ] {
             fs::write(&path, data).unwrap();
             assert!(load_at(&tmp.0).is_err());
-            assert!(update(&tmp.0, Change::Add(demo("A"))).is_err());
+            assert!(update(&tmp.0, Change::Add(demo("another"))).is_err());
+            assert!(update(&tmp.0, Change::Remove("A")).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), data);
         }
     }

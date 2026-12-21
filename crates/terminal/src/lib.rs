@@ -1,22 +1,30 @@
 //! PTY ownership and terminal emulation. No dependency on a GUI runtime.
+mod cwd;
+mod keywords;
+mod open;
 mod render;
 mod serial;
+mod serial_log;
 mod telnet;
-pub use render::{Frame, Run};
+pub use cwd::CommandResult;
+pub use keywords::Keywords;
+pub use open::{OpenKind, OpenTarget};
+pub use render::{Frame, Palette, Run};
+pub use serial_log::{SerialLine, SerialLog, SerialPage};
 
 use alacritty_terminal::{
     Term,
     event::{Event, EventListener},
     grid::{Dimensions, Scroll},
-    term::{Config, Osc52},
-    vte::ansi::{Processor, Rgb},
+    term::{Config, Osc52, TermMode},
+    vte::ansi::{ClearMode, Handler, Processor, Rgb},
 };
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::{
     io::{ErrorKind, Read, Write},
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
         mpsc::{SyncSender, sync_channel},
     },
@@ -52,6 +60,16 @@ impl Dimensions for Size {
 }
 
 const MAX_INPUT: usize = 1024 * 1024;
+const MAX_HISTORY: usize = 50_000;
+
+fn terminal_config(history: usize) -> Config {
+    Config {
+        scrolling_history: history.min(MAX_HISTORY),
+        // Also disable OSC 52 on live updates. Config::default permits writes.
+        osc52: Osc52::Disabled,
+        ..Config::default()
+    }
+}
 
 #[derive(Clone)]
 struct Input {
@@ -86,13 +104,13 @@ const READ_FAILED: u8 = 1;
 const WRITE_FAILED: u8 = 2;
 const REPLY_FAILED: u8 = 4;
 
-struct Replies(Input, Arc<AtomicU8>);
+struct Replies(Input, Arc<AtomicU8>, Arc<Mutex<Palette>>);
 impl EventListener for Replies {
     fn send_event(&self, event: Event) {
         let reply = match event {
             Event::PtyWrite(s) => s,
             Event::ColorRequest(idx, format) => {
-                let [_, r, g, b] = render::palette(idx).to_be_bytes();
+                let [_, r, g, b] = self.2.lock().unwrap().color(idx).to_be_bytes();
                 format(Rgb { r, g, b })
             }
             _ => return,
@@ -105,9 +123,28 @@ impl EventListener for Replies {
     }
 }
 
+#[derive(Default)]
+struct ShellReports {
+    directory: Option<String>,
+    open: Option<OpenTarget>,
+}
+
+// All viewport fields are accessed under the term lock. The extra scroll
+// distance exists only while a PTY prompt is projected at the top.
+const NO_CLEAR: usize = usize::MAX;
+
 struct Screen {
+    revealed: AtomicUsize,
+    last_cut: AtomicUsize,
     socket: Option<std::net::TcpStream>,
+    shell: OnceLock<Mutex<ShellReports>>,
+    completions: OnceLock<async_channel::Sender<CommandResult>>,
+    serial: OnceLock<SerialLog>,
+    ssh_log: OnceLock<SerialLog>,
+    keywords: Mutex<Option<Arc<Keywords>>>,
     term: Mutex<Term<Replies>>,
+    palette: Arc<Mutex<Palette>>,
+    repaint: AtomicBool,
     dirty: AtomicBool,
     errors: Arc<AtomicU8>,
     exited: AtomicBool,
@@ -116,14 +153,20 @@ struct Screen {
 impl Screen {
     fn new(size: Size, input: &Input, notify: async_channel::Sender<()>) -> Arc<Self> {
         let errors = Arc::new(AtomicU8::new(0));
-        let config = Config {
-            scrolling_history: 4000,
-            osc52: Osc52::Disabled,
-            ..Config::default()
-        };
-        let replies = Replies(input.clone(), errors.clone());
+        let config = terminal_config(4000);
+        let palette = Arc::new(Mutex::new(Palette::default()));
+        let replies = Replies(input.clone(), errors.clone(), palette.clone());
         let screen = Arc::new(Self {
+            revealed: AtomicUsize::new(NO_CLEAR),
+            last_cut: AtomicUsize::new(0),
             socket: None,
+            shell: OnceLock::new(),
+            completions: OnceLock::new(),
+            serial: OnceLock::new(),
+            ssh_log: OnceLock::new(),
+            keywords: Mutex::default(),
+            palette,
+            repaint: AtomicBool::new(false),
             term: Mutex::new(Term::new(config, &size, replies)),
             errors,
             dirty: AtomicBool::new(false),
@@ -134,8 +177,39 @@ impl Screen {
         screen
     }
 
+    // Use Alacritty's inactive vi cursor as a tracked grid mark. It follows
+    // scrolling even when the history ring is full. Never enable vi mode.
+    fn anchor(&self, term: &Term<Replies>) -> usize {
+        if self.revealed.load(Ordering::Relaxed) == NO_CLEAR {
+            return 0;
+        }
+        let line = term.vi_mode_cursor.point.line.0;
+        if line <= 0
+            || line > term.grid().cursor.point.line.0
+            || term.mode().intersects(TermMode::ALT_SCREEN | TermMode::VI)
+        {
+            self.revealed.store(NO_CLEAR, Ordering::Relaxed);
+            return 0;
+        }
+        line as usize
+    }
+
+    fn cut(&self, term: &Term<Replies>) -> usize {
+        let anchor = self.anchor(term);
+        if term.grid().display_offset() > 0 {
+            return 0;
+        }
+        anchor.saturating_sub(self.revealed.load(Ordering::Relaxed))
+    }
+
     fn mark_changed(&self) {
-        if !self.dirty.swap(true, Ordering::AcqRel) {
+        self.mark_output(false);
+    }
+
+    fn mark_output(&self, open: bool) {
+        // A navigation request matters even when a pending frame is dirty and
+        // its notification has already been consumed. The channel holds one.
+        if !self.dirty.swap(true, Ordering::AcqRel) || open {
             let _ = self.notify.try_send(());
         }
     }
@@ -147,8 +221,40 @@ impl Screen {
         }
     }
 
+    fn observe(&self, observer: &mut cwd::Observer, bytes: &[u8]) -> bool {
+        let Some(shell) = self.shell.get() else {
+            return false;
+        };
+        let directory = observer.advance(bytes);
+        let completed =
+            if let (Some(c), Some(tx)) = (observer.completion.take(), self.completions.get()) {
+                tx.force_send(c).is_ok()
+            } else {
+                false
+            };
+        let open = observer.open.take();
+        if directory.is_none() && open.is_none() {
+            return completed;
+        }
+        let mut reports = shell.lock().unwrap();
+        if let Some(path) = directory {
+            reports.directory = path;
+        }
+        if let Some(target) = open {
+            reports.open = Some(target);
+            return true;
+        }
+        completed
+    }
+
+    fn log(&self) -> Option<&SerialLog> {
+        self.serial.get().or_else(|| self.ssh_log.get())
+    }
+
     fn read(&self, mut output: impl Read, pty: bool) {
         let mut parser = Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
+        let mut observer = cwd::Observer::default();
+        let mut attached = false;
         let mut buf = [0; 16384];
         loop {
             match output.read(&mut buf) {
@@ -163,13 +269,28 @@ impl Screen {
                     break;
                 }
                 Ok(n) => {
+                    let tap = self.log();
+                    if !attached && let Some(log) = tap {
+                        let prefix = observer.control_prefix();
+                        if !prefix.is_empty() {
+                            log.receive(prefix);
+                        }
+                        attached = true;
+                    }
+                    let open = self.observe(&mut observer, &buf[..n]);
                     parser.advance(&mut *self.term.lock().unwrap(), &buf[..n]);
-                    self.mark_changed();
+                    if let Some(log) = tap {
+                        log.receive(&buf[..n]);
+                    }
+                    self.mark_output(open);
                 }
             }
         }
         parser.stop_sync(&mut *self.term.lock().unwrap());
         self.exited.store(true, Ordering::Release);
+        if let Some(log) = self.log() {
+            log.finish();
+        }
         self.mark_changed();
     }
 }
@@ -192,6 +313,35 @@ impl Terminal {
     pub fn serial(port: &str, baud: u32, cols: u16, rows: u16) -> Result<Self, String> {
         serial::open(port, baud, Size::bounded(cols, rows))
     }
+    pub fn serial_log(&self) -> Option<SerialLog> {
+        self.screen.serial.get().cloned()
+    }
+    pub fn serial_recording(&self) -> bool {
+        self.screen.serial.get().is_some_and(SerialLog::recording)
+    }
+    /// PTYs only acquire a bounded receive history on explicit request.
+    /// Serial ports already have a tap so boot output is available immediately.
+    pub fn session_log(&self) -> Option<SerialLog> {
+        self.screen.log().cloned()
+    }
+
+    pub fn enable_session_log(&self) -> SerialLog {
+        let log = self.screen.serial.get().unwrap_or_else(|| {
+            self.screen
+                .ssh_log
+                .get_or_init(|| SerialLog::ssh(Arc::downgrade(&self.screen)))
+        });
+        if self.exited() {
+            log.finish();
+        }
+        log.clone()
+    }
+
+    pub fn set_keywords(&self, keywords: Option<Arc<Keywords>>) {
+        *self.screen.keywords.lock().unwrap() = keywords;
+        self.screen.repaint.store(true, Ordering::Release);
+        self.screen.mark_changed();
+    }
     pub fn spawn(
         program: &str,
         args: &[String],
@@ -199,7 +349,27 @@ impl Terminal {
         cols: u16,
         rows: u16,
     ) -> Result<Self, String> {
-        let size = Size::bounded(cols, rows);
+        Self::spawn_pty(program, args, cwd, Size::bounded(cols, rows), false)
+    }
+
+    /// Opt in before the reader starts, so an SSH login prompt cannot race the observer.
+    pub fn spawn_with_directory_tracking(
+        program: &str,
+        args: &[String],
+        cwd: &Path,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Self, String> {
+        Self::spawn_pty(program, args, cwd, Size::bounded(cols, rows), true)
+    }
+
+    fn spawn_pty(
+        program: &str,
+        args: &[String],
+        cwd: &Path,
+        size: Size,
+        track: bool,
+    ) -> Result<Self, String> {
         let pair = native_pty_system()
             .openpty(size.pty())
             .map_err(|e| e.to_string())?;
@@ -213,6 +383,9 @@ impl Terminal {
         };
         let (notify, wakeups) = async_channel::bounded(1);
         let screen = Screen::new(size, &input, notify);
+        if track {
+            screen.shell.get_or_init(Default::default);
+        }
         let outgoing = Arc::downgrade(&screen);
         let stream = screen.clone();
         thread::Builder::new()
@@ -274,6 +447,30 @@ impl Terminal {
         })
     }
 
+    /// Observe future reports only, without writing any bytes to the terminal.
+    pub fn enable_directory_tracking(&self) {
+        self.screen.shell.get_or_init(Default::default);
+    }
+
+    /// A shell-reported POSIX path, never a trusted host or an instruction to do I/O.
+    pub fn working_directory(&self) -> Option<String> {
+        self.screen.shell.get()?.lock().unwrap().directory.clone()
+    }
+
+    /// Take the latest complete navigation hint once. A burst coalesces into one
+    /// slot per tracked shell. Never use this hint to choose a host or run commands.
+    pub fn take_open_target(&self) -> Option<OpenTarget> {
+        self.screen.shell.get()?.lock().unwrap().open.take()
+    }
+
+    /// Optional display events for shells with directory tracking enabled.
+    /// The bounded queue never blocks PTY output. Consume on wakeup.
+    pub fn subscribe_results(&self) -> Option<async_channel::Receiver<CommandResult>> {
+        let (tx, rx) = async_channel::bounded(8);
+        self.screen.completions.set(tx).ok()?;
+        Some(rx)
+    }
+
     /// Coalesced readiness notifications. Use one receiver per terminal.
     pub fn wakeups(&self) -> async_channel::Receiver<()> {
         self.wakeups.clone()
@@ -286,7 +483,13 @@ impl Terminal {
         }
         {
             let mut term = self.screen.term.lock().unwrap();
-            if term.grid().display_offset() != 0 {
+            let anchor = self.screen.anchor(&term);
+            if term.grid().display_offset() != 0
+                || (anchor != 0 && self.screen.revealed.load(Ordering::Relaxed) > 0)
+            {
+                if anchor != 0 {
+                    self.screen.revealed.store(0, Ordering::Relaxed);
+                }
                 term.scroll_display(Scroll::Bottom);
                 self.screen.mark_changed();
             }
@@ -309,11 +512,77 @@ impl Terminal {
         self.size = size;
         self.screen.mark_changed();
     }
+    /// Apply after preferences are committed. Shrinking the primary history
+    /// discards its oldest lines even when an alternate screen is active.
+    pub fn set_history(&self, history: usize) {
+        self.screen
+            .term
+            .lock()
+            .unwrap()
+            .set_options(terminal_config(history));
+        self.screen.mark_changed();
+    }
+
+    /// Local viewport operation only. Retain scrollback and refuse to erase
+    /// the alternate screen owned by a full-screen application.
+    pub fn clear_view(&self) -> bool {
+        let pty = self.master.lock().unwrap().is_some();
+        self.clear_display(pty)
+    }
+
+    fn clear_display(&self, pty: bool) -> bool {
+        use alacritty_terminal::{index::Line, term::cell::Flags};
+        let mut term = self.screen.term.lock().unwrap();
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            return false;
+        }
+        term.scroll_display(Scroll::Bottom);
+        if pty {
+            // ConPTY can repaint using absolute positions after any key. Keep
+            // both ends' cursor and all pending input intact, including wraps.
+            let mut start = term.grid().cursor.point;
+            while start.line.0 > 0
+                && term.grid()[Line(start.line.0 - 1)][term.last_column()]
+                    .flags
+                    .contains(Flags::WRAPLINE)
+            {
+                start.line.0 -= 1;
+            }
+            term.vi_mode_cursor.point = start;
+            self.screen.revealed.store(0, Ordering::Relaxed);
+        } else {
+            term.clear_screen(ClearMode::All);
+            term.goto(0, 0);
+        }
+        self.screen.repaint.store(true, Ordering::Release);
+        drop(term);
+        self.screen.mark_changed();
+        true
+    }
+
+    pub fn recent_rows(&self) -> Vec<String> {
+        render::recent_rows(&self.screen.term.lock().unwrap())
+    }
     pub fn scroll(&mut self, lines: i32) {
         let mut term = self.screen.term.lock().unwrap();
         let offset = term.grid().display_offset();
-        term.scroll_display(Scroll::Delta(lines.clamp(-4000, 4000)));
-        if offset != term.grid().display_offset() {
+        let anchor = self.screen.anchor(&term);
+        let shown = self.screen.revealed.load(Ordering::Relaxed).min(anchor);
+        let wanted = (offset + shown)
+            .saturating_add_signed(lines.clamp(-(MAX_HISTORY as i32), MAX_HISTORY as i32) as isize);
+        let delta = wanted.saturating_sub(anchor) as i32 - offset as i32;
+        let mark = term.vi_mode_cursor.point;
+        if delta != 0 {
+            term.scroll_display(Scroll::Delta(delta));
+        }
+        if anchor > 0 {
+            // scroll_display normally clamps the vi mark to the visible rows.
+            term.vi_mode_cursor.point = mark;
+            self.screen
+                .revealed
+                .store(wanted.min(anchor), Ordering::Relaxed);
+        }
+        if offset != term.grid().display_offset() || shown != wanted.min(anchor) {
             self.screen.mark_changed();
         }
     }
@@ -323,10 +592,12 @@ impl Terminal {
     /// Coalesce repeated failures by kind until the UI takes them.
     pub fn take_io_error(&self) -> Option<String> {
         let flags = self.screen.errors.swap(0, Ordering::AcqRel);
+        let log = self.screen.log().and_then(SerialLog::take_error);
         if flags == 0 {
-            return None;
+            return log.map(str::to_owned);
         }
         let mut messages = Vec::with_capacity(3);
+        messages.extend(log);
         if flags & READ_FAILED != 0 {
             messages.push("读取失败，终端已断开");
         }
@@ -338,23 +609,60 @@ impl Terminal {
         }
         Some(messages.join("。"))
     }
+    pub fn alternate_screen(&self) -> bool {
+        self.screen
+            .term
+            .lock()
+            .unwrap()
+            .mode()
+            .contains(TermMode::ALT_SCREEN)
+    }
+    pub fn exited(&self) -> bool {
+        self.screen.exited.load(Ordering::Acquire)
+    }
+
     pub fn changed(&self) -> bool {
         self.screen.dirty.swap(false, Ordering::AcqRel)
     }
+    /// Changing theme invalidates previous damage-based frames, even for idle tabs.
+    pub fn set_palette(&self, palette: Palette) {
+        *self.screen.palette.lock().unwrap() = palette;
+        self.screen.repaint.store(true, Ordering::Release);
+        self.screen.mark_changed();
+    }
+
     /// Reuse this terminal's previous frame, or start with Frame::default().
     /// This consumes the damage log. Independent readers should use snapshot().
     pub fn update_frame(&self, frame: &mut Frame) {
-        frame.refresh(
-            &mut *self.screen.term.lock().unwrap(),
+        let mut term = self.screen.term.lock().unwrap();
+        let cut = self.screen.cut(&term);
+        let moved = self.screen.last_cut.swap(cut, Ordering::Relaxed) != cut;
+        if self.screen.repaint.swap(false, Ordering::AcqRel) || moved {
+            frame.lines.clear();
+        }
+        let palette = *self.screen.palette.lock().unwrap();
+        frame.refresh_shifted(
+            &mut term,
             self.screen.exited.load(Ordering::Acquire),
+            &palette,
+            cut,
+            self.screen.keywords.lock().unwrap().as_deref(),
         );
     }
 
     pub fn snapshot(&self) -> Frame {
-        Frame::capture(
-            &self.screen.term.lock().unwrap(),
+        let term = self.screen.term.lock().unwrap();
+        let palette = *self.screen.palette.lock().unwrap();
+        let mut frame = Frame::default();
+        frame.paint(
+            &term,
             self.screen.exited.load(Ordering::Acquire),
-        )
+            None,
+            &palette,
+            self.screen.cut(&term),
+            self.screen.keywords.lock().unwrap().as_deref(),
+        );
+        frame
     }
 }
 impl Drop for Terminal {

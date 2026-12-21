@@ -1,16 +1,45 @@
-# ForgeTerm 0.8.0 · Windows x64 研发预览
+# ForgeTerm 0.14.0 · RK3566 工作流预览 / Windows x64
 
 Orion Forge 仓库中的 Rust 原生终端和编辑工作区。使用 GPUI、Alacritty 终端内核和 Rope 文本缓冲区。
 
-## 安装与首次启动
+## 0.14.0 内核开发
 
-运行 **ForgeTerm-Setup-0.8.0-x64.exe**，或解压便携包后运行 **ForgeTerm.exe**。安装版只为当前用户添加开始菜单快捷方式和卸载项。安装器不会创建桌面图标或设置开机自启。[0.4.1 安装向导截图](docs/media/installer.png) · [打包与卸载说明](packaging/README.md) · [本版验证](docs/performance/0.8-windows.md)
+SSH Bash 会话的状态栏显示命令耗时与退出码，10 秒及以上任务可触发 Windows 完成通知。启用会话历史后按 **Ctrl+R** 模糊搜索。在远程树按住 **Shift** 点击日志文件，用 **F4** 追踪、**F8** 定位错误。往已确认的挂载项目拖入文件时，需单独批准本次上传。详见[使用与验证记录](docs/phases/14-kernel.md)。
 
-![首次选择默认终端](docs/media/welcome.png)
+## 0.14.0 安装与便携版
 
-1. 选 CMD 或 PowerShell，再点「下一步」。选择「仅本次跳过」会打开原默认终端，不保存草稿。
-2. [选择本次操作](docs/media/start.png)，可以打开本地终端、输入 SSH 地址、选择项目目录或打开已有文件。点「开始使用」才会保存默认终端。SSH 仍需输入目标并确认。
-3. 再次启动会直达默认终端。在侧栏点「欢迎与启动设置」可以重新选择，也可以运行 `ForgeTerm.exe --welcome`。方向键或 Tab 切换，Enter 继续，Backspace 返回，Esc 取消。直接传入文件路径时沿用旧版启动行为。
+运行 **ForgeTerm-Setup-0.14.0-x64.exe**，在「选择安装位置」确认目录，或解压便携包后运行 **ForgeTerm.exe**。可先查看 [ft 实战手册](docs/guides/ft.md)、[进阶指南](docs/guides/productivity.md) 和 [0.12 验收记录](docs/phases/rk3566-d.md)。参见 [RK3566 工作流、快捷键及测试范围](docs/phases/rk3566-c.md)、[远程服务配置](crates/remote-agent/CLANGD.md) 和 [文件清单](docs/phases/rk3566-changes.md)。代理需在 Linux 服务端按配套源码构建。请先阅读新版的草稿暂存和会话授权说明。
+
+在 `ft` 打开的代码中按 **Esc** 可回到发起操作的 SSH 会话，文件与修改保留。按 **Ctrl+,** 在「工作区 → 动态效果」中预览「细腻」，默认维持「标准」。详见 [0.13.3 动效与 Esc 说明](docs/phases/13-3-motion.md)。
+
+## 0.11.0 安装与首次启动（历史版本）
+
+运行 **ForgeTerm-Setup-0.11.0-x64.exe**，或解压便携包后运行 **ForgeTerm.exe**。安装版只为当前用户添加开始菜单快捷方式和卸载项。安装器不会创建桌面图标或设置开机自启。[0.4.1 安装向导截图](docs/media/installer.png) · [打包与卸载说明](packaging/README.md) · [本版验证](docs/performance/0.11-windows.md)
+
+[启动后先看到工作台](docs/media/home10.png)，按 Ctrl+Shift+T 新建终端。点左下角「启动设置」或用 `ForgeTerm.exe --welcome` 打开引导。按 **Ctrl+,** 打开设置，选择 10 套主题、3 幅内置风景或本地图片，调整标签外观与动效，自定义编辑器、终端与快捷键。下文使用默认键位。
+
+[0.11 实操指南](docs/phases/11-native-workspace.md) · [设置迁移](docs/architecture/preferences-011.md) · [设计与安全边界](docs/adr/0016-ft-editor.md)
+
+## 同时打开多个标签
+
+![松墨与雾林，使用本机样例展示 12 个标签](docs/media/rail10.png)
+
+标签优先保留主机尾号、串口号和文件扩展名。同名文件按需显示区分它们的上级目录。按 **Ctrl+Shift+P** 按主机、路径或名称筛选，输入 `#12` 可直接定位第 12 项。Ctrl+1 到 Ctrl+9 跳到对应标签，Ctrl+Shift+B 折叠侧栏。[设置与快捷键指南](docs/architecture/preferences-010.md) · [外观预览](docs/media/gallery10.png) · [阶段 10](docs/phases/10-appearance-and-save.md)
+
+左栏 SSH 主机可拖动排序，右键可编辑、移除或恢复。所有改动只影响本应用。通过顶部「窗口」菜单选择左右或上下分屏。
+
+## 在原 SSH 终端旁编辑代码
+
+新配置在普通 SSH 连接中默认加载 Bash 集成，旧白名单沿用原选择。也可以在「工具 → ft · 连接时自动加载」更改后续连接的首选项。欢迎页按 F1 或工作区按 Ctrl+F1 打开[远程编辑指南](docs/guides/ft.md)。[手动加载与协议说明](integrations/README.md)。进入工程后运行 `ft .` 或 `ft msm`。首次核对主机和实际项目目录后按 **Ctrl+Enter** 记住读取权限。可以通过家目录链接进入 `/mnt`，不必更改服务器。输入 `ft main.c:120:5` 在右侧打开代码并定位，`ft .` 在侧栏打开目录。编译输出中的项目内路径也支持 Ctrl+单击。按 **Esc** 回到同一个终端。
+
+![0.9 本机 Bash 和 SFTP 子系统联调实窗](docs/media/ssh-editor.png)
+
+1. 在 SSH 标签按 **Ctrl+Shift+E**。手填 `~/project`，或核对 [Bash 提示符脚本](integrations/README.md) 提供的路径，按回车。留空打开 SFTP 登录目录。远程文件浏览需要另开的 SFTP 通道、受信任的主机密钥和公钥认证。
+2. 点击「远程」中的文件，按 **Ctrl+Shift+J** 在代码和发起操作的终端之间切换。用「终端与代码并排」同时看两边。打开 Bash 报告的项目子目录并确认「跟随 cd」后，目录列表会随前台终端移动。
+3. **Ctrl+S** 查看差异。默认用 Enter 发布新修订，保留原文件。**Ctrl+Shift+S** 另存本地。远端编译通常读取原路径。需要保存原文件时，先阅读[代理配置与风险](crates/remote-agent/README.md)，在满足限制的 Linux 主机上用 Ctrl+R 核对原文，Ctrl+Enter 后输入 SAVE 确认。仅支持 1 MiB 以内的 UTF-8 文本。
+4. 配置代理与 CSS 语言服务后，Ctrl+F12 请求当前文档内定义，Ctrl+Alt+空格请求补全。确认后会向该主机发送当前草稿。
+
+[操作与限制](docs/phases/09-remote-workspace.md) · [0.9 实测](docs/performance/0.9-windows.md)
 
 ## 版本记录
 
@@ -20,7 +49,7 @@ Orion Forge 仓库中的 Rust 原生终端和编辑工作区。使用 GPUI、Ala
 
 **0.6 加入项目文件树、跨文件定义跳转与引用查找。** 在「打开项目目录」中选中 [navigation 样例](crates/app/tests/fixtures/navigation)。从文件树打开 panel.css，将光标放到 `--accent` 上，按 F12 跳到 tokens.css 第 2 行，再按 Shift+F12 查看使用位置。按 Enter 跳转，Alt+← 返回。这个样例可以离线使用。TypeScript 等语言需要[配置本机语言服务](docs/phases/05-editor.md)。
 
-[九阶段技术文档](docs/phases/README.md) · [0.4 验收记录](docs/performance/0.4-windows.md) · [0.3 验收记录](docs/performance/0.3-windows.md) · [0.2 验收记录](docs/performance/0.2-windows.md) · [0.1 历史基线](docs/performance/windows.md)
+[分阶段技术文档](docs/phases/README.md) · [0.4 验收记录](docs/performance/0.4-windows.md) · [0.3 验收记录](docs/performance/0.3-windows.md) · [0.2 验收记录](docs/performance/0.2-windows.md) · [0.1 历史基线](docs/performance/windows.md)
 
 **0.4 新增本地布局恢复、Rust 和 CSS 增量着色、SSH 保活和断开后的手动重连。** 首个本地终端与 GPUI 窗口并行初始化。 远程 Ctrl+S 经确认后会在同目录创建新修订，原文件仍保留在原路径。应用、脚本和服务不会自动切换到新修订。
 
@@ -48,9 +77,9 @@ Orion Forge 仓库中的 Rust 原生终端和编辑工作区。使用 GPUI、Ala
 | 代码补全 | CSS、SCSS、Less 文件中按 Ctrl+Space，方向键选择，Tab 或 Enter 接受。补全和普通文档内 F12 会把当前文档文本交给本机可信 CSS 服务，JS 版本需要 Node.js。本地服务按窗口复用，空闲 60 秒释放 |
 | 设备 | 串口输入 COM3 115200，8N1，无流控。十六进制发送输入 41 42 0D 并确认，原始字节立即入队。ADB Shell 要求已配置 adb 和授权设备 |
 | Telnet | 输入 host:port，默认 23。明文传输，仅在可信环境中使用，不要发送敏感信息。未实现 NAWS、终端类型或二进制协商 |
-| 编辑 | Ctrl+O 打开已有 UTF-8 文件，Ctrl+S 保存，Ctrl+Z / Ctrl+Y 撤销与重做，Ctrl+F 查找。Ctrl+Shift+W 关闭标签，脏文件先确认 |
+| 编辑 | Ctrl+O 打开已有 UTF-8 文件，Ctrl+S 保存，Ctrl+Z / Ctrl+Y 撤销与重做，Ctrl+F 查找，Ctrl+H 替换，Ctrl+G 跳行，Ctrl+/ 注释。Ctrl+Shift+W 关闭标签，脏文件先确认 |
 | 大文件 | 超过 16 MiB 自动切换为 64 KiB 只读分块查看。Ctrl+PgUp / PgDn 翻块，Ctrl+Home / End 首尾块。行号和查找限定于当前块。超长行可能跨块，非 UTF-8 字节以替代字符显示 |
-| 项目 | 打开目录后点击「项目文件」中的目录展开或收起，单击文件打开。后续终端和 Git 使用新工作目录。Ctrl+Shift+F 搜索区分大小写的文本，最多列出 100 项结果。Git 状态需要 git |
+| 项目 | 打开目录后点击「项目文件」中的目录展开或收起，单击文件打开。后续终端和 Git 使用新工作目录。本地工作区内 Ctrl+Shift+F 搜索区分大小写的文本，最多列出 100 项结果。Git 状态需要 git |
 | 本机调试 | 将 `FORGETERM_LLDB_DAP` 设为可信 lldb-dap 的绝对路径。F9 增删当前行断点，Shift+F9 清空，支持同文件 64 个断点。F5 选择程序或继续，F10 单步跳过，Shift+F5 停止。见 [Rust 样例](benchmarks/debuggee.rs) |
 
 ## 构建与验证
@@ -71,11 +100,11 @@ cargo run --manifest-path fuzz/Cargo.toml --locked --release
 
 ## 技术资料与验收
 
-优先阅读[按阶段组织的开发文档](docs/phases/README.md)，[阶段 02](docs/phases/02-workspace.md) 说明布局恢复，[阶段 04](docs/phases/04-sessions.md) 记录 SSH 行为，[阶段 05](docs/phases/05-editor.md) 介绍着色、导航和语言服务。另见[本轮架构决策](docs/adr/0008-project-navigation.md)。
+优先阅读[按阶段组织的开发文档](docs/phases/README.md)，[阶段 02](docs/phases/02-workspace.md) 说明布局恢复，[阶段 04](docs/phases/04-sessions.md) 记录 SSH 行为，[阶段 05](docs/phases/05-editor.md) 介绍着色、导航和语言服务。另见[本轮架构决策](docs/adr/0013-ssh-workspace.md)。
 
 - [0.1 架构与验收基线](docs/architecture/status.md) · [终端与渲染 ADR](docs/adr/0001-core.md) · [其他七个项目源码研究](docs/research-runtime.md)
 - [原工程与迁移矩阵](docs/migration.md) · [文件依赖与摘要](docs/module-deps.csv)
-- [实际性能记录](docs/performance/0.4-windows.md) · [微基准方法](docs/terminal-bench.md) · [确定性差分测试](fuzz/README.md)
+- [实际性能记录](docs/performance/0.11-windows.md) · [微基准方法](docs/terminal-bench.md) · [确定性差分测试](fuzz/README.md)
 - [许可证清单及原文](docs/licenses/README.md) · [RustSec 核查](docs/security.md)
 
 **使用边界**　这是能运行的开发版本。远端代理当前只做搜索，下载恢复限定在同一任务内。仍缺少远端调试、终端进程恢复、跨重启续传和完整编辑工作流。请保留原有工作环境，不要直接对外分发。

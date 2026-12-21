@@ -5,6 +5,9 @@ use crate::picker::{Choices, Picker};
 use forge_remote::browser;
 use std::{collections::VecDeque, sync::Arc};
 
+mod drop_upload;
+pub(crate) use drop_upload::UploadOffer;
+
 const CAPACITY: usize = 16;
 const HISTORY: usize = 32;
 
@@ -23,16 +26,31 @@ impl RemoteFile {
 }
 
 pub enum Origin {
+    Log {
+        file: RemoteFile,
+        owner: Option<std::rc::Weak<()>>,
+        root: Option<Box<browser::ProjectRoot>>,
+    },
     Local(PathBuf),
     Remote {
         file: RemoteFile,
         original: Arc<str>,
+        owner: std::rc::Weak<()>,
     },
 }
 impl Origin {
+    // Metadata only. Never use a remote leaf for local file access.
+    pub fn syntax_path(&self) -> &std::path::Path {
+        match self {
+            Self::Local(path) => path,
+            Self::Log { .. } => std::path::Path::new("output.log"),
+            Self::Remote { file, .. } => std::path::Path::new(file.leaf()),
+        }
+    }
     pub fn language_path(&self) -> PathBuf {
         match self {
             Self::Local(path) => path.clone(),
+            Self::Log { .. } => PathBuf::from("output.log"),
             // Only extension detection. Do not resolve an untrusted name as a local file.
             Self::Remote { file, .. } => PathBuf::from(file.leaf()),
         }
@@ -48,17 +66,24 @@ impl Origin {
 pub struct Upload {
     source: PathBuf,
     snapshot: browser::UploadSnapshot,
+    project: Option<Box<browser::ProjectUpload>>,
 }
 impl Upload {
     fn new(source: PathBuf) -> Result<Self, String> {
         let snapshot = browser::UploadSnapshot::prepare(&source)?;
-        Ok(Self { source, snapshot })
+        Ok(Self {
+            source,
+            snapshot,
+            project: None,
+        })
     }
 }
 enum TaskKind {
     Download(PathBuf),
     Upload(Upload),
     Publish {
+        replace: Option<String>,
+        project: Option<Box<browser::ProjectRoot>>,
         original: Arc<str>,
         edited: Arc<str>,
         revision: u64,
@@ -71,6 +96,7 @@ struct Job {
 struct Published {
     // Only the initiating tab owns this allocation, even when another
     // document has the same path, contents and revision number.
+    backup: Option<String>,
     baseline: Arc<str>,
     path: String,
     text: Arc<str>,
@@ -82,6 +108,27 @@ enum Completed {
     Publish(Published),
 }
 impl Job {
+    fn publication(review: &review::Review, replace: bool) -> Option<Self> {
+        if !review.allowed(replace) {
+            return None;
+        }
+        // A replacement without a verified SFTP login is never a revision.
+        let login = if replace {
+            Some(review.login.clone()?)
+        } else {
+            None
+        };
+        Some(Self {
+            file: review.file.clone(),
+            kind: TaskKind::Publish {
+                replace: login,
+                project: review.project.clone().map(Box::new),
+                original: review.original.clone(),
+                edited: review.edited.clone()?,
+                revision: review.revision,
+            },
+        })
+    }
     fn execute(self) -> Result<Completed, String> {
         let RemoteFile { host, path } = self.file;
         match self.kind {
@@ -89,16 +136,69 @@ impl Job {
                 browser::download_with_report(&host, &path, &local).map(Completed::Download)
             }
             TaskKind::Upload(source) => {
-                source.snapshot.upload(&host, &path)?;
+                if let Some(proposal) = source.project {
+                    if proposal.root().host() != host || proposal.target() != path {
+                        return Err("上传目标与单次授权不符，已停止".into());
+                    }
+                    browser::ReadSession::default().upload_project(*proposal, source.snapshot)?;
+                } else {
+                    source.snapshot.upload(&host, &path)?;
+                }
                 Ok(Completed::Upload)
             }
             TaskKind::Publish {
+                project,
+                replace,
                 original,
                 edited,
                 revision,
             } => {
-                let path = browser::publish(&host, &path, &original, &edited)?;
+                // Bridge smoke is a local PTY/SFTP fixture. Never resolve
+                // its synthetic host through the machine's SSH configuration.
+                if std::env::args_os().nth(1).as_deref()
+                    == Some(std::ffi::OsStr::new("--smoke-bridge"))
+                {
+                    return Err("本地桥接测试已阻止 SSH 写入".into());
+                }
+                if let Some(root) = project.as_deref() {
+                    if root.host() != host
+                        || !root.contains(&path)
+                        || browser::ReadSession::default().project_read(root, &path)?
+                            != original.as_ref()
+                    {
+                        return Err("挂载项目已变更，未提交".into());
+                    }
+                } else if path.starts_with('/') {
+                    return Err("未确认的挂载目录，未提交".into());
+                }
+                let (path, backup) = if let Some(login) = replace {
+                    let mut spec = remote::agent_command(&host, remote::AgentOperation::Save)?;
+                    let mut command = std::process::Command::new(spec.program);
+                    let backup = if let Some(root) = project {
+                        if root.login() != login {
+                            return Err("SFTP 登录目录已变化".into());
+                        }
+                        *spec.args.last_mut().ok_or("缺少保存代理参数")? =
+                            forge_remote_agent::save::project_command().to_owned();
+                        command.args(spec.args);
+                        forge_remote_agent::save::save_project(
+                            command,
+                            &login,
+                            root.physical(),
+                            &path,
+                            &original,
+                            &edited,
+                        )?
+                    } else {
+                        command.args(spec.args);
+                        forge_remote_agent::save::save(command, &login, &path, &original, &edited)?
+                    };
+                    (path, Some(backup))
+                } else {
+                    (browser::publish(&host, &path, &original, &edited)?, None)
+                };
                 Ok(Completed::Publish(Published {
+                    backup,
                     baseline: original,
                     path,
                     text: edited,
@@ -135,6 +235,14 @@ impl Transfers {
             .chain(self.waiting.iter().map(|v| &v.0))
             .any(|r| r.publishing.as_ref() == Some(file))
     }
+    fn push_fast(&mut self, review: &review::Review) -> Result<(), String> {
+        // Do not park a session permit behind unrelated transfers. Once
+        // accepted, the caller starts this exact job in the same UI update.
+        if self.pending() != 0 {
+            return Err("有其他传输正在进行，未提交写入".into());
+        }
+        self.push(Job::publication(review, true).ok_or("缺少有效的原位保存核对信息")?)
+    }
     fn push(&mut self, job: Job) -> Result<(), String> {
         if self.pending() >= CAPACITY {
             return Err("传输队列已满，本次操作未加入".into());
@@ -146,11 +254,21 @@ impl Transfers {
                 format!("上传  {target}  ←  {}", source.source.display()),
                 None,
             ),
-            TaskKind::Publish { .. } => {
+            TaskKind::Publish { replace, .. } => {
                 if self.publishing(&job.file) {
                     return Err("此文档已有修订在队列中".into());
                 }
-                (format!("发布  {target}"), Some(job.file.clone()))
+                (
+                    format!(
+                        "{}  {target}",
+                        if replace.is_some() {
+                            "原位保存"
+                        } else {
+                            "发布新修订"
+                        }
+                    ),
+                    Some(job.file.clone()),
+                )
             }
         };
         self.next += 1;
@@ -207,7 +325,7 @@ impl Tab {
         let Content::Code(editor) = &mut self.content else {
             return false;
         };
-        let Origin::Remote { file, original } = &mut editor.origin else {
+        let Origin::Remote { file, original, .. } = &mut editor.origin else {
             return false;
         };
         if !Arc::ptr_eq(original, &published.baseline) {
@@ -224,14 +342,18 @@ impl Tab {
         Ok(Self {
             name: format!("SFTP  {}", file.leaf()),
             content: Content::Code(Box::new(Editor {
+                log: Default::default(),
                 colors: Default::default(),
                 doc,
                 read_id: Rc::new(()),
                 top: 0,
                 left: 0,
+                wrap_start: 0,
+                wrap_column: 0,
                 origin: Origin::Remote {
                     file,
                     original: original.into(),
+                    owner: Default::default(),
                 },
             })),
         })
@@ -281,12 +403,12 @@ impl Workspace {
             Err(e) => self.status = e,
             Ok(()) => {
                 self.status = "已加入传输队列".into();
-                self.drive(cx);
+                self.drive(None, cx);
             }
         }
         cx.notify();
     }
-    fn drive(&mut self, cx: &mut Context<Self>) {
+    fn drive(&mut self, fast: Option<review::FastSave>, cx: &mut Context<Self>) {
         let job = self.transfers.start();
         self.refresh_transfers();
         let Some(job) = job else { return };
@@ -296,14 +418,18 @@ impl Workspace {
                 .spawn(async move { job.execute() })
                 .await;
             let _ = this.update(cx, |s, cx| {
-                s.finish_transfer(result);
-                s.drive(cx);
+                s.finish_transfer(result, fast);
+                s.drive(None, cx);
                 cx.notify();
             });
         })
         .detach();
     }
-    fn finish_transfer(&mut self, result: Result<Completed, String>) {
+    fn finish_transfer(
+        &mut self,
+        result: Result<Completed, String>,
+        fast: Option<review::FastSave>,
+    ) {
         let Some(Record {
             mut row,
             publishing,
@@ -327,7 +453,17 @@ impl Workspace {
                     }
                 }
                 if let (Some(file), Completed::Publish(published)) = (publishing, completed) {
-                    row.label = format!("已发布  {}  {}", file.host, published.path);
+                    row.label = if let Some(backup) = &published.backup {
+                        format!(
+                            "已原位保存  {}  {}  ·  备份  {backup}",
+                            file.host, published.path
+                        )
+                    } else {
+                        format!(
+                            "已发布新修订 · 原文件未变  {}  {}",
+                            file.host, published.path
+                        )
+                    };
                     if !self
                         .tabs
                         .iter_mut()
@@ -336,12 +472,22 @@ impl Workspace {
                         row.label.push_str("  ·  原编辑标签已变化，请检查文件");
                     }
                 }
-                self.status = format!("完成  {}", row.label);
+                self.status = if fast.is_some()
+                    && row.label.starts_with("已原位保存")
+                    && !row.label.contains("原编辑标签已变化")
+                {
+                    "已原位保存（已备份）".into()
+                } else {
+                    format!("完成  {}", row.label)
+                };
             }
             Err(e) => {
                 row.state = "失败";
                 row.label = format!("{e}  ·  {}", row.label);
                 self.status = row.label.clone();
+                if let Some(attempt) = fast {
+                    attempt.failed(self, &e);
+                }
             }
         }
         self.transfers.remember(row);
@@ -399,7 +545,8 @@ impl Workspace {
         })
         .detach();
     }
-    pub fn save(&mut self) {
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        let fast = self.desk_index().is_some_and(|i| self.fast_save_enabled(i));
         let Some(Tab {
             content: Content::Code(e),
             ..
@@ -408,15 +555,12 @@ impl Workspace {
             return;
         };
         if let Some(file) = e.origin.remote() {
-            if self.transfers.publishing(file) {
-                self.status = "上次修订尚未完成，请稍后再保存".into();
+            if self.transfers.publishing(file) && !fast {
+                self.status = "正在写入远端，请稍后再保存".into();
             } else if !e.doc.dirty() {
                 self.status = "远程文档没有修改".into();
             } else {
-                self.prompt = Some(Prompt {
-                    mode: Mode::Publish,
-                    value: file.label(),
-                });
+                self.start_review(cx);
             }
         } else {
             self.status = match e.doc.save() {
@@ -425,33 +569,27 @@ impl Workspace {
             };
         }
     }
-    pub fn publish(&mut self, cx: &mut Context<Self>) {
-        let Some(Tab {
-            content: Content::Code(e),
-            ..
-        }) = self.tabs.get(self.active)
-        else {
-            return;
-        };
-        let Origin::Remote { file, original } = &e.origin else {
-            return;
-        };
-        let edited = match e.doc.export_text() {
-            Ok(text) => text.into(),
-            Err(err) => {
-                self.status = format!("{err}，可用 Ctrl+Shift+S 另存本地副本");
-                return;
+    pub(super) fn publish_review(
+        &mut self,
+        review: review::Review,
+        replace: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(job) = Job::publication(&review, replace) {
+            self.enqueue(job, cx);
+        } else {
+            self.status = "缺少完整的核对信息，未提交写入".into();
+        }
+    }
+    pub(super) fn publish_fast(&mut self, attempt: review::FastSave, cx: &mut Context<Self>) {
+        match self.transfers.push_fast(&attempt.review) {
+            Ok(()) => {
+                self.status = "正在通过 Linux 代理复核原文、备份并原位保存…".into();
+                self.drive(Some(attempt), cx);
             }
-        };
-        let job = Job {
-            file: file.clone(),
-            kind: TaskKind::Publish {
-                original: original.clone(),
-                edited,
-                revision: e.doc.stamp().0,
-            },
-        };
-        self.enqueue(job, cx);
+            Err(error) => attempt.failed(self, &error),
+        }
+        cx.notify();
     }
     pub fn upload(&mut self, file: RemoteFile, source: Upload, cx: &mut Context<Self>) {
         self.enqueue(
@@ -574,7 +712,7 @@ impl Workspace {
             return;
         }
         if entry.size > 1024 * 1024 {
-            self.status = "远程编辑上限为 1 MiB，可按 Enter 下载".into();
+            self.open_log(file, cx);
             return;
         }
         self.read_remote(file, None, cx);
@@ -596,6 +734,8 @@ mod tests {
         Job {
             file: file(n),
             kind: TaskKind::Publish {
+                replace: None,
+                project: None,
                 original: "a".into(),
                 edited: "b".into(),
                 revision: 1,
@@ -649,6 +789,7 @@ mod tests {
             unreachable!()
         };
         let response = Published {
+            backup: None,
             baseline: original.clone(),
             path: file(2).path,
             text,
@@ -675,5 +816,45 @@ mod tests {
         assert_eq!(&**original, "a初始");
         e.doc.undo();
         assert!(!tab.dirty());
+    }
+
+    #[test]
+    fn fast_save_dispatches_only_verified_replacement_to_an_idle_queue() {
+        use crate::review::{Review, State};
+        let mut review = Review::draft(
+            RemoteFile {
+                host: "fixture".into(),
+                path: "./src/a.rs".into(),
+            },
+            "a\n".into(),
+            Some("b\n".into()),
+            9,
+        );
+        let mut queue = Transfers::default();
+        assert!(queue.push_fast(&review).is_err());
+        review.state = State::Verified;
+        assert!(queue.push_fast(&review).is_err());
+        assert_eq!(queue.pending(), 0);
+        review.login = Some("/home/fixture".into());
+        queue.push_fast(&review).unwrap();
+        assert!(queue.push_fast(&review).is_err());
+        let job = queue.start().unwrap();
+        assert_eq!(job.file, review.file);
+        assert!(queue.push_fast(&review).is_err());
+        let TaskKind::Publish {
+            replace: Some(login),
+            project: None,
+            original,
+            edited,
+            revision,
+        } = job.kind
+        else {
+            panic!("automatic save must only use the agent replacement path");
+        };
+        assert_eq!(login, "/home/fixture");
+        assert!(std::sync::Arc::ptr_eq(&original, &review.original));
+        assert_eq!(edited.as_ref(), "b\n");
+        assert_eq!(revision, 9);
+        assert_eq!(queue.pending(), 1);
     }
 }

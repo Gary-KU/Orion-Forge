@@ -12,7 +12,8 @@ use std::{
 const NAME: &str = "workspace.layout";
 const SHELL: &str = "startup-v1";
 const LOCK: &str = "workspace.lock";
-const MAGIC: &str = "ForgeTerm/Layout/1";
+use crate::tiles::Tree;
+const MAGIC: &str = "ForgeTerm/Layout/2";
 const LIMIT: usize = 512 * 1024;
 const MAX_FILES: usize = 64;
 const MAX_COORD: usize = 16 * 1024 * 1024;
@@ -24,7 +25,7 @@ pub struct Layout {
     pub cwd: PathBuf,
     pub files: Vec<Location>,
     pub active: usize,
-    pub split: Option<usize>,
+    pub split: Option<Tree>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,7 +35,7 @@ pub struct Location {
     pub col: usize,
 }
 
-fn config_directory() -> Result<PathBuf, String> {
+pub(super) fn config_directory() -> Result<PathBuf, String> {
     if let Some(path) = env::var_os("FORGETERM_CONFIG_DIR") {
         return Ok(path.into());
     }
@@ -80,7 +81,7 @@ fn bad_component(name: &str) -> bool {
 
 // The Windows file picker and canonicalize can supply a verbatim drive path.
 // Normalize that one prefix in memory. Never accept a device prefix from disk.
-fn ordinary(path: &Path) -> Result<&str, String> {
+pub(super) fn ordinary(path: &Path) -> Result<&str, String> {
     let raw = path.to_str().ok_or(UNSAFE)?;
     #[cfg(windows)]
     let raw = raw.strip_prefix(r"\\?\").unwrap_or(raw);
@@ -131,7 +132,7 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
 }
 
 // Walk from the drive root down. Checking only the leaf follows parent junctions.
-fn inspect(path: &Path, file: bool, missing_ok: bool) -> Result<(), String> {
+pub(super) fn inspect(path: &Path, file: bool, missing_ok: bool) -> Result<(), String> {
     let path = Path::new(ordinary(path)?);
     let ancestors: Vec<_> = path.ancestors().collect();
     for ancestor in ancestors.into_iter().rev() {
@@ -162,7 +163,7 @@ pub fn check_directory(path: &Path) -> Result<(), String> {
     inspect(path, false, false)
 }
 
-fn lock(dir: &Path, create: bool) -> Result<File, String> {
+pub(super) fn check_config_path(dir: &Path) -> Result<(), String> {
     ordinary(dir)?;
     if dir.parent().is_none()
         || dir.components().any(|p| {
@@ -177,6 +178,11 @@ fn lock(dir: &Path, create: bool) -> Result<File, String> {
     {
         return Err("请使用独立的 ForgeTerm 配置目录".into());
     }
+    Ok(())
+}
+
+pub(super) fn lock(dir: &Path, create: bool) -> Result<File, String> {
+    check_config_path(dir)?;
     if create {
         inspect(dir, false, true)?;
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -193,7 +199,7 @@ fn lock(dir: &Path, create: bool) -> Result<File, String> {
     Ok(guard)
 }
 
-fn open_private(path: &Path, exclusive: bool) -> io::Result<File> {
+pub(super) fn open_private(path: &Path, exclusive: bool) -> io::Result<File> {
     let mut opts = OpenOptions::new();
     opts.write(true)
         .read(true)
@@ -229,9 +235,9 @@ fn validate(layout: &Layout) -> Result<(), String> {
         return Err("最多保存 64 个本地文件".into());
     }
     if layout.active >= count.max(1)
-        || layout
-            .split
-            .is_some_and(|i| i >= count || i == layout.active)
+        || layout.split.as_ref().is_some_and(|t| {
+            !t.valid(layout.active, count) || Tree::decode(&t.encode()).as_ref() != Some(t)
+        })
     {
         return Err(INVALID.into());
     }
@@ -266,7 +272,10 @@ fn crc32(bytes: &[u8]) -> u32 {
 
 fn encode(layout: &Layout) -> Result<Vec<u8>, String> {
     validate(layout)?;
-    let split = layout.split.map_or_else(|| "-".into(), |i| i.to_string());
+    let split = layout
+        .split
+        .as_ref()
+        .map_or_else(|| "-".into(), Tree::encode);
     let mut body = format!(
         "{}\t{}\t{split}\n{}\n",
         layout.files.len(),
@@ -317,7 +326,8 @@ fn decode(bytes: &[u8]) -> Result<Layout, String> {
         .ok()
         .and_then(|s| s.split_once('\n'))
         .ok_or(INVALID)?;
-    if header != format!("{MAGIC}\t{:08x}", crc32(body.as_bytes())) {
+    let legacy = header == format!("ForgeTerm/Layout/1\t{:08x}", crc32(body.as_bytes()));
+    if !legacy && header != format!("{MAGIC}\t{:08x}", crc32(body.as_bytes())) {
         return Err(INVALID.into());
     }
     let mut lines = body.strip_suffix('\n').ok_or(INVALID)?.split('\n');
@@ -331,7 +341,11 @@ fn decode(bytes: &[u8]) -> Result<Layout, String> {
         split: if split == "-" {
             None
         } else {
-            Some(number(split)?)
+            Some(if legacy {
+                Tree::pair(number(active)?, number(split)?, false, 50)
+            } else {
+                Tree::decode(split).ok_or(INVALID)?
+            })
         },
         cwd: stored_path(lines.next().ok_or(INVALID)?)?,
         files: Vec::with_capacity(count),
@@ -351,25 +365,47 @@ fn decode(bytes: &[u8]) -> Result<Layout, String> {
     Ok(layout)
 }
 
-fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+pub(super) fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    read_limited(path, LIMIT)
+}
+
+pub(super) fn read_limited(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, String> {
     let Some(meta) = metadata(path)? else {
         return Ok(None);
     };
-    if !meta.is_file() || meta.len() > LIMIT as u64 {
+    if !meta.is_file() || meta.len() > limit as u64 {
         return Err(INVALID.into());
     }
     let mut buf = Vec::new();
     let file = File::open(path).map_err(|e| e.to_string())?;
-    file.take(LIMIT as u64 + 1)
+    file.take(limit as u64 + 1)
         .read_to_end(&mut buf)
         .map_err(|e| e.to_string())?;
-    if buf.len() > LIMIT {
+    if buf.len() > limit {
         return Err(INVALID.into());
     }
     Ok(Some(buf))
 }
 
-fn commit(dir: &Path, name: &str, before: Option<&[u8]>, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn commit(
+    dir: &Path,
+    name: &str,
+    before: Option<&[u8]>,
+    bytes: &[u8],
+) -> Result<(), String> {
+    commit_limited(dir, name, before, bytes, LIMIT)
+}
+
+pub(super) fn commit_limited(
+    dir: &Path,
+    name: &str,
+    before: Option<&[u8]>,
+    bytes: &[u8],
+    limit: usize,
+) -> Result<(), String> {
+    if bytes.len() > limit {
+        return Err(INVALID.into());
+    }
     let path = dir.join(name);
     let nonce = RandomState::new().hash_one(std::process::id());
     let temp = dir.join(format!(".workspace-{nonce:016x}.tmp"));
@@ -380,7 +416,7 @@ fn commit(dir: &Path, name: &str, before: Option<&[u8]>, bytes: &[u8]) -> Result
             .and_then(|_| output.sync_all())
             .map_err(|e| e.to_string())?;
         drop(output);
-        if read_bytes(&path)?.as_deref() != before {
+        if read_limited(&path, limit)?.as_deref() != before {
             return Err("配置已被其他程序更改，请重试".into());
         }
         fs::rename(&temp, &path).map_err(|e| e.to_string())
@@ -392,19 +428,37 @@ fn commit(dir: &Path, name: &str, before: Option<&[u8]>, bytes: &[u8]) -> Result
 }
 
 fn save_at(dir: &Path, layout: &Layout) -> Result<(), String> {
+    save_named(dir, NAME, layout)
+}
+fn save_named(dir: &Path, name: &str, layout: &Layout) -> Result<(), String> {
     let bytes = encode(layout)?;
     check_directory(&layout.cwd)?;
     for loc in &layout.files {
         check_existing(&loc.path)?;
     }
     let _guard = lock(dir, true)?;
-    let before = read_bytes(&dir.join(NAME))?;
+    let before = read_bytes(&dir.join(name))?;
     if let Some(data) = &before {
         decode(data)?;
     }
-    commit(dir, NAME, before.as_deref(), &bytes)
+    commit(dir, name, before.as_deref(), &bytes)
 }
 
+const RESUME: &str = "resume.layout";
+pub(crate) fn save_resume(layout: &Layout) -> Result<(), String> {
+    save_named(&config_directory()?, RESUME, layout)
+}
+pub(crate) fn load_resume() -> Result<Option<Layout>, String> {
+    let dir = config_directory()?;
+    if !dir.exists() {
+        return Ok(None);
+    }
+    let _guard = lock(&dir, false)?;
+    read_bytes(&dir.join(RESUME))?
+        .as_deref()
+        .map(decode)
+        .transpose()
+}
 fn load_at(dir: &Path) -> Result<Layout, String> {
     let _guard = lock(dir, false)?;
     let bytes = read_bytes(&dir.join(NAME))?.ok_or("尚未保存工作区布局")?;
@@ -489,7 +543,7 @@ mod tests {
                 cwd: dir.clone(),
                 files,
                 active: 1,
-                split: Some(0),
+                split: Some(Tree::pair(1, 0, false, 50)),
             };
             Self { dir, layout }
         }
@@ -588,7 +642,7 @@ mod tests {
         let f = Fixture::new();
         let mut layout = f.layout.clone();
         for split in [1, 2, usize::MAX] {
-            layout.split = Some(split);
+            layout.split = Some(Tree::pair(layout.active, split, false, 50));
             assert!(encode(&layout).is_err());
         }
         layout = f.layout.clone();
@@ -632,6 +686,41 @@ mod tests {
         assert_eq!(
             ordinary(Path::new(r"\\?\C:\foo\bar")).unwrap(),
             r"C:\foo\bar"
+        );
+    }
+
+    #[test]
+    fn nested_layout_roundtrip_strict_and_legacy() {
+        let mut f = Fixture::new();
+        f.layout.files.push(Location {
+            path: f.dir.join("three.rs"),
+            row: 0,
+            col: 0,
+        });
+        let mut t = Tree::pair(0, 1, false, 63);
+        assert!(t.split(1, 2, true));
+        f.layout.split = Some(t);
+        let bytes = encode(&f.layout).unwrap();
+        assert_eq!(decode(&bytes).unwrap(), f.layout);
+        let text = std::str::from_utf8(&bytes).unwrap();
+        let body = text.split_once('\n').unwrap().1;
+        for bad in [
+            "v90,0,1",
+            "h50,0,0",
+            "v55,0,7",
+            "h50,0",
+            "v50,v50,v50,v50,0,1,2,3,4",
+            "h50,0,1,2",
+        ] {
+            let raw = body.replace("h63,0,v50,1,2", bad);
+            let data = format!("{MAGIC}\t{:08x}\n{raw}", crc32(raw.as_bytes()));
+            assert!(decode(data.as_bytes()).is_err());
+        }
+        let raw = body.replace("h63,0,v50,1,2", "0");
+        let data = format!("ForgeTerm/Layout/1\t{:08x}\n{raw}", crc32(raw.as_bytes()));
+        assert_eq!(
+            decode(data.as_bytes()).unwrap().split,
+            Some(Tree::pair(1, 0, false, 50))
         );
     }
 

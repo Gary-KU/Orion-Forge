@@ -20,6 +20,7 @@ pub(super) struct Channel {
     serial: u32,
     packet: Vec<u8>,
     pub deadline: Instant,
+    pub hardlink: bool,
 }
 
 impl Drop for Channel {
@@ -81,6 +82,7 @@ impl Channel {
             serial: 0,
             packet: Vec::new(),
             deadline,
+            hardlink: false,
         };
         thread::Builder::new()
             .name("sftp-subsystem".into())
@@ -101,7 +103,7 @@ impl Channel {
             })
             .map_err(|_| "无法启动 SFTP 通信线程")?;
         this.exchange(packet::INIT, 3, &[])?;
-        packet::negotiate(&this.packet)?;
+        this.hardlink = packet::negotiate(&this.packet)?;
         Ok(this)
     }
 

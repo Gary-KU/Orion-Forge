@@ -128,6 +128,8 @@ impl Workspace {
             self.open_checked(self.cwd.join(relative), None, Some(self.cwd.clone()), cx);
         } else if expanded {
             self.project.collapse(index);
+            self.motion
+                .disclose(crate::motion::Branch::Folder(relative), false);
         } else if !cancel {
             self.load_tree(self.cwd.clone(), relative, cx);
         }
@@ -168,6 +170,7 @@ impl Workspace {
                         s.navigation.set_root(root.clone());
                         s.cwd = root;
                         s.project = Project::default();
+                        s.reveal_section(Section::Project);
                     }
                 }
                 let status = match result {
@@ -175,8 +178,18 @@ impl Workspace {
                         let empty = entries.is_empty();
                         match s.project.insert(&relative, entries) {
                             Err(e) => e,
-                            Ok(()) if empty => "没有可见文件".into(),
-                            Ok(()) => String::new(),
+                            Ok(()) => {
+                                if !relative.as_os_str().is_empty() && s.section == Section::Project
+                                {
+                                    s.motion
+                                        .disclose(crate::motion::Branch::Folder(relative), true);
+                                }
+                                if empty {
+                                    "没有可见文件".into()
+                                } else {
+                                    String::new()
+                                }
+                            }
                         }
                     }
                     Err(e) => e,
@@ -194,6 +207,7 @@ impl Workspace {
         self.project.cancel.store(true, Ordering::Release);
         self.project.cancel = Arc::default();
         self.project.hits.clear();
+        self.reveal_section(Section::Project);
         self.project.show_tree = false;
         let cancel = self.project.cancel.clone();
         let root = self.cwd.clone();
@@ -237,7 +251,7 @@ impl Workspace {
                 } else {
                     e.doc.set_cursor(usize::MAX, usize::MAX);
                 }
-                e.reveal(self.grid);
+                e.reveal(self.grid, &self.prefs);
             }
             return;
         };
@@ -247,41 +261,7 @@ impl Workspace {
             "pageup" => page.saturating_sub(1),
             _ => (page + 1).min(count - 1),
         };
-        let Origin::Local(path) = &e.origin else {
-            return;
-        };
-        let path = path.clone();
-        e.read_id = Rc::new(());
-        let id = Rc::downgrade(&e.read_id);
-        if next == page {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { Document::load_page(path, next) })
-                .await;
-            let Some(id) = id.upgrade() else { return };
-            let _ = this.update(cx, |s, cx| {
-                for t in &mut s.tabs {
-                    if let Content::Code(e) = &mut t.content
-                        && Rc::ptr_eq(&id, &e.read_id)
-                    {
-                        match result {
-                            Ok(doc) => {
-                                e.doc = doc;
-                                e.top = 0;
-                                e.left = 0;
-                            }
-                            Err(err) => s.status = err,
-                        }
-                        cx.notify();
-                        break;
-                    }
-                }
-            });
-        })
-        .detach();
+        self.page_log(if key == "end" { u64::MAX } else { next }, cx);
     }
 }
 

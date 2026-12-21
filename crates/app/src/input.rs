@@ -2,22 +2,21 @@ use super::*;
 use std::ops::Range;
 use unicode_width::UnicodeWidthChar;
 
+mod editor;
+pub(crate) use editor::{EditDrag, edit_width, gutter};
+use editor::{Unit, edit_key};
+
 pub(crate) fn cell_width(c: char) -> usize {
-    if c == '\t' { 4 } else { c.width().unwrap_or(0) }
+    // Terminal frames already contain cells. Document tabs need the current
+    // visual column and are expanded only by the editor's layout code.
+    c.width().unwrap_or(0)
 }
 pub(crate) fn columns(line: &str, n: usize) -> usize {
-    line.chars().take(n).map(cell_width).sum()
-}
-impl Editor {
-    pub fn reveal(&mut self, grid: (u16, u16)) {
-        let (r, c) = self.doc.cursor();
-        let x: usize = self.doc.line_chars(r).take(c).map(cell_width).sum();
-        self.top = self.top.min(r).max((r + 1).saturating_sub(grid.1 as usize));
-        self.left = self
-            .left
-            .min(x)
-            .max((x + 8).saturating_sub(grid.0 as usize));
+    let prefix = &line.as_bytes()[..n.min(line.len())];
+    if prefix.iter().all(|b| (b' '..=b'~').contains(b)) {
+        return prefix.len();
     }
+    line.chars().take(n).map(cell_width).sum()
 }
 fn special(key: &str) -> Option<&'static [u8]> {
     Some(match key {
@@ -68,34 +67,89 @@ fn selected_text(frame: &Frame, from: (usize, usize), to: (usize, usize)) -> Str
     }
     rows.join("\r\n")
 }
+impl Prompt {
+    pub(super) fn mount_consent(&self) -> bool {
+        matches!(&self.mode, Mode::DropUpload(offer) if offer.authorizing())
+    }
+
+    pub(super) fn editable(&self) -> bool {
+        if self.mount_consent() {
+            return false;
+        }
+        matches!(
+            self.mode,
+            Mode::Hub
+                | Mode::Keys
+                | Mode::Quick(_)
+                | Mode::SerialLog(_)
+                | Mode::Switch(_)
+                | Mode::Replace(_)
+                | Mode::AddSsh
+                | Mode::AddSftp
+                | Mode::FilterProfiles
+                | Mode::RemoteDirectory { .. }
+                | Mode::DropUpload(_)
+                | Mode::Browse
+                | Mode::AgentSearch(_)
+                | Mode::Mkdir(_)
+                | Mode::Ssh
+                | Mode::Sftp
+                | Mode::Search
+                | Mode::Serial
+                | Mode::Telnet
+                | Mode::Hex
+        )
+    }
+}
+
 impl Workspace {
+    // Buttons and keyboard share the same cancellation path. The file browser
+    // must be restored when an operation opened from it is cancelled.
+    pub(super) fn prompt_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.marked.clear();
+        match key {
+            "escape" => {
+                if let Some(Prompt {
+                    mode:
+                        Mode::Upload(_, _, picker) | Mode::Mkdir(picker) | Mode::AgentSearch(picker),
+                    ..
+                }) = self.prompt.take()
+                {
+                    self.picker = Some(*picker);
+                }
+            }
+            "enter" => self.submit(cx),
+            _ => return,
+        }
+        cx.notify();
+        cx.stop_propagation();
+    }
+
     pub fn insert(&mut self, text: &str) {
-        if self.picker.is_some() {
+        if self.hub_open() {
+            self.hub_insert(text);
+            return;
+        }
+        if self.picker.is_some() || self.appearance.recording.is_some() {
             return;
         }
         if let Some(p) = &mut self.prompt {
-            if matches!(
-                p.mode,
-                Mode::AddSsh
-                    | Mode::AddSftp
-                    | Mode::Browse
-                    | Mode::AgentSearch(_)
-                    | Mode::Mkdir(_)
-                    | Mode::Ssh
-                    | Mode::Sftp
-                    | Mode::Find
-                    | Mode::Search
-                    | Mode::Serial
-                    | Mode::Telnet
-                    | Mode::Hex
-            ) && !text.contains(char::is_control)
+            if p.editable()
+                && !text.contains(char::is_control)
                 && p.value.len() + text.len() <= 1024
             {
+                if let Mode::Quick(files) = &mut p.mode {
+                    files.reset();
+                }
+                if let Mode::Switch(index) = &mut p.mode {
+                    *index = 0;
+                }
                 p.value.push_str(text);
             }
             return;
         }
         self.selection = None;
+        self.edit_drag = None;
         match self.tabs.get_mut(self.active).map(|t| &mut t.content) {
             Some(Content::Shell(s)) => {
                 if !s.term.send(text.as_bytes()) {
@@ -103,11 +157,62 @@ impl Workspace {
                 }
             }
             Some(Content::Code(e)) => {
-                e.doc.insert(text);
-                e.reveal(self.grid);
+                if text.contains('\0') {
+                    self.status = "文本不能包含空字节".into();
+                    return;
+                }
+                e.doc.set_default_crlf(self.prefs.crlf);
+                if let Err(error) = e.doc.insert_checked(text) {
+                    self.status = error;
+                    return;
+                }
+                e.reveal(self.grid, &self.prefs);
             }
             _ => {}
         }
+    }
+    pub(crate) fn paste(&mut self, cx: &mut Context<Self>) {
+        let editor = matches!(
+            self.tabs.get(self.active).map(|t| &t.content),
+            Some(Content::Code(_))
+        );
+        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+            if text.len() > 1024 * 1024 {
+                self.status = "粘贴上限为 1 MiB".into();
+            } else if !editor && self.prompt.is_none() && board::needs_preview(&text) {
+                let Some(Tab {
+                    content: Content::Shell(sh),
+                    ..
+                }) = self.tabs.get(self.active)
+                else {
+                    return;
+                };
+                self.prompt = Some(Prompt {
+                    mode: Mode::Paste(Rc::downgrade(&sh.id)),
+                    value: text,
+                });
+            } else {
+                self.insert(&text);
+            }
+        }
+    }
+    pub(crate) fn context_grid(
+        &mut self,
+        e: &MouseDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.prompt.is_some() || self.picker.is_some() || self.tabs.is_empty() {
+            return;
+        }
+        w.focus(&self.focus);
+        if matches!(&self.tabs[self.active].content, Content::Shell(_)) && self.prefs.right_paste {
+            self.paste(cx);
+        } else {
+            self.open_menu(hub::Menu::Surface, e.position, cx);
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
     pub fn copy(&mut self, cx: &mut Context<Self>) {
         if let Some(Tab {
@@ -122,15 +227,153 @@ impl Workspace {
             };
             cx.write_to_clipboard(ClipboardItem::new_string(text.trim_end().into()));
             self.status = "已复制终端文本".into();
+        } else {
+            self.copy_code(false, cx);
         }
     }
     pub fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let k = event.keystroke.key.as_str();
-        let m = event.keystroke.modifiers;
+        self.edit_drag = None;
+        let mut k = event.keystroke.key.as_str();
+        let mut m = event.keystroke.modifiers;
         let editor = matches!(
             self.tabs.get(self.active).map(|t| &t.content),
             Some(Content::Code(_))
         );
+        let bare_escape = k == "escape" && !m.modified();
+        if k == "enter" && self.repeated_history_enter(event.is_held) {
+            cx.stop_propagation();
+            return;
+        }
+        if k == "escape" && ((editor && event.is_held) || self.returning_escape(event.is_held)) {
+            cx.stop_propagation();
+            return;
+        }
+        if bare_escape && editor && !self.marked.is_empty() {
+            self.marked.clear();
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if self.hub_open() {
+            self.hub_key(event, cx);
+            return;
+        }
+        // Preserve bare F1 in running shells and full-screen terminal applications.
+        if k == "f1"
+            && !m.alt
+            && !m.platform
+            && !m.shift
+            && (m.control || self.welcome.is_some() || self.tabs.is_empty())
+            && self.prompt.is_none()
+            && self.picker.is_none()
+            && self.marked.is_empty()
+        {
+            if !event.is_held {
+                self.show_hub(hub::Page::Guide, String::new(), cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.appearance_open() {
+            if let Some(index) = self.appearance.recording {
+                if k == "escape" {
+                    self.appearance.recording = None;
+                    self.appearance.error.clear();
+                } else if event.is_held || matches!(k, "control" | "alt" | "shift" | "meta") {
+                } else if !m.control || m.platform {
+                    self.appearance.error = "请按 Ctrl 加上新按键".into();
+                } else {
+                    match self.keys.assign(index, k, m.shift, m.alt) {
+                        Ok(()) => {
+                            self.appearance.recording = None;
+                            self.appearance.error.clear();
+                        }
+                        Err(e) => self.appearance.error = e,
+                    }
+                }
+            } else if self.appearance.log_editor
+                && k == "enter"
+                && self.prompt.as_ref().is_some_and(|p| !p.value.is_empty())
+            {
+                self.style_choice(appearance::Choice::Log(appearance::Log::Add), cx);
+            } else if (self.appearance.page == 2 || self.appearance.log_editor) && k == "backspace"
+            {
+                if let Some(p) = &mut self.prompt {
+                    p.value.pop();
+                }
+            } else if (self.appearance.page == 2 || self.appearance.log_editor)
+                && !matches!(k, "enter" | "escape" | "tab")
+            {
+                return;
+            } else if k == "tab" {
+                self.style_choice(
+                    appearance::Choice::Page(
+                        (self.appearance.page + if m.shift { 6 } else { 1 }) % 7,
+                    ),
+                    cx,
+                );
+            } else {
+                self.appearance_key(k, cx);
+            }
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if self.prompt.is_none() && self.picker.is_none() && !m.platform && self.marked.is_empty() {
+            if m.control
+                && m.shift
+                && !m.alt
+                && k == "k"
+                && self.keys.translate_for(k, true, false, editor) == Some(("k", true, false))
+            {
+                if !event.is_held {
+                    self.show_commands(cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+            if !m.control && !m.shift && !m.alt && self.recall_key(k) {
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if self.prompt.is_none() && self.picker.is_none() && m.control && !m.platform {
+            let Some((key, shift, alt)) = self.keys.translate_for(k, m.shift, m.alt, editor) else {
+                cx.stop_propagation();
+                return;
+            };
+            k = key;
+            m.shift = shift;
+            m.alt = alt;
+            if !alt && !shift && matches!(k, "=" | "-" | "0") {
+                let face = if editor {
+                    &mut self.prefs.ty.editor
+                } else {
+                    &mut self.prefs.ty.terminal
+                };
+                match k {
+                    "=" => face.zoom(1),
+                    "-" => face.zoom(-1),
+                    _ => face.reset_zoom(editor),
+                }
+                self.reveal_layout = true;
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if self.prompt.is_none()
+            && self.picker.is_none()
+            && m.control
+            && !m.shift
+            && !m.alt
+            && (k == "," || k == "comma")
+        {
+            self.open_appearance(cx);
+            cx.stop_propagation();
+            return;
+        }
         if m.alt && k == "f4" {
             return;
         }
@@ -145,56 +388,186 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if self.operation.is_some() && k == "escape" {
+        if self.quick_key(k, m.shift, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.prompt.is_none() && self.welcome.is_none() {
+            if !m.platform && self.marked.is_empty() {
+                let consumed = match (k, m.control, m.alt, m.shift) {
+                    ("p", true, false, false) => {
+                        self.quick_files(cx);
+                        true
+                    }
+                    ("left" | "right", true, true, false) if self.split.is_some() => {
+                        self.next_tile(k == "left");
+                        true
+                    }
+                    ("enter", true, true, false) if self.split.is_some() => {
+                        self.toggle_max();
+                        true
+                    }
+                    ("r", true, false, false) => self.open_history(event.is_held, cx),
+                    ("f3" | "f4" | "f8", false, false, reverse) if self.paged() => {
+                        self.log_key(k, reverse, cx);
+                        true
+                    }
+                    ("f8", false, false, reverse) => self.diagnostic(reverse, cx),
+                    ("l", true, true, false) if self.can_session_log() => {
+                        self.open_serial_log();
+                        true
+                    }
+                    ("left" | "right", false, true, false)
+                        if editor || self.can_navigate(k == "right") =>
+                    {
+                        self.travel(k == "right");
+                        true
+                    }
+                    ("d", true, false, false) if editor => {
+                        if let Content::Code(ed) = &mut self.tabs[self.active].content {
+                            let count = ed.doc.select_next_occurrence();
+                            ed.reveal(self.grid, &self.prefs);
+                            self.status = if count == 0 {
+                                "光标处没有可选符号".into()
+                            } else {
+                                format!("已选 {count} 处 · Esc 取消")
+                            };
+                        }
+                        true
+                    }
+                    ("[" | "]", true, true, false) if self.split.is_some() => {
+                        self.adjust_tiles(if k == "[" { -5 } else { 5 });
+                        true
+                    }
+                    _ => false,
+                };
+                if consumed {
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+            if m.control && m.shift && !m.alt && k == "p" && !self.tabs.is_empty() {
+                self.act(Action::Switch, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if self.tabs.is_empty()
+                && self.operation.is_none()
+                && !m.control
+                && !m.alt
+                && !m.platform
+                && self.home_key(k, m.shift, cx)
+            {
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+        }
+        if matches!(self.prompt.as_ref().map(|p| &p.mode), Some(Mode::Switch(_)))
+            && matches!(k, "up" | "down" | "tab")
+        {
+            self.move_switcher(if k == "up" || (k == "tab" && m.shift) {
+                -1
+            } else {
+                1
+            });
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if self.prompt.is_none() && self.operation.is_some() && k == "escape" {
             self.dismiss();
             self.status.clear();
             cx.notify();
             cx.stop_propagation();
             return;
         }
-        if m.control && k == "v" && (m.shift || editor || self.prompt.is_some()) {
-            if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                if text.len() > 1024 * 1024 {
-                    self.status = "粘贴上限为 1 MiB".into();
-                } else if !editor && self.prompt.is_none() && text.contains(char::is_control) {
-                    self.prompt = Some(Prompt {
-                        mode: Mode::Paste,
-                        value: text,
-                    });
-                } else {
-                    self.insert(&text);
+        if matches!(
+            self.prompt.as_ref().map(|p| &p.mode),
+            Some(Mode::Publish(_))
+        ) {
+            match k {
+                "r" if m.control => self.review_action(review::Choice::Verify, cx),
+                "enter" if !event.is_held && m.control => {
+                    self.review_action(review::Choice::Replace, cx)
                 }
+                "enter" if !event.is_held => self.review_action(review::Choice::Publish, cx),
+                "escape" => self.review_action(review::Choice::Cancel, cx),
+                _ => (),
             }
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if self.prompt.is_none()
+            && editor
+            && m.control
+            && !m.shift
+            && (k == "f12" || (k == "space" && m.alt))
+            && self.tabs[self.active].remote_file().is_some()
+        {
+            self.dismiss();
+            self.ask_intel(k == "f12");
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if m.control && !m.alt && k == "v" && (m.shift || editor || self.prompt.is_some()) {
+            self.paste(cx);
         } else if self.prompt.is_some() {
             match k {
-                "escape" => {
+                "enter"
+                    if matches!(
+                        self.prompt.as_ref().map(|p| &p.mode),
+                        Some(Mode::DropUpload(_) | Mode::ConfirmFtProject(_))
+                    ) && (!m.control
+                        || m.platform
+                        || m.shift != self.prompt.as_ref().is_some_and(Prompt::mount_consent)
+                        || m.alt
+                        || event.is_held
+                        || !self.marked.is_empty()) => {}
+                "enter"
+                    if event.is_held
+                        && matches!(
+                            self.prompt.as_ref().map(|p| &p.mode),
+                            Some(Mode::Paste(_))
+                        ) => {}
+                "escape" | "enter" => return self.prompt_key(k, cx),
+                "u" if m.control
+                    && !m.alt
+                    && !self.prompt.as_ref().is_some_and(Prompt::mount_consent) =>
+                {
                     if let Some(Prompt {
                         mode:
-                            Mode::Upload(_, _, picker) | Mode::Mkdir(picker) | Mode::AgentSearch(picker),
-                        ..
-                    }) = self.prompt.take()
+                            Mode::RemoteDirectory { .. } | Mode::DropUpload(_) | Mode::FilterProfiles,
+                        value,
+                    }) = &mut self.prompt
                     {
-                        self.picker = Some(*picker);
+                        value.clear();
                     }
                 }
-                "enter" => self.submit(cx),
                 "backspace" => {
                     if let Some(p) = &mut self.prompt
-                        && !matches!(
-                            p.mode,
-                            Mode::Discard
-                                | Mode::Paste
-                                | Mode::DeleteProfile
-                                | Mode::Restore(_)
-                                | Mode::Publish
-                                | Mode::Upload(..)
-                        )
+                        && p.editable()
                     {
+                        if let Mode::Quick(files) = &mut p.mode {
+                            files.reset();
+                        }
+                        if let Mode::Switch(index) = &mut p.mode {
+                            *index = 0;
+                        }
                         p.value.pop();
                     }
                 }
                 _ => return,
             }
+        } else if editor && bare_escape && self.welcome.is_none() && self.escape_to_ssh() {
+            // Consume this event before dispatch can send it to the newly
+            // focused shell. A following physical Escape still reaches Vim.
+            cx.notify();
+            cx.stop_propagation();
+            return;
         } else if editor && k == "f5" {
             self.act(
                 if m.shift {
@@ -226,19 +599,62 @@ impl Workspace {
                 },
                 cx,
             );
+        } else if m.control
+            && !m.alt
+            && !m.shift
+            && !m.platform
+            && let [digit @ b'1'..=b'9'] = k.as_bytes()
+        {
+            let index = (digit - b'1') as usize;
+            if index < self.tabs.len() {
+                self.act(Action::Select(index), cx);
+            }
         } else if m.control && (m.shift || editor || matches!(k, "o" | "tab")) {
             match k {
+                "home" | "end" if editor && m.shift => {
+                    if let Content::Code(e) = &mut self.tabs[self.active].content {
+                        let limit = if k == "home" { 0 } else { usize::MAX };
+                        e.doc.extend_cursor(limit, limit);
+                        e.reveal(self.grid, &self.prefs);
+                    }
+                }
                 "pageup" | "pagedown" | "home" | "end" if editor => self.move_page(k, cx),
+                "b" if m.shift => self.toggle_sidebar(cx),
+                "l" if m.shift => self.cycle_theme(cx),
+                "e" if m.shift => self.act(Action::OpenRemote, cx),
+                "j" if m.shift => self.act(Action::SwitchPeer, cx),
                 "t" => self.act(self.new_terminal(), cx),
                 "w" => self.act(Action::Close, cx),
                 "o" => self.act(Action::Open, cx),
                 "space" if editor => self.act(Action::Complete, cx),
                 "s" if editor && m.shift => self.act(Action::SaveCopy, cx),
                 "s" if editor => self.act(Action::Save, cx),
-                "f" if m.shift => self.act(Action::Search, cx),
+                "f" if m.shift => self.act(
+                    if self.section == Section::Remote {
+                        Action::RemoteSearch
+                    } else {
+                        Action::Search
+                    },
+                    cx,
+                ),
                 "f" if editor => self.act(Action::Find, cx),
-                "c" if !editor => self.act(Action::Copy, cx),
-                "tab" if !self.tabs.is_empty() => self.select((self.active + 1) % self.tabs.len()),
+                "g" if editor && !m.shift && !m.alt => self.editor_prompt(None, cx),
+                "h" if editor && !m.shift && !m.alt => self.editor_prompt(Some(true), cx),
+                "c" if !m.alt => self.copy(cx),
+                "x" if editor && !m.shift && !m.alt => self.copy_code(true, cx),
+                "a" if editor && !m.shift && !m.alt => {
+                    if let Content::Code(e) = &mut self.tabs[self.active].content {
+                        e.doc.select_all();
+                        e.reveal(self.grid, &self.prefs);
+                    }
+                }
+                "/" | "slash" if editor && !m.shift && !m.alt => {
+                    if let Content::Code(e) = &mut self.tabs[self.active].content {
+                        e.doc.toggle_comment_for_path(e.origin.syntax_path());
+                        e.reveal(self.grid, &self.prefs);
+                    }
+                }
+                "tab" if !self.tabs.is_empty() => self.cycle_tab(m.shift),
                 "z" | "y" if editor => {
                     if let Content::Code(e) = &mut self.tabs[self.active].content {
                         if k == "y" || m.shift {
@@ -246,7 +662,7 @@ impl Workspace {
                         } else {
                             e.doc.undo()
                         }
-                        e.reveal(self.grid);
+                        e.reveal(self.grid, &self.prefs);
                     }
                 }
                 _ => return,
@@ -265,28 +681,26 @@ impl Workspace {
                         return;
                     };
                     self.selection = None;
+                    if k == "enter" && !m.control && !m.alt {
+                        s.capture_line();
+                    }
                     if !s.term.send(data) {
                         self.status = "终端忙或已退出".into();
                     }
                 }
                 Content::Code(e) => {
-                    let (row, _) = e.doc.cursor();
-                    match k {
-                        "left" => e.doc.move_by(-1, 0),
-                        "right" => e.doc.move_by(1, 0),
-                        "up" => e.doc.move_by(0, -1),
-                        "down" => e.doc.move_by(0, 1),
-                        "pageup" => e.doc.move_by(0, -(self.grid.1 as i32)),
-                        "pagedown" => e.doc.move_by(0, self.grid.1.into()),
-                        "home" => e.doc.set_cursor(row, 0),
-                        "end" => e.doc.set_cursor(row, usize::MAX),
-                        "backspace" => e.doc.backspace(),
-                        "delete" => e.doc.delete(),
-                        "enter" => e.doc.insert("\n"),
-                        "tab" => e.doc.insert("    "),
-                        _ => return,
+                    let ty = e.typography(self.prefs.ty);
+                    if !edit_key(
+                        &mut e.doc,
+                        k,
+                        m.shift,
+                        self.grid.1.into(),
+                        ty.tab_width,
+                        ty.spaces,
+                    ) {
+                        return;
                     }
-                    e.reveal(self.grid);
+                    e.reveal(self.grid, &self.prefs);
                 }
             }
         } else {
@@ -295,47 +709,90 @@ impl Workspace {
         cx.stop_propagation();
         cx.notify();
     }
-    fn coordinates(&self, pos: Point<Pixels>) -> (usize, usize) {
-        let row = (f32::from(pos.y - self.origin.y) / view::H) as usize;
-        let col = (f32::from(pos.x - self.origin.x) / view::W).round() as usize;
+    fn coordinates(&self, pos: Point<Pixels>) -> (usize, f32) {
+        let row =
+            (f32::from(pos.y - self.origin.y) / f32::from(self.face(self.active).height)) as usize;
+        let col = f32::from(pos.x - self.origin.x) / self.face(self.active).cell();
         (
             row.min(self.grid.1.saturating_sub(1) as usize),
-            col.min(self.grid.0 as usize),
+            col.clamp(0., self.grid.0.into()),
         )
     }
     pub fn click_grid(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         w.focus(&self.focus);
+        self.edit_drag = None;
         if self.prompt.is_some() || self.picker.is_some() {
             return;
         }
         let (y, x) = self.coordinates(e.position);
+        self.terminal_drag = false;
+        if e.modifiers.control
+            && let Some(link) = self.link_at(y, x.floor() as usize)
+        {
+            self.open_link(link, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if let Some(t) = self.tabs.get_mut(self.active) {
             match &mut t.content {
                 Content::Code(ed) => {
-                    let r = (y + ed.top).min(ed.doc.line_count() - 1);
-                    let col = x.saturating_sub(7) + ed.left;
-                    let mut width = 0;
-                    let offset = ed
-                        .doc
-                        .line(r)
-                        .chars()
-                        .take_while(|&c| {
-                            width += cell_width(c);
-                            width <= col
-                        })
-                        .count();
-                    ed.doc.set_cursor(r, offset);
+                    self.selection = None;
+                    let unit = Unit::at(
+                        e.click_count,
+                        x < gutter(self.prefs.ty.numbers, self.grid.0) as f32,
+                    );
+                    let pos = ed.hit(y, x, &self.prefs, self.grid, unit == Unit::Word);
+                    self.edit_drag =
+                        Some(EditDrag::start(&mut ed.doc, pos, unit, e.modifiers.shift));
                 }
-                Content::Shell(_) => self.selection = Some(((y, x), (y, x))),
+                Content::Shell(_) => {
+                    let pos = (y, x.round() as usize);
+                    self.terminal_drag = true;
+                    self.selection = Some((pos, pos));
+                }
             }
             cx.notify();
         }
     }
     pub fn drag(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if e.dragging()
+        if self.picker.is_some() || self.prompt.is_some() || !e.dragging() {
+            self.edit_drag = None;
+            let (row, col) = self.coordinates(e.position);
+            let hover = if self.picker.is_none()
+                && self.prompt.is_none()
+                && e.position.x >= self.origin.x
+                && e.position.y >= self.origin.y
+                && matches!(
+                    self.tabs.get(self.active).map(|t| &t.content),
+                    Some(Content::Shell(_))
+                ) {
+                self.link_at(row, col.floor() as usize)
+            } else {
+                None
+            };
+            if hover != self.link_hover {
+                self.link_hover = hover;
+                cx.notify();
+            }
+            return;
+        }
+        let (y, x) = self.coordinates(e.position);
+        if let Some(drag) = &mut self.edit_drag
+            && let Some(Tab {
+                content: Content::Code(ed),
+                ..
+            }) = self.tabs.get_mut(self.active)
+        {
+            let pos = ed.hit(y, x, &self.prefs, self.grid, drag.word());
+            if drag.update(&mut ed.doc, pos) {
+                ed.reveal(self.grid, &self.prefs);
+                cx.notify();
+            }
+        } else if self.terminal_drag
             && let Some((a, b)) = self.selection
         {
-            let end = self.coordinates(e.position);
+            let end = (y, x.round() as usize);
             if end != b {
                 self.selection = Some((a, end));
                 cx.notify();
@@ -353,29 +810,138 @@ impl Workspace {
             cx.notify();
             return;
         }
+        self.wheel_grid(self.active, e, cx);
+    }
+    pub(crate) fn wheel_grid(
+        &mut self,
+        index: usize,
+        e: &ScrollWheelEvent,
+        cx: &mut Context<Self>,
+    ) {
         let d = f32::from(e.delta.pixel_delta(px(H_SCROLL)).y);
         if d == 0. {
             return;
         }
-        let lines = (d / H_SCROLL).abs().ceil() as i32 * d.signum() as i32;
-        if let Some(t) = self.tabs.get_mut(self.active) {
+        if self.prefs.reduce_motion {
+            self.scroll_rows(
+                index,
+                (d / H_SCROLL).abs().ceil() as i32 * d.signum() as i32,
+                self.grid,
+            );
+        } else {
+            if self.board.scroll.as_ref().is_none_or(|v| v.index != index) {
+                self.board.scroll = Some(Glide::new(index));
+            }
+            let g = self.board.scroll.as_mut().unwrap();
+            g.target =
+                (g.target + d / H_SCROLL).clamp(g.applied as f32 - 120., g.applied as f32 + 120.);
+        }
+        cx.notify();
+    }
+    fn scroll_rows(&mut self, index: usize, lines: i32, grid: (u16, u16)) {
+        if lines == 0 {
+            return;
+        }
+        if let Some(t) = self.tabs.get_mut(index) {
             match &mut t.content {
                 Content::Shell(s) => {
+                    self.link_hover = None;
                     s.term.scroll(lines);
-                    self.selection = None;
+                    if index == self.active {
+                        self.selection = None;
+                    }
                 }
                 Content::Code(ed) => {
-                    ed.top = ed
-                        .top
-                        .saturating_add_signed(-(lines as isize))
-                        .min(ed.doc.line_count().saturating_sub(self.grid.1 as usize))
+                    if self.prefs.wrap {
+                        wrapped::Wrap::new(grid, ed.typography(self.prefs.ty)).scroll(ed, lines);
+                    } else {
+                        ed.top = ed
+                            .top
+                            .saturating_add_signed(-(lines as isize))
+                            .min(ed.doc.line_count().saturating_sub(grid.1 as usize))
+                    }
                 }
             }
-            cx.notify();
         }
+    }
+    pub(crate) fn glide_offset(&self, index: usize) -> f32 {
+        self.board
+            .scroll
+            .as_ref()
+            .filter(|v| v.index == index)
+            .map_or(0., |g| {
+                ((g.position - g.applied as f32) * f32::from(self.face(index).height))
+                    .clamp(-10., 10.)
+            })
+    }
+    pub(crate) fn tick_grid(&mut self, grids: &[(usize, (u16, u16))]) -> bool {
+        let Some(mut g) = self.board.scroll.take() else {
+            return false;
+        };
+        if !self.visible().contains(&Some(g.index))
+            || self.prompt.is_some()
+            || self.picker.is_some()
+        {
+            return false;
+        }
+        let elapsed = g.last.elapsed().as_secs_f32();
+        g.last = std::time::Instant::now();
+        let (delta, again) = g.step(elapsed);
+        self.scroll_rows(
+            g.index,
+            delta,
+            grids
+                .iter()
+                .find(|(i, _)| *i == g.index)
+                .map_or(self.grid, |(_, grid)| *grid),
+        );
+        if again {
+            self.board.scroll = Some(g);
+        }
+        again
+    }
+}
+pub(crate) struct Glide {
+    index: usize,
+    last: std::time::Instant,
+    target: f32,
+    position: f32,
+    applied: i32,
+}
+impl Glide {
+    fn new(index: usize) -> Self {
+        Self {
+            index,
+            last: std::time::Instant::now(),
+            target: 0.,
+            position: 0.,
+            applied: 0,
+        }
+    }
+    fn step(&mut self, dt: f32) -> (i32, bool) {
+        self.position +=
+            (self.target - self.position) * (1. - (-dt.clamp(0.001, 0.08) * 42.).exp());
+        let moving = (self.target - self.position).abs() > 0.025;
+        if !moving {
+            self.position = self.target;
+        }
+        let rows = self.position.round() as i32;
+        let delta = rows - self.applied;
+        self.applied = rows;
+        (delta, moving)
     }
 }
 const H_SCROLL: f32 = 20.;
+fn ime_columns(text: &str, utf16: usize) -> usize {
+    let mut offset = 0;
+    text.chars()
+        .take_while(|ch| {
+            offset += ch.len_utf16();
+            offset <= utf16
+        })
+        .map(cell_width)
+        .sum()
+}
 // GPUI on Windows routes committed WM_CHAR and IME results here. Preedit
 // text must never be sent to a shell until the input method commits it.
 impl EntityInputHandler for Workspace {
@@ -439,12 +1005,19 @@ impl EntityInputHandler for Workspace {
     }
     fn bounds_for_range(
         &mut self,
-        _: Range<usize>,
+        range: Range<usize>,
         _: Bounds<Pixels>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        Some(self.ime)
+        let mut bounds = self.ime;
+        if self.prompt.is_none() && !self.marked.is_empty() {
+            let cell = self.face(self.active).cell();
+            let extra = ime_columns(&self.marked, range.start) as f32 * cell;
+            bounds.origin.x = (bounds.origin.x + px(extra))
+                .min(self.origin.x + px(f32::from(self.grid.0.saturating_sub(1)) * cell));
+        }
+        Some(bounds)
     }
     fn character_index_for_point(
         &mut self,
@@ -458,7 +1031,35 @@ impl EntityInputHandler for Workspace {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn printable_prefix_matches_cell_width_with_control_and_mixed_text() {
+        for text in ["", "abcdef  ", "A\tB\r\n", "x\u{7f}z", "a中🙂e\u{301}"] {
+            for n in [0, 1, 2, 3, 5, usize::MAX] {
+                let expected: usize = text.chars().take(n).map(super::cell_width).sum();
+                assert_eq!(super::columns(text, n), expected, "{text:?}, {n}");
+            }
+        }
+    }
     use super::{Frame, selected_text, special};
+    #[test]
+    fn ime_and_scroll_follow_wide_glyphs_and_settle_without_drift() {
+        assert_eq!(super::ime_columns("中🙂a", 2), 2);
+        assert_eq!(super::ime_columns("中🙂a", 4), 5);
+        for hz in [60., 120., 144., 240.] {
+            let mut g = super::Glide::new(0);
+            g.target = 7.;
+            let mut sum = 0;
+            for _ in 0..200 {
+                let (d, again) = g.step(1. / hz);
+                sum += d;
+                if !again {
+                    break;
+                }
+            }
+            assert_eq!(sum, 7);
+            assert_eq!(g.step(0.02), (0, false));
+        }
+    }
     #[test]
     fn copy_backwards_across_wide_text() {
         let frame = Frame {
