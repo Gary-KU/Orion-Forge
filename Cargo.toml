@@ -1,12 +1,15 @@
 [workspace]
 members = ["crates/*"]
-exclude = ["compat/xattr"]
+exclude = ["compat/xattr", "compat/gpui"]
 resolver = "3"
 
 # zed-async-tar 0.5.0-zed requests xattr ^0.2, which uses the removed Linux
 # libc::ENOATTR. Remove this patch once GPUI's archive dependency moves to 1.x.
+# compat/gpui upgrades GPUI 0.2.2's Windows DirectX swapchain to a double-buffered
+# FLIP_DISCARD + SetMaximumFrameLatency(1) + ALLOW_TEARING direct HWND pipeline.
 [patch.crates-io]
 xattr = { path = "compat/xattr" }
+gpui = { path = "compat/gpui" }
 
 [profile.dev]
 debug = 0
