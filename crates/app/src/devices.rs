@@ -90,6 +90,16 @@ fn endpoint(host: &str, port: u16) -> String {
 
 impl Device {
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_stored()?;
+        if let Target::Telnet { host, port } = &self.target {
+            forge_terminal::Terminal::validate_telnet(host, *port)?;
+        }
+        Ok(())
+    }
+
+    // Legacy v1 presets used the more permissive endpoint grammar. Allow
+    // repair/delete without accepting them for new saves or connections.
+    fn validate_stored(&self) -> Result<(), String> {
         profiles::validate_name(&self.name)?;
         if let Some(group) = &self.group {
             profiles::validate_group(group)?;
@@ -160,7 +170,7 @@ fn decode(raw: Option<&[u8]>) -> Result<Vec<Device>, String> {
     if items.len() > MAX_ITEMS
         || items
             .iter()
-            .any(|d| d.validate().is_err() || !names.insert(d.name.to_lowercase()))
+            .any(|d| d.validate_stored().is_err() || !names.insert(d.name.to_lowercase()))
     {
         return Err(INVALID.into());
     }

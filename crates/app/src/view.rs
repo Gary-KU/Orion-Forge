@@ -27,6 +27,7 @@ pub(crate) use rail::Rail;
 #[derive(Default)]
 pub(super) struct Captions {
     keys: Vec<(String, String, String)>,
+    qualified: Vec<String>,
     width: usize,
     names: Vec<SharedString>,
     side: Vec<SharedString>,
@@ -46,8 +47,8 @@ impl Captions {
         // GPUI turns owned Strings into SharedString during element construction.
         // Convert once on invalidation so both text elements share their data
         // across frames. Only strip labels depend on the window width.
-        let captions = |columns| {
-            labels::captions(tabs, columns)
+        let captions = |names: &[String], columns| {
+            labels::fit_all(names, columns)
                 .into_iter()
                 .map(SharedString::from)
                 .collect::<Vec<_>>()
@@ -60,7 +61,8 @@ impl Captions {
                     (a.to_owned(), b.to_owned(), c.to_owned())
                 })
                 .collect();
-            self.side = captions(SIDE_WIDTH);
+            self.qualified = labels::qualified_names(tabs);
+            self.side = captions(&self.qualified, SIDE_WIDTH);
             self.numbers.truncate(tabs.len());
             for i in self.numbers.len()..tabs.len() {
                 self.numbers.push(format!("{:02}", i + 1).into());
@@ -70,7 +72,7 @@ impl Captions {
         self.names = if width == SIDE_WIDTH {
             self.side.clone()
         } else {
-            captions(width)
+            captions(&self.qualified, width)
         };
     }
 }

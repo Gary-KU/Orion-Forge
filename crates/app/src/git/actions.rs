@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone)]
 pub(crate) enum Op {
     Open,
+    Status,
     Refresh,
     Branch,
     Filter(bool),
@@ -227,6 +228,7 @@ impl Workspace {
                     repo.reload(cx);
                 }
             }
+            Op::Status => repo.request(Query::Status, cx),
             Op::Refresh => {
                 repo.request(Query::Status, cx);
                 repo.reload(cx);
@@ -259,16 +261,10 @@ impl Workspace {
             }
             Op::More => {
                 let mut m = repo.model.borrow_mut();
-                if m.loading() {
+                if m.loading() || !m.more {
                     return;
                 }
-                if m.rows.len() >= WINDOW {
-                    m.rows.clear();
-                    m.clear_selection();
-                    m.scroll = Default::default();
-                }
                 m.search_left = 5;
-                m.error = None;
                 drop(m);
                 repo.more(cx)
             }

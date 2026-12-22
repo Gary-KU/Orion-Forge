@@ -151,6 +151,15 @@ impl Controls {
         };
         let port = format!("{} · {} · {}{suffix}", cfg.port, cfg.baud, cfg.protocol());
         group = group.child(button(&port, action, false, true, Some(dot)));
+        if panel && self.state == SerialState::Waiting {
+            group = group.child(button(
+                "停止重试",
+                Tool::Wire(SerialControl::StopRetry),
+                false,
+                true,
+                None,
+            ));
+        }
         if panel || room >= 334. {
             group = group.child(button("HEX", Tool::Hex, false, true, None));
         }

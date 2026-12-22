@@ -25,6 +25,20 @@ const WINDOW: usize = 10_000;
 const NO_ROOT: &str = "请先打开本地仓库，或在当前 SSH 会话中绑定并授权仓库根目录";
 const REVOKED: &str = "项目或连接已变化，请从对应会话重新打开 Git";
 
+// Git shares the index transport. Translate only the client's transport
+// diagnostics, never turn a repository or authorization error into a key error.
+fn remote_git_error(reason: String) -> String {
+    if reason.starts_with("索引代理不可用") {
+        "远端 Git 通道不可用。后台 SSH 需已核验的主机密钥和公钥登录，不复用终端密码。请核对连接与 Linux 代理 ~/.local/bin/forge-remote-agent（--index-stdio v2）。".into()
+    } else if reason.starts_with("索引代理响应超时") {
+        "远端 Git 查询超时，请检查 SSH 连接或缩小查询范围".into()
+    } else if reason.starts_with("索引请求或响应无效") {
+        "远端 Git 请求或响应无效，请检查项目路径、输入与代理协议（--index-stdio v2）".into()
+    } else {
+        reason
+    }
+}
+
 #[derive(Clone)]
 enum Source {
     Local(PathBuf),
@@ -173,6 +187,7 @@ pub(crate) struct Model {
     pub patch: Option<Patch>,
     pub more: bool,
     pub error: Option<String>,
+    log_error: Option<String>,
     pub scroll: UniformListScrollHandle,
     pub revoked: bool,
     jobs: [Slot; 4],
@@ -189,11 +204,96 @@ impl Model {
     pub fn fetching(&self) -> bool {
         self.jobs[DETAIL].0.is_some() || self.jobs[DIFF].0.is_some()
     }
+    pub fn problem(&self) -> Option<&str> {
+        self.log_error.as_deref().or(self.error.as_deref())
+    }
+    pub fn status_action(&self, graph_active: bool) -> (&'static str, Op) {
+        if self.status_error.is_some() {
+            ("重试", Op::Status)
+        } else if graph_active && self.jobs[STATUS].0.is_none() {
+            ("刷新", Op::Refresh)
+        } else {
+            ("刷新", Op::Status)
+        }
+    }
+    pub fn empty_message(&self) -> Option<&'static str> {
+        if !self.rows.is_empty() || self.problem().is_some() {
+            None
+        } else if self.loading() {
+            Some("正在读取提交…")
+        } else if self.more {
+            Some("当前范围未找到匹配")
+        } else {
+            Some("未找到提交")
+        }
+    }
+    pub fn footer(&self) -> String {
+        if self.log_error.is_some() {
+            return if self.skip == 0 {
+                "提交读取失败".into()
+            } else {
+                format!("后续读取失败 · 已查 {} 条", self.skip)
+            };
+        }
+        if self.loading() {
+            "正在读取…".into()
+        } else if self.fetching() {
+            "正在读取详情…".into()
+        } else if self.search.is_empty() {
+            format!("{} 条提交", self.skip)
+        } else {
+            format!(
+                "已查 {} 条   ·   本页 {} 个结果",
+                self.skip,
+                self.rows.len()
+            )
+        }
+    }
+    pub fn page_action(&self) -> Option<(&'static str, Op)> {
+        if !self.more || self.loading() || self.revoked {
+            None
+        } else if self.log_error.is_some() {
+            Some((
+                "重试",
+                if self.skip == 0 {
+                    Op::Refresh
+                } else {
+                    Op::More
+                },
+            ))
+        } else {
+            Some(("继续加载", Op::More))
+        }
+    }
+    fn start(&mut self, kind: usize) -> Arc<AtomicBool> {
+        match kind {
+            STATUS => {
+                self.status = None;
+                self.status_error = None;
+            }
+            LOG => self.log_error = None,
+            // A later click in the old window takes precedence over a pending
+            // window replacement. Regular appends need no cancellation.
+            DETAIL | DIFF if self.remaining_rows() < PAGE => self.jobs[LOG].cancel(),
+            _ => {}
+        }
+        self.jobs[kind].start()
+    }
+    fn fail(&mut self, kind: usize, error: String) {
+        match kind {
+            STATUS => self.status_error = Some(error),
+            LOG => self.log_error = Some(error),
+            _ => self.error = Some(error),
+        }
+    }
+    fn remaining_rows(&self) -> usize {
+        WINDOW.saturating_sub(self.rows.len())
+    }
     pub fn next_on_scroll(&self) -> bool {
         self.more
             && !self.loading()
-            && self.error.is_none()
-            && self.rows.len() < WINDOW
+            && self.problem().is_none()
+            && self.remaining_rows() >= PAGE
             && (self.search.is_empty() || self.search_left > 0)
     }
     fn clear_selection(&mut self) {
@@ -211,10 +311,20 @@ impl Model {
         self.skip = 0;
         self.more = true;
         self.error = None;
+        self.log_error = None;
         self.search_left = 5;
         self.scroll = Default::default();
     }
     fn append(&mut self, commits: Vec<Commit>, scanned: usize) {
+        // Only a validated, current response can replace the visible batch.
+        // Searches may return fewer matches than scanned records, so the
+        // remaining space need not be a multiple of PAGE. Keep lane continuity.
+        if commits.len() > self.remaining_rows() {
+            self.rows.clear();
+            self.clear_selection();
+            self.error = None;
+            self.scroll = Default::default();
+        }
         self.more = scanned == PAGE;
         self.skip += scanned;
         self.search_left = self.search_left.saturating_sub(1);
@@ -275,7 +385,7 @@ impl Repo {
             Query::Detail { .. } => DETAIL,
             Query::Diff { .. } => DIFF,
         };
-        let token = self.model.borrow_mut().jobs[kind].start();
+        let token = self.model.borrow_mut().start(kind);
         let flag = token.clone();
         let client = self.client.clone();
         let root = match &self.source {
@@ -299,7 +409,8 @@ impl Repo {
                     if stopped() {
                         return Err("已取消".into());
                     }
-                    let result = backend::remote(&mut c, &project, query, stopped);
+                    let result =
+                        backend::remote(&mut c, &project, query, stopped).map_err(remote_git_error);
                     if stopped() {
                         c.reset();
                     }
@@ -341,8 +452,7 @@ impl Repo {
                     Ok(Reply::Diff(text)) => {
                         m.patch = Some(Patch::new(file.unwrap_or_default(), text))
                     }
-                    Err(e) if kind == STATUS => m.status_error = Some(e),
-                    Err(e) => m.error = Some(e),
+                    Err(e) => m.fail(kind, e),
                 }
                 drop(m);
                 if let Some(sha) = first {

@@ -50,15 +50,24 @@ impl Workspace {
         };
         self.ask(Mode::Hex {
             owner: Rc::downgrade(&sh.id),
+            generation: sh.term.serial_generation(),
             error: None,
         });
     }
 
-    pub(crate) fn queue_hex(&mut self, owner: &Weak<()>, bytes: &[u8]) -> Result<(), String> {
+    pub(crate) fn queue_hex(
+        &mut self,
+        owner: &Weak<()>,
+        generation: Option<u64>,
+        bytes: &[u8],
+    ) -> Result<(), String> {
         let Some(Content::Shell(sh)) = self.tabs.get_mut(self.active).map(|t| &mut t.content)
         else {
             return Err("目标会话已变化，未发送".into());
         };
+        if sh.term.serial_generation() != generation {
+            return Err("串口连接已变化，未发送。请重新打开 HEX 确认".into());
+        }
         let serial = sh.term.serial_state();
         if serial.is_some_and(|s| s != SerialState::Connected) {
             return Err("串口未连接。请在连接后重新发送".into());
@@ -68,16 +77,20 @@ impl Workspace {
             &sh.id,
             bytes,
             serial.is_some().then_some(&mut sh.hex),
-            |data| sh.term.send_raw(data),
+            |data| sh.term.send_raw_for(data, generation),
         )?;
         self.status = format!("HEX 已入队 {} 字节", bytes.len());
         Ok(())
     }
 
     pub(crate) fn hex_history(&self, prompt: &Prompt, cx: &mut Context<Self>) -> Option<Div> {
-        let Mode::Hex { owner, .. } = &prompt.mode else {
+        let Mode::Hex {
+            owner, generation, ..
+        } = &prompt.mode
+        else {
             return None;
         };
+        let generation = *generation;
         let sh = self.serial_session()?;
         if !owner.ptr_eq(&Rc::downgrade(&sh.id)) || sh.hex.0.is_empty() {
             return None;
@@ -96,12 +109,12 @@ impl Workspace {
                     .on_click(cx.listener(move |s, click: &ClickEvent, w, cx| {
                         cx.stop_propagation();
                         if click.click_count() != 1
-                            || !matches!(&s.prompt, Some(Prompt {mode:Mode::Hex {owner:id,..},..}) if id.ptr_eq(&owner))
+                            || !matches!(&s.prompt, Some(Prompt {mode:Mode::Hex {owner:id, generation:current,..},..}) if id.ptr_eq(&owner) && *current == generation)
                             || !s.serial_session().is_some_and(|sh| sh.hex.0.iter().any(|x| Rc::ptr_eq(x, &bytes))) {
                             return;
                         }
                         w.focus(&s.focus);
-                        match s.queue_hex(&owner, &bytes) {
+                        match s.queue_hex(&owner, generation, &bytes) {
                             Ok(()) => {
                                 s.prompt = None;
                                 s.marked.clear();

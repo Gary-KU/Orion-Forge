@@ -32,6 +32,21 @@ pub(super) enum Field {
     Group,
     None,
 }
+impl Field {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Address => "SSH 主机",
+            Self::User => "登录用户",
+            Self::SshPort | Self::TelnetPort => "端口",
+            Self::Host => "Telnet 主机",
+            Self::Port => "串口",
+            Self::Baud => "波特率",
+            Self::Name => "会话名称",
+            Self::Group => "分组",
+            Self::None => "输入",
+        }
+    }
+}
 #[derive(Default)]
 struct Favorite {
     enabled: bool,
@@ -87,6 +102,9 @@ pub(crate) struct Form {
     pub(super) scan: Rc<()>,
     pub(super) id: Rc<()>,
     pub(super) busy: Busy,
+    // An invalid insertion leaves the old text intact. Never submit that
+    // text accidentally, even after a focus change or protocol switch.
+    rejected: Vec<(Kind, Field, &'static str)>,
     // A hidden protocol never supplies a name/group to another protocol.
     favorites: [Favorite; 4],
     text: [String; 7],
@@ -113,6 +131,7 @@ impl Form {
             scan: Rc::new(()),
             id: Rc::new(()),
             busy: Busy::Idle,
+            rejected: Vec::new(),
         };
         form.active = form.first();
         form
@@ -180,6 +199,38 @@ impl Form {
     pub(super) fn save(&self) -> bool {
         self.favorites[self.kind as usize].enabled
     }
+    fn blocked(&self) -> Option<String> {
+        self.rejected
+            .iter()
+            .rev()
+            .find_map(|&(kind, field, reason)| {
+                (kind == self.kind && (self.save() || !matches!(field, Field::Name | Field::Group)))
+                    .then(|| {
+                        format!(
+                            "{reason}。请重新输入「{}」或按 Ctrl+U 清空该字段",
+                            field.label()
+                        )
+                    })
+            })
+    }
+    pub(super) fn corrected(&mut self, field: Field) {
+        self.rejected
+            .retain(|&(k, f, _)| k != self.kind || f != field);
+        self.error = self.blocked();
+    }
+    pub(super) fn insert(&mut self, current: &mut String, text: &str) {
+        if !self.editable() || text.is_empty() {
+            return;
+        }
+        let result = hub::field::insert(current, &mut self.caret, &mut self.selected, text);
+        self.corrected(self.active);
+        if let Err(reason) = result {
+            self.rejected.push((self.kind, self.active, reason));
+            self.error = self.blocked();
+        } else if text.len() > 1 {
+            self.split_port_paste(current);
+        }
+    }
     pub(super) fn value(&self, key: Field) -> &str {
         let fav = &self.favorites[self.kind as usize];
         match key {
@@ -221,6 +272,23 @@ impl Form {
             mode: Mode::Connect(Box::new(self)),
             value,
         }
+    }
+    pub(super) fn launch_failed(&mut self, current: &mut String, reason: String) {
+        self.busy = Busy::Idle;
+        let saved = self.editing.is_some();
+        if saved && self.kind == Kind::Ssh {
+            // Adding an SSH favorite succeeded. Retrying should only connect,
+            // not add the same favorite again. The saved fields remain available.
+            self.editing = None;
+            if self.save() {
+                self.change(Intent::SaveToggle, current);
+            }
+        }
+        self.error = Some(if saved {
+            format!("会话已保存 · {reason}")
+        } else {
+            reason
+        });
     }
     pub(super) fn cycle(&mut self, back: bool, current: &mut String) {
         let mut fields = match self.kind {
@@ -270,11 +338,13 @@ impl Form {
                     .and_then(|p| p.get(i))
                 {
                     self.text[Field::Port as usize] = p.name.clone();
+                    self.corrected(Field::Port);
                     self.load_field(Field::Port, current, true);
                 }
             }
             Intent::Baud(n) => {
                 self.text[Field::Baud as usize] = n.to_string();
+                self.corrected(Field::Baud);
                 self.load_field(Field::Baud, current, true);
             }
             Intent::Advanced => self.advanced = !self.advanced,
@@ -296,6 +366,7 @@ impl Form {
             Intent::Reconnect => self.config.auto_reconnect = !self.config.auto_reconnect,
             _ => (),
         }
+        self.error = self.blocked();
     }
     fn ssh(&self) -> Result<String, String> {
         let mut host = self.value(Field::Address).trim().to_owned();
@@ -340,10 +411,14 @@ impl Form {
         {
             self.text[Field::Port as usize] = port.into();
             self.text[Field::Baud as usize] = baud.into();
+            self.corrected(Field::Baud);
             self.load_field(Field::Port, current, false);
         }
     }
     pub(super) fn plan(&self) -> Result<Plan, String> {
+        if let Some(error) = self.blocked() {
+            return Err(error);
+        }
         let target = match self.kind {
             Kind::Ssh => return self.ssh().map(Plan::Ssh),
             Kind::Shell => {
@@ -373,9 +448,7 @@ impl Form {
                     format!("{raw}:{port}")
                 };
                 let (host, port) = connect::endpoint(&endpoint)?;
-                if host.len() > 253 || host.starts_with('-') {
-                    return Err("请输入有效的 Telnet 主机名或 IP".into());
-                }
+                Terminal::validate_telnet(&host, port)?;
                 Target::Telnet { host, port }
             }
             Kind::Serial => {

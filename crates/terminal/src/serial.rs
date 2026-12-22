@@ -35,6 +35,7 @@ pub enum SerialState {
 pub enum SerialControl {
     Disconnect,
     Reconnect,
+    StopRetry,
     Dtr(bool),
     Rts(bool),
     LocalEcho(bool),
@@ -72,6 +73,14 @@ impl Terminal {
                 l.state.lock().unwrap().phase
             }
         })
+    }
+    /// Bind delayed UI actions to the current device, including while offline.
+    /// A new physical connection always invalidates the previous generation.
+    pub fn serial_generation(&self) -> Option<u64> {
+        self.screen
+            .serial
+            .get()
+            .map(|link| link.state.lock().unwrap().generation)
     }
     pub fn serial_control(&self, control: SerialControl) -> Result<(), String> {
         let link = self.screen.serial.get().ok_or("当前标签不是串口")?;
@@ -157,7 +166,11 @@ impl Link {
     fn control(&self, screen: &Screen, control: SerialControl) -> Result<(), String> {
         let mut state = self.state.lock().unwrap();
         match control {
-            SerialControl::Disconnect | SerialControl::Reconnect => {
+            // The device can finish reconnecting while a stale button click
+            // is being dispatched. Test and act under the same state lock.
+            SerialControl::Reconnect if state.phase == SerialState::Connected => return Ok(()),
+            SerialControl::StopRetry if state.phase != SerialState::Waiting => return Ok(()),
+            SerialControl::Disconnect | SerialControl::Reconnect | SerialControl::StopRetry => {
                 let connecting = control == SerialControl::Reconnect;
                 state.generation = state.generation.wrapping_add(1);
                 state.immediate = connecting;
@@ -168,6 +181,8 @@ impl Link {
                 };
                 state.notice = Some(if connecting {
                     "正在重连"
+                } else if control == SerialControl::StopRetry {
+                    "已停止重试，可手动重连"
                 } else {
                     "已手动断开，未发送的输入不会重发"
                 });
@@ -192,6 +207,7 @@ impl Link {
         if state.phase != SerialState::Connected || screen.exited.load(Ordering::Acquire) {
             return;
         }
+        state.generation = state.generation.wrapping_add(1);
         if state.config.auto_reconnect {
             state.phase = SerialState::Waiting;
             state.notice = Some("串口断开，正在重连。未完成的输入不会重发");
@@ -238,6 +254,7 @@ impl Link {
                 continue;
             }
             if let Ok(pair) = result {
+                state.generation = state.generation.wrapping_add(1);
                 state.phase = SerialState::Connected;
                 state.notice = Some("已重新连接");
                 screen.mark_changed();
@@ -263,12 +280,18 @@ impl Link {
 impl Screen {
     // Serialize only UART submissions with disconnect. A key or an entire
     // paste must either belong to the old queue or be rejected while offline.
-    pub(super) fn queue_input(&self, submit: impl FnOnce() -> bool) -> bool {
+    pub(super) fn queue_input_for(
+        &self,
+        expected: Option<u64>,
+        submit: impl FnOnce() -> bool,
+    ) -> bool {
         if let Some(link) = self.serial.get() {
             let state = link.state.lock().unwrap();
-            state.phase == SerialState::Connected && submit()
+            state.phase == SerialState::Connected
+                && expected.is_none_or(|id| id == state.generation)
+                && submit()
         } else {
-            submit()
+            expected.is_none() && submit()
         }
     }
 }
@@ -282,7 +305,11 @@ struct SerialReader<'a, R> {
 impl<R: Read> Read for SerialReader<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         while !self.screen.exited.load(Ordering::Acquire) && self.link.connected() {
-            match self.reader.read(buf) {
+            let result = self.reader.read(buf);
+            if self.screen.exited.load(Ordering::Acquire) || !self.link.connected() {
+                return Ok(0);
+            }
+            match result {
                 // Rust on Windows maps ERROR_OPERATION_ABORTED to TimedOut.
                 // serial2 idle timeouts have no OS code. A driver cancelling
                 // pending reads on unplug must not leave us spinning forever.
@@ -391,6 +418,15 @@ fn echo(screen: &Screen, data: &[u8]) {
     screen.mark_changed();
 }
 
+// Keep in-flight large packets in the bounded budget until the writer has
+// either delivered them or discarded their tail on cancellation/error.
+struct InFlight<'a>(&'a AtomicUsize, usize);
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(self.1, Ordering::Relaxed);
+    }
+}
+
 fn pump_input(
     mut writer: impl DeviceWriter,
     rx: &Receiver<Vec<u8>>,
@@ -415,18 +451,31 @@ fn pump_input(
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
         };
-        pending.fetch_sub(data.len(), Ordering::Relaxed);
+        let _in_flight = InFlight(pending, data.len());
         for chunk in data.chunks(block) {
             if screen.exited.load(Ordering::Acquire) || !link.connected() {
                 return Ok(());
             }
             sync_lines(&writer, screen, link, &mut applied);
-            if screen.exited.load(Ordering::Acquire) || !link.connected() {
-                return Ok(());
+            // write_all would retry short writes and EINTR internally even
+            // after Disconnect had already closed this generation.
+            let mut remaining = chunk;
+            while !remaining.is_empty() {
+                if screen.exited.load(Ordering::Acquire) || !link.connected() {
+                    return Ok(());
+                }
+                match writer.write(remaining) {
+                    Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                    Ok(n) => remaining = &remaining[n..],
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
             }
-            writer.write_all(chunk)?;
         }
-        let local_echo = link.state.lock().unwrap().config.local_echo;
+        let local_echo = {
+            let state = link.state.lock().unwrap();
+            state.phase == SerialState::Connected && state.config.local_echo
+        };
         if local_echo {
             echo(screen, &data);
         }

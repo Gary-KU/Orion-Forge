@@ -9,12 +9,57 @@ use std::{ops::Range, time::Instant};
 
 pub(crate) const SESSION_HEADER: f32 = 42.;
 pub(crate) const SESSION_ROW: f32 = 32.;
+pub(crate) const GROUP_HEADER: f32 = 41.;
+
+// Clamp after subtracting the group's origin and applying overscan. Casting
+// negative coordinates to usize first would mount two rows arbitrarily far
+// below the viewport.
+fn row_range(view: Range<f32>, y: f32, h: f32, count: usize) -> Range<usize> {
+    let first = ((view.start - y) / h).floor() as usize;
+    let end = ((view.end - y) / h).ceil() as usize;
+    first.min(count)..end.min(count)
+}
+
+pub(crate) struct SessionGroup {
+    pub height: f32,
+    pub offscreen: bool,
+    pub rows: Range<usize>,
+}
+
+impl SessionGroup {
+    /// Reserve exactly the same vertical extent for a mounted group and its
+    /// spacer. Host empty states and favorite filters add one leading row.
+    pub(crate) fn layout(
+        view: Range<f32>,
+        top: &mut f32,
+        row_h: f32,
+        count: usize,
+        leading_row: bool,
+        overscan: usize,
+    ) -> Self {
+        let y = *top;
+        let header = GROUP_HEADER + if leading_row { row_h } else { 0. };
+        let height = header + row_h * count as f32;
+        *top += height;
+        let pad = overscan as f32 * row_h;
+        let view = view.start - pad..view.end + pad;
+        Self {
+            height,
+            offscreen: *top <= view.start || y >= view.end,
+            rows: row_range(view, y + header, row_h, count),
+        }
+    }
+}
 
 /// Preserve two extra rows above and below the viewport for fractional scrolling.
 fn open_range(count: usize, offset: f32, height: f32) -> Range<usize> {
-    let first = ((offset - SESSION_HEADER) / SESSION_ROW).floor() as usize;
-    let end = ((offset + height - SESSION_HEADER) / SESSION_ROW).ceil() as usize;
-    first.saturating_sub(2).min(count)..end.saturating_add(2).min(count)
+    let pad = 2. * SESSION_ROW;
+    row_range(
+        offset - pad..offset + height + pad,
+        SESSION_HEADER,
+        SESSION_ROW,
+        count,
+    )
 }
 
 #[derive(Default)]
@@ -617,6 +662,59 @@ mod tests {
                 assert!(s.value.abs() >= before.abs() && s.value.abs() <= target.abs());
             }
             assert_eq!(s.value, target);
+        }
+    }
+
+    #[test]
+    fn session_group_overscan_is_relative_to_its_first_row() {
+        use super::SessionGroup;
+        // Header at 119, first row at 160. The viewport may be entirely
+        // above the group's origin, including fractional row boundaries.
+        let block = |view, pad| {
+            let mut top = 119.;
+            SessionGroup::layout(view, &mut top, 32., 10, false, pad)
+        };
+        assert!(block(-700.5..-1., 2).offscreen);
+        assert_eq!(block(-700.5..-1., 2).rows, 0..0);
+        assert!(block(0.0..55., 2).offscreen);
+        assert!(!block(0.0..55.25, 2).offscreen);
+        assert_eq!(block(0.0..96., 2).rows, 0..0);
+        assert_eq!(block(0.0..96.25, 2).rows, 0..1);
+        assert_eq!(block(32.0..160., 2).rows, 0..2);
+        assert_eq!(block(256.0..288., 2).rows, 1..6);
+        assert_eq!(block(256.0..288., 0).rows, 3..4);
+        assert_eq!(block(255.75..288.25, 0).rows, 2..5);
+        assert_eq!(block(543.75..650., 2).rows, 9..10);
+        let after = block(544.0..700., 2);
+        assert!(after.offscreen);
+        assert_eq!(after.rows, 10..10);
+    }
+
+    #[test]
+    fn virtual_session_blocks_preserve_total_height_and_filtered_row_positions() {
+        use super::{GROUP_HEADER, SESSION_HEADER, SESSION_ROW, SessionGroup};
+        for h in [32., 35.] {
+            let base = SESSION_HEADER + 100. * SESSION_ROW;
+            for view in [0.0..760., base..base + 760., 8000.0..8400.] {
+                let mut top = base;
+                // Empty SSH list, folded devices, then a filter and two favorites.
+                let empty = SessionGroup::layout(view.clone(), &mut top, h, 0, true, 2);
+                let folded = SessionGroup::layout(view.clone(), &mut top, h, 0, false, 0);
+                let favorites = SessionGroup::layout(view.clone(), &mut top, h, 2, true, 2);
+                assert_eq!(empty.height, GROUP_HEADER + h);
+                assert_eq!(folded.height, GROUP_HEADER);
+                assert_eq!(favorites.height, GROUP_HEADER + 3. * h);
+                assert_eq!(top, base + 3. * GROUP_HEADER + 4. * h);
+                let outside = view.start != base;
+                assert_eq!(empty.offscreen, outside);
+                assert_eq!(folded.offscreen, outside);
+                assert_eq!(favorites.offscreen, outside);
+                assert_eq!(favorites.rows.len(), if outside { 0 } else { 2 });
+            }
+            let mut top = -GROUP_HEADER - h;
+            let first = SessionGroup::layout(0.0..h, &mut top, h, 3, true, 0);
+            assert_eq!(first.rows, 0..1);
+            assert_eq!(top, 3. * h);
         }
     }
 

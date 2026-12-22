@@ -264,12 +264,18 @@ impl Workspace {
         }
     }
 
-    pub(super) fn send_hex(&mut self, owner: std::rc::Weak<()>, value: String) {
-        let result = decode(&value).and_then(|data| self.queue_hex(&owner, &data));
+    pub(super) fn send_hex(
+        &mut self,
+        owner: std::rc::Weak<()>,
+        generation: Option<u64>,
+        value: String,
+    ) {
+        let result = decode(&value).and_then(|data| self.queue_hex(&owner, generation, &data));
         if let Err(error) = result {
             self.prompt = Some(Prompt {
                 mode: Mode::Hex {
                     owner,
+                    generation,
                     error: Some(error),
                 },
                 value,

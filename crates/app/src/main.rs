@@ -135,6 +135,7 @@ enum Mode {
     Sftp,
     Hex {
         owner: std::rc::Weak<()>,
+        generation: Option<u64>,
         error: Option<String>,
     },
     SerialTools(std::rc::Weak<()>),
@@ -515,7 +516,9 @@ impl Workspace {
             Mode::RemoteDirectory { host, .. } => self.select_directory(host, value, cx),
             Mode::Browse => self.browse(value, ".".into(), cx),
             Mode::Connect(form) => self.submit_session(form, value, false, cx),
-            Mode::Hex { owner, .. } => self.send_hex(owner, value),
+            Mode::Hex {
+                owner, generation, ..
+            } => self.send_hex(owner, generation, value),
             Mode::SerialTools(_) => {}
             Mode::Search => self.search(value, cx),
             Mode::GitFilter(path) => self.git_filter(path, value, cx),
@@ -1023,7 +1026,11 @@ fn main() {
                     let weak = view.downgrade();
                     window.on_window_should_close(cx, move |_, cx| {
                         weak.update(cx, |s, cx| {
-                            if s.appearance.saving || s.saving_theme {
+                            if s.session_saving() || s.device_deleting {
+                                s.status = "正在更新会话配置，请稍候".into();
+                                cx.notify();
+                                false
+                            } else if s.appearance.saving || s.saving_theme {
                                 s.status = "正在保存外观设置，请稍候".into();
                                 cx.notify();
                                 false

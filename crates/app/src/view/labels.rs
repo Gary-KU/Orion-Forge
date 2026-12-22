@@ -203,15 +203,19 @@ pub(crate) fn fit(text: &str, columns: usize) -> String {
     format!("{}…{}", &text[..left], &text[right..])
 }
 
-fn build(entries: Vec<Parts<'_>>, columns: usize) -> Vec<String> {
+fn qualify(entries: Vec<Parts<'_>>) -> Vec<String> {
     let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, item) in entries.iter().enumerate() {
         groups.entry(item.base).or_default().push(i);
     }
-    let names: Vec<_> = entries
+    entries
         .iter()
         .map(|item| qualified(item, &entries, &groups[item.base]))
-        .collect();
+        .collect()
+}
+
+// Only elision and collision handling depend on available width.
+pub(super) fn fit_all(names: &[String], columns: usize) -> Vec<String> {
     let mut short: Vec<_> = names.iter().map(|name| fit(name, columns)).collect();
     // A shared prefix may eat the only distinguishing part (east/west,
     // board id, parent directory). Trim it before falling back to numbering.
@@ -288,11 +292,13 @@ fn build(entries: Vec<Parts<'_>>, columns: usize) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn captions(tabs: &[Tab], columns: usize) -> Vec<String> {
-    build(
-        tabs.iter().map(|tab| parts(identity(tab))).collect(),
-        columns,
-    )
+pub(super) fn qualified_names(tabs: &[Tab]) -> Vec<String> {
+    qualify(tabs.iter().map(|tab| parts(identity(tab))).collect())
+}
+
+#[cfg(test)]
+fn build(entries: Vec<Parts<'_>>, columns: usize) -> Vec<String> {
+    fit_all(&qualify(entries), columns)
 }
 
 #[cfg(test)]
@@ -322,7 +328,9 @@ mod tests {
         assert_ne!(side[0], side[1]);
         assert_eq!(first.as_ref(), "01");
         assert_eq!(side[0].as_ptr(), cache.names[0].as_ptr());
+        let qualified = cache.qualified[0].as_ptr();
         cache.refresh(&tabs, 8);
+        assert_eq!(qualified, cache.qualified[0].as_ptr());
         assert_eq!(side[0].as_ptr(), cache.side[0].as_ptr());
         let narrow = cache.names[0].clone();
         cache.refresh(&tabs, 8);
@@ -337,9 +345,57 @@ mod tests {
         tabs.extend((2..100).map(|i| file(&format!("board-{i}"))));
         cache.refresh(&tabs, 10);
         assert_eq!(cache.numbers[99].as_ref(), "100");
+        for width in [6, 8, 12, 16, 22, 9] {
+            cache.refresh(&tabs, width);
+            let uncached = build(
+                tabs.iter().map(|tab| parts(super::identity(tab))).collect(),
+                width,
+            );
+            assert!(
+                cache
+                    .names
+                    .iter()
+                    .map(|s| s.as_ref())
+                    .eq(uncached.iter().map(String::as_str))
+            );
+        }
         tabs.clear();
         cache.refresh(&tabs, 10);
+        assert!(cache.qualified.is_empty());
         assert!(cache.numbers.is_empty() && cache.names.is_empty() && cache.side.is_empty());
+    }
+
+    #[test]
+    #[ignore = "Timing probe for resizing 100 same-name tabs, run explicitly without other workloads"]
+    fn resize_same_name_tabs() {
+        use super::super::{Captions, RemoteFile, Tab};
+        let tabs = (0..100)
+            .map(|i| {
+                Tab::from_remote(
+                    RemoteFile {
+                        host: "fixture".into(),
+                        path: format!("./device-{i}/src/main.rs"),
+                    },
+                    String::new(),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let mut cache = Captions::default();
+        cache.refresh(&tabs, 16);
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            for width in (8..20).cycle().take(36) {
+                cache.refresh(&tabs, width);
+                std::hint::black_box(&cache.names);
+            }
+            eprintln!(
+                "100 tabs, 36 width changes: {} us",
+                start.elapsed().as_micros()
+            );
+            assert_eq!(cache.names.len(), 100);
+            assert_eq!(cache.names.iter().collect::<HashSet<_>>().len(), 100);
+        }
     }
 
     #[test]

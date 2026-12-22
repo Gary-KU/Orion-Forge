@@ -2,6 +2,70 @@ use super::{Form, Intent, Kind, Plan, Target, ports};
 use forge_terminal::{FlowControl, LineEnding, Parity, StopBits};
 
 #[test]
+fn rejected_insert_blocks_old_host_until_that_field_is_corrected() {
+    let mut f = Form::new(Kind::Ssh, 1);
+    let mut current = "old".to_owned();
+    f.selected = true;
+    for bad in ["new\n", "bad\u{202e}", &"a".repeat(1025)] {
+        f.insert(&mut current, bad);
+        assert_eq!(current, "old");
+        f.flush(&current);
+        assert!(f.plan().unwrap_err().contains("SSH 主机"));
+    }
+    f.change(Intent::SaveToggle, &mut current);
+    f.insert(&mut current, "favorite");
+    f.flush(&current);
+    assert!(f.identity().is_ok() && f.plan().is_err());
+    f.change(Intent::Page(Kind::Telnet), &mut current);
+    f.insert(&mut current, "other");
+    f.flush(&current);
+    assert!(f.plan().is_ok());
+    f.change(Intent::Page(Kind::Ssh), &mut current);
+    assert!(f.plan().is_err());
+    f.change(Intent::Focus(super::Field::Address), &mut current);
+    f.insert(&mut current, "new");
+    f.flush(&current);
+    assert_eq!(f.plan(), Ok(Plan::Ssh("new".into())));
+}
+
+#[test]
+fn pty_failure_keeps_endpoint_but_retry_does_not_duplicate_ssh_favorite() {
+    let mut f = Form::new(Kind::Ssh, 1);
+    let mut current = "test@localhost:2222".to_owned();
+    f.change(Intent::SaveToggle, &mut current);
+    f.insert(&mut current, "build");
+    f.flush(&current);
+    f.editing = Some("build".into());
+    f.busy = super::form::Busy::Saving;
+    f.launch_failed(&mut current, "PTY unavailable".into());
+    assert_eq!(current, "test@localhost:2222");
+    assert!(!f.save() && !f.is_saving() && f.editing.is_none());
+    assert!(f.error.as_deref().unwrap().contains("会话已保存"));
+    assert_eq!(f.plan(), Ok(Plan::Ssh(current.clone())));
+    f.change(Intent::SaveToggle, &mut current);
+    assert_eq!(current, "build");
+}
+
+#[test]
+fn independent_paste_failures_and_ordinary_validation_retry() {
+    let mut f = Form::new(Kind::Telnet, 1);
+    let mut current = "board".to_owned();
+    f.insert(&mut current, "bad\n");
+    f.cycle(false, &mut current);
+    f.insert(&mut current, "99\t");
+    f.cycle(true, &mut current);
+    f.insert(&mut current, "new");
+    f.flush(&current);
+    assert!(f.plan().unwrap_err().contains("端口"));
+    f.cycle(false, &mut current);
+    f.insert(&mut current, "0");
+    f.flush(&current);
+    assert!(f.plan().is_err());
+    f.flush("23");
+    assert!(f.plan().is_ok());
+}
+
+#[test]
 fn switching_protocol_preserves_edits_but_never_leaks_identity() {
     let mut f = Form::new(Kind::Ssh, 1);
     let mut input = "test@localhost:22".to_owned();
@@ -54,6 +118,10 @@ fn telnet_has_no_command_or_port_smuggling() {
         "-o",
         "",
         "dev/pass",
+        "board_01",
+        "a..b",
+        "ab-",
+        &"z".repeat(64),
     ] {
         f.flush(bad);
         assert!(f.plan().is_err(), "{bad}");

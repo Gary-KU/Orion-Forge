@@ -6,6 +6,7 @@ pub(super) struct Panel {
     book: Book,
     damaged: bool,
     owner: Weak<()>,
+    generation: Option<u64>,
     pub(super) index: usize,
     edit: Option<(Option<usize>, Shortcut, usize)>,
     pending: Option<(usize, bool)>,
@@ -56,6 +57,7 @@ impl Workspace {
         self.hub.shortcuts = Panel::default();
         if let Some(Content::Shell(s)) = self.tabs.get(self.active).map(|t| &t.content) {
             self.hub.shortcuts.owner = Rc::downgrade(&s.id);
+            self.hub.shortcuts.generation = s.term.serial_generation();
         }
         match layout::config_directory().and_then(|dir| Book::read(&dir)) {
             Ok(b) => self.hub.shortcuts.book = b,
@@ -100,12 +102,18 @@ impl Workspace {
         if serial.is_some_and(|state| state != forge_terminal::SerialState::Connected) {
             return Err("串口未连接，命令未发送。请在重连后重新确认".into());
         }
-        if !sh.term.send(&payload) {
+        let generation = self.hub.shortcuts.generation;
+        if sh.term.serial_generation() != generation {
+            return Err("串口连接已变化，未发送。请重新打开快捷命令确认".into());
+        }
+        if !sh.term.send_for(&payload, generation) {
             return Err("终端忙或已退出，未发送".into());
         }
         self.close_hub();
         self.status = if c.fill && serial.is_some() {
-            "已发送至串口 · 未追加换行"
+            "串口命令已入队 · 未追加换行"
+        } else if serial.is_some() {
+            "串口命令已入队"
         } else if c.fill {
             "已填入 · 未发送回车"
         } else {

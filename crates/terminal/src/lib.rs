@@ -515,18 +515,31 @@ impl Terminal {
 
     /// False means no bytes were accepted. Limit a single paste to 1 MiB.
     pub fn send(&mut self, bytes: &[u8]) -> bool {
+        self.send_for(bytes, None)
+    }
+
+    /// For delayed actions, bind submission to the UART shown in the preview.
+    pub fn send_for(&mut self, bytes: &[u8], generation: Option<u64>) -> bool {
         if let Some(link) = self.screen.serial.get() {
             let Some(encoded) = link.line_ending().encode(bytes) else {
                 return false;
             };
-            return self.send_raw(&encoded);
+            return self.send_raw_for(&encoded, generation);
         }
-        self.send_raw(bytes)
+        self.send_raw_for(bytes, generation)
     }
 
     /// Binary payloads (including HEX) must never pass through newline conversion.
     pub fn send_raw(&mut self, bytes: &[u8]) -> bool {
-        if self.exited() || !self.screen.queue_input(|| self.input.enqueue(bytes)) {
+        self.send_raw_for(bytes, None)
+    }
+
+    pub fn send_raw_for(&mut self, bytes: &[u8], generation: Option<u64>) -> bool {
+        if self.exited()
+            || !self
+                .screen
+                .queue_input_for(generation, || self.input.enqueue(bytes))
+        {
             return false;
         }
         self.follow_input();

@@ -3,6 +3,7 @@ use crate::{
     Action, Workspace,
     hub::Menu,
     icons::icon,
+    motion::{GROUP_HEADER, SessionGroup},
     view::{R_MD, R_SM},
 };
 use gpui::{prelude::*, *};
@@ -149,13 +150,24 @@ impl Workspace {
         }
         let folded = list.folded && !searching;
         let failed = library.error.is_some();
-        *top += 41.;
+        let rows = &list.rows;
+        let group = SessionGroup::layout(
+            self.motion.session_viewport(),
+            top,
+            h,
+            if folded || failed { 0 } else { rows.len() },
+            false,
+            0,
+        );
+        if group.offscreen {
+            return side.child(div().flex_none().h(px(group.height)));
+        }
         let mut side = side.child(
             div()
                 .flex()
                 .flex_none()
                 .items_center()
-                .h(px(41.))
+                .h(px(GROUP_HEADER))
                 .pt(px(7.))
                 .pl(px(13.))
                 .pr(px(12.))
@@ -217,11 +229,7 @@ impl Workspace {
         if folded || failed {
             return side;
         }
-        let rows = &list.rows;
-        let visible = self.motion.session_viewport();
-        let start = (((visible.start - *top) / h).floor() as usize).min(rows.len());
-        let end = (((visible.end - *top) / h).ceil() as usize).clamp(start, rows.len());
-        *top += h * rows.len() as f32;
+        let std::ops::Range { start, end } = group.rows;
         let gap = |n: usize| div().flex_none().h(px(h * n as f32));
         if start > 0 {
             side = side.child(gap(start));

@@ -47,6 +47,15 @@ impl Terminal {
     /// cannot turn a protected paste into a raw write. Submit one queue entry
     /// so input pressure cannot split or interleave the delimiters.
     pub fn paste(&mut self, text: &str, expected: bool) -> Result<(), &'static str> {
+        self.paste_for(text, expected, None)
+    }
+
+    pub fn paste_for(
+        &mut self,
+        text: &str,
+        expected: bool,
+        generation: Option<u64>,
+    ) -> Result<(), &'static str> {
         let packet = packet(text, expected)?;
         {
             let term = self.screen.term.lock().unwrap();
@@ -56,7 +65,7 @@ impl Terminal {
             if self.exited()
                 || !self
                     .screen
-                    .queue_input(|| self.input.enqueue_packet(packet))
+                    .queue_input_for(generation, || self.input.enqueue_packet(packet))
             {
                 return Err("终端忙或已退出，未发送粘贴内容");
             }

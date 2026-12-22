@@ -139,6 +139,7 @@ impl Workspace {
                 );
         };
         let m = repo.model.borrow();
+        let (status_label, status_action) = m.status_action(self.active_git().is_some());
         let branch = m
             .status
             .as_ref()
@@ -166,10 +167,10 @@ impl Workspace {
                     )
                     .child(control(
                         "git-side-refresh",
-                        "刷新",
+                        status_label,
                         p,
                         repo,
-                        Op::Refresh,
+                        status_action,
                         cx,
                     )),
             )
@@ -191,13 +192,18 @@ impl Workspace {
         }
         if let Some(status) = &m.status {
             list = list.child(
-                label(format!("工作区更改    {}", status.files.len()), p.secondary)
+                label(format!("可见更改    {}", status.files.len()), p.secondary)
                     .px_1()
                     .py_1()
                     .text_size(px(12.)),
             );
             if status.files.is_empty() {
-                return list.child(label("工作区干净", p.ok).px_1());
+                return list.child(
+                    div()
+                        .px_1()
+                        .text_color(rgb(p.secondary))
+                        .child("无可显示的变更。已过滤隐藏和受限路径。"),
+                );
             }
             // Avoid constructing thousands of elements for a large Android tree.
             let repo = repo.clone();
@@ -375,19 +381,12 @@ impl Workspace {
         }
         panel = panel
             .child(bar.child(control("git-refresh", "刷新", p, g, Op::Refresh, cx).flex_none()));
-        if let Some(err) = &m.error {
-            panel = panel.child(div().p_2().text_color(rgb(p.warn)).child(err.clone()))
+        if let Some(err) = m.problem() {
+            panel = panel.child(div().p_2().text_color(rgb(p.warn)).child(err.to_owned()))
         }
-        if m.rows.is_empty() {
-            let msg = if m.loading() {
-                "正在读取提交…"
-            } else if m.more {
-                "当前范围未找到匹配"
-            } else {
-                "未找到提交"
-            };
+        if let Some(msg) = m.empty_message() {
             panel = panel.child(label(msg, p.secondary).p_3().flex_none());
-        } else {
+        } else if !m.rows.is_empty() {
             panel = panel.child(self.git_rows(g, &m, w, cx));
         }
         let mut footer = div()
@@ -398,20 +397,9 @@ impl Workspace {
             .items_center()
             .justify_between()
             .text_size(px(12.))
-            .child(label(
-                if m.loading() {
-                    "正在读取…".to_owned()
-                } else if m.fetching() {
-                    "正在读取详情…".to_owned()
-                } else if m.search.is_empty() {
-                    format!("{} 条提交", m.skip)
-                } else {
-                    format!("已查 {} 条   ·   本页 {} 个结果", m.skip, m.rows.len())
-                },
-                p.secondary,
-            ));
-        if m.more && !m.loading() {
-            footer = footer.child(control("git-more", "继续加载", p, g, Op::More, cx))
+            .child(label(m.footer(), p.secondary));
+        if let Some((title, action)) = m.page_action() {
+            footer = footer.child(control("git-more", title, p, g, action, cx))
         }
         panel = panel.child(footer);
         if let Some(detail) = &m.detail {

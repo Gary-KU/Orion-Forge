@@ -1,5 +1,6 @@
 use super::*;
 use crate::icons::icon;
+use crate::motion::{GROUP_HEADER, SessionGroup};
 
 // Distinct from HostDrag and ExternalPaths: a favorite cannot reorder an
 // OpenSSH alias, connect a session, or initiate a file transfer on drop.
@@ -185,8 +186,19 @@ impl Workspace {
             return side;
         }
         let folded = tree.folded && !filtering;
+        // The drag listener belongs to the whole drawer even when its
+        // favorite rows have scrolled out of view.
+        side = side.on_drag_move::<FavoriteDrag>(cx.listener(
+            |s, e: &DragMoveEvent<FavoriteDrag>, _, cx| s.host_edge_scroll(e.event.position, cx),
+        ));
+        let show_filter = !folded && !filtering && !tree.query.is_empty();
+        let n = if folded { 0 } else { tree.rows.len() };
+        let group = SessionGroup::layout(self.motion.session_viewport(), top, h, n, show_filter, 2);
+        if group.offscreen {
+            return side.child(div().flex_none().h(px(group.height)));
+        }
         let mut header = div()
-            .h(px(41.))
+            .h(px(GROUP_HEADER))
             .pt(px(7.))
             .pl(px(13.))
             .pr(px(12.))
@@ -270,19 +282,11 @@ impl Workspace {
                     })),
             );
         }
-        side = side
-            .on_drag_move::<FavoriteDrag>(cx.listener(
-                |s, e: &DragMoveEvent<FavoriteDrag>, _, cx| {
-                    s.host_edge_scroll(e.event.position, cx)
-                },
-            ))
-            .child(header);
-        *top += 41.;
+        side = side.child(header);
         if folded {
             return side;
         }
-        if !filtering && !tree.query.is_empty() {
-            *top += h;
+        if show_filter {
             side = side.child(
                 div()
                     .id("saved-filter")
@@ -313,15 +317,7 @@ impl Workspace {
                     })),
             );
         }
-        let view = self.motion.session_viewport();
-        let n = tree.rows.len();
-        let start = (((view.start - *top) / h).floor() as usize)
-            .saturating_sub(2)
-            .min(n);
-        let end = (((view.end - *top) / h).ceil() as usize)
-            .saturating_add(2)
-            .min(n);
-        *top += h * n as f32;
+        let std::ops::Range { start, end } = group.rows;
         let gap = |count| div().flex_none().h(px(h * count as f32));
         if start > 0 {
             side = side.child(gap(start));

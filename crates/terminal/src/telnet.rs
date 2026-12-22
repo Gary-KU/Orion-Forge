@@ -172,10 +172,19 @@ fn valid_host(host: &str) -> bool {
             })
 }
 
-fn connect(host: &str, port: u16) -> Result<TcpStream, String> {
-    if port == 0 || !valid_host(host) {
-        return Err("Telnet 主机或端口无效".into());
+impl Terminal {
+    /// Validate exactly the same endpoint for a saved preset and a live
+    /// connection. Does not resolve the hostname or open a socket.
+    pub fn validate_telnet(host: &str, port: u16) -> Result<(), String> {
+        if port == 0 || !valid_host(host) {
+            return Err("Telnet 主机或端口无效".into());
+        }
+        Ok(())
     }
+}
+
+fn connect(host: &str, port: u16) -> Result<TcpStream, String> {
+    Terminal::validate_telnet(host, port)?;
     let addresses = (host, port)
         .to_socket_addrs()
         .map_err(|_| "Telnet 主机解析失败")?;
@@ -264,6 +273,17 @@ pub(super) fn open(host: &str, port: u16, size: Size) -> Result<Terminal, String
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn pure_endpoint_validation_is_shared_with_presets() {
+        for host in ["ab-", "board_01", "a..b", &"a".repeat(64)] {
+            assert!(Terminal::validate_telnet(host, 23).is_err());
+        }
+        for host in ["::1", "example.test.", "board-1"] {
+            assert!(Terminal::validate_telnet(host, 0).is_err());
+            assert!(Terminal::validate_telnet(host, u16::MAX).is_ok());
+        }
+    }
 
     #[test]
     fn hosts_and_options() {

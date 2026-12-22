@@ -61,6 +61,33 @@ fn complete_serial_and_telnet_settings_roundtrip_without_touching_legacy_profile
 }
 
 #[test]
+fn legacy_telnet_name_can_be_loaded_and_repaired_but_not_reused() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = Device {
+        target: Target::Telnet {
+            host: "board_01".into(),
+            port: 23,
+        },
+        ..telnet()
+    };
+    let mut raw = MAGIC.to_vec();
+    serde_json::to_writer(&mut raw, &[old.clone(), serial()]).unwrap();
+    raw.push(b'\n');
+    fs::write(dir.path().join(FILE), &raw).unwrap();
+    let mut lib = Library::from_result(Library::read_at(dir.path()));
+    assert_eq!(lib.entries(), &[old.clone(), serial()]);
+    assert!(old.validate().is_err());
+    assert!(
+        lib.update(dir.path(), Some(&old.name), Some(old.clone()))
+            .is_err()
+    );
+    assert_eq!(fs::read(dir.path().join(FILE)).unwrap(), raw);
+    lib.update(dir.path(), Some(&old.name), Some(telnet()))
+        .unwrap();
+    assert_eq!(Library::read_at(dir.path()).unwrap(), [telnet(), serial()]);
+}
+
+#[test]
 fn shell_identifiers_are_closed_and_platform_neutral() {
     let dir = tempfile::tempdir().unwrap();
     let mut lib = Library::default();

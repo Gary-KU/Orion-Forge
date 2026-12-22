@@ -110,6 +110,9 @@ struct History {
     // glyph). Alacritty owns all cell contents and flags.
     visual_line: i64,
     echoed: VecDeque<(i64, u64)>,
+    // CR-only progress updates belong in exports but occupy a single VT row.
+    last_visual: Option<i64>,
+    overwritten: VecDeque<u64>,
     lines: VecDeque<SerialLine>,
     bytes: usize,
     latest: u64,
@@ -143,11 +146,18 @@ impl History {
                 self.error = Some(SLOW);
             }
         }
+        if self.last_visual.replace(self.visual_line) == Some(self.visual_line) {
+            self.overwritten.push_back(self.latest);
+        }
         self.latest = line.number;
         self.bytes += line.text.len();
         self.lines.push_back(line);
         while self.bytes > MAX_BYTES || self.lines.len() > MAX_ROWS {
-            self.bytes -= self.lines.pop_front().unwrap().text.len();
+            let expired = self.lines.pop_front().unwrap();
+            self.bytes -= expired.text.len();
+            if self.overwritten.front() == Some(&expired.number) {
+                self.overwritten.pop_front();
+            }
         }
     }
     fn recording(&self) -> bool {
@@ -206,14 +216,14 @@ impl SerialLog {
             }
         }
         for &byte in bytes {
-            // CR rewrites the same row. A CRLF pair advances only once.
-            if byte == b'\n' {
-                state.visual_line += 1;
-            }
             if state.decoder.feed(byte, stamp) {
                 let next = state.latest + 1;
                 let line = state.decoder.take(next);
                 state.push(line);
+            }
+            // Seal the old row before advancing on either LF or CRLF.
+            if byte == b'\n' {
+                state.visual_line += 1;
             }
         }
     }
@@ -450,7 +460,15 @@ impl crate::Terminal {
             bottom -= 1;
             visual_line -= 1;
         }
-        let mut rows = pending.iter().chain(state.lines.iter().rev()).peekable();
+        let replacing = pending.is_some() && state.last_visual == Some(state.visual_line);
+        // Both histories are ordered by RX number. Walk them in lockstep
+        // so a long sequence of progress updates needs no per-line search.
+        let mut overwritten = state.overwritten.iter().rev().copied().peekable();
+        let latest = state.latest;
+        let visible_rx = state.lines.iter().rev().filter(move |line| {
+            !(replacing && line.number == latest) && overwritten.next_if_eq(&line.number).is_none()
+        });
+        let mut rows = pending.iter().chain(visible_rx).peekable();
         let mut echoes = state.echoed.iter().rev().copied().peekable();
         while bottom >= first && rows.peek().is_some() {
             let mut top = bottom;
@@ -507,8 +525,7 @@ impl crate::Terminal {
                             && !visible_text.is_empty()
                             && line.text.trim_start().starts_with(visible_text))
                 });
-                // A local echo consumes no RX record. CR-only progress updates
-                // can consume several. Keep the reconciliation window bounded.
+                // Keep reconciliation of other VT rewrites bounded.
                 if let Some(skip) = matched
                     && let Some(line) = rows.nth(skip)
                     && !visible_text.is_empty()

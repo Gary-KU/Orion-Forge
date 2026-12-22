@@ -539,6 +539,11 @@ async fn fast_save(
     let owner = view
         .update(cx, |s, cx| {
             assert_eq!(s.desk_index(), Some(1));
+            // Reordering two shells with identical host names must not change
+            // which physical session owns this file. Restore the fixture before rendering.
+            s.tabs.swap(0, 1);
+            assert_eq!(s.desk_index(), Some(0));
+            s.tabs.swap(0, 1);
             assert!(!s.fast_save_enabled(1));
             let owner = s.desk().unwrap().owner();
             s.open_appearance(cx);

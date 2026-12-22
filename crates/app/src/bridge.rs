@@ -126,6 +126,11 @@ impl Workspace {
             Content::Graph(_) => None,
             Content::Code(editor) => {
                 let (file, owner) = editor.origin.peer()?;
+                // Unbound and detached editors cannot have a live desk. This
+                // path also runs while computing sidebar and status labels.
+                if owner.strong_count() == 0 {
+                    return None;
+                }
                 self.tabs
                     .iter()
                     .position(|t| t.desk().is_some_and(|d| d.owns(file, owner)))
@@ -166,7 +171,9 @@ impl Workspace {
             return;
         };
         for (i, tab) in self.tabs.iter_mut().enumerate() {
-            if i != shell && let Some(desk) = tab.desk_mut() {
+            if i != shell
+                && let Some(desk) = tab.desk_mut()
+            {
                 desk.index.revoke();
             }
         }

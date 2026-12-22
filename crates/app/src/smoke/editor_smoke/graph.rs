@@ -46,9 +46,9 @@ async fn ready(
                     .unwrap_or_else(|| panic!("Git Graph tab missing: {}", s.status));
                 let m = repo.model.borrow();
                 assert!(
-                    m.error.is_none() && m.status_error.is_none(),
+                    m.problem().is_none() && m.status_error.is_none(),
                     "{:?} / {:?}",
-                    m.error,
+                    m.problem(),
                     m.status_error
                 );
                 done(&m)

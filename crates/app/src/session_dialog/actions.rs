@@ -7,6 +7,9 @@ enum Saved {
     Device(devices::Library),
 }
 impl Workspace {
+    pub(crate) fn session_saving(&self) -> bool {
+        self.discovery().is_some_and(Form::is_saving)
+    }
     pub(crate) fn session_open(&self) -> bool {
         matches!(
             self.prompt.as_ref().map(|p| &p.mode),
@@ -89,14 +92,7 @@ impl Workspace {
         else {
             return false;
         };
-        if form.editable() {
-            form.error = hub::field::insert(value, &mut form.caret, &mut form.selected, text)
-                .err()
-                .map(str::to_owned);
-            if text.len() > 1 && form.error.is_none() {
-                form.split_port_paste(value);
-            }
-        }
+        form.insert(value, text);
         true
     }
     pub(crate) fn session_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
@@ -141,12 +137,13 @@ impl Workspace {
                 value.clear();
                 form.caret = 0;
                 form.selected = false;
-                form.error = None;
+                form.corrected(form.active);
             }
             "backspace" | "delete" | "left" | "right" | "home" | "end" if form.editable() => {
+                let before = value.len();
                 hub::field::edit(value, &mut form.caret, &mut form.selected, k);
-                if matches!(k, "backspace" | "delete") {
-                    form.error = None;
+                if before != value.len() {
+                    form.corrected(form.active);
                 }
             }
             _ => return true,
@@ -319,17 +316,35 @@ impl Workspace {
         self.discovery()
             .is_some_and(|f| id.ptr_eq(&Rc::downgrade(&f.id)))
     }
+    // SSH and local PTY creation is synchronous. Preserve the dialog only
+    // when spawning the process itself fails. A live SSH tab owns login errors.
+    pub(super) fn launch_from_form(&mut self, start: impl FnOnce(&mut Self)) {
+        let prompt = self.prompt.take();
+        let count = self.tabs.len();
+        start(self);
+        if self.tabs.len() == count && self.prompt.is_none() {
+            self.prompt = prompt;
+            if let Some(Prompt {
+                mode: Mode::Connect(form),
+                value,
+            }) = &mut self.prompt
+            {
+                form.launch_failed(value, self.status.clone());
+            }
+        }
+    }
     fn launch_plan(&mut self, plan: Plan, label: Option<String>, cx: &mut Context<Self>) {
         match plan {
             Plan::Ssh(destination) => {
                 let command = remote::ssh(&destination);
-                self.prompt = None;
-                self.launch_session(
-                    label.unwrap_or_else(|| format!("SSH  {destination}")),
-                    command,
-                    Some((destination, bridge::Protocol::Ssh)),
-                    cx,
-                );
+                self.launch_from_form(|s| {
+                    s.launch_session(
+                        label.unwrap_or_else(|| format!("SSH  {destination}")),
+                        command,
+                        Some((destination, bridge::Protocol::Ssh)),
+                        cx,
+                    )
+                });
             }
             Plan::Device(Target::Shell(id)) => {
                 let Some((name, cmd)) = startup::extra_shell(id) else {
@@ -337,8 +352,9 @@ impl Workspace {
                     cx.notify();
                     return;
                 };
-                self.prompt = None;
-                self.launch_local(label.as_deref().unwrap_or(name), cmd, cx);
+                self.launch_from_form(|s| {
+                    s.launch_local(label.as_deref().unwrap_or(name), cmd, cx)
+                });
             }
             Plan::Device(target) => {
                 let Some(Prompt {

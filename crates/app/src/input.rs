@@ -220,6 +220,11 @@ impl Workspace {
         }
     }
     pub(crate) fn paste_text(&mut self, text: String) {
+        // A rejected paste must disarm the old endpoint even above the
+        // generic terminal limit. Session fields enforce their own byte cap.
+        if self.session_insert(&text) {
+            return;
+        }
         if text.len() > 1024 * 1024 {
             self.status = "粘贴上限为 1 MiB".into();
         } else if self.drawer_focused() {
@@ -231,6 +236,7 @@ impl Workspace {
         {
             let paste = board::Paste {
                 id: Rc::downgrade(&sh.id),
+                generation: sh.term.serial_generation(),
                 bracketed: sh.term.bracketed_paste(),
             };
             if board::needs_preview(&text) {

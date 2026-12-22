@@ -25,6 +25,7 @@ use forge_terminal::forbidden_paste_char as unsafe_control;
 
 pub(crate) struct Paste {
     pub id: Weak<()>,
+    pub generation: Option<u64>,
     pub bracketed: bool,
 }
 
@@ -181,7 +182,11 @@ impl Workspace {
             self.status = "目标会话已变化，未发送".into();
             return;
         }
-        match sh.term.paste(value, paste.bracketed) {
+        if sh.term.serial_generation() != paste.generation {
+            self.status = "串口连接已变化，未发送。请重新粘贴".into();
+            return;
+        }
+        match sh.term.paste_for(value, paste.bracketed, paste.generation) {
             Err(error) => self.status = error.into(),
             Ok(()) => {
                 self.selection = None;

@@ -322,6 +322,188 @@ fn reconnect_discards_a_stale_open_and_manual_disconnect_blocks_commands() {
 }
 
 #[test]
+fn delayed_submissions_expire_on_unplug_and_retry_controls_are_atomic() {
+    let (mut term, rx) = test_session();
+    let link = term.screen.serial.get().unwrap();
+    let old = term.serial_generation().unwrap();
+    link.lost(&term.screen);
+    let offline = term.serial_generation().unwrap();
+    assert_ne!(offline, old);
+    term.serial_control(SerialControl::StopRetry).unwrap();
+    assert_eq!(term.serial_state(), Some(SerialState::Disconnected));
+    term.serial_control(SerialControl::Reconnect).unwrap();
+    let waiting = term.serial_generation().unwrap();
+    assert!(
+        link.reopen(&term.screen, Duration::ZERO, |_| Ok(()))
+            .is_some()
+    );
+    let live = term.serial_generation();
+    for pending in [old, offline, waiting] {
+        assert!(
+            !term
+                .screen
+                .queue_input_for(Some(pending), || panic!("stale input reached UART"))
+        );
+    }
+    for action in [SerialControl::Reconnect, SerialControl::StopRetry] {
+        term.serial_control(action).unwrap();
+        assert_eq!(term.serial_generation(), live);
+        assert_eq!(term.serial_state(), Some(SerialState::Connected));
+    }
+    assert!(!term.send_for(b"cmd", Some(old)));
+    assert!(!term.send_raw_for(b"hex", Some(offline)));
+    assert!(term.paste_for("paste", false, Some(waiting)).is_err());
+    assert!(rx.try_recv().is_err());
+    assert!(term.send_for(b"cmd", live));
+    assert_eq!(rx.try_recv().unwrap(), b"cmd");
+    assert!(term.send_raw_for(b"hex\r", live));
+    assert_eq!(rx.try_recv().unwrap(), b"hex\r");
+    term.paste_for("paste", false, live).unwrap();
+    assert_eq!(rx.try_recv().unwrap(), b"paste");
+}
+
+#[test]
+fn a_read_finishing_after_disconnect_must_not_reach_the_parser() {
+    struct LateRead<'a>(&'a Terminal);
+    impl Read for LateRead<'_> {
+        fn read(&mut self, mut buf: &mut [u8]) -> io::Result<usize> {
+            self.0.serial_control(SerialControl::Disconnect).unwrap();
+            buf.write(b"late")
+        }
+    }
+    let (term, _) = test_session();
+    let reader = SerialReader {
+        screen: &term.screen,
+        reader: LateRead(&term),
+        link: term.screen.serial.get().unwrap(),
+    };
+    term.screen.read_stream(reader, false).unwrap();
+    assert!(!term.recent_rows().join("").contains("late"));
+    assert!(term.serial_log().unwrap().since(0).pending.is_none());
+}
+
+#[test]
+fn short_write_then_immediate_reconnect_drops_tail_and_old_queue() {
+    struct Writer {
+        screen: Arc<Screen>,
+        bytes: Arc<Mutex<Vec<u8>>>,
+        unplug: bool,
+    }
+    impl DeviceWriter for Writer {
+        fn set_line(&self, _: SerialControl) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Write for Writer {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.bytes.lock().unwrap().push(data[0]);
+            if std::mem::take(&mut self.unplug) {
+                let link = self.screen.serial.get().unwrap();
+                link.control(&self.screen, SerialControl::Disconnect)
+                    .unwrap();
+                link.control(&self.screen, SerialControl::Reconnect)
+                    .unwrap();
+            }
+            Ok(1)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    struct Reader {
+        started: Instant,
+        screen: Arc<Screen>,
+        input: Option<Input>,
+        received: Arc<Mutex<Vec<u8>>>,
+    }
+    impl Read for Reader {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            assert!(self.started.elapsed() < Duration::from_secs(3));
+            if let Some(input) = self.input.take() {
+                assert!(self.screen.queue_input_for(None, || input.enqueue(b"NEW")));
+            }
+            if self.received.lock().unwrap().len() >= 3 {
+                self.screen.exited.store(true, Ordering::Release);
+                return Ok(0);
+            }
+            thread::sleep(Duration::from_millis(1));
+            Err(ErrorKind::TimedOut.into())
+        }
+    }
+    let (mut term, rx) = test_session();
+    assert!(term.send(b"OLD1"));
+    assert!(term.send(b"OLD2"));
+    let old = Arc::new(Mutex::new(Vec::new()));
+    let new = Arc::new(Mutex::new(Vec::new()));
+    let pair = |unplug: bool| {
+        (
+            Reader {
+                started: Instant::now(),
+                screen: term.screen.clone(),
+                input: (!unplug).then(|| term.input.clone()),
+                received: new.clone(),
+            },
+            Writer {
+                screen: term.screen.clone(),
+                bytes: if unplug { old.clone() } else { new.clone() },
+                unplug,
+            },
+        )
+    };
+    let pending = &term.input.pending;
+    supervise(
+        &term.screen,
+        rx,
+        pending,
+        (false, false),
+        pair(true),
+        |_| {
+            assert_eq!(pending.load(Ordering::Relaxed), 0);
+            // At 50 baud even a single byte takes longer than the poll interval.
+            term.screen
+                .serial
+                .get()
+                .unwrap()
+                .state
+                .lock()
+                .unwrap()
+                .config
+                .baud = 50;
+            Ok(pair(false))
+        },
+        Duration::ZERO,
+    );
+    assert_eq!(&*old.lock().unwrap(), b"O");
+    assert_eq!(&*new.lock().unwrap(), b"NEW");
+    assert_eq!(pending.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn long_progress_rewrites_preserve_older_timestamps_and_every_log_record() {
+    let (term, _) = test_session();
+    let log = term.serial_log().unwrap();
+    let mut parser: crate::Processor = crate::Processor::default();
+    let mut receive = |bytes: &[u8], ms: u64| {
+        parser.advance(&mut *term.screen.term.lock().unwrap(), bytes);
+        log.receive_at(bytes, ms);
+    };
+    term.set_serial_timestamps(true);
+    receive(b"header\r\n", 11);
+    receive(b"10%\r20%\r30%\r40%\r50%\r", 22);
+    receive(b"60%", 33);
+    assert_eq!(
+        &term.snapshot().serial_timestamps[..2],
+        &[Some(11), Some(33)]
+    );
+    receive(b"\r\n", 44);
+    assert_eq!(
+        &term.snapshot().serial_timestamps[..2],
+        &[Some(11), Some(33)]
+    );
+    assert_eq!(log.since(0).lines.len(), 7);
+}
+
+#[test]
 fn closing_a_disconnected_tab_stops_the_parked_supervisor() {
     let (t, _) = test_session();
     t.serial_control(SerialControl::Disconnect).unwrap();

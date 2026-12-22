@@ -1,4 +1,5 @@
 use super::*;
+use crate::motion::{GROUP_HEADER, SessionGroup};
 use std::time::{Duration, Instant};
 
 impl Hub {
@@ -218,6 +219,18 @@ impl Workspace {
             return side;
         }
         let collapsed = self.hub.collapsed && !searching;
+        let items = &self.hub.host_list.rows;
+        let group = SessionGroup::layout(
+            self.motion.session_viewport(),
+            top,
+            row_h,
+            if collapsed || n == 0 { 0 } else { items.len() },
+            !collapsed && n == 0,
+            2,
+        );
+        if group.offscreen {
+            return side.child(div().flex_none().h(px(group.height)));
+        }
         let title = div()
             .id("ssh-group")
             .flex()
@@ -249,7 +262,7 @@ impl Workspace {
             .flex()
             .flex_none()
             .items_center()
-            .h(px(41.))
+            .h(px(GROUP_HEADER))
             .pt(px(7.))
             .pl(px(13.))
             .pr(px(12.))
@@ -277,12 +290,10 @@ impl Workspace {
             );
         }
         side = side.child(head);
-        *top += 41.;
         if collapsed {
             return side;
         }
         if n == 0 {
-            *top += row_h;
             return side.child(
                 div()
                     .id("no-hosts")
@@ -316,16 +327,8 @@ impl Workspace {
                     })),
             );
         }
-        let view = self.motion.session_viewport();
-        let items = &self.hub.host_list.rows;
         let n = items.len();
-        let start = (((view.start - *top) / row_h).floor() as usize)
-            .saturating_sub(2)
-            .min(n);
-        let end = (((view.end - *top) / row_h).ceil() as usize)
-            .saturating_add(2)
-            .min(n);
-        *top += n as f32 * row_h;
+        let std::ops::Range { start, end } = group.rows;
         let gap = |count: usize| div().h(px(count as f32 * row_h)).flex_none();
         if start > 0 {
             side = side.child(gap(start));
