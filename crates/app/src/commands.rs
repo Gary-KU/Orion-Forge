@@ -128,6 +128,8 @@ impl Shortcut {
     }
     pub fn payload(&self) -> Result<Vec<u8>, String> {
         self.validate()?;
+        // A CR is one logical Enter here. Terminal::send applies the
+        // current serial session's line ending exactly once.
         let mut bytes = self.text.replace('\n', "\r").into_bytes();
         if !self.fill {
             bytes.push(b'\r');

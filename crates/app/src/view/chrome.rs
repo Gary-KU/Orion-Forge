@@ -158,7 +158,7 @@ impl Workspace {
             Action::Switch => "copy",
             Action::RemoteSearch => "search",
             Action::OpenRemote => "folder",
-            Action::Cmd | Action::PreferredShell => "terminal",
+            Action::Cmd | Action::PreferredShell | Action::ShellDialog => "terminal",
             Action::PowerShell => "powershell",
             Action::Welcome => "sliders",
             Action::Ssh | Action::Host(..) => "server",
@@ -380,6 +380,7 @@ impl Workspace {
         }
 
         side = self.host_rows(side, &mut top, self.command_height(), cx);
+        side = self.device_rows(side, &mut top, self.command_height(), cx);
         side = self.profile_rows(side, &mut top, self.command_height(), cx);
         // Groups below the visible tabs should add height without allocating
         // action labels, hover states, icons and callbacks every frame.
@@ -415,6 +416,7 @@ impl Workspace {
             side,
             "本机",
             &[
+                (135, "新建会话", "Shell", Action::ShellDialog),
                 (
                     1,
                     "命令提示符",

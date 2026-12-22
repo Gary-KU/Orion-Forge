@@ -60,7 +60,7 @@ fn next(value: &str, offset: usize) -> usize {
         .unwrap_or(value.len())
 }
 
-fn edit(value: &mut String, caret: &mut usize, selected: &mut bool, key: &str) {
+pub(crate) fn edit(value: &mut String, caret: &mut usize, selected: &mut bool, key: &str) {
     let at = floor(value, *caret);
     let left = floor(value, at.saturating_sub(1));
     let right = next(value, at);
@@ -98,7 +98,7 @@ fn edit(value: &mut String, caret: &mut usize, selected: &mut bool, key: &str) {
     *selected = false;
 }
 
-fn insert(
+pub(crate) fn insert(
     value: &mut String,
     caret: &mut usize,
     selected: &mut bool,
@@ -384,7 +384,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn hub_field(&self, hint: &'static str, cx: &Context<Self>) -> Div {
+    pub(crate) fn hub_field(&self, hint: &'static str, cx: &Context<Self>) -> Div {
         self.line_field(hint, false, cx)
     }
 
@@ -485,6 +485,12 @@ impl Workspace {
         let (value, selected, caret) = if drawer {
             let d = &self.hub.drawer;
             (d.value.as_str(), d.selected, d.caret)
+        } else if let Some(Prompt {
+            mode: Mode::Connect(form),
+            value,
+        }) = &self.prompt
+        {
+            (value.as_str(), form.selected, form.caret)
         } else {
             (
                 self.prompt.as_ref().map_or("", |p| p.value.as_str()),
@@ -569,7 +575,10 @@ impl Workspace {
             .flex()
             .items_center()
             .when(drawer, |d| d.flex_1().min_w_0().h_full())
-            .when(!drawer, |d| {
+            .when(!drawer && self.session_open(), |d| {
+                d.flex_1().min_w_0().h_full()
+            })
+            .when(!drawer && !self.session_open(), |d| {
                 d.bg(rgb(skin.canvas))
                     .border_1()
                     .border_color(rgb(skin.accent))
@@ -594,6 +603,22 @@ impl Workspace {
                                 d.value.len()
                             } else {
                                 floor(&d.value, line.closest_index_for_x(e.position.x - *x))
+                            };
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    if let Some(Prompt {
+                        mode: Mode::Connect(form),
+                        value,
+                    }) = &mut s.prompt
+                    {
+                        if let Some((x, line)) = hit.borrow().as_ref() {
+                            form.selected = e.click_count > 1 && !value.is_empty();
+                            form.caret = if form.selected {
+                                value.len()
+                            } else {
+                                floor(value, line.closest_index_for_x(e.position.x - *x))
                             };
                             cx.notify();
                         }

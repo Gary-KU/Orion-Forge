@@ -233,39 +233,37 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     .unwrap();
     press(window, view, cx, "escape", false, false);
     eprintln!("ssh port=99999 rejected=true retained=true error_cleared_on_edit=true");
-    // Deterministic picker fixture. Never enumerate or open the user's UARTs.
-    view.update(cx, |s, _| {
-        let mut picker = crate::serial_picker::Picker::default();
-        picker.ports = Some(Ok(Vec::new()));
-        s.ask(Mode::Serial(picker));
-        s.insert("COM2");
-    })
-    .unwrap();
+    // Invalid inputs and injected device names only. No USB or network access.
+    view.update(cx, |s, _| s.smoke_new_session()).unwrap();
     draw(window, cx);
     press(window, view, cx, "enter", false, false);
-    view.update(cx, |s, _| {
-        let p = s.prompt.as_mut().unwrap();
-        assert!(p.field_error().is_some());
-        assert_eq!(p.value, "COM2");
-        let Mode::Serial(picker) = &mut p.mode else {
-            panic!()
-        };
-        picker.ports = Some(Ok(vec!["COM2".into(), "COM10".into()]));
-    })
-    .unwrap();
+    view.update(cx, |s, cx| s.smoke_choose_port(cx)).unwrap();
+    draw(window, cx);
+    press(window, view, cx, "tab", false, false);
+    press(window, view, cx, "escape", false, false);
+    view.update(cx, |s, cx| s.act(Action::Telnet, cx)).unwrap();
+    view.update(cx, |s, _| s.insert("127.0.0.1")).unwrap();
+    press(window, view, cx, "tab", false, false);
+    view.update(cx, |s, _| s.insert("99999")).unwrap();
+    press(window, view, cx, "enter", false, false);
     draw(window, cx);
     view.update(cx, |s, _| {
-        let p = s.prompt.as_mut().unwrap();
-        let Mode::Serial(picker) = &mut p.mode else {
-            panic!()
-        };
-        picker.select(1, &mut p.value);
-        assert_eq!(p.value, "COM10 115200");
-        assert!(p.field_error().is_none());
+        let p = s.prompt.as_ref().unwrap();
+        assert_eq!(p.value, "99999");
+        assert!(p.field_error().is_some());
     })
     .unwrap();
+    press(window, view, cx, "escape", false, false);
+    view.update(cx, |s, cx| s.act(Action::ShellDialog, cx))
+        .unwrap();
+    draw(window, cx);
+    view.update(cx, |s, cx| s.smoke_ssh_page(cx)).unwrap();
     draw(window, cx);
     press(window, view, cx, "escape", false, false);
+    view.update(cx, |s, cx| s.smoke_cancel_opening(cx)).unwrap();
+    eprintln!(
+        "session_dialog: ssh=true shell=true telnet_invalid_retained=true advanced_uart=true stale_open_ignored=true"
+    );
     eprintln!("serial_picker: simulated=true empty_list=true validation=true selection=true");
     press(window, view, cx, "a", true, false);
     view.update(cx, |s, _| s.insert("A👍🏽B")).unwrap();

@@ -27,6 +27,24 @@ pub struct SerialLine {
     millis: u64,
 }
 
+/// Compact UTC receive-time gutter. Log files retain their established Z suffix.
+pub fn serial_timestamp(millis: u64) -> String {
+    format!(
+        "[{:02}:{:02}:{:02}.{:03}]",
+        millis / 3_600_000 % 24,
+        millis / 60_000 % 60,
+        millis / 1000 % 60,
+        millis % 1000
+    )
+}
+
+pub(super) fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
 impl SerialLine {
     /// UTC wall time at receipt of the first byte, not time of rendering.
     pub fn timestamp(&self) -> String {
@@ -87,6 +105,11 @@ impl Writer {
 #[derive(Default)]
 struct History {
     decoder: decode::Decoder,
+    // RX and local echo contribute to one visual sequence of logical lines.
+    // Store (visual row, last completed RX number before the first local
+    // glyph). Alacritty owns all cell contents and flags.
+    visual_line: i64,
+    echoed: VecDeque<(i64, u64)>,
     lines: VecDeque<SerialLine>,
     bytes: usize,
     latest: u64,
@@ -150,10 +173,25 @@ impl SerialLog {
     }
 
     pub(super) fn receive(&self, bytes: &[u8]) {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
+        self.receive_at(bytes, now_millis());
+    }
+
+    pub(super) fn note_echo(&self, breaks: i64, partial: bool) {
+        let mut state = self.0.history.lock().unwrap();
+        let next = state.visual_line + breaks;
+        let before = state.latest;
+        for line in state.visual_line..next + i64::from(partial) {
+            if state.echoed.back().map(|pair| pair.0) != Some(line) {
+                if state.echoed.len() == MAX_ROWS {
+                    state.echoed.pop_front();
+                }
+                state.echoed.push_back((line, before));
+            }
+        }
+        state.visual_line = next;
+    }
+
+    pub(super) fn receive_at(&self, bytes: &[u8], stamp: u64) {
         let mut state = self.0.history.lock().unwrap();
         if state.ended {
             return;
@@ -168,6 +206,10 @@ impl SerialLog {
             }
         }
         for &byte in bytes {
+            // CR rewrites the same row. A CRLF pair advances only once.
+            if byte == b'\n' {
+                state.visual_line += 1;
+            }
             if state.decoder.feed(byte, stamp) {
                 let next = state.latest + 1;
                 let line = state.decoder.take(next);
@@ -370,6 +412,113 @@ fn write_log(
         if flushed.elapsed() >= Duration::from_millis(250) {
             out.flush()?;
             flushed = Instant::now();
+        }
+    }
+}
+
+impl crate::Terminal {
+    pub(super) fn serial_overlay(
+        &self,
+        term: &crate::Term<crate::Replies>,
+        frame: &mut crate::Frame,
+        cut: usize,
+    ) {
+        use alacritty_terminal::{
+            grid::Dimensions,
+            index::Line,
+            term::{TermMode, cell::Flags},
+        };
+        frame.serial_timestamps.clear();
+        if !self.serial_timestamps() || term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+        let Some(link) = self.screen.serial.get() else {
+            return;
+        };
+        let grid = term.grid();
+        let first = cut as i32 - grid.display_offset() as i32;
+        let oldest = -(grid.history_size() as i32);
+        let mut bottom = grid.cursor.point.line.0;
+        let mut text = String::new();
+        frame.serial_timestamps.resize(frame.lines.len(), None);
+        let state = link.log.0.history.lock().unwrap();
+        let pending = state.decoder.pending(state.latest + 1);
+        let mut visual_line = state.visual_line;
+        // A trailing LF leaves a blank cursor row with no received text.
+        // A bare CR returns to column zero without necessarily clearing it.
+        if pending.is_none() && grid[Line(bottom)].into_iter().all(|c| c.c == ' ') {
+            bottom -= 1;
+            visual_line -= 1;
+        }
+        let mut rows = pending.iter().chain(state.lines.iter().rev()).peekable();
+        let mut echoes = state.echoed.iter().rev().copied().peekable();
+        while bottom >= first && rows.peek().is_some() {
+            let mut top = bottom;
+            while top > oldest
+                && grid[Line(top - 1)][term.last_column()]
+                    .flags
+                    .contains(Flags::WRAPLINE)
+            {
+                top -= 1;
+            }
+            if top < first {
+                break;
+            }
+            // An echo can equal an older RX line byte for byte. Exclude that
+            // visual row before matching, even when it is below the viewport.
+            // Mixed rows are conservatively left without a receive timestamp.
+            while echoes.peek().is_some_and(|&(row, _)| row > visual_line) {
+                echoes.next();
+            }
+            let echoed = echoes.next_if(|&(row, _)| row == visual_line);
+            visual_line -= 1;
+            if let Some((_, before)) = echoed {
+                // RX text appended to an echoed prefix belongs to the mixed
+                // row, never an earlier line which happens to have that text.
+                while rows.peek().is_some_and(|line| line.number > before) {
+                    rows.next();
+                }
+                bottom = top - 1;
+                continue;
+            }
+            let visible = (top - first) as usize;
+            if visible < frame.lines.len() {
+                text.clear();
+                let end = ((bottom - first) as usize).min(frame.lines.len() - 1);
+                for row in &frame.lines[visible..=end] {
+                    for run in row {
+                        text.push_str(&run.text);
+                    }
+                    if text.len() > 8192 {
+                        break;
+                    }
+                }
+                // Boot logs are append-only but a VT can also rewrite rows,
+                // print a local echo or clear the screen. Never guess a time
+                // for text that cannot be matched to the receive-only tap.
+                let visible_text = text.trim();
+                let matched = rows.clone().take(4).position(|line| {
+                    line.text.trim() == visible_text
+                        || line
+                            .text
+                            .split_whitespace()
+                            .eq(visible_text.split_whitespace())
+                        || ((bottom - first) as usize >= frame.lines.len()
+                            && !visible_text.is_empty()
+                            && line.text.trim_start().starts_with(visible_text))
+                });
+                // A local echo consumes no RX record. CR-only progress updates
+                // can consume several. Keep the reconciliation window bounded.
+                if let Some(skip) = matched
+                    && let Some(line) = rows.nth(skip)
+                    && !visible_text.is_empty()
+                {
+                    frame.serial_timestamps[visible] = Some(line.millis);
+                }
+            } else {
+                rows.next();
+            }
+            bottom = top - 1;
         }
     }
 }

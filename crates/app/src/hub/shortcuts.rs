@@ -96,11 +96,17 @@ impl Workspace {
         if !self.hub.shortcuts.owner.ptr_eq(&Rc::downgrade(&sh.id)) || sh.term.exited() {
             return Err("目标终端已改变，未发送".into());
         }
+        let serial = sh.term.serial_state();
+        if serial.is_some_and(|state| state != forge_terminal::SerialState::Connected) {
+            return Err("串口未连接，命令未发送。请在重连后重新确认".into());
+        }
         if !sh.term.send(&payload) {
             return Err("终端忙或已退出，未发送".into());
         }
         self.close_hub();
-        self.status = if c.fill {
+        self.status = if c.fill && serial.is_some() {
+            "已发送至串口 · 未追加换行"
+        } else if c.fill {
             "已填入 · 未发送回车"
         } else {
             "已发送至当前会话"
@@ -261,13 +267,18 @@ impl Workspace {
     pub(super) fn command_panel(&self, w: f32, h: f32, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
         let q = &self.hub.shortcuts;
+        let serial = self.serial_session().is_some();
         let btn = |i: usize, name: &'static str, op: Do, on: bool| {
             div()
                 .id(("quick-op", i))
                 .flex_none()
                 .px_2()
-                .py_1()
-                .rounded(px(6.))
+                .when_else(
+                    serial,
+                    |d| d.min_h(px(32.)).min_w(px(32.)).flex().items_center(),
+                    |d| d.py_1(),
+                )
+                .rounded(px(crate::view::R_SM))
                 .cursor_pointer()
                 .bg(rgb(if on { p.active } else { p.surface }))
                 .text_color(rgb(if on { p.accent } else { p.secondary }))
@@ -291,10 +302,10 @@ impl Workspace {
             .gap_3()
             .p_4()
             .bg(rgb(p.elevated))
-            .border_1()
-            .border_color(rgba(p.edge))
-            .rounded(px(12.))
-            .shadow_md()
+            .rounded(px(if serial { crate::view::R_XL } else { 12. }))
+            .when(!serial, |d| {
+                d.border_1().border_color(rgba(p.edge)).shadow_md()
+            })
             .text_size(px(13.))
             .text_color(rgb(p.primary))
             .child(
@@ -334,6 +345,8 @@ impl Workspace {
             card = card
                 .child(div().text_color(rgb(p.warn)).child(if delete {
                     "从快捷命令移除此项？"
+                } else if c.fill && serial {
+                    "将立即发送到串口，不追加换行。请核对目标及内容"
                 } else if c.fill {
                     "核对目标与命令 · 仅填入，不回车"
                 } else {
@@ -359,7 +372,7 @@ impl Workspace {
                     1,
                     if delete {
                         "确认删除"
-                    } else if c.fill {
+                    } else if c.fill && !serial {
                         "确认填入"
                     } else {
                         "确认发送"
@@ -417,7 +430,9 @@ impl Workspace {
                         .gap_2()
                         .child(btn(
                             3,
-                            if c.fill {
+                            if c.fill && serial {
+                                "✓ 不追加换行"
+                            } else if c.fill {
                                 "✓ 仅填入"
                             } else {
                                 "发送并回车"
@@ -459,6 +474,8 @@ impl Workspace {
                 let active = pos == selected;
                 let tag = if c.risky() {
                     "需确认"
+                } else if c.fill && serial {
+                    "不换行"
                 } else if c.fill {
                     "填入"
                 } else {

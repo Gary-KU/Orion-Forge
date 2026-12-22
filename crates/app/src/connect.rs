@@ -1,7 +1,7 @@
 use super::*;
 
 /// Accept one endpoint, never a shell command or configuration flags.
-fn endpoint(raw: &str) -> Result<(String, u16), String> {
+pub(crate) fn endpoint(raw: &str) -> Result<(String, u16), String> {
     let raw = raw.trim();
     let invalid = || "请输入主机、主机:端口或 [IPv6]:端口".to_owned();
     if raw.is_empty() || raw.contains(char::is_whitespace) {
@@ -40,6 +40,9 @@ fn endpoint(raw: &str) -> Result<(String, u16), String> {
     Ok((host.to_owned(), port))
 }
 fn decode(raw: &str) -> Result<Vec<u8>, String> {
+    if raw.len() > 1024 {
+        return Err("HEX 输入上限为 1024 个字符".into());
+    }
     let mut digits = raw.bytes().filter(|b| !b.is_ascii_whitespace());
     let mut out = Vec::new();
     let hex = |d: u8| (d as char).to_digit(16).ok_or("需要十六进制数字");
@@ -53,39 +56,16 @@ fn decode(raw: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 impl Workspace {
-    pub fn connect_telnet(&mut self, text: String, cx: &mut Context<Self>) {
-        let (host, port) = match endpoint(&text) {
-            Ok(pair) => pair,
-            Err(e) => {
-                self.status = e;
-                return;
-            }
-        };
-        let grid = self.grid;
-        self.status = "正在连接 Telnet…".into();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { Terminal::telnet(&host, port, grid.0, grid.1) })
-                .await;
-            let _ = this.update(cx, |s, cx| {
-                s.attach(format!("Telnet  {text}"), result, cx);
-                cx.notify();
+    pub(super) fn send_hex(&mut self, owner: std::rc::Weak<()>, value: String) {
+        let result = decode(&value).and_then(|data| self.queue_hex(&owner, &data));
+        if let Err(error) = result {
+            self.prompt = Some(Prompt {
+                mode: Mode::Hex {
+                    owner,
+                    error: Some(error),
+                },
+                value,
             });
-        })
-        .detach();
-    }
-    pub fn send_hex(&mut self, text: &str) {
-        if let Some(Tab {
-            content: Content::Shell(session),
-            ..
-        }) = self.tabs.get_mut(self.active)
-        {
-            self.status = match decode(text) {
-                Ok(data) if session.term.send(&data) => format!("已入队 {} 字节", data.len()),
-                Ok(_) => "终端忙或已退出，未发送".into(),
-                Err(error) => error,
-            };
         }
     }
 }
@@ -103,6 +83,11 @@ mod tests {
     #[test]
     fn hex_is_atomic() {
         assert_eq!(decode("00 FF 6a").unwrap(), [0, 255, 106]);
+        assert_eq!(decode("0D0A 0a 0d 00").unwrap(), [13, 10, 10, 13, 0]);
+        assert!(decode("").is_err());
+        assert!(decode("0D 0A 00 81 时间").is_err());
+        assert!(decode(&"ff".repeat(513)).is_err());
+        assert_eq!(decode(&"ff".repeat(512)).unwrap().len(), 512);
         assert!(decode("41 0").is_err());
         assert!(decode("41 zz").is_err());
     }

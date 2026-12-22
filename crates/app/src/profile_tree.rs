@@ -249,6 +249,7 @@ impl Workspace {
             .and_then(|p| matches!(p.mode, Mode::FilterProfiles).then_some(p.value.as_str()))
             .or_else(|| self.hub.active_drawer_query());
         self.saved.preview(draft);
+        self.devices.filter(self.hub.active_drawer_query());
     }
 
     pub(crate) fn begin_profile(&mut self, sftp: bool, group: Option<String>) {

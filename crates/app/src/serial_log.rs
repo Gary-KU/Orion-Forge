@@ -56,7 +56,7 @@ impl Workspace {
         }
     }
 
-    fn start_log(
+    pub(super) fn start_log(
         &mut self,
         index: usize,
         timestamps: bool,

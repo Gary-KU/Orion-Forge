@@ -715,6 +715,7 @@ impl Workspace {
             | Mode::Switch(_)
             | Mode::Quick(_)
             | Mode::SerialLog(_)
+            | Mode::SerialTools(_)
             | Mode::Publish(_) => {
                 unreachable!("custom review panel")
             }
@@ -775,7 +776,7 @@ impl Workspace {
                 "核对并打开",
             ),
             Mode::Browse => ("folder", "浏览 SFTP", "user@host:port", "浏览"),
-            Mode::Ssh { .. } => ("server", "连接 SSH", "user@host:port", "连接"),
+            Mode::Connect(_) => unreachable!("handled by session_dialog"),
             Mode::Sftp => ("transfer", "连接 SFTP", "user@host:port", "连接"),
             Mode::GitFilter(true) => (
                 "folder",
@@ -785,18 +786,7 @@ impl Workspace {
             ),
             Mode::GitFilter(false) => ("search", "搜索提交", "标题、作者或 SHA，留空清除", "搜索"),
             Mode::Search => ("search", "全文搜索", "输入关键词，留空列出文件", "搜索"),
-            Mode::Telnet => ("globe", "连接 Telnet", "host:23", "连接"),
-            Mode::Hex => ("code", "发送原始字节", "41 42 0D", "发送"),
-            Mode::Serial(picker) => (
-                "plug",
-                "连接串口 · 8N1",
-                "COM3 115200",
-                if picker.opening {
-                    "连接中…"
-                } else {
-                    "连接"
-                },
-            ),
+            Mode::Hex { .. } => ("code", "发送原始字节", "41 42 0D", "发送"),
             Mode::EnableFt(_) => ("terminal", "仅在可信 Bash 的空提示符下启用", "", "发送命令"),
             Mode::ConfirmFtProject(_) => ("folder", "信任并记住这个远程项目？", "", "授权并打开"),
             Mode::Paste(_) if p.raw_paste() => {
@@ -843,14 +833,14 @@ impl Workspace {
                 Some("可选择已有分组，或在地址后加 | RK3566/开发板。最多三级。")
             }
             Mode::FilterProfiles => Some("空格分隔多个条件。Ctrl+U 清空，Esc 取消。"),
-            Mode::Telnet => Some("Telnet 使用明文传输，请勿发送敏感信息。"),
-            Mode::Serial(_) => {
-                Some("断线后重连同一 COM 端口。DTR / RTS 默认禁用，开关瞬态取决于驱动。")
-            }
-            Mode::Hex => Some("按 Enter 或点击发送将立即发送原始字节。"),
+            Mode::Hex { .. } => Some("按 Enter 或点击发送将直接发送原始字节，不转换换行。"),
             _ => None,
         };
         let target = match &p.mode {
+            Mode::Hex { .. } => self
+                .tabs
+                .get(self.active)
+                .map(|t| format!("发送到   {}", t.name)),
             Mode::DropUpload(offer) => Some(offer.summary(&p.value)),
             Mode::ConfirmFtProject(req) => Some(format!("SFTP    {}", req.host())),
             Mode::Paste(_) | Mode::EnableFt(_) => self
@@ -965,16 +955,17 @@ impl Workspace {
                     })),
             );
         }
+        let hex = matches!(p.mode, Mode::Hex { .. });
         div()
             .flex()
             .flex_col()
-            .gap(px(14.))
+            .gap(px(if hex { 8. } else { 14. }))
             .bg(rgb(skin.elevated))
             .p(px(18.))
-            .rounded(px(9.))
-            .shadow_md()
-            .border_1()
-            .border_color(rgba(skin.edge))
+            .rounded(px(if hex { R_XL } else { 9. }))
+            .when(!hex, |d| {
+                d.shadow_md().border_1().border_color(rgba(skin.edge))
+            })
             .child(
                 div()
                     .flex()
@@ -989,7 +980,7 @@ impl Workspace {
             .when_some(note, |d, text| {
                 d.child(
                     div()
-                        .text_color(rgb(if matches!(p.mode, Mode::Telnet | Mode::Hex) {
+                        .text_color(rgb(if matches!(p.mode, Mode::Hex { .. }) {
                             skin.warn
                         } else {
                             skin.secondary
@@ -1010,7 +1001,7 @@ impl Workspace {
                 )
             })
             .child(input)
-            .when_some(self.serial_choices(p, cx), |d, choices| d.child(choices))
+            .when_some(self.hex_history(p, cx), |d, choices| d.child(choices))
             .when_some(p.field_error(), |d, error| {
                 d.child(
                     div()
@@ -1035,6 +1026,7 @@ impl Workspace {
         frame: Rc<Frame>,
         index: usize,
         shift: f32,
+        stamp_width: f32,
         symbol: Option<input::SymbolMark>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1073,7 +1065,7 @@ impl Workspace {
                 if active && !prompt {
                     w.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
                 }
-                let left = f32::from(bounds.left()) + INSET_X + shift;
+                let left = f32::from(bounds.left()) + INSET_X + shift + stamp_width;
                 let top = f32::from(bounds.top()) + INSET_Y + glide;
                 if active && pane {
                     w.paint_quad(fill(
@@ -1085,6 +1077,18 @@ impl Workspace {
                 cache.begin(w.scale_factor());
                 for (i, line) in frame.lines.iter().enumerate() {
                     let y = top + height * i as f32;
+                    if stamp_width > 0.
+                        && let Some(Some(ms)) = frame.serial_timestamps.get(i)
+                    {
+                        cache.paint_text(
+                            &forge_terminal::serial_timestamp(*ms),
+                            skin.secondary,
+                            point(px(left - stamp_width), px(y)),
+                            face,
+                            w,
+                            cx,
+                        );
+                    }
                     let mut x = left;
                     for run in line {
                         let width = columns(&run.text, usize::MAX) as f32 * cell;
@@ -1203,13 +1207,20 @@ impl Render for Workspace {
         self.schedule_follow(cx);
         let (slide, animating) = self.slide_frame(room + right, window);
         let hint = self.history_hint();
-        let footer_visible = hint.is_some()
+        let serial_active = self.serial_session().is_some();
+        let footer_visible = serial_active
+            || hint.is_some()
             || self.offer_ft()
             || self.log_recording()
             || !self.prefs.hide_status
             || !self.status.is_empty()
             || self.transfers.pending() > 0;
-        let height = f32::from(viewport.height) - TOP - if footer_visible { BOTTOM } else { 0. };
+        let bottom = if serial_active {
+            serial_tools::HEIGHT
+        } else {
+            BOTTOM
+        };
+        let height = f32::from(viewport.height) - TOP - if footer_visible { bottom } else { 0. };
         if let Some(guide) = &self.welcome {
             let maxed = window.is_maximized();
             return guide
@@ -1241,7 +1252,8 @@ impl Render for Workspace {
             .find(|(i, _)| *i == self.active)
             .unwrap()
             .1;
-        let grid = Panes::extent(active_bounds.size, face);
+        let (grid, stamp_width) =
+            self.serial_grid(self.active, Panes::extent(active_bounds.size, face));
         if self.grid != grid {
             self.selection = None;
             self.grid = grid;
@@ -1250,7 +1262,12 @@ impl Render for Workspace {
         let grids: Vec<_> = mosaic
             .panes
             .iter()
-            .map(|&(i, b)| (i, Panes::extent(b.size, self.face(i))))
+            .map(|&(i, b)| {
+                (
+                    i,
+                    self.serial_grid(i, Panes::extent(b.size, self.face(i))).0,
+                )
+            })
             .collect();
         if std::mem::take(&mut self.reveal_layout) {
             for &(index, dims) in &grids {
@@ -1331,7 +1348,7 @@ impl Render for Workspace {
             None => Rc::new(Frame::default()),
         };
         let (col, row) = frame.cursor.unwrap_or_default();
-        self.origin = text_origin(active_bounds, rail, slide);
+        self.origin = text_origin(active_bounds, rail, slide + stamp_width);
         self.origin.y += px(self.glide_offset(self.active));
         if self.prompt.is_none() {
             self.ime = box_at(
@@ -1343,7 +1360,7 @@ impl Render for Workspace {
         }
         let mut symbols = input::Symbols::new(window);
         let mark = symbols.track(self, self.active, self.origin, self.grid);
-        let screen = self.surface(frame, self.active, slide, mark, cx);
+        let screen = self.surface(frame, self.active, slide, stamp_width, mark, cx);
         let active = self.active;
         let second: Vec<_> = mosaic
             .panes
@@ -1356,7 +1373,8 @@ impl Render for Workspace {
                         .child(self.git_preview(repo, index, cx))
                         .into_any_element();
                 }
-                let peer_grid = Panes::extent(bounds.size, self.face(index));
+                let (peer_grid, stamp_width) =
+                    self.serial_grid(index, Panes::extent(bounds.size, self.face(index)));
                 let frame = match &mut self.tabs[index].content {
                     Content::Graph(_) => unreachable!(),
                     Content::Shell(s) => {
@@ -1374,13 +1392,13 @@ impl Render for Workspace {
                         self.prefs.wrap,
                     )),
                 };
-                let mut origin = text_origin(bounds, rail, 0.);
+                let mut origin = text_origin(bounds, rail, stamp_width);
                 origin.y += px(self.glide_offset(index));
                 let mark = symbols.track(self, index, origin, peer_grid);
                 pane_at(bounds)
                     .on_drop(self.upload_drop(index, cx))
                     .when_else(mark.is_some(), |d| d.cursor_pointer(), |d| d.cursor_text())
-                    .child(self.surface(frame, index, 0., mark, cx))
+                    .child(self.surface(frame, index, 0., stamp_width, mark, cx))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, e, w, cx| {
@@ -1450,7 +1468,7 @@ impl Render for Workspace {
         };
         // Draw above both panes and consume clicks before they can move focus.
         let appearance = self.appearance_open();
-        let overlay = if appearance || self.hub_open() {
+        let overlay = if appearance || self.hub_open() || self.session_open() {
             None
         } else if let Some(picker) = &self.picker {
             let trust = matches!(
@@ -1469,6 +1487,9 @@ impl Render for Workspace {
                 }
                 if let Mode::SerialLog(panel) = &prompt.mode {
                     return self.serial_log_panel(prompt, panel, room, height, cx);
+                }
+                if let Mode::SerialTools(owner) = &prompt.mode {
+                    return self.serial_tool_panel(owner, room, height, cx);
                 }
                 if let Mode::Quick(files) = &prompt.mode {
                     return self.quick_panel(prompt, files, room, height, cx);
@@ -1489,107 +1510,111 @@ impl Render for Workspace {
         if pending > 0 {
             label = format!("⇅ {pending}    {label}");
         }
-        let footer = div()
-            .h(px(BOTTOM))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .bg(rgb(skin.surface))
-            .text_size(px(12.))
-            .px_4()
-            .when(offer_ft, |d| d.child(self.ft_tip(cx)))
-            .when_some(hint.clone(), |d, txt| {
-                d.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .text_color(rgb(skin.accent))
-                        .child(txt),
-                )
-            })
-            .when(!offer_ft && hint.is_none(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .child(crate::icons::icon(
-                            if self.status.is_empty() {
-                                "folder"
-                            } else {
-                                "panel"
-                            },
-                            14.,
-                            skin.secondary,
-                        ))
-                        .child(
-                            div()
-                                .text_color(rgb(skin.secondary))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(if self.status.is_empty() {
-                                    self.tabs
-                                        .get(self.active)
-                                        .and_then(Tab::remote_file)
-                                        .map(|f| format!("{}   {}", f.host, f.path))
-                                        .unwrap_or_else(|| {
-                                            if self.project.has_tree || !self.tabs.is_empty() {
-                                                let raw = self.cwd.display().to_string();
-                                                let max = if room < 700. { 36 } else { 58 };
-                                                middle_ellipsis(&raw, max)
-                                            } else {
-                                                "本地工作区".into()
-                                            }
-                                        })
-                                } else {
-                                    self.status.clone()
-                                }),
-                        ),
-                )
-            })
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .text_color(rgb(skin.secondary))
-                    .when_some(index_chip, |d, chip| d.child(chip))
-                    .when_some(self.completion_chip(cx), |d, chip| {
-                        d.child(chip)
-                            .child(div().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
-                    })
-                    .when(right == 0. && !self.shortcut_rail && room > 820., |d| {
-                        d.child(self.shortcut_button(cx))
-                    })
-                    .when(
-                        !self.right_tools && !self.shortcut_rail && room > 680.,
-                        |d| {
-                            d.child(
-                                div()
-                                    .id("open-quick-commands")
-                                    .cursor_pointer()
-                                    .rounded(px(4.))
-                                    .px_1()
-                                    .hover(move |d| d.bg(rgb(skin.hover)))
-                                    .child("快捷命令")
-                                    .on_click(cx.listener(|s, _, _, cx| s.show_commands(cx))),
-                            )
-                            .child(div().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
-                        },
+        let footer = if serial_active {
+            self.serial_footer(room, cx)
+        } else {
+            div()
+                .h(px(BOTTOM))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .bg(rgb(skin.surface))
+                .text_size(px(12.))
+                .px_4()
+                .when(offer_ft, |d| d.child(self.ft_tip(cx)))
+                .when_some(hint.clone(), |d, txt| {
+                    d.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_color(rgb(skin.accent))
+                            .child(txt),
                     )
-                    .when(self.can_session_log(), |d| d.child(self.log_indicator(cx)))
-                    .when(self.tabs.is_empty() && self.operation.is_none(), |d| {
-                        d.child(div().size(px(5.)).rounded_full().bg(rgb(skin.ok)))
-                    })
-                    .child(label),
-            );
+                })
+                .when(!offer_ft && hint.is_none(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .gap_2()
+                            .items_center()
+                            .child(crate::icons::icon(
+                                if self.status.is_empty() {
+                                    "folder"
+                                } else {
+                                    "panel"
+                                },
+                                14.,
+                                skin.secondary,
+                            ))
+                            .child(
+                                div()
+                                    .text_color(rgb(skin.secondary))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(if self.status.is_empty() {
+                                        self.tabs
+                                            .get(self.active)
+                                            .and_then(Tab::remote_file)
+                                            .map(|f| format!("{}   {}", f.host, f.path))
+                                            .unwrap_or_else(|| {
+                                                if self.project.has_tree || !self.tabs.is_empty() {
+                                                    let raw = self.cwd.display().to_string();
+                                                    let max = if room < 700. { 36 } else { 58 };
+                                                    middle_ellipsis(&raw, max)
+                                                } else {
+                                                    "本地工作区".into()
+                                                }
+                                            })
+                                    } else {
+                                        self.status.clone()
+                                    }),
+                            ),
+                    )
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_color(rgb(skin.secondary))
+                        .when_some(index_chip, |d, chip| d.child(chip))
+                        .when_some(self.completion_chip(cx), |d, chip| {
+                            d.child(chip)
+                                .child(div().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
+                        })
+                        .when(right == 0. && !self.shortcut_rail && room > 820., |d| {
+                            d.child(self.shortcut_button(cx))
+                        })
+                        .when(
+                            !self.right_tools && !self.shortcut_rail && room > 680.,
+                            |d| {
+                                d.child(
+                                    div()
+                                        .id("open-quick-commands")
+                                        .cursor_pointer()
+                                        .rounded(px(4.))
+                                        .px_1()
+                                        .hover(move |d| d.bg(rgb(skin.hover)))
+                                        .child("快捷命令")
+                                        .on_click(cx.listener(|s, _, _, cx| s.show_commands(cx))),
+                                )
+                                .child(div().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
+                            },
+                        )
+                        .when(self.can_session_log(), |d| d.child(self.log_indicator(cx)))
+                        .when(self.tabs.is_empty() && self.operation.is_none(), |d| {
+                            d.child(div().size(px(5.)).rounded_full().bg(rgb(skin.ok)))
+                        })
+                        .child(label),
+                )
+        };
         let tab_bar = self.tab_bar(room + right, window.is_maximized(), cx);
         let reduced = self.prefs.motion_level() == appearance::MotionLevel::Reduced;
         // Animate only the sheet, with no persistent frame timer.
@@ -1811,6 +1836,7 @@ impl Render for Workspace {
                     )
                 },
             )
+            .children(self.session_overlay(viewport, cx))
             .when(appearance, |d| {
                 let (w, h) = (f32::from(viewport.width), f32::from(viewport.height));
                 let inset = if w < 680. || h < 510. { 0. } else { 12. };

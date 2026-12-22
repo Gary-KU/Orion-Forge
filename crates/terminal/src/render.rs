@@ -12,6 +12,9 @@ use unicode_width::UnicodeWidthChar;
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Frame {
     pub lines: Vec<Vec<Run>>,
+    /// Optional UART gutter metadata in UTC epoch milliseconds. Never part of
+    /// terminal text, grid columns, selection or clipboard contents.
+    pub serial_timestamps: Vec<Option<u64>>,
     /// Zero for a hard break. For soft wraps, the number of content cells
     /// before the break, excluding a placeholder for a wide glyph below.
     pub wrap_columns: Vec<usize>,

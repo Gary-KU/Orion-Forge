@@ -1,0 +1,400 @@
+use super::*;
+use form::Busy;
+use std::rc::Weak;
+
+enum Saved {
+    Ssh(Vec<Profile>),
+    Device(devices::Library),
+}
+impl Workspace {
+    pub(crate) fn session_open(&self) -> bool {
+        matches!(
+            self.prompt.as_ref().map(|p| &p.mode),
+            Some(Mode::Connect(_))
+        )
+    }
+    pub(crate) fn new_session(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        let shell = match self.prefs.shell {
+            0 if self.powershell => 2,
+            0 => 1,
+            id => id,
+        };
+        self.present_form(Form::new(kind, shell), cx)
+    }
+    fn present_form(&mut self, form: Form, cx: &mut Context<Self>) {
+        self.blur_drawer_filter();
+        self.marked.clear();
+        let scan = form.kind == Kind::Serial;
+        self.prompt = Some(form.prompt());
+        if scan {
+            self.discover_ports(cx)
+        }
+        cx.notify();
+    }
+    pub(crate) fn edit_device(&mut self, device: Device, cx: &mut Context<Self>) {
+        self.present_form(Form::from_device(device, true), cx)
+    }
+    pub(crate) fn connect_device(&mut self, device: Device, cx: &mut Context<Self>) {
+        if self.prompt.is_some() || self.picker.is_some() || self.welcome.is_some() {
+            return;
+        }
+        if let Err(error) = device.validate() {
+            self.status = error;
+            cx.notify();
+            return;
+        }
+        let form = Form::from_device(device.clone(), false);
+        self.prompt = Some(form.prompt());
+        self.launch_plan(Plan::Device(device.target), Some(device.name), cx);
+    }
+    fn discovery(&self) -> Option<&Form> {
+        let Mode::Connect(f) = &self.prompt.as_ref()?.mode else {
+            return None;
+        };
+        Some(f)
+    }
+    fn discover_ports(&mut self, cx: &mut Context<Self>) {
+        let Some(Prompt {
+            mode: Mode::Connect(form),
+            ..
+        }) = &mut self.prompt
+        else {
+            return;
+        };
+        form.scan = Rc::new(());
+        form.ports = None;
+        let ticket = Rc::downgrade(&form.scan);
+        let work = cx.background_executor().spawn(async { ports::discover() });
+        cx.spawn(async move |this, cx| {
+            let rows = work.await;
+            let _ = this.update(cx, |s, cx| {
+                if let Some(Prompt {
+                    mode: Mode::Connect(form),
+                    ..
+                }) = &mut s.prompt
+                    && ticket.ptr_eq(&Rc::downgrade(&form.scan))
+                {
+                    form.ports = Some(rows);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    pub(crate) fn session_insert(&mut self, text: &str) -> bool {
+        let Some(Prompt {
+            mode: Mode::Connect(form),
+            value,
+        }) = &mut self.prompt
+        else {
+            return false;
+        };
+        if form.editable() {
+            form.error = hub::field::insert(value, &mut form.caret, &mut form.selected, text)
+                .err()
+                .map(str::to_owned);
+            if text.len() > 1 && form.error.is_none() {
+                form.split_port_paste(value);
+            }
+        }
+        true
+    }
+    pub(crate) fn session_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(Prompt {
+            mode: Mode::Connect(form),
+            value,
+        }) = &mut self.prompt
+        else {
+            return false;
+        };
+        let k = event.keystroke.key.as_str();
+        let m = event.keystroke.modifiers;
+        if !self.marked.is_empty() {
+            if k == "escape" {
+                self.marked.clear();
+                cx.notify();
+                cx.stop_propagation();
+            }
+            return true;
+        }
+        match k {
+            "escape" => self.session_action(Intent::Cancel, cx),
+            "enter" if !event.is_held && !m.modified() => self.session_action(Intent::Connect, cx),
+            "s" if m.secondary() && !m.alt && !event.is_held && form.save() => {
+                self.session_action(Intent::Save, cx)
+            }
+            "tab" if m.control && form.editing.is_none() => {
+                let i = form.kind as usize;
+                let n = Kind::ALL.len();
+                self.session_action(
+                    Intent::Page(Kind::ALL[(i + if m.shift { n - 1 } else { 1 }) % n]),
+                    cx,
+                );
+            }
+            "tab" if form.busy == Busy::Idle => form.cycle(m.shift, value),
+            "v" if m.secondary() && !m.alt => self.paste(cx),
+            "a" if m.secondary() && form.editable() => {
+                form.selected = !value.is_empty();
+                form.caret = value.len();
+            }
+            "u" if m.control && form.editable() => {
+                value.clear();
+                form.caret = 0;
+                form.selected = false;
+                form.error = None;
+            }
+            "backspace" | "delete" | "left" | "right" | "home" | "end" if form.editable() => {
+                hub::field::edit(value, &mut form.caret, &mut form.selected, k);
+                if matches!(k, "backspace" | "delete") {
+                    form.error = None;
+                }
+            }
+            _ => return true,
+        }
+        cx.notify();
+        cx.stop_propagation();
+        true
+    }
+    pub(super) fn session_action(&mut self, intent: Intent, cx: &mut Context<Self>) {
+        let Some(Prompt {
+            mode: Mode::Connect(form),
+            value,
+        }) = &mut self.prompt
+        else {
+            return;
+        };
+        if form.is_saving() {
+            return;
+        }
+        if matches!(intent, Intent::Cancel) {
+            self.prompt = None;
+            self.marked.clear();
+            cx.notify();
+            return;
+        }
+        if form.busy != Busy::Idle || !self.marked.is_empty() {
+            return;
+        }
+        match intent {
+            Intent::Connect | Intent::Save => {
+                if let Some(Prompt {
+                    mode: Mode::Connect(f),
+                    value,
+                }) = self.prompt.take()
+                {
+                    self.submit_session(f, value, matches!(intent, Intent::Save), cx);
+                }
+            }
+            Intent::Discover => self.discover_ports(cx),
+            _ => {
+                let before = form.kind;
+                form.change(intent, value);
+                if before != form.kind && form.kind == Kind::Serial {
+                    self.discover_ports(cx)
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    // Preserve field contents and focus after validation and I/O errors.
+    pub(crate) fn submit_session(
+        &mut self,
+        mut form: Box<Form>,
+        value: String,
+        save_only: bool,
+        cx: &mut Context<Self>,
+    ) {
+        form.flush(&value);
+        let saving = form.save();
+        let ready = form.busy == Busy::Idle && (!save_only || saving);
+        self.prompt = Some(Prompt {
+            mode: Mode::Connect(form),
+            value,
+        });
+        if !ready {
+            return;
+        }
+        if let Err(e) = self.prepare_session(saving, save_only, cx) {
+            self.session_error(e);
+        }
+    }
+    fn session_error(&mut self, e: String) {
+        if let Some(Prompt {
+            mode: Mode::Connect(f),
+            ..
+        }) = &mut self.prompt
+        {
+            f.error = Some(e);
+            f.busy = Busy::Idle;
+        }
+    }
+    fn prepare_session(
+        &mut self,
+        saving: bool,
+        save_only: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let form = self.discovery().ok_or("窗口已关闭")?;
+        let plan = form.plan()?;
+        if !saving {
+            self.launch_plan(plan, None, cx);
+            return Ok(());
+        }
+        if !self.can_edit_device() {
+            return Err("请等待上一次设备操作完成".into());
+        }
+        let (name, group) = form.identity()?;
+        let old = form.editing.clone();
+        let id = Rc::downgrade(&form.id);
+        let title = name.clone();
+        let target = plan.clone();
+        let mut library = self.devices.clone();
+        let work = cx.background_executor().spawn(async move {
+            match target {
+                Plan::Ssh(destination) => profiles::add(Profile {
+                    name,
+                    destination,
+                    group,
+                    sftp: false,
+                })
+                .map(Saved::Ssh),
+                Plan::Device(target) => {
+                    library.save(
+                        old.as_deref(),
+                        Device {
+                            name,
+                            group,
+                            target,
+                        },
+                    )?;
+                    Ok(Saved::Device(library))
+                }
+            }
+        });
+        if let Some(Prompt {
+            mode: Mode::Connect(f),
+            ..
+        }) = &mut self.prompt
+        {
+            f.busy = Busy::Saving;
+            f.error = None;
+        }
+        cx.spawn(async move |this, cx| {
+            let saved = work.await;
+            let _ = this.update(cx, |s, cx| {
+                let current = s.same_form(&id);
+                match saved {
+                    Ok(result) => {
+                        match result {
+                            Saved::Ssh(items) => s.saved.install(items),
+                            Saved::Device(library) => s.devices = library,
+                        }
+                        if current {
+                            if save_only {
+                                s.prompt = None;
+                                s.status = format!("已保存会话 · {title}");
+                            } else {
+                                if let Some(Prompt {
+                                    mode: Mode::Connect(f),
+                                    ..
+                                }) = &mut s.prompt
+                                {
+                                    f.editing = Some(title.clone());
+                                }
+                                s.launch_plan(plan, Some(title), cx);
+                            }
+                        }
+                    }
+                    Err(e) if current => s.session_error(e),
+                    Err(e) => s.status = e,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        Ok(())
+    }
+    pub(super) fn same_form(&self, id: &Weak<()>) -> bool {
+        self.discovery()
+            .is_some_and(|f| id.ptr_eq(&Rc::downgrade(&f.id)))
+    }
+    fn launch_plan(&mut self, plan: Plan, label: Option<String>, cx: &mut Context<Self>) {
+        match plan {
+            Plan::Ssh(destination) => {
+                let command = remote::ssh(&destination);
+                self.prompt = None;
+                self.launch_session(
+                    label.unwrap_or_else(|| format!("SSH  {destination}")),
+                    command,
+                    Some((destination, bridge::Protocol::Ssh)),
+                    cx,
+                );
+            }
+            Plan::Device(Target::Shell(id)) => {
+                let Some((name, cmd)) = startup::extra_shell(id) else {
+                    self.session_error("本机没有该 Shell，请重新选择".into());
+                    cx.notify();
+                    return;
+                };
+                self.prompt = None;
+                self.launch_local(label.as_deref().unwrap_or(name), cmd, cx);
+            }
+            Plan::Device(target) => {
+                let Some(Prompt {
+                    mode: Mode::Connect(form),
+                    ..
+                }) = &mut self.prompt
+                else {
+                    return;
+                };
+                form.busy = Busy::Opening;
+                form.error = None;
+                let id = Rc::downgrade(&form.id);
+                let (cols, rows) = self.grid;
+                let name = label.unwrap_or_else(|| match &target {
+                    Target::Serial(config) => format!("{} {}", config.port, config.baud),
+                    Target::Telnet { host, port } => format!("Telnet  {host}:{port}"),
+                    Target::Shell(_) => unreachable!(),
+                });
+                let work = cx.background_executor().spawn(async move {
+                    match target {
+                        Target::Serial(config) => Terminal::open_serial(config, cols, rows),
+                        Target::Telnet { host, port } => Terminal::telnet(&host, port, cols, rows),
+                        Target::Shell(_) => unreachable!(),
+                    }
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = work.await;
+                    let _ = this.update(cx, |s, cx| {
+                        if !s.same_form(&id) {
+                            return;
+                        }
+                        match result {
+                            Ok(terminal) => {
+                                s.prompt = None;
+                                s.attach(name, Ok(terminal), cx);
+                            }
+                            Err(e) => {
+                                let saved = s.discovery().is_some_and(|f| f.editing.is_some());
+                                s.session_error(if saved {
+                                    format!("会话已保存 · {e}")
+                                } else {
+                                    e
+                                });
+                                if s.discovery()
+                                    .is_some_and(|f| f.kind == Kind::Serial && f.ports.is_none())
+                                {
+                                    s.discover_ports(cx)
+                                }
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+}

@@ -65,6 +65,7 @@ impl Drop for Profile {
         for name in [
             "ssh-hosts-v1",
             "profiles.tsv",
+            "devices-v1",
             "profiles.lock",
             "theme-v1",
             "background-v1",
@@ -170,6 +171,48 @@ async fn drag_host(
         draw(window, cx);
     }
     panic!("No host drag arrived");
+}
+
+// Only invoked with the freshly created, isolated profile held by run().
+async fn saved_device(view: &Entity<Workspace>, cx: &mut AsyncApp, _: &Profile) {
+    use crate::devices::{Device, Library, Target};
+    let tabs = view.update(cx, |s, _| s.tabs.len()).unwrap();
+    let mut expected: Option<Device> = None;
+    for port in [23, 2323, 0] {
+        view.update(cx, |s, cx| {
+            if port == 0 {
+                s.remove_saved_device(expected.take().unwrap(), cx);
+            } else {
+                s.smoke_save_telnet(expected.take(), cx);
+                expected = Some(Device {
+                    name: "测试板".into(),
+                    group: Some("实验室/设备".into()),
+                    target: Target::Telnet {
+                        host: "board.invalid".into(),
+                        port,
+                    },
+                });
+            }
+        })
+        .unwrap();
+        for _ in 0..500 {
+            if view
+                .update(cx, |s, _| s.can_edit_device() && !s.session_open())
+                .unwrap()
+            {
+                break;
+            }
+            Timer::after(Duration::from_millis(10)).await;
+        }
+        view.update(cx, |s, _| {
+            assert!(s.can_edit_device() && !s.session_open(), "{}", s.status);
+            assert_eq!(s.tabs.len(), tabs);
+            assert_eq!(s.devices.entries(), expected.as_slice());
+        })
+        .unwrap();
+        assert_eq!(Library::load().entries(), expected.as_slice());
+    }
+    eprintln!("sessions: create_edit_delete=true disk_reload=true save_without_connect=true");
 }
 
 pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
@@ -405,6 +448,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     .unwrap();
     show(window, cx, "themes").await;
     view.update(cx, |s, cx| s.close_settings(cx)).unwrap();
+    saved_device(view, cx, &_profile).await;
     profiles::run(window, view, cx, &_profile).await;
     eprintln!(
         "hosts: entries=10 edit=true reorder_reload=true hide_restore=true local_create_delete=true side={side:?} stack={stack:?} focus_swap=true theme=graphite"

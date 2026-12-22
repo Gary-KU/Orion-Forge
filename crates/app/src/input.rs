@@ -54,22 +54,23 @@ fn special(key: &str) -> Option<&'static [u8]> {
 impl Prompt {
     pub(super) fn field_error(&self) -> Option<&str> {
         match &self.mode {
-            Mode::Serial(picker) => picker.error.as_deref(),
+            Mode::Hex { error, .. } => error.as_deref(),
+            Mode::Connect(form) => form.error.as_deref(),
             _ => self.ssh_error(),
         }
     }
 
     pub(super) fn ssh_error(&self) -> Option<&str> {
         match &self.mode {
-            Mode::Ssh { error } => error.as_deref(),
+            Mode::Connect(form) if form.kind == session_dialog::Kind::Ssh => form.error.as_deref(),
             _ => None,
         }
     }
 
     fn edit_value(&mut self) -> &mut String {
         match &mut self.mode {
-            Mode::Ssh { error } => *error = None,
-            Mode::Serial(picker) => picker.error = None,
+            Mode::Hex { error, .. } => *error = None,
+            Mode::Connect(form) => form.error = None,
             Mode::Quick(files) => files.reset(),
             Mode::Switch(index) => *index = 0,
             _ => {}
@@ -85,8 +86,8 @@ impl Prompt {
         matches!(&self.mode,Mode::Index(req) if req.changes_tools())
     }
     pub(super) fn editable(&self) -> bool {
-        if let Mode::Serial(picker) = &self.mode {
-            return !picker.opening;
+        if let Mode::Connect(form) = &self.mode {
+            return form.editable();
         }
         if let Mode::Index(req) = &self.mode {
             return req.editable();
@@ -110,12 +111,10 @@ impl Prompt {
                 | Mode::Browse
                 | Mode::AgentSearch(_)
                 | Mode::Mkdir(_)
-                | Mode::Ssh { .. }
                 | Mode::Sftp
                 | Mode::GitFilter(_)
                 | Mode::Search
-                | Mode::Telnet
-                | Mode::Hex
+                | Mode::Hex { .. }
         )
     }
 }
@@ -160,6 +159,9 @@ impl Workspace {
         self.insert_text(text, false);
     }
     fn insert_text(&mut self, text: &str, typing: bool) {
+        if self.session_insert(text) {
+            return;
+        }
         if self.appearance_open() && self.appearance.search_focused {
             self.append_settings_search(text);
             return;
@@ -282,6 +284,9 @@ impl Workspace {
     }
     pub fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.edit_drag = None;
+        if self.session_key(event, cx) {
+            return;
+        }
         if self.drawer_focused() {
             self.drawer_key(event, cx);
             return;
@@ -618,7 +623,6 @@ impl Workspace {
                                 | Mode::DropUpload(_)
                                 | Mode::FilterProfiles
                                 | Mode::Index(_)
-                                | Mode::Ssh { .. }
                         )
                     {
                         p.edit_value().clear();
@@ -756,7 +760,14 @@ impl Workspace {
                     if k == "enter" && !m.control && !m.alt {
                         s.capture_line();
                     }
-                    if !s.term.send(data) {
+                    // Enter and command shortcuts follow the configured serial
+                    // line ending. Other control keys remain literal bytes.
+                    let queued = if k == "enter" {
+                        s.term.send(data)
+                    } else {
+                        s.term.send_raw(data)
+                    };
+                    if !queued {
                         self.status = "终端忙或已退出".into();
                     }
                 }
@@ -1124,7 +1135,7 @@ mod tests {
         ] {
             let error = forge_remote::ssh(value).unwrap_err();
             let mut prompt = Prompt {
-                mode: Mode::Ssh { error: Some(error) },
+                mode: Mode::Connect(Box::new(crate::session_dialog::Form::ssh_fixture(error))),
                 value: value.into(),
             };
             assert!(prompt.editable());

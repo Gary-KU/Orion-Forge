@@ -95,6 +95,20 @@ impl Workspace {
                     .line()
                     .when(self.desk().is_some()),
             ],
+            Menu::Device(d, false) => vec![
+                I::new("编辑参数", "pencil", Op::EditDevice(d.clone()))
+                    .when(self.can_edit_device()),
+                I::new("刷新设备配置", "clock", Op::RefreshDevices).when(self.can_edit_device()),
+                I::new("删除配置…", "trash", Op::ConfirmDeviceRemoval(d.clone()))
+                    .when(self.can_edit_device())
+                    .destructive(),
+            ],
+            Menu::Device(d, true) => vec![
+                I::new("取消", "arrow", Op::Cancel),
+                I::new("确认删除配置", "trash", Op::RemoveDevice(d.clone()))
+                    .when(self.can_edit_device())
+                    .destructive(),
+            ],
             Menu::Host(e) => {
                 let auto = self.ft_hosts.enabled(&e.destination);
                 let mut items = vec![
@@ -146,7 +160,8 @@ impl Workspace {
             }
             Menu::Bar(0) => vec![
                 item("新建终端", "terminal", self.new_terminal()).key(key(0)),
-                item("SSH 连接", "server", Action::Ssh),
+                item("新建会话 · SSH", "server", Action::Ssh),
+                item("本地 Shell", "terminal", Action::ShellDialog),
                 I::new("新建 SSH 主机", "plus", Op::Edit(None)).line(),
                 I::new("管理 SSH 主机", "sliders", Op::Directory(false)),
                 item("我的收藏", "star", Action::Favorites),
@@ -316,7 +331,7 @@ impl Workspace {
     ) -> Div {
         let p = self.theme.palette();
         let items = self.menu_items(kind);
-        let head = matches!(kind, Menu::Host(_));
+        let head = matches!(kind, Menu::Host(_) | Menu::Device(..));
         let bar = match kind {
             Menu::Bar(i) => Some(*i),
             _ => None,
@@ -363,6 +378,33 @@ impl Workspace {
                 );
             }
             list = list.child(strip);
+        }
+        if let Menu::Device(device, deleting) = kind {
+            list = list.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .h(px(52.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_ellipsis()
+                            .child(device.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(p.secondary))
+                            .text_size(px(12.))
+                            .text_ellipsis()
+                            .child(if *deleting {
+                                "仅移除配置，保留运行中的会话".to_owned()
+                            } else {
+                                device.detail()
+                            }),
+                    ),
+            );
         }
         if let Menu::Host(e) = kind {
             list = list.child(

@@ -10,6 +10,7 @@ mod commands;
 mod completion;
 mod connect;
 mod debug;
+mod devices;
 mod drafts;
 mod files;
 mod fonts;
@@ -36,7 +37,8 @@ mod reload;
 mod restore;
 mod review;
 mod serial_log;
-mod serial_picker;
+mod serial_tools;
+mod session_dialog;
 mod smoke;
 mod startup;
 mod support;
@@ -62,6 +64,7 @@ struct Connection {
     destination: String,
 }
 struct Session {
+    hex: serial_tools::History,
     recall: commands::Recall,
     timing: completion::Monitor,
     id: Rc<()>,
@@ -124,12 +127,17 @@ enum Mode {
     FilterProfiles,
     Browse,
     ConfirmFollow,
-    RemoteDirectory { host: String, reported: bool },
-    Ssh { error: Option<String> },
+    RemoteDirectory {
+        host: String,
+        reported: bool,
+    },
+    Connect(Box<session_dialog::Form>),
     Sftp,
-    Serial(serial_picker::Picker),
-    Telnet,
-    Hex,
+    Hex {
+        owner: std::rc::Weak<()>,
+        error: Option<String>,
+    },
+    SerialTools(std::rc::Weak<()>),
     Search,
     GitFilter(bool),
     Paste(board::Paste),
@@ -199,6 +207,8 @@ struct Workspace {
     hub: hub::Hub,
     recents: recent::Recents,
     saved: profile_tree::Tree,
+    devices: devices::Library,
+    device_deleting: bool,
     maximized: bool,
     divider_drag: Option<tiles::Drag>,
     prompt: Option<Prompt>,
@@ -249,6 +259,7 @@ enum Action {
     Cmd,
     PowerShell,
     Ssh,
+    ShellDialog,
     Sftp,
     Adb,
     Git,
@@ -581,6 +592,7 @@ impl Workspace {
                 self.tabs.push(Tab {
                     name,
                     content: Content::Shell(Box::new(Session {
+                        hex: Default::default(),
                         recall: Default::default(),
                         timing: Default::default(),
                         id,
@@ -698,25 +710,11 @@ impl Workspace {
             Mode::ConfirmFollow => self.enable_follow(),
             Mode::RemoteDirectory { host, .. } => self.select_directory(host, value, cx),
             Mode::Browse => self.browse(value, ".".into(), cx),
-            Mode::Telnet => self.connect_telnet(value, cx),
-            Mode::Hex => self.send_hex(&value),
+            Mode::Connect(form) => self.submit_session(form, value, false, cx),
+            Mode::Hex { owner, .. } => self.send_hex(owner, value),
+            Mode::SerialTools(_) => {}
             Mode::Search => self.search(value, cx),
             Mode::GitFilter(path) => self.git_filter(path, value, cx),
-            Mode::Serial(picker) => self.connect_serial(picker, value, cx),
-            Mode::Ssh { .. } => match remote::ssh(&value) {
-                Ok(command) => self.launch_session(
-                    format!("SSH  {value}"),
-                    Ok(command),
-                    Some((value, bridge::Protocol::Ssh)),
-                    cx,
-                ),
-                Err(error) => {
-                    self.prompt = Some(Prompt {
-                        mode: Mode::Ssh { error: Some(error) },
-                        value,
-                    });
-                }
-            },
             Mode::Sftp => self.launch_session(
                 format!("SFTP  {value}"),
                 remote::sftp(&value),
@@ -908,7 +906,8 @@ impl Workspace {
                 let (name, spec) = startup::shell(matches!(action, Action::PowerShell));
                 self.launch_local(name, spec, cx);
             }
-            Action::Ssh => self.ask(Mode::Ssh { error: None }),
+            Action::Ssh => self.new_session(session_dialog::Kind::Ssh, cx),
+            Action::ShellDialog => self.new_session(session_dialog::Kind::Shell, cx),
             Action::Sftp => self.ask(Mode::Sftp),
             Action::Host(label, host) => self.launch_session(
                 label,
@@ -930,8 +929,8 @@ impl Workspace {
                     self.split_here(false);
                 }
             }
-            Action::Telnet => self.ask(Mode::Telnet),
-            Action::Hex => self.ask(Mode::Hex),
+            Action::Telnet => self.new_session(session_dialog::Kind::Telnet, cx),
+            Action::Hex => self.open_hex(),
             Action::Support => {
                 self.open_appearance(cx);
                 if self.appearance_open() {
@@ -941,7 +940,7 @@ impl Workspace {
             Action::SerialLog => self.open_serial_log(),
             Action::RememberBoard => self.board_snapshot(true, cx),
             Action::RestoreBoard => self.board_snapshot(false, cx),
-            Action::Serial => self.show_serial_picker(cx),
+            Action::Serial => self.new_session(session_dialog::Kind::Serial, cx),
             Action::Search => self.ask(Mode::Search),
             Action::Hit(i) => {
                 if let Some(hit) = self.project.hits.get(i) {
@@ -1154,6 +1153,8 @@ fn main() {
                             hub: Default::default(),
                             recents: recents.unwrap_or_default(),
                             saved: Default::default(),
+                            devices: devices::Library::load(),
+                            device_deleting: false,
                             maximized: false,
                             divider_drag: None,
                             prompt: None,

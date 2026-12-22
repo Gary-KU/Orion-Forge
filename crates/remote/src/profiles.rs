@@ -88,7 +88,8 @@ fn check_config_path(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_name(name: &str) -> Result<(), String> {
+/// Shared display-name rules for SSH favorites and local device presets.
+pub fn validate_name(name: &str) -> Result<(), String> {
     if name.trim() != name
         || name.chars().count() > 64
         || !name.chars().any(char::is_alphanumeric)

@@ -12,6 +12,10 @@ pub use cwd::CommandResult;
 pub use keywords::{KeywordColor, KeywordRule, Keywords};
 pub use open::{OpenKind, OpenTarget};
 pub use render::{Frame, Palette, Run};
+pub use serial::{
+    FlowControl, LineEnding, Parity, SerialConfig, SerialControl, SerialState, StopBits,
+};
+pub use serial_log::serial_timestamp;
 pub use serial_log::{SerialLine, SerialLog, SerialPage};
 
 use alacritty_terminal::{
@@ -283,6 +287,7 @@ impl Screen {
                 Err(e) => break Err(e),
                 Ok(n) => {
                     let tap = self.log();
+                    let received = tap.map(|_| serial_log::now_millis());
                     if !attached && let Some(log) = tap {
                         let prefix = observer.control_prefix();
                         if !prefix.is_empty() {
@@ -292,8 +297,8 @@ impl Screen {
                     }
                     let open = self.observe(&mut observer, &buf[..n]);
                     parser.advance(&mut *self.term.lock().unwrap(), &buf[..n]);
-                    if let Some(log) = tap {
-                        log.receive(&buf[..n]);
+                    if let (Some(log), Some(stamp)) = (tap, received) {
+                        log.receive_at(&buf[..n], stamp);
                     }
                     self.mark_output(open);
                 }
@@ -322,13 +327,25 @@ pub struct Terminal {
 }
 
 impl Terminal {
+    pub fn is_telnet(&self) -> bool {
+        self.screen.socket.is_some()
+    }
+
     /// Plaintext Telnet. DNS resolution and connection run on the caller's thread.
     pub fn telnet(host: &str, port: u16, cols: u16, rows: u16) -> Result<Self, String> {
         telnet::open(host, port, Size::bounded(cols, rows))
     }
 
     pub fn serial(port: &str, baud: u32, cols: u16, rows: u16) -> Result<Self, String> {
-        serial::open(port, baud, Size::bounded(cols, rows))
+        Self::open_serial(
+            SerialConfig {
+                port: port.into(),
+                baud,
+                ..Default::default()
+            },
+            cols,
+            rows,
+        )
     }
     pub fn serial_log(&self) -> Option<SerialLog> {
         self.screen.serial.get().map(|link| link.log.clone())
@@ -498,6 +515,17 @@ impl Terminal {
 
     /// False means no bytes were accepted. Limit a single paste to 1 MiB.
     pub fn send(&mut self, bytes: &[u8]) -> bool {
+        if let Some(link) = self.screen.serial.get() {
+            let Some(encoded) = link.line_ending().encode(bytes) else {
+                return false;
+            };
+            return self.send_raw(&encoded);
+        }
+        self.send_raw(bytes)
+    }
+
+    /// Binary payloads (including HEX) must never pass through newline conversion.
+    pub fn send_raw(&mut self, bytes: &[u8]) -> bool {
         if self.exited() || !self.screen.queue_input(|| self.input.enqueue(bytes)) {
             return false;
         }
@@ -673,6 +701,7 @@ impl Terminal {
             cut,
             self.screen.keywords.lock().unwrap().as_deref(),
         );
+        self.serial_overlay(&term, frame, cut);
     }
 
     pub fn snapshot(&self) -> Frame {
@@ -687,12 +716,16 @@ impl Terminal {
             self.screen.cut(&term),
             self.screen.keywords.lock().unwrap().as_deref(),
         );
+        self.serial_overlay(&term, &mut frame, self.screen.cut(&term));
         frame
     }
 }
 impl Drop for Terminal {
     fn drop(&mut self) {
         self.screen.exited.store(true, Ordering::Release);
+        if let Some(link) = self.screen.serial.get() {
+            link.wake();
+        }
         if let Some(socket) = &self.screen.socket {
             let _ = socket.shutdown(std::net::Shutdown::Both);
         }

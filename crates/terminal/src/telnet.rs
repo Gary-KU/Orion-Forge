@@ -308,6 +308,8 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut term =
             Terminal::telnet("127.0.0.1", listener.local_addr().unwrap().port(), 80, 20).unwrap();
+        assert!(term.is_telnet());
+        assert!(term.serial_state().is_none());
         let (mut peer, _) = listener.accept().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         peer.write_all(&[IAC, WILL, ECHO, IAC, DO, SGA, IAC, WILL, 24, IAC, DO, 31])

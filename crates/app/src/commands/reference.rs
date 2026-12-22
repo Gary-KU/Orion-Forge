@@ -27,12 +27,13 @@ const TERMINAL: Group = &[
     ("复制", "Ctrl+Shift+C"),
     ("粘贴", "Ctrl+Shift+V"),
     ("快捷命令", "Ctrl+Shift+K"),
+];
+const SSH: Group = &[
     ("远程项目", "Ctrl+Shift+E"),
     ("终端与代码", "Ctrl+Shift+J"),
-    ("下个报错", "F8"),
-    ("上个报错", "Shift+F8"),
     ("远程指南", "Ctrl+F1"),
 ];
+const BUILD: Group = &[("下个报错", "F8"), ("上个报错", "Shift+F8")];
 const EDITOR: Group = &[
     ("跳转定义", "F12"),
     (
@@ -85,6 +86,10 @@ const PANE: Group = &[
 enum Focus {
     Empty,
     Terminal,
+    Ssh,
+    Shell,
+    Serial,
+    Telnet,
     Local,
     Remote,
     Log,
@@ -96,10 +101,24 @@ impl Focus {
         match self {
             Self::Empty => None,
             Self::Terminal => Some(("终端", TERMINAL)),
+            Self::Ssh => Some(("SSH", TERMINAL)),
+            Self::Shell => Some(("本地 Shell", TERMINAL)),
+            Self::Serial => Some(("串口", TERMINAL)),
+            Self::Telnet => Some(("Telnet", TERMINAL)),
             Self::Local | Self::Remote => Some(("编辑器", EDITOR)),
             Self::Log => Some(("日志阅读", LOG)),
             Self::Graph => Some(("Git Graph", GRAPH)),
         }
+    }
+    fn extra(self) -> impl Iterator<Item = (&'static str, Group)> {
+        const RECORD: Group = &[("会话日志", "Ctrl+Alt+L")];
+        [
+            matches!(self, Self::Ssh).then_some(("远程开发", SSH)),
+            matches!(self, Self::Ssh | Self::Shell).then_some(("编译定位", BUILD)),
+            matches!(self, Self::Ssh | Self::Serial).then_some(("日志", RECORD)),
+        ]
+        .into_iter()
+        .flatten()
     }
     fn editor(self) -> bool {
         matches!(self, Self::Local | Self::Remote | Self::Log)
@@ -160,6 +179,10 @@ impl Workspace {
         let p = self.theme.palette();
         let focus = match self.tabs.get(self.active).map(|t| &t.content) {
             Some(Content::Graph(_)) => Focus::Graph,
+            Some(Content::Shell(s)) if s.desk.is_some() => Focus::Ssh,
+            Some(Content::Shell(s)) if s.term.serial_state().is_some() => Focus::Serial,
+            Some(Content::Shell(s)) if s.term.is_telnet() => Focus::Telnet,
+            Some(Content::Shell(s)) if s.local_root.is_some() => Focus::Shell,
             Some(Content::Shell(_)) => Focus::Terminal,
             Some(Content::Code(_)) if self.paged() => Focus::Log,
             Some(Content::Code(e)) if e.origin.remote().is_some() => Focus::Remote,
@@ -219,8 +242,8 @@ impl Workspace {
         if matches!(focus, Focus::Remote) {
             list = list.child(group("远端索引", REMOTE));
         }
-        if matches!(focus, Focus::Terminal) && self.can_session_log() {
-            list = list.child(group("SSH / 串口", &[("会话日志", "Ctrl+Alt+L")]));
+        for (title, rows) in focus.extra() {
+            list = list.child(group(title, rows));
         }
         if self.split.is_some() {
             list = list.child(group("分屏", PANE));
@@ -297,13 +320,13 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bindings, EDITOR, Focus, GRAPH, REMOTE, TERMINAL, WORKSPACE, resolved};
+    use super::{Bindings, EDITOR, Focus, GRAPH, REMOTE, SSH, TERMINAL, WORKSPACE, resolved};
     use crate::bindings::COMMANDS;
     #[test]
     fn every_configurable_action_has_a_reference_entry() {
         for &(title, default) in COMMANDS {
             assert!(
-                [TERMINAL, EDITOR, WORKSPACE]
+                [TERMINAL, SSH, EDITOR, WORKSPACE]
                     .into_iter()
                     .any(|entries| entries.iter().any(|(_, key)| *key == default)),
                 "{title} · {default}"
@@ -325,6 +348,25 @@ mod tests {
         keys.assign(save, "k", false, false).unwrap();
         assert!(resolved(&keys, "Ctrl+K", true).is_none());
         assert_eq!(resolved(&keys, "Ctrl+K", false).unwrap(), "Ctrl+K");
+    }
+    #[test]
+    fn only_offer_commands_supported_by_the_transport() {
+        for (focus, label, remote, logs, build) in [
+            (Focus::Ssh, "SSH", true, true, true),
+            (Focus::Shell, "本地 Shell", false, false, true),
+            (Focus::Serial, "串口", false, true, false),
+            (Focus::Telnet, "Telnet", false, false, false),
+        ] {
+            assert_eq!(focus.primary(), Some((label, TERMINAL)));
+            let has = |key| {
+                focus
+                    .extra()
+                    .any(|(_, rows)| rows.iter().any(|row| row.1 == key))
+            };
+            assert_eq!(has("Ctrl+Shift+E"), remote);
+            assert_eq!(has("Ctrl+Alt+L"), logs);
+            assert_eq!(has("F8"), build);
+        }
     }
     #[test]
     fn shortcuts_follow_the_current_surface() {

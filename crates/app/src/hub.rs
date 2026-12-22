@@ -4,7 +4,7 @@ use super::*;
 use crate::icons::icon;
 use hosts::{HostBook, HostEntry};
 
-mod field;
+pub(crate) mod field;
 mod guide;
 mod history;
 mod query;
@@ -68,10 +68,15 @@ pub(crate) enum Menu {
     Surface,
     Bar(usize),
     Host(HostEntry),
+    Device(devices::Device, bool),
 }
 #[derive(Clone)]
 pub(crate) enum Op {
     Action(Action),
+    EditDevice(devices::Device),
+    ConfirmDeviceRemoval(devices::Device),
+    RemoveDevice(devices::Device),
+    RefreshDevices,
     Edit(Option<HostEntry>),
     Remove(HostEntry),
     Restore(String),
@@ -332,6 +337,33 @@ impl Workspace {
             return;
         }
         match op {
+            Op::EditDevice(device) => {
+                self.close_hub();
+                self.edit_device(device, cx);
+            }
+            Op::RefreshDevices => {
+                self.close_hub();
+                self.refresh_devices();
+            }
+            Op::ConfirmDeviceRemoval(device) => {
+                if let Page::Menu {
+                    kind: Menu::Device(current, false),
+                    at,
+                } = &self.hub.page
+                    && current == &device
+                {
+                    self.open_menu(Menu::Device(device, true), *at, cx);
+                }
+            }
+            Op::RemoveDevice(device) => {
+                if matches!(
+                    &self.hub.page,
+                    Page::Menu { kind: Menu::Device(current, true), .. } if current == &device
+                ) {
+                    self.close_hub();
+                    self.remove_saved_device(device, cx);
+                }
+            }
             Op::Edit(original) => {
                 let value = original
                     .as_ref()
