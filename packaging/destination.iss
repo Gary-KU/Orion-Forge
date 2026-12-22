@@ -306,6 +306,22 @@ begin
   Dir := Clean(ExpandConstant('{app}'));
   Result := Problem(Dir);
   if (Result <> '') or ExtractOnly then Exit;
+#ifdef ClangdBundle
+  if WizardIsComponentSelected('clangd') and
+     (not SafeDirectory(Dir + '\tools\clangd-linux-{#ClangdArch}') or
+      not EmptyDirectory(Dir + '\tools\clangd-linux-{#ClangdArch}')) then begin
+    Result := CustomMessage('ToolExists');
+    Exit;
+  end;
+#endif
+#ifdef CtagsBundle
+  if WizardIsComponentSelected('ctags') and
+     (not SafeDirectory(Dir + '\tools\ctags-linux-{#CtagsArch}') or
+      not EmptyDirectory(Dir + '\tools\ctags-linux-{#CtagsArch}')) then begin
+    Result := CustomMessage('ToolExists');
+    Exit;
+  end;
+#endif
   if not FileExists(ExpandConstant('{sys}\vcruntime140.dll')) then begin
     Result := CustomMessage('Runtime');
     Exit;

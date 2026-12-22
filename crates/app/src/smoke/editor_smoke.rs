@@ -40,6 +40,23 @@ fn doc(s: &Workspace) -> &Document {
 }
 
 pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
+    #[cfg(windows)]
+    {
+        view.update(cx, |s, _| {
+            s.paste_text("echo RK-one\r\necho RK-two".into());
+            assert!(s.prompt.as_ref().is_some_and(Prompt::raw_paste));
+        })
+        .unwrap();
+        draw(window, cx);
+        press(window, view, cx, "enter", false, false);
+        view.update(cx, |s, _| {
+            assert!(s.prompt.as_ref().is_some_and(Prompt::raw_paste))
+        })
+        .unwrap();
+        press(window, view, cx, "escape", false, false);
+        view.update(cx, |s, _| assert!(s.prompt.is_none())).unwrap();
+        eprintln!("unnegotiated_paste: plain_enter_blocked=true cancel=true");
+    }
     view.update(cx, |s, _| {
         let tab = Tab::from_remote(
             RemoteFile {
@@ -191,7 +208,175 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     press(window, view, cx, "escape", false, false);
     draw(window, cx);
     eprintln!("ctrl_d: two_occurrences=true undo_one_step=true");
+    // Exercise the field itself. Only an invalid address is ever submitted.
+    view.update(cx, |s, cx| {
+        s.act(Action::Ssh, cx);
+        s.insert("test@127.0.0.1:99999");
+    })
+    .unwrap();
+    press(window, view, cx, "enter", false, false);
+    draw(window, cx);
+    view.update(cx, |s, _| {
+        let p = s.prompt.as_ref().expect("SSH field must stay open");
+        assert_eq!(p.value, "test@127.0.0.1:99999");
+        assert_eq!(p.ssh_error(), Some("端口必须是 1 到 65535 的整数"));
+    })
+    .unwrap();
+    press(window, view, cx, "backspace", false, false);
+    view.update(cx, |s, _| {
+        let p = s.prompt.as_ref().unwrap();
+        assert_eq!(p.value, "test@127.0.0.1:9999");
+        assert!(p.ssh_error().is_none());
+    })
+    .unwrap();
+    press(window, view, cx, "escape", false, false);
+    eprintln!("ssh port=99999 rejected=true retained=true error_cleared_on_edit=true");
+    press(window, view, cx, "a", true, false);
+    view.update(cx, |s, _| s.insert("A👍🏽B")).unwrap();
+    press(window, view, cx, "left", false, false);
+    press(window, view, cx, "backspace", false, false);
+    view.update(cx, |s, _| assert_eq!(doc(s).line(0), "AB"))
+        .unwrap();
+    press(window, view, cx, "a", true, false);
+    view.update(cx, |s, _| {
+        s.insert(&format!("\n\n\n\n{}TARGET", "1234567890".repeat(5)));
+        let Content::Code(e) = &mut s.tabs[s.active].content else {
+            panic!()
+        };
+        e.doc.set_cursor(0, 0);
+    })
+    .unwrap();
+    press(window, view, cx, "f", true, false);
+    view.update(cx, |s, _| s.insert("TARGET")).unwrap();
+    press(window, view, cx, "enter", false, false);
+    draw(window, cx);
+    view.update(cx, |s, _| {
+        assert!(s.hub_open());
+        assert_eq!(doc(s).cursor(), (4, 56));
+        assert_eq!(doc(s).selected_text().as_deref(), Some("TARGET"));
+    })
+    .unwrap();
+    press(window, view, cx, "escape", false, false);
+    eprintln!("grapheme_backspace=true find_line_5_selected=true");
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("reload.txt");
+    std::fs::write(&path, "original").unwrap();
+    view.update(cx, |s, _| {
+        s.tabs.push(Tab::local_document(
+            path.clone(),
+            Document::open(&path).unwrap(),
+        ));
+        s.select(s.tabs.len() - 1);
+        s.insert("draft");
+    })
+    .unwrap();
+    std::fs::write(&path, "new content").unwrap();
+    press(window, view, cx, "s", true, false);
+    settle(window, view, cx).await;
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "new content");
+    view.update(cx, |s, _| {
+        assert!(doc(s).dirty());
+        assert!(s.status.contains("重新加载"), "{}", s.status);
+    })
+    .unwrap();
+    press(window, view, cx, "r", true, true);
+    draw(window, cx);
+    press(window, view, cx, "enter", false, false);
+    view.update(cx, |s, _| {
+        assert!(matches!(
+            s.prompt.as_ref().map(|p| &p.mode),
+            Some(Mode::ReloadLocal(_))
+        ))
+    })
+    .unwrap();
+    press(window, view, cx, "escape", false, false);
+    view.update(cx, |s, _| {
+        assert!(doc(s).dirty() && doc(s).line(0).contains("draft"))
+    })
+    .unwrap();
+    press(window, view, cx, "r", true, true);
+    press(window, view, cx, "enter", true, false);
+    settle(window, view, cx).await;
+    view.update(cx, |s, _| {
+        assert!(!doc(s).dirty(), "{}", s.status);
+        assert_eq!(doc(s).line(0), "new content");
+    })
+    .unwrap();
+    eprintln!("disk_conflict=protected reload_cancel=true reload_confirm=true");
+    search_jumps(window, view, cx, folder.path()).await;
     eprintln!(
         "editor: goto=true shift_unicode=true replace_all=true undo=true select_all=true indent_outdent=true"
     );
+}
+
+async fn search_jumps(
+    window: AnyWindowHandle,
+    view: &Entity<Workspace>,
+    cx: &mut AsyncApp,
+    dir: &std::path::Path,
+) {
+    let readme = dir.join("README.md");
+    std::fs::write(
+        &readme,
+        format!(
+            "{}{}file://ForgeTerm{}1. 把 [forgeterm.bash](forgeterm.bash)\r\n{}file://end",
+            "\r\n".repeat(18),
+            "中".repeat(76),
+            "\r\n".repeat(12),
+            "x".repeat(268)
+        ),
+    )
+    .unwrap();
+    view.update(cx, |s, cx| s.open_project(dir.to_owned(), cx))
+        .unwrap();
+    settle(window, view, cx).await;
+    press(window, view, cx, "f", true, true);
+    view.update(cx, |s, _| s.insert("file://")).unwrap();
+    press(window, view, cx, "enter", false, false);
+    for _ in 0..150 {
+        if view.update(cx, |s, _| s.project.hits.len() == 2).unwrap() {
+            break;
+        }
+        Timer::after(Duration::from_millis(10)).await;
+    }
+    draw(window, cx);
+    let tabs = view
+        .update(cx, |s, _| {
+            assert_eq!(s.project.hits.len(), 2, "{}", s.status);
+            s.tabs.len()
+        })
+        .unwrap();
+    for (i, end) in [(0, (18, 83)), (1, (31, 275)), (0, (18, 83))] {
+        view.update(cx, |s, cx| s.act(Action::Hit(i), cx)).unwrap();
+        settle(window, view, cx).await;
+        view.update(cx, |s, _| {
+            assert_eq!(s.tabs.len(), tabs + 1);
+            assert_eq!(doc(s).cursor(), end);
+            assert_eq!(doc(s).selected_text().as_deref(), Some("file://"));
+        })
+        .unwrap();
+    }
+    press(window, view, cx, "f", true, false);
+    view.update(cx, |s, _| s.insert("FORGETERM")).unwrap();
+    for (backward, end) in [
+        (false, (18, 92)),
+        (false, (30, 15)),
+        (false, (30, 31)),
+        (true, (30, 15)),
+    ] {
+        press(window, view, cx, "enter", false, backward);
+        draw(window, cx);
+        view.update(cx, |s, _| {
+            assert_eq!(doc(s).cursor(), end);
+            let Content::Code(ed) = &s.tabs[s.active].content else {
+                panic!()
+            };
+            if end == (30, 15) {
+                assert!(ed.left <= 7);
+            }
+        })
+        .unwrap();
+    }
+    press(window, view, cx, "escape", false, false);
+    eprintln!("project_hit=19:77 reused_tab=true selected=file:// find_forward_backward=31:16");
 }

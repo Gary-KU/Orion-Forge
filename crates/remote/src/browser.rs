@@ -30,7 +30,7 @@ pub struct Entry {
 }
 
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
-const MAX_ENTRIES: usize = 10000;
+pub const MAX_ENTRIES: usize = 10000;
 const FAILED: &str = "SFTP 操作失败，请检查已知主机指纹、密钥、路径和访问权限";
 
 fn client(destination: &str) -> Result<Command, String> {

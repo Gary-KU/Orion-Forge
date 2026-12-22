@@ -1,11 +1,11 @@
 #![windows_subsystem = "windows"]
 mod agent;
+mod ambience;
 mod appearance;
 mod backdrop;
 mod bindings;
 mod board;
 mod bridge;
-mod chime;
 mod commands;
 mod completion;
 mod connect;
@@ -30,6 +30,7 @@ mod profile_tree;
 mod project;
 mod project_grants;
 mod quick;
+mod reload;
 mod restore;
 mod review;
 mod serial_log;
@@ -42,6 +43,7 @@ mod tiles;
 mod transfer;
 mod updates;
 mod view;
+mod weather;
 mod welcome;
 mod wrapped;
 use forge_editor::Document;
@@ -111,6 +113,7 @@ enum Mode {
     Publish(Box<review::Review>),
     Replace(Box<review::Review>),
     Intel(Box<language::RemoteRequest>),
+    Index(Box<language::index::Request>),
     AddSsh,
     AddSftp,
     DeleteProfile,
@@ -118,15 +121,16 @@ enum Mode {
     Browse,
     ConfirmFollow,
     RemoteDirectory { host: String, reported: bool },
-    Ssh,
+    Ssh { error: Option<String> },
     Sftp,
     Serial,
     Telnet,
     Hex,
     Search,
-    Paste(std::rc::Weak<()>),
+    Paste(board::Paste),
     EnableFt(std::rc::Weak<()>),
     ConfirmFtProject(Box<bridge::FtProject>),
+    ReloadLocal(Box<reload::Target>),
     Discard,
 }
 struct Prompt {
@@ -142,7 +146,9 @@ enum Section {
     Tools,
 }
 struct Workspace {
+    audio: ambience::Audio,
     support: support::Center,
+    weather: weather::Weather,
     drafts: drafts::Drafts,
     board: board::Board,
     ft_hosts: ft_hosts::Hosts,
@@ -156,6 +162,7 @@ struct Workspace {
     prefs: appearance::Options,
     section: Section,
     sidebar_hidden: bool,
+    rail: view::Rail,
     right_tools: bool,
     file_worker: files::Worker,
     debugger: debug::Debugger,
@@ -173,6 +180,7 @@ struct Workspace {
     transfers: Transfers,
     picker: Option<picker::Picker>,
     operation: Option<std::sync::Arc<()>>,
+    tool_change: bool,
     focus: FocusHandle,
     cwd: PathBuf,
     tabs: Vec<Tab>,
@@ -312,31 +320,36 @@ impl Workspace {
         self.open_at(path, None, cx);
     }
     fn goto(&mut self, row: Option<usize>) {
-        self.focus_local(row, None, None);
+        self.focus_local(row.map(|r| project::LocalPosition::caret(r, 0)), None);
     }
-    fn focus_local(&mut self, row: Option<usize>, col: Option<usize>, link: Option<usize>) {
+    fn focus_local(&mut self, position: Option<project::LocalPosition>, link: Option<usize>) {
         if let Some(shell) = link {
             self.show_pair(shell);
         }
         self.reveal_layout = true;
-        if let Some(r) = row
+        if let Some(position) = position
             && let Content::Code(e) = &mut self.tabs[self.active].content
+            && !position.reveal(e, self.grid, &self.prefs)
         {
-            e.doc.set_cursor(r, col.unwrap_or(0));
-            e.reveal(self.grid, &self.prefs);
+            self.status = "搜索结果与当前文档不符，请重新搜索".into();
         }
     }
     fn open_at(&mut self, path: PathBuf, row: Option<usize>, cx: &mut Context<Self>) {
-        self.open_checked(path, row, None, cx);
+        self.open_checked(
+            path,
+            row.map(|r| project::LocalPosition::caret(r, 0)),
+            None,
+            cx,
+        );
     }
     fn open_checked(
         &mut self,
         path: PathBuf,
-        row: Option<usize>,
+        position: Option<project::LocalPosition>,
         project: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        self.load_position(path, row, None, project, None, cx)
+        self.load_position(path, position, project, None, cx)
     }
     fn open_local_position(
         &mut self,
@@ -353,8 +366,12 @@ impl Workspace {
         };
         self.load_position(
             path,
-            line.map(|n| n.saturating_sub(1)),
-            col.map(|n| n.saturating_sub(1)),
+            line.map(|n| {
+                project::LocalPosition::caret(
+                    n.saturating_sub(1),
+                    col.unwrap_or(1).saturating_sub(1),
+                )
+            }),
             None,
             Some(root),
             cx,
@@ -363,8 +380,7 @@ impl Workspace {
     fn load_position(
         &mut self,
         path: PathBuf,
-        row: Option<usize>,
-        col: Option<usize>,
+        position: Option<project::LocalPosition>,
         project: Option<PathBuf>,
         linked: Option<PathBuf>,
         cx: &mut Context<Self>,
@@ -384,7 +400,7 @@ impl Workspace {
         {
             self.remember_location();
             self.select(i);
-            self.focus_local(row, col, link);
+            self.focus_local(position, link);
             return;
         }
         let ticket = self.ticket("正在读取文件…");
@@ -420,7 +436,7 @@ impl Workspace {
                             });
                         s.remember_location();
                         s.select(i);
-                        s.focus_local(row, col, link);
+                        s.focus_local(position, link);
                     }
                     Err(e) => s.status = e,
                 }
@@ -645,6 +661,7 @@ impl Workspace {
                 }
             }
             Mode::Intel(request) => self.request_intel(*request, cx),
+            Mode::Index(request) => self.run_index(*request, value, cx),
             Mode::DropUpload(offer) => self.confirm_drop(offer, value, cx),
             Mode::Upload(file, source, picker) => {
                 self.picker = Some(*picker);
@@ -672,12 +689,20 @@ impl Workspace {
                     self.status = "格式示例  COM3 115200".into();
                 }
             }
-            Mode::Ssh => self.launch_session(
-                format!("SSH  {value}"),
-                remote::ssh(&value),
-                Some((value, bridge::Protocol::Ssh)),
-                cx,
-            ),
+            Mode::Ssh { .. } => match remote::ssh(&value) {
+                Ok(command) => self.launch_session(
+                    format!("SSH  {value}"),
+                    Ok(command),
+                    Some((value, bridge::Protocol::Ssh)),
+                    cx,
+                ),
+                Err(error) => {
+                    self.prompt = Some(Prompt {
+                        mode: Mode::Ssh { error: Some(error) },
+                        value,
+                    });
+                }
+            },
             Mode::Sftp => self.launch_session(
                 format!("SFTP  {value}"),
                 remote::sftp(&value),
@@ -686,7 +711,8 @@ impl Workspace {
             ),
             Mode::EnableFt(id) => self.start_ft(id),
             Mode::ConfirmFtProject(request) => self.confirm_ft_project(*request, cx),
-            Mode::Paste(id) => self.confirm_paste(id, &value),
+            Mode::ReloadLocal(target) => self.reload_local(*target, cx),
+            Mode::Paste(paste) => self.confirm_paste(paste, &value),
             Mode::Quick(files) => self.open_quick(files, &value, cx),
             Mode::SerialLog(_) => {}
             Mode::Discard => self.remove(),
@@ -808,6 +834,15 @@ impl Workspace {
                 });
             }
             Action::Complete => self.language(None, cx),
+            Action::Definition
+                if self
+                    .tabs
+                    .get(self.active)
+                    .and_then(Tab::remote_file)
+                    .is_some() =>
+            {
+                self.ask_intel(true);
+            }
             Action::Definition => {
                 self.language(Some(forge_tools::workspace::Feature::Definition), cx)
             }
@@ -858,7 +893,7 @@ impl Workspace {
                 let (name, spec) = startup::shell(matches!(action, Action::PowerShell));
                 self.launch_local(name, spec, cx);
             }
-            Action::Ssh => self.ask(Mode::Ssh),
+            Action::Ssh => self.ask(Mode::Ssh { error: None }),
             Action::Sftp => self.ask(Mode::Sftp),
             Action::Host(label, host) => self.launch_session(
                 label,
@@ -895,7 +930,7 @@ impl Workspace {
                 if let Some(hit) = self.project.hits.get(i) {
                     self.open_checked(
                         hit.path.clone(),
-                        Some(hit.row),
+                        Some(hit.position.clone()),
                         self.project.has_tree.then(|| self.cwd.clone()),
                         cx,
                     );
@@ -1038,7 +1073,9 @@ fn main() {
                             .or(logging.as_ref().err())
                             .cloned();
                         let mut s = Workspace {
+                            audio: Default::default(),
                             support: Default::default(),
+                            weather: Default::default(),
                             drafts: Default::default(),
                             board: Default::default(),
                             ft_hosts: ft_hosts::Hosts::load().unwrap_or_default(),
@@ -1056,6 +1093,7 @@ fn main() {
                             prefs: opts.unwrap_or_default(),
                             section: Section::default(),
                             sidebar_hidden: false,
+                            rail: view::Rail::default(),
                             right_tools,
                             welcome: (launch.show && !workbench).then(|| {
                                 welcome::Guide::new(powershell, false).with_right(right_tools)
@@ -1071,6 +1109,7 @@ fn main() {
                             transfers: Transfers::default(),
                             picker: None,
                             operation: None,
+                            tool_change: false,
                             focus,
                             cwd: first
                                 .as_ref()
@@ -1102,6 +1141,14 @@ fn main() {
                             metrics = Some(first.metrics);
                         }
                         if !smoke {
+                            match ambience::Preferences::read() {
+                                Ok(prefs) => s.audio.start(window, prefs, cx),
+                                Err(e) => {
+                                    s.audio.start(window, Default::default(), cx);
+                                    s.status = e;
+                                }
+                            }
+                            Workspace::observe_local_changes(window, cx);
                             s.start_drafts(cx);
                             s.start_updates(cx);
                             s.restore_background(cx);
@@ -1139,6 +1186,10 @@ fn main() {
                         weak.update(cx, |s, cx| {
                             if s.appearance.saving || s.saving_theme {
                                 s.status = "正在保存外观设置，请稍候".into();
+                                cx.notify();
+                                false
+                            } else if s.tool_change {
+                                s.status = "请等待托管工具操作结束".into();
                                 cx.notify();
                                 false
                             } else if s.saving_layout {
@@ -1189,6 +1240,7 @@ fn main() {
                                     s.status = format!("自动保存布局失败，原布局已保留。{err}");
                                     eprintln!("{}", s.status);
                                 }
+                                s.audio.shutdown();
                                 true
                             }
                         })

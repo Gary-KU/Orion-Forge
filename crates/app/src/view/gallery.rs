@@ -5,8 +5,10 @@ use crate::icons::icon;
 use crate::theme::Theme;
 use std::ops::Range;
 use std::sync::LazyLock;
+mod index;
 mod logs;
 mod preferences;
+mod sounds;
 mod typography;
 
 // Tokenize the fixed sample just once. Each preview resolves the same editor
@@ -282,7 +284,7 @@ impl Workspace {
                 .items_center()
                 .gap_1()
                 .px(px(if compact { 10. } else { 14. }))
-                .h(px(if compact { 35. } else { 43. }))
+                .h(px(if compact { 33. } else { 37. }))
                 .when(separator, |d| d.border_t_1().border_color(rgba(p.hairline)))
                 .child(div().w(px(if compact { 64. } else { 84. })).child(title))
         };
@@ -293,9 +295,13 @@ impl Workspace {
             Choice::Plain,
             cx,
         ));
-        for (i, title) in ["雾林", "峡湾", "沙丘"].into_iter().enumerate() {
+        for (i, title) in ["北境", "雾林", "峡湾", "沙丘"]
+            .into_iter()
+            .zip([3, 0, 1, 2])
+            .map(|(t, i)| (i, t))
+        {
             scenes = scenes.child(self.chip(
-                11 + i,
+                if i == 3 { 16 } else { 11 + i },
                 title,
                 bg.preset() == Some(i),
                 Choice::Scene(i),
@@ -337,28 +343,31 @@ impl Workspace {
                     ),
             );
         }
-        let mut options = group(p).child(scenes).child(levels);
-        if cfg!(windows) {
-            options = options.child(
-                setting("提示音", true)
-                    .child(
-                        div()
-                            .pl(px(11.))
-                            .text_size(px(12.))
-                            .text_color(rgb(p.secondary))
-                            .child("木与水   ·   仅在应用设置时播放"),
-                    )
-                    .child(div().flex_1())
-                    .child(self.chip(30, "试听", false, Choice::Listen, cx))
-                    .child(self.chip(
-                        31,
-                        if bg.chime { "已开启" } else { "已关闭" },
-                        bg.chime,
-                        Choice::Chime,
-                        cx,
-                    )),
-            );
-        }
+        let options = group(p).child(scenes).child(levels).child(
+            setting("天气反馈", true)
+                .child(
+                    div()
+                        .pl(px(11.))
+                        .text_size(px(12.))
+                        .text_color(rgb(p.secondary))
+                        .child("长命令结束时：成功飘过极光，失败一片云遮住月亮"),
+                )
+                .child(div().flex_1())
+                .child(self.chip(
+                    32,
+                    "预览极光",
+                    false,
+                    Choice::Sky(crate::weather::Sky::Aurora),
+                    cx,
+                ))
+                .child(self.chip(
+                    33,
+                    "预览遮云",
+                    false,
+                    Choice::Sky(crate::weather::Sky::Cloud),
+                    cx,
+                )),
+        );
         div().flex().flex_col().flex_1().min_h_0().child(
             div()
                 .id("appearance-scroll")
@@ -369,7 +378,7 @@ impl Workspace {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(if compact { 8. } else { 14. }))
+                        .gap(px(if compact { 6. } else { 10. }))
                         .child(tiles)
                         .child(options),
                 ),
@@ -389,17 +398,32 @@ impl Workspace {
             .border_color(rgba(p.hairline))
             .bg(rgb(p.surface));
         for (i, label) in [
-            "外观",
-            "工作区",
-            "快捷键",
-            "终端",
-            "编辑器",
-            "远程与集成",
-            "关于",
-        ]
-        .into_iter()
-        .enumerate()
-        {
+            (0, "外观"),
+            (1, "工作区"),
+            (2, "快捷键"),
+            (3, "终端"),
+            (4, "编辑器"),
+            (
+                5,
+                if width < 740. {
+                    "远程"
+                } else {
+                    "远程与集成"
+                },
+            ),
+            (
+                7,
+                if width < 740. {
+                    "声音"
+                } else {
+                    "声音与氛围"
+                },
+            ),
+            (6, "关于"),
+        ] {
+            if i == 7 && !cfg!(windows) {
+                continue;
+            }
             tabs = tabs.child(self.chip(i, label, i == page, Choice::Page(i), cx));
         }
         let head = div()
@@ -446,6 +470,7 @@ impl Workspace {
                 4 => "默认换行符只用于尚无换行的文档",
                 5 => "更改在应用后保存，Esc 放弃本次预览",
                 6 => "应用后保存更新偏好 · 检查与反馈需手动确认",
+                7 => "声景可叠加两种 · 最小化或锁屏时暂停 · Esc 撤销更改",
                 _ => "当前窗口实时预览，应用后保存",
             }
             .into()
@@ -457,6 +482,7 @@ impl Workspace {
             4 => self.editor_preferences(compact, cx),
             5 => self.remote_preferences(compact, cx),
             6 => self.support_preferences(compact, cx),
+            7 => self.sound_preferences(compact, cx),
             _ => self.theme_options(compact, cx),
         };
         let footer = div()
@@ -512,7 +538,7 @@ impl Workspace {
         let panel = div()
             .w(px((width - if compact { 24. } else { 40. }).clamp(0., 836.)))
             .h(px(
-                (height - 20.).clamp(0., if compact { 400. } else { 532. })
+                (height - 20.).clamp(0., if compact { 400. } else { 576. })
             ))
             .flex()
             .flex_col()

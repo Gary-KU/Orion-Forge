@@ -1,6 +1,6 @@
 //! One deployment-approved clangd, one restricted compile command, one
 //! snapshot. Never trust file paths or edits returned by the server.
-mod database;
+pub(super) mod database;
 
 use super::{ClangdState, Failure, Feature, QueryError, Reply, Request, line};
 use forge_tools::{
@@ -149,7 +149,7 @@ pub(super) fn target(response: &Value, file: &Path, req: &Request<'_>) -> Result
     Err(failure)
 }
 
-fn canonical(path: &Path) -> Option<PathBuf> {
+pub(super) fn canonical(path: &Path) -> Option<PathBuf> {
     let resolved = fs::canonicalize(path).ok()?;
     #[cfg(windows)]
     if let Some(s) = resolved.to_str()?.strip_prefix(r"\\?\") {
@@ -158,7 +158,7 @@ fn canonical(path: &Path) -> Option<PathBuf> {
     Some(resolved)
 }
 
-fn absolute(path: &Path) -> bool {
+pub(super) fn absolute(path: &Path) -> bool {
     #[cfg(windows)]
     if !matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)))
     {

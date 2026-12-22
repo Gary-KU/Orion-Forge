@@ -60,6 +60,48 @@ fn scrollback_and_alternate_screen() {
 
 #[cfg(windows)]
 #[test]
+fn conpty_copies_one_142_character_logical_line_at_115_columns() {
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let line = format!("RK3566-{}END", "0123456789-ABCDEFGHIJ-".repeat(6));
+    assert_eq!(line.len(), 142);
+    let args = [
+        "/d".into(),
+        "/q".into(),
+        "/k".into(),
+        format!("echo {line}"),
+    ];
+    let mut terminal = Terminal::spawn("cmd.exe", &args, dir.path(), 115, 12).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let frame = terminal.snapshot();
+        if let Some(row) = frame
+            .lines
+            .iter()
+            .position(|runs| runs.iter().any(|r| r.text.starts_with("RK3566-")))
+            && frame
+                .lines
+                .get(row + 1)
+                .is_some_and(|runs| runs.iter().any(|r| r.text.contains("END")))
+        {
+            let copied = frame.selected_text((row, 0), (row + 1, 27));
+            eprintln!(
+                "conpty cols=115 wrap={} copied={} lines={}",
+                frame.wrap_columns[row],
+                copied.len(),
+                copied.lines().count()
+            );
+            assert_eq!(copied, line);
+            break;
+        }
+        assert!(Instant::now() < deadline, "missing test line");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(terminal.send(b"exit\r"));
+}
+
+#[cfg(windows)]
+#[test]
 fn conpty_interactive_resize_input_and_exit() {
     use std::time::{Duration, Instant};
     let args = ["/d", "/q", "/k", "echo READY"].map(String::from);

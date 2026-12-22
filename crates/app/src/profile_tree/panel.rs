@@ -1,6 +1,42 @@
 use super::*;
 use crate::icons::icon;
 
+// Distinct from HostDrag and ExternalPaths: a favorite cannot reorder an
+// OpenSSH alias, connect a session, or initiate a file transfer on drop.
+#[derive(Clone)]
+struct FavoriteDrag {
+    profile: Profile,
+    colors: theme::Palette,
+}
+
+impl Render for FavoriteDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = self.colors;
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .h(px(30.))
+            .max_w(px(210.))
+            .rounded(px(5.))
+            .bg(rgb(p.active))
+            .border_1()
+            .border_color(rgba(p.edge))
+            .text_size(px(13.))
+            .text_color(rgb(p.primary))
+            .child(icon("grip", 14., p.accent))
+            .child(
+                div()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(self.profile.name.clone()),
+            )
+    }
+}
+
 fn clipped(value: String) -> Div {
     div()
         .flex_1()
@@ -216,7 +252,13 @@ impl Workspace {
                     })),
             );
         }
-        side = side.child(header);
+        side = side
+            .on_drag_move::<FavoriteDrag>(cx.listener(
+                |s, e: &DragMoveEvent<FavoriteDrag>, _, cx| {
+                    s.host_edge_scroll(e.event.position, cx)
+                },
+            ))
+            .child(header);
         *top += 41.;
         if tree.folded {
             return side;
@@ -291,9 +333,22 @@ impl Workspace {
                     };
                     let depth = path.matches('/').count() as f32;
                     let target = (!path.is_empty()).then(|| path.clone());
+                    let over = target.clone();
+                    let destination = target.clone();
                     let key = path.clone();
                     let opening = *closed;
                     row.pl(px(10. + 12. * depth))
+                        .drag_over::<FavoriteDrag>(move |d, drag, _, _| {
+                            if drag.profile.group == over {
+                                d
+                            } else {
+                                d.bg(rgba(p.soft)).text_color(rgb(p.accent))
+                            }
+                        })
+                        .on_drop(cx.listener(move |s, drag: &FavoriteDrag, _, cx| {
+                            s.move_profile(&drag.profile, destination.as_deref(), cx);
+                            cx.stop_propagation();
+                        }))
                         .child(
                             div()
                                 .id(("saved-folder", i))
@@ -348,10 +403,28 @@ impl Workspace {
                         .group
                         .as_deref()
                         .map_or(0, |path| path.matches('/').count());
-                    row.pl(px(28. + 12. * depth as f32))
+                    row.pl(px(8. + 12. * depth as f32))
                         .pr_2()
                         .gap_2()
+                        .group("favorite-item")
                         .cursor_pointer()
+                        .when(!tree.moving, |row| {
+                            row.on_drag(
+                                FavoriteDrag { profile: item.clone(), colors: p },
+                                |drag, _, _, cx| cx.new(|_| drag.clone()),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("favorite-grip")
+                                .flex_none()
+                                .w(px(12.))
+                                .cursor_move()
+                                .opacity(0.)
+                                .group_hover("favorite-item", |s| s.opacity(1.))
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .child(icon("grip", 12., p.muted)),
+                        )
                         .child(icon(
                             if item.sftp { "transfer" } else { "server" },
                             14.,
@@ -364,8 +437,11 @@ impl Workspace {
                                 .text_color(rgb(p.secondary))
                                 .child(if item.sftp { "SFTP" } else { "SSH" }),
                         )
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            if s.prompt.is_some() || s.picker.is_some() {
+                        .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                            if s.prompt.is_some()
+                                || s.picker.is_some()
+                                || !s.hub.accept_connection_click(e, std::time::Instant::now())
+                            {
                                 return;
                             }
                             w.focus(&s.focus);

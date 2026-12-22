@@ -310,7 +310,7 @@ impl Editor {
         Frame {
             lines,
             cursor,
-            exited: false,
+            ..Default::default()
         }
     }
 }
@@ -467,6 +467,37 @@ mod tests {
         assert_eq!(selected(&f.lines[0], p), "中\u{301}");
         assert_eq!(ed.doc.selected_text().as_deref(), Some("\u{301}"));
         assert_eq!(f.cursor, Some((17, 0)));
+    }
+
+    #[test]
+    fn find_keeps_the_whole_hit_in_view_going_both_directions() {
+        let text = format!(
+            "{}{}ForgeTerm\n{}1. 把 [forgeterm.bash](forgeterm.bash)",
+            "\n".repeat(18),
+            "中\t".repeat(64),
+            "\n".repeat(11)
+        );
+        let mut ed = editor(&text);
+        let prefs = appearance::Options {
+            wrap: false,
+            ..Default::default()
+        };
+        let p = theme::Theme::ModernDark.palette();
+        let grid = (22, 6);
+        for (backward, line, hit) in [
+            (false, 18, "ForgeTerm"),
+            (false, 30, "forgeterm"),
+            (false, 30, "forgeterm"),
+            (true, 30, "forgeterm"),
+        ] {
+            assert!(ed.doc.search("FORGETERM", backward, false));
+            ed.reveal(grid, &prefs);
+            assert_eq!(ed.doc.cursor().0, line);
+            let frame = ed.frame(grid, &[], p, prefs.ty, false);
+            assert_eq!(selected(&frame.lines[line - ed.top], p), hit);
+            assert!(frame.cursor.is_some());
+        }
+        assert_eq!(ed.doc.cursor(), (30, 15));
     }
 
     #[test]

@@ -1,7 +1,10 @@
 use ignore::WalkBuilder;
 use memchr::memmem::Finder;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod css;
@@ -12,6 +15,36 @@ pub struct Hit {
     pub path: PathBuf,
     pub row: usize,
     pub preview: String,
+    pub matched: Option<LineMatch>,
+}
+
+/// Keep the scanner's exact byte offset, independently of the clipped preview.
+/// A fingerprint avoids retaining up to 100 full (possibly 2 MiB) source lines.
+#[derive(Debug, Clone)]
+pub struct LineMatch {
+    offset: usize,
+    query: Arc<str>,
+    fingerprint: u64,
+}
+
+fn fingerprint(line: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    line.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl LineMatch {
+    /// Convert to editor scalar coordinates only after checking the current
+    /// line. Never wrap or silently select another occurrence after an edit.
+    pub fn checked_range(&self, line: &str) -> Option<Range<usize>> {
+        if line.get(self.offset..self.offset + self.query.len())? != self.query.as_ref()
+            || fingerprint(line) != self.fingerprint
+        {
+            return None;
+        }
+        let start = line[..self.offset].chars().count();
+        Some(start..start + self.query.chars().count())
+    }
 }
 
 const LIMIT: usize = 100;
@@ -108,7 +141,8 @@ pub fn search(root: &Path, query: &str, cancel: &AtomicBool) -> Result<Vec<Hit>,
     let root = std::path::absolute(root).map_err(|e| e.to_string())?;
     let mut hits = Vec::new();
     let mut buffer = Vec::new();
-    let finder = Finder::new(query);
+    let query: Arc<str> = Arc::from(query);
+    let finder = Finder::new(query.as_ref());
     let walker = WalkBuilder::new(&root)
         .require_git(false)
         .follow_links(false)
@@ -147,8 +181,11 @@ pub fn search(root: &Path, query: &str, cancel: &AtomicBool) -> Result<Vec<Hit>,
                 path: path.to_owned(),
                 row: 0,
                 preview: relative.to_string_lossy().into_owned(),
+                matched: None,
             });
         } else {
+            // Document::open strips the initial UTF-8 BOM before computing columns.
+            let text = text.strip_prefix('\u{feff}').unwrap_or(text);
             for (row, line) in text.lines().enumerate() {
                 if cancel.load(Ordering::Relaxed) {
                     return Ok(Vec::new());
@@ -164,6 +201,11 @@ pub fn search(root: &Path, query: &str, cancel: &AtomicBool) -> Result<Vec<Hit>,
                         path: path.to_owned(),
                         row,
                         preview,
+                        matched: Some(LineMatch {
+                            offset: column,
+                            query: query.clone(),
+                            fingerprint: fingerprint(line),
+                        }),
                     });
                     if hits.len() == LIMIT {
                         break;
@@ -200,9 +242,26 @@ mod tests {
         assert!(files[0].path.is_absolute());
         assert_eq!(files[0].path, root.join("src/demo.rs"));
         assert_eq!(files[0].row, 0);
+        assert!(files[0].matched.is_none());
         let found = search(root, "needle", &cancel).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].row, 1);
+    }
+
+    #[test]
+    fn match_range_is_exact_even_with_bom_crlf_and_truncated_unicode_preview() {
+        let dir = tempdir().unwrap();
+        let query = "查找🌲".repeat(80);
+        let line = format!("\t中e\u{301}{query}!");
+        std::fs::write(dir.path().join("source.txt"), format!("\u{feff}{line}\r\n")).unwrap();
+        let found = search(dir.path(), &query, &AtomicBool::new(false)).unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(!found[0].preview.contains(&query));
+        let hit = found[0].matched.as_ref().unwrap();
+        assert_eq!(hit.checked_range(&line), Some(4..4 + query.chars().count()));
+        assert_eq!(hit.checked_range(&line.replace('!', "?")), None);
+        assert_eq!(hit.checked_range(&format!("先{line}")), None);
+        assert_eq!(hit.checked_range("short"), None);
     }
 
     #[test]

@@ -37,9 +37,11 @@ theme_catalog! {
     Porcelain => ("Porcelain", "青瓷白"),
     Linen => ("Oat Linen", "燕麦亚麻"),
     Rose => ("Pale Rose", "浅粉石"),
-    #[default]
     ModernDark => ("Modern Dark", "现代暗"),
     ModernLight => ("Modern Light", "云雾白"),
+    #[default]
+    NordNight => ("Nordlys Night", "北境·极夜"),
+    NordFrost => ("Nordlys Frost", "北境·霜晨"),
 }
 
 #[derive(Clone, Copy)]
@@ -311,6 +313,46 @@ impl Theme {
                 error: 0xbb4942,
                 info: 0x2169b3,
             },
+            // Polar night: slate-blue snow shadow, frost text, aurora teal.
+            Self::NordNight => Palette {
+                theme: self,
+                canvas: 0x1c212a,
+                surface: 0x181c24,
+                elevated: 0x232935,
+                hover: 0x2a3140,
+                active: 0x323a4b,
+                hairline: 0xdce6f514,
+                edge: 0xdce6f522,
+                primary: 0xe6ebf2,
+                secondary: 0x9ba7b6,
+                muted: 0x7f8a9b,
+                accent: 0x7fc8c0,
+                soft: 0x7fc8c024,
+                ok: 0x9cc79a,
+                warn: 0xe5b877,
+                error: 0xe8958a,
+                info: 0x8fb8e3,
+            },
+            // Frost morning: birch white, fjord ink, deep spruce teal.
+            Self::NordFrost => Palette {
+                theme: self,
+                canvas: 0xf3f5f8,
+                surface: 0xeaeef2,
+                elevated: 0xffffff,
+                hover: 0xe2e7ed,
+                active: 0xd8dfe7,
+                hairline: 0x1b223017,
+                edge: 0x1b223022,
+                primary: 0x1b2230,
+                secondary: 0x535e6c,
+                muted: 0x657080,
+                accent: 0x246a72,
+                soft: 0x246a7224,
+                ok: 0x36683f,
+                warn: 0x7d5216,
+                error: 0xa33f36,
+                info: 0x2a5d89,
+            },
         }
     }
 
@@ -434,6 +476,14 @@ impl Palette {
                 0x888e95, self.error, self.ok, self.warn, self.info, 0x99457c, 0x167279, 0x22252a,
                 0x626871, 0xa33330, 0x245e3f, 0x714609, 0x145397, 0x7e3060, 0x145760, 0x111417,
             ],
+            Theme::NordNight => [
+                0x606d7f, self.error, self.ok, self.warn, self.info, 0xc5a3d6, 0x79c3c9, 0xf1f4f8,
+                0x8a97a9, 0xf2b0a6, 0xb8dab2, 0xf3d29d, 0xb0d2f3, 0xdcbce9, 0x9edcd8, 0xfafbfd,
+            ],
+            Theme::NordFrost => [
+                0x838e9c, self.error, self.ok, self.warn, self.info, 0x804b76, 0x266871, 0x151b25,
+                0x626d7b, 0x872e26, 0x28512f, 0x65400d, 0x1d4a70, 0x673a5e, 0x1a545c, 0x0a0e14,
+            ],
         }
     }
 
@@ -470,6 +520,9 @@ impl Palette {
             Theme::Graphite => [0x879e91, 0x89b8e8, 0x79c5b2, 0xe4cf98, 0xdf9f85, 0xb5cb93],
             Theme::ModernDark => [0x7c8b75, 0xc586c0, 0x4ec9b0, 0xdcdcaa, 0xce9178, 0xb5cea8],
             Theme::ModernLight => [0x008000, 0x871094, 0x24778f, 0x795e26, 0xa31515, 0x087e53],
+            // Lichen strings, heather keywords, glacier functions, cabin-lamp numbers.
+            Theme::NordNight => [0x8796a7, 0xb9a3e3, 0x7ccac1, 0x9cc2ea, 0xc5d59f, 0xe6b98a],
+            Theme::NordFrost => [0x5f6b7a, 0x763c8a, 0x1f6c74, 0x2a5788, 0x4b6524, 0x8f5214],
             Theme::Paper | Theme::Porcelain | Theme::Linen | Theme::Rose => {
                 let ansi = self.ansi();
                 [
@@ -533,6 +586,9 @@ mod tests {
         assert!(Theme::ALL.map(Theme::name).starts_with(&legacy));
         assert_eq!(Theme::Rose.next(), Theme::ModernDark);
         assert_eq!(Theme::ModernDark.next(), Theme::ModernLight);
+        assert_eq!(Theme::ModernLight.next(), Theme::NordNight);
+        assert_eq!(Theme::NordNight.next(), Theme::NordFrost);
+        assert_eq!(Theme::NordNight.names(), ("Nordlys Night", "北境·极夜"));
         assert_eq!(Theme::ModernDark.names(), ("Modern Dark", "现代暗"));
         assert_eq!(Theme::ModernLight.names(), ("Modern Light", "云雾白"));
     }
@@ -580,7 +636,7 @@ mod tests {
 
     #[test]
     fn ordered_catalog_preserves_saved_names_and_contrast() {
-        assert_eq!(Theme::default(), Theme::ModernDark);
+        assert_eq!(Theme::default(), Theme::NordNight);
         assert_eq!(Theme::Obsidian.name(), "Matte Obsidian");
         assert_eq!(Theme::Pine.name(), "Pine Ink");
         assert_eq!(Theme::Paper.name(), "Archival Paper");

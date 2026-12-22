@@ -217,6 +217,7 @@ pub struct Row {
 struct Record {
     row: Row,
     publishing: Option<RemoteFile>,
+    directory: Option<bridge::Publication>,
 }
 #[derive(Default)]
 pub struct Transfers {
@@ -244,6 +245,13 @@ impl Transfers {
         self.push(Job::publication(review, true).ok_or("缺少有效的原位保存核对信息")?)
     }
     fn push(&mut self, job: Job) -> Result<(), String> {
+        self.push_bound(job, None)
+    }
+    fn push_bound(
+        &mut self,
+        job: Job,
+        directory: Option<bridge::Publication>,
+    ) -> Result<(), String> {
         if self.pending() >= CAPACITY {
             return Err("传输队列已满，本次操作未加入".into());
         }
@@ -277,7 +285,14 @@ impl Transfers {
             label,
             state: "等待中",
         };
-        self.waiting.push_back((Record { row, publishing }, job));
+        self.waiting.push_back((
+            Record {
+                row,
+                publishing,
+                directory,
+            },
+            job,
+        ));
         Ok(())
     }
     fn start(&mut self) -> Option<Job> {
@@ -398,8 +413,19 @@ impl Workspace {
         .into();
         self.refresh_transfers();
     }
+    fn queue_job(&mut self, job: Job) -> Result<(), String> {
+        // Capture the originating session before the queue can outlive a
+        // tab switch. Its weak identity never crosses into the I/O job.
+        let directory = match &job.kind {
+            TaskKind::Publish { replace: None, .. } => self
+                .desk()
+                .and_then(|d| bridge::Publication::capture(d, &job.file)),
+            _ => None,
+        };
+        self.transfers.push_bound(job, directory)
+    }
     fn enqueue(&mut self, job: Job, cx: &mut Context<Self>) {
-        match self.transfers.push(job) {
+        match self.queue_job(job) {
             Err(e) => self.status = e,
             Ok(()) => {
                 self.status = "已加入传输队列".into();
@@ -407,6 +433,42 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+    // The isolated bridge fixture simulates only the write acknowledgment.
+    // Use the production queue and completion path, never Job::execute or SSH.
+    pub(crate) fn smoke_revision_receipt(
+        &mut self,
+        review: &review::Review,
+        response: Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        assert_eq!(
+            std::env::args_os().nth(1).as_deref(),
+            Some(std::ffi::OsStr::new("--smoke-bridge"))
+        );
+        assert_eq!(review.file.host, "fixture");
+        self.queue_job(Job::publication(review, false).unwrap())
+            .unwrap();
+        let job = self.transfers.start().unwrap();
+        let TaskKind::Publish {
+            original,
+            edited,
+            revision,
+            ..
+        } = job.kind
+        else {
+            unreachable!()
+        };
+        let result = response.map(|path| {
+            Completed::Publish(Published {
+                backup: None,
+                baseline: original,
+                path,
+                text: edited,
+                revision,
+            })
+        });
+        self.finish_transfer(result, None, cx);
     }
     fn drive(&mut self, fast: Option<review::FastSave>, cx: &mut Context<Self>) {
         let job = self.transfers.start();
@@ -418,7 +480,7 @@ impl Workspace {
                 .spawn(async move { job.execute() })
                 .await;
             let _ = this.update(cx, |s, cx| {
-                s.finish_transfer(result, fast);
+                s.finish_transfer(result, fast, cx);
                 s.drive(None, cx);
                 cx.notify();
             });
@@ -429,10 +491,12 @@ impl Workspace {
         &mut self,
         result: Result<Completed, String>,
         fast: Option<review::FastSave>,
+        cx: &mut Context<Self>,
     ) {
         let Some(Record {
             mut row,
             publishing,
+            directory,
         }) = self.transfers.active.take()
         else {
             return;
@@ -470,6 +534,16 @@ impl Workspace {
                         .any(|tab| tab.apply_published(&published))
                     {
                         row.label.push_str("  ·  原编辑标签已变化，请检查文件");
+                    }
+                    if published.backup.is_none()
+                        && let Some(directory) = directory
+                    {
+                        self.refresh_publication(
+                            directory,
+                            &published.path,
+                            published.text.len() as u64,
+                            cx,
+                        );
                     }
                 }
                 self.status = if fast.is_some()
@@ -565,6 +639,7 @@ impl Workspace {
         } else {
             self.status = match e.doc.save() {
                 Ok(()) => "已保存".into(),
+                Err(err) if err == forge_editor::LOCAL_SAVE_CONFLICT => self.local_change_notice(),
                 Err(err) => err,
             };
         }

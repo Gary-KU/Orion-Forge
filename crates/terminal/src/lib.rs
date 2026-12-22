@@ -2,12 +2,14 @@
 mod cwd;
 mod keywords;
 mod open;
+mod paste;
+pub use paste::forbidden_paste_char;
 mod render;
 mod serial;
 mod serial_log;
 mod telnet;
 pub use cwd::CommandResult;
-pub use keywords::Keywords;
+pub use keywords::{KeywordColor, KeywordRule, Keywords};
 pub use open::{OpenKind, OpenTarget};
 pub use render::{Frame, Palette, Run};
 pub use serial_log::{SerialLine, SerialLog, SerialPage};
@@ -82,17 +84,21 @@ impl Input {
         if bytes.len() > MAX_INPUT {
             return false;
         }
+        self.enqueue_packet(bytes)
+    }
+    fn enqueue_packet(&self, bytes: impl AsRef<[u8]> + Into<Vec<u8>>) -> bool {
+        let len = bytes.as_ref().len();
         if self
             .pending
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                (n + bytes.len() <= 2 * MAX_INPUT).then_some(n + bytes.len())
+                (n + len <= 2 * MAX_INPUT).then_some(n + len)
             })
             .is_err()
         {
             return false;
         }
-        if self.sender.try_send(bytes.to_vec()).is_err() {
-            self.pending.fetch_sub(bytes.len(), Ordering::Relaxed);
+        if self.sender.try_send(bytes.into()).is_err() {
+            self.pending.fetch_sub(len, Ordering::Relaxed);
             return false;
         }
         true
@@ -481,6 +487,10 @@ impl Terminal {
         if self.screen.exited.load(Ordering::Acquire) || !self.input.enqueue(bytes) {
             return false;
         }
+        self.follow_input();
+        true
+    }
+    fn follow_input(&self) {
         {
             let mut term = self.screen.term.lock().unwrap();
             let anchor = self.screen.anchor(&term);
@@ -494,7 +504,6 @@ impl Terminal {
                 self.screen.mark_changed();
             }
         }
-        true
     }
     pub fn resize(&mut self, cols: u16, rows: u16) {
         let size = Size::bounded(cols, rows);

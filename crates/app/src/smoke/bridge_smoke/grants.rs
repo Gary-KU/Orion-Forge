@@ -260,6 +260,74 @@ async fn msm(
         assert_eq!(ed.doc.export_text().unwrap(), CODE);
     })
     .unwrap();
+    #[cfg(debug_assertions)]
+    {
+        view.update(cx, |s, cx| s.smoke_index_settings(cx)).unwrap();
+        draw(window, cx);
+        escape(window, view, cx);
+        shortcut(window, view, cx, "o");
+        view.update(cx, |s, _| {
+            assert!(
+                matches!(s.prompt.as_ref().map(|p| &p.mode), Some(Mode::Index(_))),
+                "{}",
+                s.status
+            )
+        })
+        .unwrap();
+        escape(window, view, cx);
+        dispatch(
+            window,
+            view,
+            cx,
+            "t",
+            Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            false,
+        );
+        view.update(cx, |s, _| {
+            assert!(
+                s.prompt
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.mode, Mode::Index(_)) && p.editable()),
+                "{}",
+                s.status
+            )
+        })
+        .unwrap();
+        escape(window, view, cx);
+        dispatch(window, view, cx, "f12", Modifiers::default(), false);
+        view.update(cx, |s, cx| s.smoke_index_hits(cx)).unwrap();
+        draw(window, cx);
+        dispatch(window, view, cx, "enter", Modifiers::default(), false);
+        view.update(cx, |s, _| {
+            assert!(
+                matches!(&s.tabs[s.active].content,Content::Code(e) if e.doc.cursor().0==1),
+                "{}",
+                s.status
+            )
+        })
+        .unwrap();
+        dispatch(
+            window,
+            view,
+            cx,
+            "left",
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+            false,
+        );
+        view.update(cx, |s, _| {
+            assert!(matches!(&s.tabs[s.active].content,Content::Code(e) if e.doc.cursor()==(0,4)))
+        })
+        .unwrap();
+        eprintln!(
+            "index GUI: project bound, settings/cancel, Ctrl+Shift+O, Ctrl+T, F12, mock candidates, Enter, Alt+Left OK"
+        );
+    }
     shortcut(window, view, cx, "j");
     draw(window, cx);
     view.update(cx, |s, _| {

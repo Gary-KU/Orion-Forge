@@ -55,6 +55,51 @@ New-Item -ItemType Directory -Path $release
 
 安装器使用仓库内的 `ForgeTerm.ico`、`ForgeTerm.png` 和 `wizard.png`。如需重新生成图标和插图，请用 `rustc --edition=2024 -O` 编译 [icon.rs](icon.rs)，将目标目录传给生成的程序。浅色与深色模式使用同一套安装向导图片。
 
+## 选择附带的 Linux 工具
+
+不传工具参数时，安装器只包含上面的七个文件。传入 `-ClangdBundleDir` 或 `-CtagsBundleDir` 后，只有对应的工具进入安装包。安装向导默认不勾选任何工具，勾选仅将文件放进本机 `{app}\tools`。安装器不发起 SSH 连接。已存在同名非空目录时，请取消该组件或先移走旧包。
+
+也可以直接放置便携目录。按远端架构选择 `x86_64` 或 `aarch64`，与 Windows 本机架构无关。ForgeTerm 先找配置目录下的 `tools`，再找 EXE 同级的 `tools`。同名覆盖包损坏时会提示错误，避免静默换包。
+
+~~~text
+tools/
+  clangd-linux-x86_64/
+    manifest.json
+    LICENSE.TXT
+    bin/clangd
+    lib/clang/20/include/…       与 clangd 主版本匹配的内置资源头
+  ctags-linux-aarch64/
+    manifest.json
+    COPYING
+    bin/ctags
+  jdtls/manifest.json            可选外部描述，仅预留
+~~~
+
+使用发布者的可信 Linux ELF64 构建并先核验来源与上游签名。建议在目标服务器支持的最旧 glibc 环境构建，Universal Ctags 可选静态构建。核查依赖和 [再分发要求](../docs/licenses/README.md#可选的远程开发工具)，保留许可证和对应源码。clangd 要保留完整可用的配套资源头，先将包中的链接展开为可信普通文件。脚本只能验证目录、文件和 ELF 头，不能证明头文件集完整、运行库兼容或许可条件已履行。
+
+用 PowerShell 7.4+ 在可信、独占的本地目录中生成清单。以下示例沿用上文构建变量。命令不会下载工具，也不会覆盖现有清单。
+
+~~~powershell
+. "$project\packaging\bundle.ps1"
+$clang = Join-Path $work 'tools\clangd-linux-x86_64'
+$ctags = Join-Path $work 'tools\ctags-linux-aarch64'
+New-ForgeToolManifest -Directory $clang -Name clangd -Version 20.1.8 -Arch x86_64
+New-ForgeToolManifest -Directory $ctags -Name ctags -Version 6.2.0 -Arch aarch64
+$build = @{
+    Executable = $exe
+    Iscc = "$work\iscc\tools\ISCC.exe"
+    ChineseFile = "$work\ChineseSimplified.isl"
+    OutputDir = $release
+}
+& "$project\packaging\build.ps1" @build -ClangdBundleDir $clang -CtagsBundleDir $ctags
+~~~
+
+`manifest.json` 使用 UTF-8 无 BOM，顶层字段为 `name`、`version`、`arch`、`entry`、`sha256`、`files`。顶层 SHA-256 对应 `bin/<name>` 原始内容。每个 `files` 成员都含正斜杠相对路径 `path`、字节数 `size` 和原始文件的 `sha256`，覆盖执行文件、许可和头文件，不包含清单本身。最多 4096 个文件、合计 512 MiB、清单 1 MiB。构建验证会拒绝多余文件、链接、非法路径和摘要不符。SHA-256 可检测文件变化，无法替代对来源的认证。JDT LS 插槽仅保留元数据，`name` 为 `jdtls`、`entry` 为 `bin/jdtls`、`files` 为空数组，不含 JDK，不参与打包和部署。
+
+远端须为非 root Linux 账号，具备匹配的 `forge-remote-agent --install-stdio`、SFTP、`/proc`、`openat2` 和禁止覆盖的原子改名能力。登录目录须与 SSH、SFTP 的物理登录路径及 HOME 一致。确认后本地重新校验并固定文件快照，上传到 `~/.local/share/forgeterm/tools/.staging-…`。请为暂存与发布预留约两倍包大小的磁盘空间。远端逐文件复核，入口权限为 0700，原子发布到 `<工具>/<版本>` 后执行限时自检。仅自检成功才写入托管记录。普通失败会清理暂存，异常断电或网络中断导致结果未知时先重新检查。卸载限于清单和内容均未变化的托管版本，不移除系统工具或工程文件。
+
+可用上文的解包模式验证选择行为。在独立空目录中省略 `/COMPONENTS` 应只有七个文件。加入 `/COMPONENTS=main,clangd,ctags` 解包后，用 `Read-ForgeToolManifest -Directory <工具目录> -Name clangd` 或 `-Name ctags` 校验各自内容。
+
 ## 验证边界
 
 [verify.ps1](verify.ps1) 要求 `-WorkDir` 是 `%LOCALAPPDATA%\Temp\eda_work` 或其子目录，路径中不能包含重解析点。脚本在独立的临时子目录内调用实际安装包的 `/VERYSILENT /EXTRACTONLY=1 /DIR="完整目标路径"`，按字节核对主程序、两份集成资源和四份许可文件的 SHA-256。全部通过时输出 `verified_files=7`。脚本还检查中文路径、非空目录拒绝策略、卸载项和快捷方式的存在状态。

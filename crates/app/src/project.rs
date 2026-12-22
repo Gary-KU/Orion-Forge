@@ -6,6 +6,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+mod hits;
+pub(crate) use hits::{LocalPosition, SearchHit};
+
 const MAX_ROWS: usize = 4096;
 
 pub struct Row {
@@ -27,7 +30,7 @@ impl Drop for Loading {
 
 #[derive(Default)]
 pub struct Project {
-    pub hits: Vec<forge_project::Hit>,
+    pub hits: Vec<Arc<SearchHit>>,
     pub rows: Vec<Row>,
     pub has_tree: bool,
     pub show_tree: bool,
@@ -216,7 +219,13 @@ impl Workspace {
             let token = cancel.clone();
             let found = cx
                 .background_executor()
-                .spawn(async move { forge_project::search(&root, &query, &token) })
+                .spawn(async move {
+                    forge_project::search(&root, &query, &token).map(|hits| {
+                        hits.into_iter()
+                            .map(|hit| Arc::new(SearchHit::new(hit, &root, &query)))
+                            .collect::<Vec<_>>()
+                    })
+                })
                 .await;
             let _ = this.update(cx, |s, cx| {
                 if cancel.load(Ordering::Acquire) {

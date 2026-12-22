@@ -6,6 +6,7 @@ use forge_remote::{
     profiles::{self, Profile},
 };
 pub enum Choices {
+    Symbols(Box<language::index::Symbols>),
     RemoteHits(agent::Results),
     Launch(debug::Confirm),
     Trust(language::Permission),
@@ -36,6 +37,7 @@ impl Picker {
             Choices::Trust(_) | Choices::Launch(_) => 2,
             Choices::Definitions(targets) => targets.entries.len(),
             Choices::RemoteHits(results) => results.report.hits.len(),
+            Choices::Symbols(results) => results.hits.items.len(),
             Choices::Hosts(list) => list.len(),
             Choices::Transfers(rows) => rows.len(),
             Choices::Files { entries, .. } => entries.len() + 1,
@@ -48,6 +50,7 @@ impl Picker {
             Choices::Launch(_) => "调试将以当前用户权限运行下列程序，仅运行可信文件".into(),
             Choices::Definitions(targets) => targets.title(),
             Choices::RemoteHits(results) => results.title(),
+            Choices::Symbols(results) => results.title(),
             Choices::Transfers(_) => "传输队列   ·   Delete 取消等待项".into(),
             Choices::Hosts(_) => "收藏会话   ·   Enter 连接   ·   Delete 移除".into(),
             Choices::Files { host, dir, .. } => format!("SFTP   {host}   /   {dir}"),
@@ -66,6 +69,7 @@ impl Picker {
             }
             Choices::Definitions(targets) => targets.label(n),
             Choices::RemoteHits(results) => results.label(n),
+            Choices::Symbols(results) => results.label(n),
             Choices::Transfers(rows) => (rows[n].label.clone(), rows[n].state.into()),
             Choices::Hosts(list) => {
                 let p = &list[n];
@@ -197,6 +201,7 @@ impl Workspace {
             }
             Choices::Definitions(targets) => self.jump_to_target(targets, index, cx),
             Choices::RemoteHits(results) => self.jump_remote(results, index, cx),
+            Choices::Symbols(results) => self.pick_symbol(*results, index, cx),
             Choices::Transfers(rows) => {
                 self.status = rows[index].label.clone();
                 self.picker = Some(Picker {

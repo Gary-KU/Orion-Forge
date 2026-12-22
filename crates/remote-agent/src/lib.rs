@@ -7,9 +7,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod index;
+pub mod install;
 pub mod intel;
 pub mod save;
 mod scan;
+pub mod tags;
 
 const VERSION: u16 = 1;
 const LIMIT: usize = 100;

@@ -18,7 +18,9 @@ mod explorer;
 mod gallery;
 pub(crate) mod labels;
 mod panes;
+mod rail;
 use panes::{INSET_X, INSET_Y, Panes, pane_at, text_origin};
+pub(crate) use rail::Rail;
 #[derive(Default)]
 pub(super) struct Captions {
     keys: Vec<(String, String, String)>,
@@ -74,28 +76,26 @@ mod hotkeys;
 mod review_panel;
 pub(crate) mod switcher;
 const BAR: f32 = 238.;
-pub(crate) fn navigation_width() -> f32 {
-    BAR - 25.
-}
 const TOP: f32 = 84.;
 const BOTTOM: f32 = 30.;
 /// Height of the merged menu / caption row.
 pub(crate) const CAPTION: f32 = 32.;
+
+mod caption;
+pub(crate) use caption::native_caption;
 
 /// Native minimize / maximize / close hit areas drawn in the client area.
 /// Windows performs the actions itself (HTMINBUTTON etc.), so the elements
 /// only need visuals and hover feedback.
 pub(crate) fn caption_buttons(p: Palette, maxed: bool) -> Div {
     let key = |id: &'static str, glyph: &'static str, area: WindowControlArea, close: bool| {
-        div()
-            .id(id)
+        native_caption(id, area)
             .flex_none()
             .w(px(46.))
             .h(px(CAPTION))
             .flex()
             .items_center()
             .justify_center()
-            .window_control_area(area)
             .hover(move |d| {
                 if close {
                     d.bg(rgb(0xc42b1c))
@@ -141,11 +141,9 @@ pub(crate) fn caption_overlay(p: Palette, maxed: bool) -> Div {
         .h(px(CAPTION))
         .flex()
         .child(
-            div()
-                .id("caption-drag")
+            native_caption("caption-drag", WindowControlArea::Drag)
                 .flex_1()
-                .h_full()
-                .window_control_area(WindowControlArea::Drag),
+                .h_full(),
         )
         .child(caption_buttons(p, maxed))
 }
@@ -156,6 +154,21 @@ fn overlay_width(room: f32) -> f32 {
 
 fn box_at(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
     Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+}
+
+/// Keep the drive/root and the current leaf visible when a status path overflows.
+fn middle_ellipsis(text: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars || max_chars < 10 {
+        return text.to_owned();
+    }
+    let tail = (max_chars * 2 / 5).clamp(4, max_chars - 5);
+    let head = max_chars - tail - 1;
+    let mut out = String::with_capacity(text.len());
+    out.extend(&chars[..head]);
+    out.push('…');
+    out.extend(&chars[chars.len() - tail..]);
+    out
 }
 mod code;
 // Keep printable ASCII in one shaping call. Anchor fallback graphemes to
@@ -698,7 +711,11 @@ impl Workspace {
             .items_center()
             .bg(rgb(skin.canvas))
             .border_1()
-            .border_color(rgb(skin.accent))
+            .border_color(rgb(if p.ssh_error().is_some() {
+                skin.error
+            } else {
+                skin.accent
+            }))
             .rounded(px(6.))
             .h(px(40.))
             .px(px(12.))
@@ -730,6 +747,7 @@ impl Workspace {
                 "保存原文件",
             ),
             Mode::Intel(_) => ("code", "发送当前文档给远程语言服务？", "", "本次允许"),
+            Mode::Index(req) => req.labels(),
             Mode::Upload(..) => ("upload", "上传到私有目录？若目标存在将停止", "", "上传"),
             Mode::DropUpload(offer) if offer.authorizing() => {
                 ("upload", "允许写入挂载项目？", "", "仅本次上传")
@@ -779,7 +797,7 @@ impl Workspace {
                 "核对并打开",
             ),
             Mode::Browse => ("folder", "浏览 SFTP", "user@host:port", "浏览"),
-            Mode::Ssh => ("server", "连接 SSH", "user@host:port", "连接"),
+            Mode::Ssh { .. } => ("server", "连接 SSH", "user@host:port", "连接"),
             Mode::Sftp => ("transfer", "连接 SFTP", "user@host:port", "连接"),
             Mode::Search => ("search", "全文搜索", "输入关键词，留空列出文件", "搜索"),
             Mode::Telnet => ("globe", "连接 Telnet", "host:23", "连接"),
@@ -787,15 +805,17 @@ impl Workspace {
             Mode::Serial => ("plug", "连接串口 · 8N1", "COM3 115200", "连接"),
             Mode::EnableFt(_) => ("terminal", "仅在可信 Bash 的空提示符下启用", "", "发送命令"),
             Mode::ConfirmFtProject(_) => ("folder", "信任并记住这个远程项目？", "", "授权并打开"),
-            Mode::Paste(_) => (
-                "terminal",
-                "包含控制字符，粘贴可能执行命令。确认发送？",
-                "",
-                "发送",
-            ),
+            Mode::Paste(_) if p.raw_paste() => {
+                ("terminal", "换行可能立即执行命令", "", "按原文发送")
+            }
+            Mode::Paste(_) => ("terminal", "确认粘贴到当前终端？", "", "括号粘贴"),
             Mode::Discard => ("file", "是否放弃未保存的修改？", "", "放弃修改"),
+            Mode::ReloadLocal(_) => ("file", "从磁盘重新加载？", "", "放弃修改并重载"),
         };
         let note = match &p.mode {
+            Mode::ReloadLocal(_) => Some(
+                "重新加载将丢弃未保存的修改和撤销记录。按 Esc 取消并保留当前内容，可先另存副本。",
+            ),
             Mode::DropUpload(offer) => Some(offer.note()),
             Mode::ConfirmFtProject(_) => Some(
                 "仅记住此 SSH 主机和实际项目目录的读取权限。更换主机或目录需重新授权。Esc 取消。",
@@ -803,13 +823,17 @@ impl Workspace {
             Mode::EnableFt(_) => {
                 Some("先完成 SSH 登录，确认没有正在运行的程序。仅本次会话生效，不修改启动文件。")
             }
-            Mode::Paste(_) => Some(
-                "按 Esc 取消。确认后按原文发送换行，拒绝 ESC、其他不可见控制字符及方向控制符。",
+            Mode::Paste(_) if p.raw_paste() => Some(
+                "未检测到括号粘贴。按原文发送会保留所有换行，可能逐行执行。仅在确认执行时按 Ctrl+Enter。",
             ),
+            Mode::Paste(_) => {
+                Some("终端已启用括号粘贴。换行统一为 LF，不追加回车。目标程序仍可能执行命令。")
+            }
             Mode::Replace(_) => Some(
                 "Linux 上的 forge-remote-agent 将再次比对原文，原子交换并保留隐藏备份。仅用于可信私有项目。",
             ),
             Mode::Intel(req) => Some(req.consent()),
+            Mode::Index(req) => Some(req.note()),
             Mode::AgentSearch(_) => Some("将通过 SSH 启动 ~/.local/bin/forge-remote-agent"),
             Mode::ConfirmFollow => Some(
                 "仅在当前终端和远程侧栏可见时，使用现有 SFTP 连接读取下方目录及子目录列表。离开范围后停止。",
@@ -837,6 +861,7 @@ impl Workspace {
                 .get(self.active)
                 .map(|t| format!("发送到   {}", t.name)),
             Mode::Replace(review) => Some(review.file.label()),
+            Mode::Index(req) => Some(req.target()),
             Mode::RemoteDirectory { host, .. } => Some(format!("SFTP    {host}")),
             Mode::Mkdir(panel) | Mode::AgentSearch(panel) => match &panel.items {
                 picker::Choices::Files { host, dir, .. } => {
@@ -863,9 +888,20 @@ impl Workspace {
             )
         };
         let mount_consent = p.mount_consent();
-        let shortcut = if mount_consent {
+        let tool_confirmation = p.tool_confirmation();
+        let reload = matches!(p.mode, Mode::ReloadLocal(_));
+        let paste = matches!(p.mode, Mode::Paste(_));
+        let raw_paste = p.raw_paste();
+        let shortcut = if tool_confirmation {
+            "点击"
+        } else if mount_consent {
             "Ctrl+Shift+Enter"
-        } else if matches!(p.mode, Mode::DropUpload(_) | Mode::ConfirmFtProject(_)) {
+        } else if raw_paste
+            || matches!(
+                p.mode,
+                Mode::DropUpload(_) | Mode::ConfirmFtProject(_) | Mode::ReloadLocal(_)
+            )
+        {
             "Ctrl+Enter"
         } else {
             "Enter"
@@ -909,7 +945,21 @@ impl Workspace {
                         if primary
                             && (mount_consent
                                 != s.prompt.as_ref().is_some_and(Prompt::mount_consent)
-                                || (mount_consent && click.click_count() != 1))
+                                || tool_confirmation
+                                    != s.prompt.as_ref().is_some_and(Prompt::tool_confirmation)
+                                || reload
+                                    != matches!(
+                                        s.prompt.as_ref().map(|p| &p.mode),
+                                        Some(Mode::ReloadLocal(_))
+                                    )
+                                || paste
+                                    != matches!(
+                                        s.prompt.as_ref().map(|p| &p.mode),
+                                        Some(Mode::Paste(_))
+                                    )
+                                || raw_paste != s.prompt.as_ref().is_some_and(Prompt::raw_paste)
+                                || ((mount_consent || tool_confirmation || reload || paste)
+                                    && click.click_count() != 1))
                         {
                             return;
                         }
@@ -963,6 +1013,15 @@ impl Workspace {
                 )
             })
             .child(input)
+            .when_some(p.ssh_error(), |d, error| {
+                d.child(
+                    div()
+                        .text_color(rgb(skin.error))
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .child(error.to_owned()),
+                )
+            })
             .when(matches!(p.mode, Mode::AddSsh | Mode::AddSftp), |d| {
                 d.child(self.profile_group_choices(p, cx))
             })
@@ -1109,14 +1168,20 @@ impl Render for Workspace {
         self.sync_profile_query();
         let viewport = window.viewport_size();
         let skin = self.theme.palette();
-        let rail = if self.sidebar_hidden { 0. } else { BAR };
-        let available = f32::from(viewport.width) - rail;
-        let right = if self.right_tools && available >= 820. {
-            (available * 0.21).clamp(204., 292.)
-        } else {
-            0.
-        };
-        let room = available - right;
+        let resizable = !self.sidebar_hidden
+            && self.prompt.is_none()
+            && self.picker.is_none()
+            && !self.hub_open()
+            && self.divider_drag.is_none()
+            && self.welcome.is_none();
+        if !resizable {
+            self.rail.release();
+        }
+        let (rail, room, right) = self.rail.layout(
+            f32::from(viewport.width),
+            self.sidebar_hidden,
+            self.right_tools,
+        );
         self.schedule_follow(cx);
         let (slide, animating) = self.slide_frame(room, window);
         let hint = self.history_hint();
@@ -1433,7 +1498,9 @@ impl Render for Workspace {
                                         .map(|f| format!("{}   {}", f.host, f.path))
                                         .unwrap_or_else(|| {
                                             if self.project.has_tree || !self.tabs.is_empty() {
-                                                self.cwd.display().to_string()
+                                                let raw = self.cwd.display().to_string();
+                                                let max = if room < 700. { 36 } else { 58 };
+                                                middle_ellipsis(&raw, max)
                                             } else {
                                                 "本地工作区".into()
                                             }
@@ -1449,9 +1516,12 @@ impl Render for Workspace {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(8.))
                     .text_color(rgb(skin.secondary))
-                    .when_some(self.completion_chip(cx), |d, chip| d.child(chip))
+                    .when_some(self.completion_chip(cx), |d, chip| {
+                        d.child(chip)
+                            .child(div().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
+                    })
                     .when(!self.right_tools && room > 680., |d| {
                         d.child(
                             div()
@@ -1463,6 +1533,7 @@ impl Render for Workspace {
                                 .child("快捷命令")
                                 .on_click(cx.listener(|s, _, _, cx| s.show_commands(cx))),
                         )
+                        .child(div().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
                     })
                     .when(self.can_session_log(), |d| d.child(self.log_indicator(cx)))
                     .when(self.tabs.is_empty() && self.operation.is_none(), |d| {
@@ -1471,8 +1542,14 @@ impl Render for Workspace {
                     .child(label),
             );
         let tab_bar = self.tab_bar(room, window.is_maximized(), cx);
+        let reduced = self.prefs.motion_level() == appearance::MotionLevel::Reduced;
+        let sky = self.weather.layer(skin, reduced, cx);
+        if sky.is_some() {
+            window.request_animation_frame();
+        }
         div()
             .size_full()
+            .relative()
             .flex()
             .bg(rgb(skin.canvas))
             .text_color(rgb(skin.primary))
@@ -1510,6 +1587,7 @@ impl Render for Workspace {
                                         .child(img(image).size_full().object_fit(ObjectFit::Cover)),
                                 )
                             })
+                            .when_some(sky, |d, layer| d.child(layer))
                             .child(body)
                             .children(second)
                             .children(mosaic.lines.into_iter().map(|(drag, line)| {
@@ -1600,6 +1678,7 @@ impl Render for Workspace {
                     .when(footer_visible, |d| d.child(footer)),
             )
             .when(right > 0., |d| d.child(self.right_column(right, cx)))
+            .when(resizable, |d| d.child(self.rail_grip(cx)))
             .when(appearance, |d| {
                 d.child(self.gallery(f32::from(viewport.width), f32::from(viewport.height), cx))
             })

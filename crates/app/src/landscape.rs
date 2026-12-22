@@ -2,6 +2,7 @@
 //! All distances are in pixels at the reference print size. No user data or IO.
 use image::{Rgba, RgbaImage};
 mod north;
+pub(crate) use north::Hour;
 
 const W: u32 = 1920;
 const H: u32 = 1080;
@@ -154,14 +155,24 @@ fn dunes(img: &mut RgbaImage, seed: &mut Seed, cancelled: &impl Fn() -> bool) ->
     Some(())
 }
 
-/// 0 mist forest, 1 fjord, 2 coastal dunes. Never publish a partial image.
+/// 0 mist forest, 1 fjord, 2 coastal dunes, 3 Nordlys fjord in the light of
+/// the current local hour. Never publish a partial image.
 pub(super) fn render_until(index: usize, cancelled: &impl Fn() -> bool) -> Option<RgbaImage> {
-    if index < 2 {
+    render_at(index, Hour::now(), cancelled)
+}
+
+pub(super) fn render_at(
+    index: usize,
+    hour: Hour,
+    cancelled: &impl Fn() -> bool,
+) -> Option<RgbaImage> {
+    if index < 2 || index == 3 {
         if cancelled() {
             return None;
         }
+        let hour = if index == 3 { hour } else { Hour::Day };
         let mut img = RgbaImage::new(W, H);
-        north::paint(img.as_mut(), W, H, index == 0, cancelled)?;
+        north::paint(img.as_mut(), W, H, index == 0, hour, cancelled)?;
         return (!cancelled()).then_some(img);
     }
     let mut seed = Seed(0x4e6f7264);
@@ -185,7 +196,7 @@ mod tests {
 
     #[test]
     fn cancellation_stops_before_allocation_or_partway_through_the_sky() {
-        for index in 0..3 {
+        for index in 0..4 {
             assert!(render_until(index, &|| true).is_none());
         }
         let polls = Cell::new(0);
@@ -216,11 +227,30 @@ mod tests {
     }
 
     #[test]
+    fn nordlys_hours_are_distinct_and_night_is_darkest() {
+        let mean = |hour| {
+            let img = render_at(3, hour, &|| false).unwrap();
+            let sum: u64 = img.pixels().step_by(97).map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum();
+            if let Some(dir) = std::env::var_os("FORGETERM_DUMP") {
+                img.save(std::path::Path::new(&dir).join(format!("nordlys-{hour:?}.png"))).unwrap();
+            }
+            sum
+        };
+        let [dawn, day, dusk, night] = [Hour::Dawn, Hour::Day, Hour::Dusk, Hour::Night].map(mean);
+        assert!(night * 2 < dusk && dusk < day && dawn < day, "{dawn} {day} {dusk} {night}");
+        assert_eq!(Hour::at(6), Hour::Dawn);
+        assert_eq!(Hour::at(12), Hour::Day);
+        assert_eq!(Hour::at(18), Hour::Dusk);
+        assert_eq!(Hour::at(23), Hour::Night);
+        assert_eq!(Hour::at(3), Hour::Night);
+    }
+
+    #[test]
     fn every_scene_checks_before_painting_its_first_layer() {
         let mut image = RgbaImage::new(1, 1);
         let mut seed = Seed(1);
         for forest in [true, false] {
-            assert!(north::paint(image.as_mut(), W, H, forest, &|| true).is_none());
+            assert!(north::paint(image.as_mut(), W, H, forest, Hour::Day, &|| true).is_none());
         }
         assert!(dunes(&mut image, &mut seed, &|| true).is_none());
         assert_eq!(seed.0, 1);

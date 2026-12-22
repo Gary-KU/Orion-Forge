@@ -1,6 +1,55 @@
 use super::*;
 
+// Prefer the regular upper-right position. When the selected row runs
+// behind it, use the other end of the window, including in split panes.
+fn search_space(height: f32, card: f32, band: Option<(f32, f32)>) -> (f32, f32) {
+    let bottom = height - 12.;
+    let top = 82_f32.min(bottom - card).max(12.);
+    let Some((first, last)) = band else {
+        return (top, card);
+    };
+    if first >= top + card + 8. || last + 8. <= top {
+        return (top, card);
+    }
+    let below = (bottom - last - 8.).max(0.);
+    let above = (first - 20.).max(0.);
+    if below >= card || below >= above {
+        let space = below.min(card).max(80.);
+        (bottom - space, space)
+    } else {
+        (12., above.min(card).max(80.))
+    }
+}
+
 impl Workspace {
+    fn selection_band(&self) -> Option<(f32, f32)> {
+        let Content::Code(ed) = &self.tabs.get(self.active)?.content else {
+            return None;
+        };
+        let (start, end) = ed.doc.selection()?;
+        let rows = usize::from(self.grid.1);
+        let (first, last) = if self.prefs.wrap {
+            let wrap = wrapped::Wrap::new(self.grid, ed.typography(self.prefs.ty));
+            let mut selected = wrap
+                .visible(ed, rows)
+                .enumerate()
+                .filter(|(_, row)| (row.line, row.start) < end && (row.line, row.end) > start)
+                .map(|(index, _)| index);
+            let first = selected.next()?;
+            (first, selected.last().unwrap_or(first))
+        } else {
+            if end.0 < ed.top || start.0 >= ed.top + rows {
+                return None;
+            }
+            (
+                start.0.saturating_sub(ed.top),
+                (end.0 - ed.top).min(rows - 1),
+            )
+        };
+        let y = f32::from(self.origin.y);
+        let line = f32::from(self.face(self.active).height);
+        Some((y + first as f32 * line, y + (last + 1) as f32 * line))
+    }
     fn hub_button<S: Into<SharedString>>(
         &self,
         id: usize,
@@ -228,7 +277,7 @@ impl Workspace {
         }
         let search = matches!(self.hub.page, Page::Query { .. } | Page::Goto);
         root = if search {
-            root.items_start().justify_end().pt(px(82.)).pr(px(18.))
+            root.items_start().justify_end().pr(px(18.))
         } else {
             root.bg(rgba((p.canvas << 8) | 0x74))
         };
@@ -484,6 +533,37 @@ impl Workspace {
         if !ok.is_empty() {
             footer = footer.child(self.hub_button(7, ok, Op::Submit, true, cx));
         }
-        root.child(card.child(footer))
+        let card = card.child(footer);
+        if search {
+            let (top, available) = search_space(height, h, self.selection_band());
+            root.pt(px(top)).child(
+                div()
+                    .id("find-scroll")
+                    .max_h(px(available))
+                    .overflow_y_scroll()
+                    .child(card.flex_none()),
+            )
+        } else {
+            root.child(card)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::search_space;
+
+    #[test]
+    fn find_avoids_line_five_and_the_bottom_of_a_split() {
+        for height in [420., 540., 810.] {
+            for card in [225., 313.] {
+                for band in [(168., 186.), (162., 230.), (height - 64., height - 40.)] {
+                    let (top, h) = search_space(height, card, Some(band));
+                    assert!(top + h <= band.0 || top >= band.1);
+                    assert!(top >= 12. && top + h <= height - 12.);
+                }
+            }
+        }
+        assert_eq!(search_space(810., 225., None), (82., 225.));
     }
 }

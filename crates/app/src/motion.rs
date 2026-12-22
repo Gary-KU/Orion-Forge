@@ -316,7 +316,7 @@ impl Motion {
 impl Workspace {
     pub(crate) fn segment_metrics(&self) -> (f32, f32) {
         let remote = self.desk().is_some();
-        let width = (crate::view::navigation_width() - 6.) / if remote { 4. } else { 3. };
+        let width = (self.navigation_width() - 6.) / if remote { 4. } else { 3. };
         let index = match self.section {
             Section::Sessions => 0,
             Section::Project => 1,

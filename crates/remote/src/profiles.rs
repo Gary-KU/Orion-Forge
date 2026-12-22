@@ -265,6 +265,7 @@ fn commit(dir: &Path, before: Option<&[u8]>, profiles: &[Profile]) -> Result<(),
 enum Change<'a> {
     Add(Profile),
     Remove(&'a str),
+    Regroup(&'a Profile, Option<&'a str>),
 }
 
 fn update(dir: &Path, change: Change<'_>) -> Result<Vec<Profile>, String> {
@@ -276,6 +277,13 @@ fn update(dir: &Path, change: Change<'_>) -> Result<Vec<Profile>, String> {
         Change::Remove(name) => {
             validate_name(name)?;
             name.to_lowercase()
+        }
+        Change::Regroup(expected, group) => {
+            if let Some(group) = group {
+                validate_group(group)?;
+            }
+            validate_name(&expected.name)?;
+            expected.name.to_lowercase()
         }
     };
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -304,6 +312,18 @@ fn update(dir: &Path, change: Change<'_>) -> Result<Vec<Profile>, String> {
         Change::Remove(_) => {
             profiles.remove(index.ok_or("收藏不存在，请重新加载")?);
         }
+        Change::Regroup(expected, group) => {
+            // A row number (or even just the name) can address another connection
+            // if a different window updated the file during the drag.
+            let profile = &mut profiles[index.ok_or("收藏不存在，请重新加载")?];
+            if profile != expected {
+                return Err("收藏会话已更改，请重新加载后再移动".into());
+            }
+            if profile.group.as_deref() == group {
+                return Ok(profiles);
+            }
+            profile.group = group.map(str::to_owned);
+        }
     }
     commit(dir, bytes.as_deref(), &profiles)?;
     Ok(profiles)
@@ -319,6 +339,11 @@ pub fn add(profile: Profile) -> Result<Vec<Profile>, String> {
 
 pub fn remove(name: &str) -> Result<Vec<Profile>, String> {
     update(&directory()?, Change::Remove(name))
+}
+
+/// Move an existing favorite while keeping its position and connection fields intact.
+pub fn regroup(expected: &Profile, group: Option<&str>) -> Result<Vec<Profile>, String> {
+    update(&directory()?, Change::Regroup(expected, group))
 }
 
 #[cfg(test)]
@@ -466,6 +491,64 @@ mod tests {
     }
 
     #[test]
+    fn regroup_moves_only_the_requested_row_upgrades_legacy_and_accepts_ungrouped() {
+        let tmp = TestDir::new();
+        let path = tmp.0.join(FILE);
+        let legacy = "ForgeTerm/1\t2\nssh\t主机\tuser@node:2222\nsftp\t传输\tadmin@[::1]:2222\n";
+        fs::write(&path, legacy).unwrap();
+        let original = load_at(&tmp.0).unwrap();
+        let file = &original[1];
+        update(&tmp.0, Change::Regroup(file, None)).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+        for group in ["", "A/B/../D", "-oProxyCommand=foo", "A\tB", "a/b/c/d"] {
+            assert!(update(&tmp.0, Change::Regroup(file, Some(group))).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+        }
+        let group = "实验室/RK3566/开发板";
+        let moved = update(&tmp.0, Change::Regroup(file, Some(group))).unwrap();
+        assert_eq!(moved[0], original[0]);
+        assert_eq!(
+            moved[1],
+            Profile {
+                group: Some(group.into()),
+                ..file.clone()
+            }
+        );
+        assert_eq!(load_at(&tmp.0).unwrap(), moved);
+        assert_eq!(
+            update(&tmp.0, Change::Regroup(&moved[1], None)).unwrap(),
+            original
+        );
+        assert_eq!(load_at(&tmp.0).unwrap(), original);
+    }
+
+    #[test]
+    fn regroup_rechecks_identity_and_preserves_unrelated_concurrent_edits() {
+        let tmp = TestDir::new();
+        let a = demo("ssh");
+        let b = demo("other");
+        update(&tmp.0, Change::Add(a.clone())).unwrap();
+        update(&tmp.0, Change::Add(b.clone())).unwrap();
+        let change = || Change::Regroup(&a, Some("开发板"));
+        let lock = open_file(&tmp.0.join(LOCK), false).unwrap();
+        lock.try_lock().unwrap();
+        assert!(update(&tmp.0, change()).is_err());
+        drop(lock);
+        let moved = update(&tmp.0, change()).unwrap();
+        assert_eq!(moved[1], b);
+        assert!(update(&tmp.0, change()).is_err());
+        update(&tmp.0, Change::Remove(&a.name)).unwrap();
+        assert!(update(&tmp.0, change()).is_err());
+        let replacement = Profile {
+            destination: "other@node".into(),
+            ..a.clone()
+        };
+        update(&tmp.0, Change::Add(replacement.clone())).unwrap();
+        assert!(update(&tmp.0, change()).is_err());
+        assert_eq!(load_at(&tmp.0).unwrap(), [b, replacement]);
+    }
+
+    #[test]
     fn group_rejects_traversal_options_and_hidden_segments() {
         let dir = TestDir::new();
         for group in [
@@ -521,6 +604,7 @@ mod tests {
             assert!(load_at(&tmp.0).is_err());
             assert!(update(&tmp.0, Change::Add(demo("another"))).is_err());
             assert!(update(&tmp.0, Change::Remove("A")).is_err());
+            assert!(update(&tmp.0, Change::Regroup(&demo("A"), Some("新组"))).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), data);
         }
     }

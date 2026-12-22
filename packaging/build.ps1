@@ -4,7 +4,9 @@ param(
     [Parameter(Mandatory)][string] $Executable,
     [Parameter(Mandatory)][string] $Iscc,
     [Parameter(Mandatory)][string] $ChineseFile,
-    [Parameter(Mandatory)][string] $OutputDir
+    [Parameter(Mandatory)][string] $OutputDir,
+    [string] $ClangdBundleDir,
+    [string] $CtagsBundleDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,7 +26,20 @@ $version = $Matches[1]
 $installer = Join-Path $OutputDir "ForgeTerm-Setup-$version-x64.exe"
 
 $payloadHash = (Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash
-& $Iscc "/DAppVersion=$version" "/DPayloadSHA256=$payloadHash" "/DPayload=$Executable" "/DOutputDir=$OutputDir" "/DChineseFile=$ChineseFile" "$PSScriptRoot/installer.iss"
+$bundleArgs = @()
+if ($ClangdBundleDir -or $CtagsBundleDir) {
+    . "$PSScriptRoot/bundle.ps1"
+    $bundleArgs += '/DWithTools=1'
+    if ($ClangdBundleDir) {
+        $arch = Read-ForgeToolManifest -Directory $ClangdBundleDir -Name clangd
+        $bundleArgs += "/DClangdBundle=$((Get-Item -LiteralPath $ClangdBundleDir).FullName)", "/DClangdArch=$arch"
+    }
+    if ($CtagsBundleDir) {
+        $arch = Read-ForgeToolManifest -Directory $CtagsBundleDir -Name ctags
+        $bundleArgs += "/DCtagsBundle=$((Get-Item -LiteralPath $CtagsBundleDir).FullName)", "/DCtagsArch=$arch"
+    }
+}
+& $Iscc "/DAppVersion=$version" "/DPayloadSHA256=$payloadHash" "/DPayload=$Executable" "/DOutputDir=$OutputDir" "/DChineseFile=$ChineseFile" @bundleArgs "$PSScriptRoot/installer.iss"
 if ($LASTEXITCODE -ne 0) { throw "ISCC exited with $LASTEXITCODE" }
 
 $setup = Get-Item -LiteralPath $installer

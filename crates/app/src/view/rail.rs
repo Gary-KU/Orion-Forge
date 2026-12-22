@@ -1,0 +1,157 @@
+//! Per-window navigation width. Keep the preferred width when the user
+//! temporarily shrinks a window or hides the sidebar.
+use super::*;
+
+const MIN: f32 = 220.;
+const MAX: f32 = 520.;
+const MIN_WORK: f32 = 422.;
+
+pub(crate) struct Rail {
+    preferred: f32,
+    width: f32,
+    limit: f32,
+    grab: Option<f32>,
+}
+
+impl Default for Rail {
+    fn default() -> Self {
+        Self {
+            preferred: BAR,
+            width: BAR,
+            limit: MAX,
+            grab: None,
+        }
+    }
+}
+
+impl Rail {
+    pub(super) fn layout(&mut self, viewport: f32, hidden: bool, tools: bool) -> (f32, f32, f32) {
+        // A left-edge drag must not toggle the right column mid-gesture.
+        let baseline = viewport - if hidden { 0. } else { BAR };
+        let right = if tools && baseline >= 820. {
+            (baseline * 0.21).clamp(204., 292.)
+        } else {
+            0.
+        };
+        self.limit = (viewport - right - MIN_WORK).clamp(MIN, MAX);
+        self.width = if hidden {
+            0.
+        } else {
+            self.preferred.clamp(MIN, self.limit)
+        };
+        (self.width, (viewport - self.width - right).max(0.), right)
+    }
+
+    fn press(&mut self, x: f32, double: bool) {
+        if double {
+            self.preferred = BAR;
+            self.release();
+        } else {
+            self.grab = Some(x - self.width);
+        }
+    }
+
+    fn update(&mut self, x: f32) -> bool {
+        let Some(offset) = self.grab else {
+            return false;
+        };
+        let width = (x - offset).round().clamp(MIN, self.limit);
+        if self.preferred == width {
+            return false;
+        }
+        self.preferred = width;
+        true
+    }
+
+    pub(super) fn release(&mut self) {
+        self.grab = None;
+    }
+}
+
+impl Workspace {
+    pub(crate) fn rail_width(&self) -> f32 {
+        self.rail.width
+    }
+
+    pub(crate) fn navigation_width(&self) -> f32 {
+        self.rail_width().max(MIN) - 25.
+    }
+
+    pub(super) fn rail_grip(&self, cx: &mut Context<Self>) -> Div {
+        let color = self.theme.palette().secondary;
+        let active = self.rail.grab.is_some();
+        let end = |s: &mut Self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
+            s.rail.release();
+            cx.notify();
+        };
+        div()
+            .absolute()
+            .occlude()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .when(active, |d| d.inset_0())
+            .when(!active, |d| {
+                d.top(px(TOP))
+                    .bottom_0()
+                    .left(px(self.rail_width() - 4.))
+                    .w(px(8.))
+                    .hover(move |d| d.bg(rgba((color << 8) | 0x24)))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, e: &MouseDownEvent, _, cx| {
+                    s.rail.press(e.position.x.into(), e.click_count == 2);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                if s.rail.grab.is_some() {
+                    if !e.dragging() {
+                        s.rail.release();
+                    } else if !s.rail.update(e.position.x.into()) {
+                        return;
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(end))
+            .when(active, |d| {
+                d.on_mouse_up_out(MouseButton::Left, cx.listener(end))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BAR, MAX, MIN, MIN_WORK, Rail};
+
+    #[test]
+    fn drag_preserves_grab_offset_and_double_click_resets() {
+        let mut rail = Rail::default();
+        assert_eq!(rail.layout(1200., false, false), (BAR, 962., 0.));
+        rail.press(BAR + 3., false);
+        assert!(rail.update(363.));
+        rail.release();
+        assert!(!rail.update(100.));
+        assert_eq!(rail.layout(1200., false, false), (360., 840., 0.));
+        assert_eq!(rail.layout(660., false, false), (BAR, MIN_WORK, 0.));
+        assert_eq!(rail.layout(1200., true, false), (0., 1200., 0.));
+        assert_eq!(rail.layout(1200., false, false).0, 360.);
+        rail.press(360., true);
+        assert_eq!(rail.layout(1200., false, false).0, BAR);
+    }
+
+    #[test]
+    fn drag_reserves_terminal_space_and_never_flickers_the_tool_column() {
+        let mut rail = Rail::default();
+        let right = rail.layout(1058., false, true).2;
+        rail.press(BAR, false);
+        rail.update(2000.);
+        assert_eq!(rail.layout(1058., false, true), (432., MIN_WORK, right));
+        rail.update(-300.);
+        assert_eq!(rail.layout(1058., false, true).0, MIN);
+        rail.layout(1920., false, false);
+        rail.update(1000.);
+        assert_eq!(rail.layout(1920., false, false).0, MAX);
+    }
+}

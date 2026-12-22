@@ -73,6 +73,27 @@ pub(super) async fn run(
     })
     .unwrap();
     show(window, cx, "profile-groups").await;
+    // Use the real drop action, App executor and file lock. Never connect.
+    for target in [Some("RK3566/开发板"), None] {
+        let source = disk::load().unwrap()[0].clone();
+        view.update(cx, |s, cx| {
+            s.status.clear();
+            s.move_profile(&source, target, cx);
+        })
+        .unwrap();
+        for _ in 0..300 {
+            if view
+                .update(cx, |s, _| s.status.starts_with("Legacy 已移至"))
+                .unwrap()
+            {
+                break;
+            }
+            Timer::after(Duration::from_millis(10)).await;
+        }
+        assert_eq!(disk::load().unwrap()[0].group.as_deref(), target);
+        draw(window, cx);
+    }
+    eprintln!("profiles: drop_to_nested=true drop_to_ungrouped=true reload=true");
     view.update(cx, |s, cx| {
         assert_eq!(s.profile_matches(), "侧栏显示 4 / 4 个收藏会话");
         let before = fs::read(&file).unwrap();

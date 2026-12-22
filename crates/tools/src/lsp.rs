@@ -90,6 +90,39 @@ impl LspClient {
         notify: impl FnMut(&str, &Value) + Send + 'static,
         settings: Value,
     ) -> io::Result<Self> {
+        Self::initialize_while(tool, root_uri, timeout, notify, settings, &|| false)
+    }
+
+    /// Long-lived remote services own a process tree. The caller must retire
+    /// the entire client after an interrupted or timed-out request.
+    pub fn start_isolated(
+        command: &mut Command,
+        root_uri: &str,
+        timeout: Duration,
+        settings: Value,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Self> {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        Self::initialize_while(
+            ToolProcess::spawn_isolated(command)?,
+            Some(root_uri),
+            timeout,
+            |_, _| {},
+            settings,
+            cancelled,
+        )
+    }
+
+    fn initialize_while(
+        tool: ToolProcess,
+        root_uri: Option<&str>,
+        timeout: Duration,
+        notify: impl FnMut(&str, &Value) + Send + 'static,
+        settings: Value,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Self> {
         let mut client = Self {
             tool,
             next_id: 1,
@@ -100,14 +133,14 @@ impl LspClient {
             settings,
             notify: Box::new(notify),
         };
-        let response=client.request("initialize", json!({
+        let response=client.request_while("initialize", json!({
             "processId":std::process::id(), "rootUri":root_uri, "clientInfo":{"name":"ForgeTerm"},
             "workspaceFolders":client.folders,
             "initializationOptions":client.settings,
             "capabilities":{"general":{"positionEncodings":["utf-16"]},
                 "workspace":{"configuration":true,"workspaceFolders":true},
                 "textDocument":{"completion":{},"definition":{"linkSupport":true},"references":{}}}
-        }))?;
+        }),timeout,cancelled)?;
         let caps = response
             .get("capabilities")
             .filter(|c| c.is_object())
@@ -151,6 +184,7 @@ impl LspClient {
                     items
                         .iter()
                         .map(|item| match item["section"].as_str() {
+                            Some("java") => self.settings["settings"]["java"].clone(),
                             None | Some("rust-analyzer") => self.settings.clone(),
                             _ => Value::Null,
                         })
@@ -166,16 +200,35 @@ impl LspClient {
     }
 
     fn request(&mut self, method: &str, params: Value) -> io::Result<Value> {
+        self.request_while(method, params, self.timeout, &|| false)
+    }
+
+    fn request_while(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Value> {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let id = self.next_id;
         self.next_id += 1;
         self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
         let start = Instant::now();
         loop {
-            let remaining = self
-                .timeout
+            if cancelled() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let remaining = timeout
                 .checked_sub(start.elapsed())
                 .ok_or(io::ErrorKind::TimedOut)?;
-            let mut packet: Value = serde_json::from_slice(&self.tool.recv(remaining)?)?;
+            let payload = match self.tool.recv(remaining.min(Duration::from_millis(80))) {
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => continue,
+                other => other?,
+            };
+            let mut packet: Value = serde_json::from_slice(&payload)?;
             if packet["jsonrpc"] != "2.0" {
                 return Err(io::ErrorKind::InvalidData.into());
             }
@@ -254,6 +307,32 @@ impl LspClient {
     }
     pub fn definition(&mut self, uri: &str, position: Position) -> io::Result<Value> {
         self.query("textDocument/definition", uri, position)
+    }
+
+    pub fn definition_while(
+        &mut self,
+        uri: &str,
+        position: Position,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Value> {
+        if !self.documents.contains_key(uri) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        self.request_while(
+            "textDocument/definition",
+            json!({"textDocument":{"uri":uri},"position":position.value()}),
+            timeout,
+            cancelled,
+        )
+    }
+
+    /// clangd's in-memory compilation database overlay uses raw file paths,
+    /// not URIs. Only pass a restricted argument vector, never shell text.
+    pub fn clang_command(&self, file: &str, root: &str, args: &[String]) -> io::Result<()> {
+        self.notification("workspace/didChangeConfiguration",json!({"settings":{
+            "compilationDatabaseChanges":{(file):{"workingDirectory":root,"compilationCommand":args}}
+        }}))
     }
     pub fn references(&mut self, uri: &str, position: Position) -> io::Result<Value> {
         if !self.documents.contains_key(uri) {

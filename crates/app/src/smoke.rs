@@ -127,13 +127,22 @@ pub fn run(
                     }
                     s.act(Action::Close, cx);
                     s.act(Action::Ssh, cx);
-                    s.insert("user@localhost:2222");
+                    // Submit only the invalid address. Never start SSH in this smoke test.
+                    s.insert("user@localhost:");
+                    s.prompt_key("enter", cx);
+                    if s.tabs.len() != 1 || !s.prompt.as_ref().is_some_and(|p| {
+                        p.value == "user@localhost:"
+                            && p.ssh_error() == Some("端口必须是 1 到 65535 的整数")
+                    }) {
+                        return false;
+                    }
+                    s.insert("2222");
                     let valid = s
                         .prompt
                         .as_ref()
-                        .is_some_and(|p| p.value == "user@localhost:2222");
-                    s.prompt = None;
-                    valid && s.tabs.len() == 1 && s.split.is_none()
+                        .is_some_and(|p| p.value == "user@localhost:2222" && p.ssh_error().is_none());
+                    s.prompt_key("escape", cx);
+                    valid && s.prompt.is_none() && s.tabs.len() == 1 && s.split.is_none()
                 })
                 .unwrap_or(false);
             if !ok {

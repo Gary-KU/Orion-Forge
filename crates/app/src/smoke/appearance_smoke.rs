@@ -348,7 +348,49 @@ async fn wait_settings(view: &Entity<Workspace>, cx: &mut AsyncApp) {
 }
 
 pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
+    use appearance::{Log, Sound};
     let _profile = super::hosts_smoke::Profile::create();
+    // Smoke workspaces have no output worker. Render the live pages and
+    // exercise the same choices as the switches without audible playback.
+    view.update(cx, |s, cx| {
+        s.open_appearance(cx);
+        for op in [
+            Choice::Page(7),
+            Choice::Sound(Sound::Scene(0)),
+            Choice::Sound(Sound::Scene(2)),
+            Choice::Sound(Sound::Scene(4)),
+        ] {
+            s.style_choice(op, cx);
+        }
+        assert!(!s.appearance.error.is_empty());
+        assert_eq!(
+            s.appearance.audio.enabled,
+            [true, false, true, false, false]
+        );
+    })
+    .unwrap();
+    show(window, cx, "ambience").await;
+    view.update(cx, |s, cx| {
+        s.style_choice(Choice::Page(3), cx);
+        s.style_choice(Choice::Log(Log::Edit), cx);
+        s.style_choice(Choice::Log(Log::Palette(0)), cx);
+    })
+    .unwrap();
+    show(window, cx, "log-colors").await;
+    view.update(cx, |s, cx| {
+        s.style_choice(Choice::Cancel, cx);
+        s.open_appearance(cx);
+        assert_eq!(s.appearance.audio, ambience::Preferences::default());
+        s.style_choice(Choice::Page(7), cx);
+        s.style_choice(Choice::Sound(Sound::Success), cx);
+        s.style_choice(Choice::Sound(Sound::Minutes(50)), cx);
+        s.style_choice(Choice::Apply, cx);
+    })
+    .unwrap();
+    wait_settings(view, cx).await;
+    let audio = ambience::Preferences::read().unwrap();
+    assert!(audio.success && audio.minutes == 50 && !audio.failure);
+    eprintln!("audio: cancel=true limit=2 prefs_reload=true output=disabled");
     let original = view
         .update(cx, |s, cx| {
             let before = s.prefs;
@@ -493,6 +535,7 @@ pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, 
     let mut updated = expected;
     updated.ty.terminal = appearance::Face::TERMINAL;
     assert_eq!(appearance::Options::read().unwrap(), updated);
+    assert_eq!(ambience::Preferences::read().unwrap(), audio);
     assert_eq!(theme::Theme::read(), theme::Theme::Pine);
     eprintln!(
         "settings-motion: preview=rich/reduced/standard esc_rollback=true apply_reload=rich second_apply=theme+font"

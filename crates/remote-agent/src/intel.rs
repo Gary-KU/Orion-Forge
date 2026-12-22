@@ -2,6 +2,7 @@
 //! stays anonymous. Clang v2 additionally names a visible login-relative
 //! document. The deployment owns the server and project root.
 mod clang;
+pub mod pool;
 use forge_tools::{
     desktop,
     transport::{ToolProcess, read_frame, write_frame},
@@ -181,6 +182,18 @@ fn line(text: &str, row: usize) -> Option<&str> {
     Some(value.strip_suffix('\r').unwrap_or(value))
 }
 
+fn valid_snapshot(text: &str, row: usize, col: usize) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() <= MAX_TEXT
+        && bytes.iter().enumerate().all(|(i, &b)| match b {
+            // Remote LSP positions are meaningful only for LF/CRLF documents.
+            b'\r' => bytes.get(i + 1) == Some(&b'\n'),
+            b'\n' | b'\t' => true,
+            _ => b >= 32,
+        })
+        && line(text, row).is_some_and(|s| col <= s.chars().count())
+}
+
 impl Request<'_> {
     fn valid(&self) -> bool {
         let bytes = self.text.as_bytes();
@@ -192,15 +205,7 @@ impl Request<'_> {
                 }
                 _ => self.path.is_none(),
             }
-            && bytes.len() <= MAX_TEXT
-            && bytes.iter().enumerate().all(|(i, &b)| match b {
-                // The desktop cursor uses LF/CRLF lines. Isolated CR would
-                // let the LSP server interpret the line numbers differently.
-                b'\r' => bytes.get(i + 1) == Some(&b'\n'),
-                b'\n' | b'\t' => true,
-                _ => b >= 32,
-            })
-            && line(&self.text, self.row).is_some_and(|s| self.col <= s.chars().count())
+            && valid_snapshot(&self.text, self.row, self.col)
     }
 
     fn execute(self) -> Result<Reply, Failure> {

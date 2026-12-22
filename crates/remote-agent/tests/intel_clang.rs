@@ -1,5 +1,7 @@
 //! Executed twice: Cargo starts the test, the real agent starts this same
 //! binary as a deterministic stdio language server. No network or shell.
+#[path = "intel_clang/pooled.rs"]
+mod pooled;
 use forge_remote_agent::intel::{ClangdState, Feature, Reply, query_checked};
 use forge_tools::transport::{read_frame, write_frame};
 use serde_json::{Value, json};
@@ -85,11 +87,15 @@ fn mock(dir: &Path) {
 }
 
 fn main() {
+    if pooled::dispatch() {
+        return;
+    }
     if let Some(dir) =
         env::args().find_map(|s| s.strip_prefix("--compile-commands-dir=").map(PathBuf::from))
     {
         return mock(&dir);
     }
+    pooled::run();
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().canonicalize().unwrap();
     #[cfg(windows)]

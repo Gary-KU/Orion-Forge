@@ -68,6 +68,7 @@ impl Drop for Profile {
             "profiles.lock",
             "theme-v1",
             "background-v1",
+            "ambience-v1",
             "shortcuts-v2",
             "workbench-v2",
             "workbench-v3",

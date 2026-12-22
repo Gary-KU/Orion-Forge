@@ -7,10 +7,14 @@ use alacritty_terminal::{
     term::{TermDamage, cell::Flags, color::Colors},
     vte::ansi::{Color, CursorShape, NamedColor, Rgb},
 };
+use unicode_width::UnicodeWidthChar;
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Frame {
     pub lines: Vec<Vec<Run>>,
+    /// Zero for a hard break. For soft wraps, the number of content cells
+    /// before the break, excluding a placeholder for a wide glyph below.
+    pub wrap_columns: Vec<usize>,
     pub cursor: Option<(usize, usize)>,
     pub exited: bool,
 }
@@ -77,6 +81,53 @@ fn resolve(color: Color, colors: &Colors, palette: &Palette) -> u32 {
 }
 
 impl Frame {
+    /// Copy a half-open range of viewport cells from the displayed snapshot.
+    /// A live terminal may already have scrolled past this selection.
+    pub fn selected_text(&self, from: (usize, usize), to: (usize, usize)) -> String {
+        let (a, b) = (from.min(to), from.max(to));
+        if a == b {
+            return String::new();
+        }
+        let mut text = String::new();
+        let end = b.0.saturating_add(1).min(self.lines.len());
+        for i in a.0..end {
+            let wrap = self.wrap_columns.get(i).copied().unwrap_or(0);
+            let left = if i == a.0 { a.1 } else { 0 };
+            let mut right = if i == b.0 { b.1 } else { usize::MAX };
+            if wrap != 0 {
+                right = right.min(wrap);
+            }
+            let start = text.len();
+            let mut x = 0;
+            let mut occupied = 0;
+            let mut selected = false;
+            for ch in self.lines[i].iter().flat_map(|run| run.text.chars()) {
+                let width = ch.width().unwrap_or(1);
+                if width != 0 {
+                    // Either half selects a wide glyph. Combining marks
+                    // follow the base cell even on the selection boundary.
+                    selected = x < right && x + width > left;
+                    x += width;
+                }
+                if ch != ' ' {
+                    occupied = x;
+                }
+                if selected {
+                    text.push(ch);
+                }
+            }
+            if wrap == 0 {
+                if right >= occupied {
+                    text.truncate(start + text[start..].trim_end_matches(' ').len());
+                }
+                if i + 1 < end {
+                    text.push_str("\r\n");
+                }
+            }
+        }
+        text
+    }
+
     /// Read all visible rows without changing the terminal's damage history.
     pub fn capture<T: EventListener>(term: &Term<T>, exited: bool) -> Self {
         let mut frame = Self::default();
@@ -139,16 +190,25 @@ impl Frame {
         .then_some((point.column.0, row as usize));
         self.exited = exited;
         self.lines.resize_with(term.screen_lines(), Vec::new);
-        for (y, line) in self.lines.iter_mut().enumerate() {
-            let y = y + cut;
+        self.wrap_columns.resize(term.screen_lines(), 0);
+        for (visible, line) in self.lines.iter_mut().enumerate() {
+            let y = visible + cut;
             if y >= term.screen_lines() {
                 line.clear();
+                self.wrap_columns[visible] = 0;
                 continue;
             }
             if changed.is_some_and(|rows| !rows[y]) {
                 continue;
             }
             let index = Line(y as i32 - view.display_offset as i32);
+            // Read the physical last cell even when painting skips a wide spacer.
+            let flags = term.grid()[index][term.last_column()].flags;
+            self.wrap_columns[visible] = if flags.contains(Flags::WRAPLINE) {
+                term.columns() - usize::from(flags.contains(Flags::LEADING_WIDE_CHAR_SPACER))
+            } else {
+                0
+            };
             let mut used = 0;
             let mut plain = false;
             for cell in &term.grid()[index] {
@@ -243,4 +303,71 @@ pub(super) fn recent_rows<T: EventListener>(term: &Term<T>) -> Vec<String> {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::Frame;
+    use crate::{Config, Processor, Scroll, Size, Term};
+    use alacritty_terminal::event::VoidListener;
+
+    fn capture(cols: u16, text: &str) -> Frame {
+        let mut term = Term::new(Config::default(), &Size(cols, 3), VoidListener);
+        let mut parser: Processor = Processor::default();
+        parser.advance(&mut term, text.as_bytes());
+        Frame::capture(&term, false)
+    }
+
+    #[test]
+    fn long_command_at_115_columns_copies_142_bytes_in_either_direction() {
+        let line = "0123456789".repeat(14) + "xy";
+        let mut term = Term::new(Config::default(), &Size(115, 3), VoidListener);
+        let mut parser: Processor = Processor::default();
+        let mut frame = Frame::default();
+        parser.advance(&mut term, &line.as_bytes()[..115]);
+        frame.refresh(&mut term, false);
+        assert_eq!(frame.wrap_columns[0], 0);
+        parser.advance(&mut term, &line.as_bytes()[115..]);
+        frame.refresh(&mut term, false);
+        assert_eq!(frame.selected_text((0, 0), (1, 27)), line);
+        assert_eq!(frame.selected_text((1, 27), (0, 0)), line);
+        assert_eq!(frame.selected_text((0, 114), (1, 1)), &line[114..116]);
+        assert_eq!(frame.selected_text((0, 115), (1, 0)), "");
+    }
+
+    #[test]
+    fn exact_width_hard_breaks_are_not_inferred_from_length() {
+        let frame = capture(4, "abcd\r\n12  3");
+        assert_eq!(frame.selected_text((0, 0), (2, 1)), "abcd\r\n12  3");
+        assert_eq!(frame.selected_text((0, 4), (1, 0)), "\r\n");
+        assert_eq!(frame.selected_text((0, 3), (1, 0)), "d\r\n");
+        assert_eq!(frame.selected_text((2, 1), (2, 1)), "");
+    }
+
+    #[test]
+    fn wide_spacers_are_not_spaces_and_combining_marks_follow_the_base() {
+        let frame = capture(4, "abc中e\u{301}X");
+        assert_eq!(frame.selected_text((0, 0), (1, 3)), "abc中e\u{301}");
+        assert_eq!(frame.selected_text((1, 1), (1, 2)), "中");
+        assert_eq!(frame.selected_text((1, 3), (1, 4)), "X");
+        let frame = capture(4, "ab\x1b[31m中\x1b[0md");
+        assert_eq!(frame.selected_text((0, 3), (1, 1)), "中d");
+        assert_eq!(frame.selected_text((0, 0), (1, 1)), "ab中d");
+    }
+
+    #[test]
+    fn scrollback_and_clear_cut_keep_wrap_flags_with_visible_rows() {
+        let mut term = Term::new(Config::default(), &Size(4, 3), VoidListener);
+        let mut parser: Processor = Processor::default();
+        parser.advance(&mut term, b"abcdef\r\ngh\r\nij");
+        let mut frame = Frame::default();
+        frame.refresh(&mut term, false);
+        assert_eq!(frame.selected_text((0, 0), (2, 2)), "ef\r\ngh\r\nij");
+        term.scroll_display(Scroll::Delta(1));
+        frame.refresh(&mut term, false);
+        assert_eq!(frame.selected_text((0, 0), (2, 2)), "abcdef\r\ngh");
+        frame.paint(&term, false, None, &Default::default(), 1, None);
+        assert_eq!(frame.selected_text((0, 0), (1, 2)), "ef\r\ngh");
+        assert_eq!(frame.wrap_columns, [0, 0, 0]);
+    }
 }

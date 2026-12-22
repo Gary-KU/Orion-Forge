@@ -1,0 +1,217 @@
+use super::{INVALID, Key, Session, clang};
+use forge_tools::lsp::LspClient;
+use serde_json::{Value, json};
+use std::{
+    env,
+    fs::File,
+    path::Path,
+    process::Command,
+    time::{Duration, Instant},
+};
+use url::Url;
+
+fn scratch(root: &Path) -> Result<tempfile::TempDir, String> {
+    let base = clang::canonical(&env::temp_dir())
+        .filter(|p| clang::absolute(p) && !p.starts_with(root))
+        .ok_or("语言服务的临时目录必须位于工程外")?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("forge-lsp-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder
+        .tempdir_in(base)
+        .map_err(|_| "无法创建语言服务私有临时目录")?;
+    if clang::canonical(dir.path()).as_deref() != Some(dir.path()) {
+        return Err("语言服务临时目录路径异常".into());
+    }
+    Ok(dir)
+}
+
+pub(super) fn start(
+    key: Key,
+    file: &Path,
+    args: Option<&[String]>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Session, String> {
+    let dir = scratch(&key.root)?;
+    let tmp = dir.path();
+    let mut cmd = Command::new(&key.server);
+    cmd.current_dir(tmp).env_clear();
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        let parent = std::process::id();
+        // SAFETY: only signal-safe operations between fork and exec. Check
+        // for agent death between fork and setting the parent-death signal.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) < 0
+                    || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() as u32 != parent {
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+    }
+    for name in [
+        "HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+    ] {
+        cmd.env(name, tmp);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+        for name in ["SystemRoot", "WINDIR"] {
+            if let Some(value) = env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
+    }
+    let (settings, timeout) = if let Some(home) = key.java_home.as_deref() {
+        let settings = java(&mut cmd, home, tmp)?;
+        (settings, Duration::from_secs(24))
+    } else {
+        // Background indexing and PCH storage only see this private,
+        // allowlisted database. Additional documents use the LSP overlay.
+        let db = File::create_new(tmp.join("compile_commands.json")).map_err(|e| key.error(e))?;
+        let record = json!([{"file":file,"directory":key.root,"arguments":args.ok_or(INVALID)?}]);
+        serde_json::to_writer(db, &record).map_err(|_| "无法生成私有编译库")?;
+        cmd.args([
+            "--enable-config=false",
+            "--background-index",
+            "--clang-tidy=false",
+            "--header-insertion=never",
+            "--limit-results=50",
+            "--pch-storage=disk",
+            "--log=error",
+            "-j=2",
+        ])
+        .arg(format!(
+            "--compile-commands-dir={}",
+            tmp.to_str().ok_or(INVALID)?
+        ));
+        (Value::Null, Duration::from_secs(10))
+    };
+    let uri = Url::from_file_path(&key.root).map_err(|_| INVALID)?;
+    let client = LspClient::start_isolated(&mut cmd, uri.as_str(), timeout, settings, cancelled)
+        .map_err(|e| key.error(e))?;
+    Ok(Session {
+        client,
+        _scratch: dir,
+        key,
+        commands: Default::default(),
+        last: Instant::now(),
+    })
+}
+
+fn java(cmd: &mut Command, home: &Path, tmp: &Path) -> Result<Value, String> {
+    let paths = [home.join("bin"), "/usr/bin".into(), "/bin".into()];
+    cmd.env("JAVA_HOME", home)
+        .env("PATH", env::join_paths(paths).map_err(|_| INVALID)?)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("GRADLE_USER_HOME", tmp.join("gradle"))
+        .arg("-data")
+        .arg(tmp.join("workspace"))
+        .arg("-configuration")
+        .arg(tmp.join("configuration"))
+        .arg("--jvm-arg=-Xms128m")
+        .arg("--jvm-arg=-Xmx1024m")
+        .arg("--jvm-arg=-XX:ActiveProcessorCount=2")
+        .arg("--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false")
+        .arg(format!("--jvm-arg=-Duser.home={}", tmp.display()))
+        .arg(format!("--jvm-arg=-Djava.io.tmpdir={}", tmp.display()));
+    #[cfg(target_os = "linux")]
+    restrict_writes(cmd, tmp)
+        .map_err(|_| "jdtls 需要 Linux Landlock ABI ≥3 以保护工程文件，请使用 ctags")?;
+    Ok(json!({"settings":{"java":{
+        "autobuild":{"enabled":false},
+        "configuration":{"updateBuildConfiguration":"disabled"},
+        "import":{"generatesMetadataFilesAtProjectRoot":false,
+            "gradle":{"offline":{"enabled":true},"wrapper":{"enabled":false},
+            "annotationProcessing":{"enabled":false},
+            "arguments":["--offline","--no-daemon","--project-cache-dir",tmp.join("gradle-cache")]},
+            "maven":{"offline":{"enabled":true}}},
+        "maven":{"downloadSources":false}
+    }}}))
+}
+
+// Eclipse importers and build tools may ignore preferences. Constrain file
+// creation, write, removal, rename and truncation in the child and descendants.
+// Landlock ABI 3 is the minimum with TRUNCATE; never silently drop that bit.
+#[cfg(target_os = "linux")]
+fn restrict_writes(cmd: &mut Command, tmp: &Path) -> std::io::Result<()> {
+    use std::{
+        io,
+        os::{
+            fd::{AsRawFd, FromRawFd, OwnedFd},
+            unix::process::CommandExt,
+        },
+    };
+    const WRITE: u64 = 1 << 1;
+    const MUTATIONS: u64 = WRITE | ((1 << 15) - (1 << 4));
+    #[repr(C, packed)]
+    struct PathRule {
+        access: u64,
+        parent: i32,
+    }
+    // SAFETY: a single u64 is the Linux v1 ruleset_attr prefix; the kernel
+    // rejects unsupported access bits. All pointers live through the syscall.
+    let raw = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            &MUTATIONS as *const u64,
+            8usize,
+            0u32,
+        )
+    };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the successful create call supplied a fresh, owned descriptor.
+    let rules = unsafe { OwnedFd::from_raw_fd(raw as i32) };
+    for (path, access) in [(tmp, MUTATIONS), (Path::new("/dev/null"), WRITE)] {
+        let parent = File::open(path)?;
+        let rule = PathRule {
+            access,
+            parent: parent.as_raw_fd(),
+        };
+        // SAFETY: LANDLOCK_RULE_PATH_BENEATH=1 expects exactly this packed
+        // structure and the parent descriptor stays live until the call returns.
+        if unsafe {
+            libc::syscall(
+                libc::SYS_landlock_add_rule,
+                rules.as_raw_fd(),
+                1u32,
+                &rule as *const PathRule,
+                0u32,
+            )
+        } < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    // SAFETY: no allocation or shared state after fork. The closure owns the
+    // descriptor until exec. No restrictions are applied to the agent itself.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::syscall(libc::SYS_landlock_restrict_self, rules.as_raw_fd(), 0u32) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(())
+}

@@ -1,6 +1,7 @@
 //! A lazy worker owns each window's language processes. Project navigation
 //! rechecks the active document and the selected target before moving the caret.
 use super::*;
+pub(crate) mod index;
 mod remote_intel;
 mod source;
 use forge_editor::SyntaxInput;

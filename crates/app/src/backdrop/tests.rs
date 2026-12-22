@@ -123,7 +123,7 @@ fn presets_have_no_filesystem_paths() {
     let restored = Backdrop::read_at(dir).unwrap();
     assert_eq!(restored.preset(), Some(1));
     assert!(restored.chime && restored.opacity() == 23);
-    assert!(Backdrop::landscape(3, &|| false).is_err());
+    assert!(Backdrop::landscape(4, &|| false).is_err());
 }
 
 #[test]
@@ -153,7 +153,7 @@ fn damaged_record_is_not_interpreted_or_overwritten() {
         "off",
         "1\n0\nrelative.png",
         "0\n41\nlandscape:1",
-        "1\n0\nlandscape:3",
+        "1\n0\nlandscape:4",
         "1\n15\nlandscape:2\nextra",
         "1\n+1\nlandscape:0",
         "2\noff",

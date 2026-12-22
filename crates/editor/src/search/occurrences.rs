@@ -117,20 +117,14 @@ impl Document {
         edits.insert(active, primary);
         let text = &self.state.text;
         let mut removed = 0;
+        let mut previous_end = 0;
         for r in &mut edits {
-            if r.start == r.end {
-                if erase < 0 && r.start > 0 {
-                    r.start -= 1;
-                    if r.start > 0 && text.char(r.start) == '\n' && text.char(r.start - 1) == '\r' {
-                        r.start -= 1;
-                    }
-                } else if erase > 0 && r.end < text.len_chars() {
-                    r.end += 1;
-                    if text.char(r.end - 1) == '\r' && text.get_char(r.end) == Some('\n') {
-                        r.end += 1;
-                    }
-                }
+            if erase != 0 && r.start == r.end {
+                *r = crate::graphemes::erase_span(text, r.start, erase);
+                // Carets can converge onto the same cluster after an edit.
+                r.start = r.start.max(previous_end);
             }
+            previous_end = r.end;
             removed += text.slice(r.clone()).len_bytes();
         }
         let limit = if self.local.is_some() {

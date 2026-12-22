@@ -234,22 +234,35 @@ impl ReadSession {
         root: &ProjectRoot,
         path: &str,
     ) -> std::result::Result<Vec<Entry>, String> {
+        read_retry(|| self.project_list_once(root, path))
+    }
+
+    /// A background refresh may reuse this host's live channel only. In
+    /// particular a disconnect or an idle timeout must not start a new login.
+    pub fn project_list_connected(
+        &mut self,
+        root: &ProjectRoot,
+        path: &str,
+    ) -> std::result::Result<Vec<Entry>, String> {
+        self.require_connection(root.host())?;
+        self.project_list_once(root, path).map_err(|e| e.message())
+    }
+
+    fn project_list_once(&mut self, root: &ProjectRoot, path: &str) -> Result<Vec<Entry>> {
         if !root.contains(path) || path.contains(':') {
             return Err(OUTSIDE.into());
         }
-        read_retry(|| {
-            self.run(root.host(), |wire| {
-                root.verify(wire)?;
-                let mut entries = wire.list(path)?;
-                root.verify_target(wire, path)?;
-                let used = (root.physical.len() + path.len() - root.path.len()).max(path.len());
-                let depth = root.physical.matches('/').count()
-                    + path[root.path.len()..].matches('/').count();
-                entries.retain(|entry| {
-                    depth < DEPTH && used + 1 + entry.name.len() <= LIMIT && public(&entry.name)
-                });
-                Ok(entries)
-            })
+        self.run(root.host(), |wire| {
+            root.verify(wire)?;
+            let mut entries = wire.list(path)?;
+            root.verify_target(wire, path)?;
+            let used = (root.physical.len() + path.len() - root.path.len()).max(path.len());
+            let depth =
+                root.physical.matches('/').count() + path[root.path.len()..].matches('/').count();
+            entries.retain(|entry| {
+                depth < DEPTH && used + 1 + entry.name.len() <= LIMIT && public(&entry.name)
+            });
+            Ok(entries)
         })
     }
 

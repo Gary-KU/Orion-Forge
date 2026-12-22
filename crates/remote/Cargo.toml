@@ -5,3 +5,9 @@ edition = "2024"
 
 [dependencies]
 forge-project = { path = "../project" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10.9"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["fs", "process"] }

@@ -50,6 +50,7 @@ impl Document {
     }
 
     pub fn clear_selection(&mut self) {
+        self.typing = None;
         self.state.anchor = None;
         self.state.secondary.clear();
     }
@@ -110,6 +111,10 @@ impl Document {
             start -= 1;
         }
         let end = col + 1 + line.chars_at(col + 1).take_while(|&c| same(c)).count();
+        let text = &self.state.text;
+        let base = text.line_to_char(row);
+        let start = crate::graphemes::erase_span(text, base + start, 1).start - base;
+        let end = crate::graphemes::erase_span(text, base + end, -1).end - base;
         self.set_cursor(row, start);
         self.extend_cursor(row, end);
     }

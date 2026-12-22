@@ -24,6 +24,7 @@ pub(crate) struct Hub {
     pub(crate) entries: Vec<HostEntry>,
     pub(crate) busy: bool,
     collapsed: bool,
+    last_connection_click: Option<(std::time::Instant, Point<Pixels>)>,
     page: Page,
     error: String,
     caret: usize,
@@ -72,6 +73,7 @@ pub(crate) enum Op {
     Reset(String),
     Directory(bool),
     Reload,
+    ReloadLocal,
     Submit,
     Cancel,
     Paste,
@@ -347,6 +349,10 @@ impl Workspace {
                 cx,
             ),
             Op::Reload => self.load_hosts(cx),
+            Op::ReloadLocal => {
+                self.close_hub();
+                self.request_reload(cx);
+            }
             Op::Cancel => self.close_hub(),
             Op::Search(a) => self.search_action(a, cx),
             Op::Field(to_address) => {

@@ -31,7 +31,7 @@ pub(super) fn row(p: Palette, h: f32, border: bool) -> Div {
         .when(border, |d| d.border_t_1().border_color(rgba(p.hairline)))
 }
 
-fn note(p: Palette, text: impl Into<SharedString>) -> Div {
+pub(super) fn note(p: Palette, text: impl Into<SharedString>) -> Div {
     let text: SharedString = text.into();
     div()
         .flex_1()
@@ -340,7 +340,10 @@ impl Workspace {
             );
         scroll(
             "integration-settings",
-            sections(compact).child(integration).child(general),
+            sections(compact)
+                .child(integration)
+                .child(self.index_preferences(h, cx))
+                .child(general),
         )
     }
 }

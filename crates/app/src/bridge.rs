@@ -3,10 +3,12 @@
 use super::*;
 mod follow;
 mod open;
+mod revisions;
 use crate::files::Request;
 use crate::picker::{Choices, Picker};
 use forge_remote::browser::Entry;
 pub(super) use open::FtProject;
+pub(crate) use revisions::Publication;
 use std::rc::Weak;
 
 #[derive(Clone, Copy)]
@@ -15,6 +17,7 @@ pub(super) enum Protocol {
     Sftp,
 }
 
+#[derive(Clone)]
 pub(super) struct Folder {
     pub path: String,
     pub entries: Vec<Entry>,
@@ -27,8 +30,10 @@ pub(super) struct Desk {
     pub missing_ft: bool,
     pub retry_ft: bool,
     pub clangd: forge_remote_agent::intel::ClangdState,
+    pub index: language::index::State,
     pub host: String,
     pub folder: Option<Rc<Folder>>,
+    revision_read: Option<std::sync::Arc<()>>,
     last: Weak<()>,
     // Only an untouched split created by ft is temporary. Tab indices can
     // change or be recycled, so compare the editor identity as well.
@@ -47,12 +52,21 @@ impl Desk {
             missing_ft: false,
             retry_ft: false,
             clangd: Default::default(),
+            index: Default::default(),
             folder: None,
+            revision_read: None,
             last: Weak::new(),
             ft_pair: None,
             returned_by_escape: false,
             scope: None,
         }
+    }
+    pub(crate) fn bound_project(&self) -> Option<&forge_remote::browser::ProjectRoot> {
+        self.scope
+            .as_ref()?
+            .binding
+            .as_ref()
+            .filter(|p| p.host() == self.host)
     }
     pub fn owner(&self) -> Weak<()> {
         Rc::downgrade(&self.id)

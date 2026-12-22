@@ -2,6 +2,9 @@
 
 use std::{collections::BTreeMap, fs, net::Ipv6Addr};
 
+pub mod bundle;
+pub mod toolchain;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandSpec {
     pub program: String,
@@ -153,6 +156,8 @@ pub enum AgentOperation {
     Search,
     Save,
     Language,
+    Install,
+    Index,
 }
 
 pub fn agent_command(destination: &str, operation: AgentOperation) -> Result<CommandSpec, String> {
@@ -177,6 +182,8 @@ pub fn agent_command(destination: &str, operation: AgentOperation) -> Result<Com
             AgentOperation::Search => "./.local/bin/forge-remote-agent --stdio",
             AgentOperation::Save => "./.local/bin/forge-remote-agent --save-stdio",
             AgentOperation::Language => "./.local/bin/forge-remote-agent --intel-stdio",
+            AgentOperation::Install => "./.local/bin/forge-remote-agent --install-stdio",
+            AgentOperation::Index => "./.local/bin/forge-remote-agent --index-stdio",
         }
         .into(),
     );

@@ -34,10 +34,11 @@ impl Entry {
         }
         // Kernel headers usually have no entry. Borrow flags from a nearby
         // translation unit of the same language, never another project's.
-        if !source
-            .extension()
-            .is_some_and(|s| s.eq_ignore_ascii_case("h") || s.eq_ignore_ascii_case("hpp"))
-        {
+        if !source.extension().is_some_and(|s| {
+            ["h", "hh", "hpp", "hxx"]
+                .iter()
+                .any(|ext| s.eq_ignore_ascii_case(ext))
+        }) {
             return 0;
         }
         match (lang, path.extension().and_then(|s| s.to_str())) {
@@ -57,7 +58,17 @@ impl Entry {
 // A JSON stream decoder handles quoting, escaping and nested values. Only
 // the outer array separators are handled here. Keep one best row and a
 // two-row byte window even for multi-million-line kernel databases.
-fn select(mut reader: impl Read, root: &Path, source: &Path, lang: &str) -> Result<Entry, Failure> {
+#[cfg(test)]
+fn select(reader: impl Read, root: &Path, source: &Path, lang: &str) -> Result<Entry, Failure> {
+    select_while(reader, root, source, lang, &|| false)
+}
+fn select_while(
+    mut reader: impl Read,
+    root: &Path,
+    source: &Path,
+    lang: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Entry, Failure> {
     let mut buf = Vec::with_capacity(2 * MAX_ENTRY);
     let mut cursor = 0;
     let mut first = true;
@@ -66,6 +77,9 @@ fn select(mut reader: impl Read, root: &Path, source: &Path, lang: &str) -> Resu
     let mut eof = false;
     loop {
         if !eof && buf.len() - cursor < MAX_ENTRY {
+            if cancelled() {
+                return Err(Failure::Unavailable);
+            }
             buf.drain(..cursor);
             cursor = 0;
             let space = 2 * MAX_ENTRY - buf.len();
@@ -201,15 +215,24 @@ fn flags(entry: Entry, root: &Path, file: &Path, lang: &str) -> Result<Vec<Strin
     Ok(result)
 }
 
-pub(super) fn prepare(root: &Path, file: &Path, lang: &str) -> Result<tempfile::TempDir, Failure> {
+pub(in crate::intel) fn arguments(
+    root: &Path,
+    file: &Path,
+    lang: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<String>, Failure> {
     let path = root.join(DATABASE);
     let meta = path.symlink_metadata().map_err(|_| Failure::Database)?;
     if !meta.is_file() || meta.len() > MAX_DB || canonical(&path).as_ref() != Some(&path) {
         return Err(Failure::Database);
     }
     let input = File::open(&path).map_err(|_| Failure::Database)?;
-    let entry = select(input.take(MAX_DB), root, file, lang)?;
-    let args = flags(entry, root, file, lang)?;
+    let entry = select_while(input.take(MAX_DB), root, file, lang, cancelled)?;
+    flags(entry, root, file, lang)
+}
+
+pub(super) fn prepare(root: &Path, file: &Path, lang: &str) -> Result<tempfile::TempDir, Failure> {
+    let args = arguments(root, file, lang, &|| false)?;
     let mut builder = tempfile::Builder::new();
     builder.prefix("forge-clangd-");
     #[cfg(unix)]

@@ -17,10 +17,12 @@ fn main() -> io::Result<()> {
     match mode.as_deref().and_then(|m| m.to_str()) {
         Some("--save-stdio") => return forge_remote_agent::save::serve(),
         Some("--intel-stdio") => return forge_remote_agent::intel::serve(),
+        Some("--install-stdio") => return forge_remote_agent::install::serve(),
+        Some("--index-stdio") => return forge_remote_agent::index::serve(),
         Some("--stdio") => {}
         _ => {
             return Err(io::Error::other(
-                "expected --stdio, --save-stdio or --intel-stdio",
+                "unknown or missing ForgeTerm agent operation",
             ));
         }
     }

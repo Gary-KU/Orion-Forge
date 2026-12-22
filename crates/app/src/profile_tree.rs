@@ -20,6 +20,8 @@ pub(crate) struct Tree {
     pub(crate) target: Option<String>,
     loaded: bool,
     failed: bool,
+    moving: bool,
+    revision: u64,
 }
 
 enum Row {
@@ -63,6 +65,7 @@ impl Branch {
 
 impl Tree {
     pub(crate) fn install(&mut self, items: Vec<Profile>) {
+        self.revision += 1;
         self.loaded = true;
         self.failed = false;
         let paths: BTreeSet<_> = items
@@ -78,12 +81,49 @@ impl Tree {
         self.rebuild();
     }
 
+    fn can_move(&self, item: &Profile, group: Option<&str>) -> bool {
+        !self.moving
+            && item.group.as_deref() != group
+            && self.items.contains(item)
+            && group.is_none_or(|path| {
+                self.paths
+                    .binary_search_by(|p| p.as_str().cmp(path))
+                    .is_ok()
+            })
+    }
+
+    fn apply_move(
+        &mut self,
+        revision: u64,
+        item: &Profile,
+        group: Option<&str>,
+        mut items: Vec<Profile>,
+    ) {
+        if self.revision != revision {
+            // A newer refresh/add/delete reached this window while the worker
+            // was committing. Never replace it with an older full snapshot.
+            let Some(entry) = self.items.iter_mut().find(|p| *p == item) else {
+                return;
+            };
+            entry.group = group.map(str::to_owned);
+            items = std::mem::take(&mut self.items);
+        }
+        for path in prefixes(group.unwrap_or_default()) {
+            self.collapsed.remove(path);
+        }
+        self.install(items);
+    }
+
     // Keep a flat vector for the GPUI viewport. Never sort or lowercase the
     // session collection from a paint callback or mutate the order on disk.
     fn rebuild(&mut self) {
         let lower = self.query.to_lowercase();
         let words: Vec<_> = lower.split_whitespace().collect();
         let mut root = Branch::default();
+        // Keep a drop target for moving the last grouped profile back to the root.
+        if words.is_empty() && !self.items.is_empty() {
+            root.children.entry(String::new()).or_default();
+        }
         self.matches = 0;
         for (i, item) in self.items.iter().enumerate() {
             if !words.is_empty() {
@@ -140,6 +180,44 @@ impl Tree {
 }
 
 impl Workspace {
+    pub(super) fn move_profile(
+        &mut self,
+        item: &Profile,
+        group: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.prompt.is_some() || self.picker.is_some() || !self.saved.can_move(item, group) {
+            return;
+        }
+        let revision = self.saved.revision;
+        self.saved.moving = true;
+        let source = item.clone();
+        let group = group.map(str::to_owned);
+        cx.spawn(async move |this, cx| {
+            let (source, group, result) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = profiles::regroup(&source, group.as_deref());
+                    (source, group, result)
+                })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.saved.moving = false;
+                match result {
+                    Ok(items) => {
+                        let target = group.as_deref();
+                        s.saved.apply_move(revision, &source, target, items);
+                        s.status =
+                            format!("{} 已移至「{}」", source.name, target.unwrap_or("未分组"));
+                    }
+                    Err(e) => s.status = format!("未移动收藏会话 · {e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn load_profiles(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let list = cx
@@ -212,6 +290,50 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn moves_reveal_nested_target_and_keep_empty_ungrouped_drop_target() {
+        let mut t = sessions();
+        let source = t.items[0].clone();
+        let target = Some("RK3566/开发板/A");
+        assert!(!t.can_move(&source, None));
+        assert!(!t.can_move(&source, Some("RK3566/不存在")));
+        assert!(t.can_move(&source, Some("RK3566")));
+        t.toggle("RK3566/开发板");
+        t.toggle("RK3566");
+        t.toggle("RK35660");
+        assert!(t.can_move(&source, target));
+        let mut next = t.items.clone();
+        next[0].group = target.map(str::to_owned);
+        t.apply_move(t.revision, &source, target, next);
+        assert!(!t.can_move(&source, None));
+        assert!(t.can_move(&t.items[0], None));
+        assert!(!t.can_move(&t.items[0], target));
+        assert!(visible(&t).contains(&0));
+        assert!(!visible(&t).contains(&4));
+        assert!(matches!(t.rows.first(), Some(Row::Group {path,count:0,..}) if path.is_empty()));
+        t.moving = true;
+        assert!(!t.can_move(&t.items[0], None));
+    }
+
+    #[test]
+    fn move_completion_cannot_undo_a_newer_edit_or_reset_the_filter() {
+        let mut t = sessions();
+        let revision = t.revision;
+        let source = t.items[1].clone();
+        let mut stale = t.items.clone();
+        stale[1].group = None;
+        let mut newer = t.items.clone();
+        newer.pop();
+        t.install(newer);
+        t.set_filter("未分组".into());
+        t.apply_move(revision, &source, None, stale.clone());
+        assert_eq!(visible(&t), [0, 1]);
+        assert_eq!(t.items.len(), 4);
+        t.items[1].destination = "updated".into();
+        t.apply_move(revision, &source, None, stale);
+        assert_eq!(t.items[1].destination, "updated");
     }
 
     #[test]

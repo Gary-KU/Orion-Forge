@@ -64,11 +64,17 @@ impl Workspace {
             .border_b_1()
             .border_color(rgba(p.hairline))
             .text_size(px(12.));
-        let width = if room < 550. { 44. } else { 50. };
+        // Keep the native buttons and a drag target even at minimum width.
+        let narrow = room < 555.;
+        let width = if narrow {
+            ((room - 220.) / 6.).clamp(33., 44.)
+        } else {
+            50.
+        };
         for (i, label) in HEADINGS.into_iter().enumerate() {
             let on = self.hub_open()
                 && matches!(&self.hub.page,Page::Menu{kind:Menu::Bar(j),..} if *j==i);
-            let x = if self.sidebar_hidden { 0. } else { 238. } + 10. + i as f32 * (width + 2.);
+            let x = self.rail_width() + 10. + i as f32 * (width + 2.);
             bar = bar.child(
                 div()
                     .id(("menubar", i))
@@ -91,11 +97,9 @@ impl Workspace {
             );
         }
         bar.child(
-            div()
-                .id("menubar-drag")
+            crate::view::native_caption("menubar-drag", WindowControlArea::Drag)
                 .flex_1()
-                .h_full()
-                .window_control_area(WindowControlArea::Drag),
+                .h_full(),
         )
         .child(
             div()
@@ -110,20 +114,22 @@ impl Workspace {
                 .text_color(rgb(p.secondary))
                 .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
                 .child(icon("server", 14., p.secondary))
-                .child("SSH 主机")
+                .when(!narrow, |d| d.child("SSH 主机"))
                 .on_click(cx.listener(|s, _, w, cx| {
                     w.focus(&s.focus);
                     s.hub_action(Op::Directory(false), cx);
                 })),
         )
-        .child(
-            div()
-                .flex_none()
-                .w(px(1.))
-                .h(px(14.))
-                .mx(px(6.))
-                .bg(rgba(p.edge)),
-        )
+        .when(!narrow, |bar| {
+            bar.child(
+                div()
+                    .flex_none()
+                    .w(px(1.))
+                    .h(px(14.))
+                    .mx(px(6.))
+                    .bg(rgba(p.edge)),
+            )
+        })
         .child(crate::view::caption_buttons(p, maxed).mr(px(-10.)))
     }
 
@@ -240,6 +246,9 @@ impl Workspace {
                 item("另存副本", "copy", Action::SaveCopy)
                     .when(code)
                     .key(key(10)),
+                I::new("从磁盘重新加载", "clock", Op::ReloadLocal)
+                    .when(self.can_reload())
+                    .key(self.reload_key()),
                 item("关闭标签", "close", Action::Close)
                     .when(tab.is_some())
                     .key(key(8))
@@ -324,9 +333,9 @@ impl Workspace {
                 item("恢复工作区布局", "clock", Action::RestoreLayout),
                 item("记住此 SSH 项目布局", "layout", Action::RememberBoard)
                     .line()
-                    .when(self.desk().is_some()),
+                    .when(self.board_desk().is_some()),
                 item("恢复此 SSH 项目布局", "clock", Action::RestoreBoard)
-                    .when(self.desk().is_some()),
+                    .when(self.board_desk().is_some()),
             ],
             Menu::Bar(_) => vec![
                 I::new("快捷命令", "terminal", Op::Commands).key("Ctrl+Shift+K"),

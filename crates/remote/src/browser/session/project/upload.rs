@@ -116,6 +116,56 @@ impl ProjectUpload {
 }
 
 impl ReadSession {
+    /// Transfer only the verified concatenation to the private stage opened
+    /// by the live agent. The normal project upload capability is unchanged.
+    pub fn upload_tool_stage(
+        &mut self,
+        host: &str,
+        login: &str,
+        token: &str,
+        reader: &mut impl Read,
+        size: u64,
+    ) -> std::result::Result<(), String> {
+        if token.len() != 24
+            || !token.bytes().all(|v| v.is_ascii_alphanumeric())
+            || !(1..=crate::bundle::MAX_BYTES).contains(&size)
+        {
+            return Err("远端工具暂存标识或大小无效".into());
+        }
+        let dir = format!("./{}/.staging-{token}", crate::bundle::MANAGED);
+        self.run(host, |wire| {
+            wire.deadline = Instant::now() + Duration::from_secs(900);
+            if wire.login_directory()? != login {
+                return Err("SFTP 与代理登录目录不一致".into());
+            }
+            let verify = |wire: &mut Channel| -> Result<()> {
+                wire.check_directories(&dir)?;
+                let reply = wire
+                    .request(packet::REALPATH, path_bytes(&dir), packet::NAME)?
+                    .ok_or(BAD)?;
+                if super::super::directory::realpath_name(reply)?
+                    != format!("{login}/{}", &dir[2..])
+                {
+                    return Err("工具暂存目录已改变".into());
+                }
+                Ok(())
+            };
+            verify(wire)?;
+            let path = format!("{dir}/payload");
+            let handle = wire.create_private_file(&path)?;
+            verify(wire)?;
+            wire.write_payload(&handle, reader, size)?;
+            wire.close_handle(handle)?;
+            verify(wire)?;
+            let attrs = wire.lstat(&path)?;
+            if !attrs.regular() || attrs.size != Some(size) {
+                return Err(CHANGED.into());
+            }
+            Ok(())
+        })
+        .map_err(Failure::message)
+    }
+
     /// This step only inspects a missing leaf. It cannot grant a directory
     /// capability or retain a write permission for a later drag.
     pub fn check_project_upload(

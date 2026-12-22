@@ -1,0 +1,254 @@
+//! The explicitly authorized project-index RPC owns one of these pools.
+//! The legacy single-snapshot --intel-stdio endpoint never shares it.
+mod launch;
+mod target;
+
+use super::{CANCELLED, INVALID, clang, line, valid_snapshot};
+use crate::tags::Symbol;
+use forge_tools::lsp::{LspClient, Position};
+use std::{
+    collections::HashSet,
+    io,
+    path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime},
+};
+use url::Url;
+
+const IDLE: Duration = Duration::from_secs(90);
+const MAX_COMMANDS: usize = 32;
+const DB_GUIDE: &str = "缺少可用的 compile_commands.json，内核运行 ./scripts/clang-tools/gen_compile_commands.py，AOSP 设置 SOONG_GEN_COMPDB=1 后生成编译库";
+const JAVA_GUIDE: &str = "jdtls 需要 pom.xml、build.gradle 或 .classpath，只有 Android.bp 的 AOSP 模块请生成 .classpath 或使用 ctags";
+
+#[derive(PartialEq)]
+struct Key {
+    root: PathBuf,
+    server: PathBuf,
+    java_home: Option<PathBuf>,
+    executable: (SystemTime, u64),
+    metadata: (&'static str, SystemTime, u64),
+}
+
+fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let m = path.metadata().ok()?;
+    if !m.is_file() {
+        return None;
+    }
+    Some((m.modified().ok()?, m.len()))
+}
+
+impl Key {
+    fn checked(root: &Path, server: &Path, java_home: Option<&Path>) -> Result<Self, String> {
+        // The caller resolves trusted executables, including an explicitly
+        // approved AOSP prebuilt. Never discover or execute a project command.
+        if !clang::absolute(server)
+            || !clang::absolute(root)
+            || root.parent().is_none()
+            || clang::canonical(root).as_deref() != Some(root)
+        {
+            return Err(INVALID.into());
+        }
+        let executable = stamp(server).ok_or("语言服务程序不可用")?;
+        if clang::canonical(server).as_deref() != Some(server) {
+            return Err("语言服务程序路径已变更，请重新探测".into());
+        }
+        let (markers, missing): (&[&'static str], _) = if let Some(home) = java_home {
+            if !clang::absolute(home)
+                || home.starts_with(root)
+                || server.starts_with(root)
+                || clang::canonical(home).as_deref() != Some(home)
+                || !home
+                    .join("bin")
+                    .join(if cfg!(windows) { "java.exe" } else { "java" })
+                    .is_file()
+            {
+                return Err("jdtls 未找到可用的 JAVA_HOME/bin/java".into());
+            }
+            (&["pom.xml", "build.gradle", ".classpath"], JAVA_GUIDE)
+        } else {
+            if let Some(authorized) = std::env::var_os("FORGETERM_CLANGD_ROOT") {
+                let path = Path::new(&authorized);
+                if !clang::absolute(path)
+                    || !root.starts_with(path)
+                    || clang::canonical(path).as_deref() != Some(path)
+                {
+                    return Err("工程不在代理指定的 FORGETERM_CLANGD_ROOT 内".into());
+                }
+            }
+            (&["compile_commands.json"], DB_GUIDE)
+        };
+        let metadata = markers
+            .iter()
+            .find_map(|&name| {
+                let path = root.join(name);
+                if !path.symlink_metadata().ok()?.is_file() {
+                    return None;
+                }
+                let (time, size) = stamp(&path)?;
+                Some((name, time, size))
+            })
+            .ok_or(missing)?;
+        Ok(Self {
+            root: root.into(),
+            server: server.into(),
+            java_home: java_home.map(Path::to_owned),
+            executable,
+            metadata,
+        })
+    }
+
+    fn error(&self, e: io::Error) -> String {
+        let service = if self.java_home.is_some() {
+            "jdtls"
+        } else {
+            "clangd"
+        };
+        let problem = match e.kind() {
+            io::ErrorKind::Interrupted => return CANCELLED.to_owned(),
+            io::ErrorKind::TimedOut => "响应超时",
+            io::ErrorKind::PermissionDenied => "权限不足",
+            _ => "启动或响应异常，请检查版本和运行条件",
+        };
+        format!("{service} {problem}")
+    }
+}
+
+struct Session {
+    // Field drop order matters: kill the owned process group before cleanup.
+    client: LspClient,
+    _scratch: tempfile::TempDir,
+    key: Key,
+    commands: HashSet<PathBuf>,
+    last: Instant,
+}
+
+/// At most one clangd and one jdtls per authorized workspace connection.
+#[derive(Default)]
+pub struct Pool {
+    slots: [Option<Session>; 2],
+}
+
+impl Pool {
+    pub fn reap_idle(&mut self) {
+        for slot in &mut self.slots {
+            if slot.as_ref().is_some_and(|s| s.last.elapsed() >= IDLE) {
+                *slot = None;
+            }
+        }
+    }
+
+    /// Accept a snapshot and 0-based scalar coordinates. The connection has
+    /// already authenticated the physical project root and tool selection.
+    #[allow(clippy::too_many_arguments)]
+    pub fn definition(
+        &mut self,
+        root: &Path,
+        relative: &str,
+        server: &Path,
+        java_home: Option<&Path>,
+        text: &str,
+        row: usize,
+        col: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<Symbol>, String> {
+        self.reap_idle();
+        if cancelled() {
+            return Err(CANCELLED.into());
+        }
+        let started = Instant::now();
+        let stop = || cancelled() || started.elapsed() >= Duration::from_secs(34);
+        let language = match (
+            relative
+                .rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_lowercase())
+                .as_deref(),
+            java_home.is_some(),
+        ) {
+            (Some("c" | "h"), false) => "c",
+            (Some("cc" | "cpp" | "hpp" | "cxx" | "hh" | "hxx"), false) => "cpp",
+            (Some("java"), true) => "java",
+            (Some("kt" | "kts"), true) => "kotlin",
+            _ => return Err(INVALID.into()),
+        };
+        if !valid_snapshot(text, row, col) || forge_project::binary_or_private(text.as_bytes()) {
+            return Err(INVALID.into());
+        }
+        let source = line(text, row).ok_or(INVALID)?;
+        let position = Position {
+            line: row as u32,
+            character: source.chars().take(col).map(char::len_utf16).sum::<usize>() as u32,
+        };
+        let name = target::identifier(source, col);
+        if self
+            .slots
+            .iter()
+            .flatten()
+            .any(|session| session.key.root != root)
+        {
+            self.slots = Default::default();
+        }
+        let slot = &mut self.slots[usize::from(java_home.is_some())];
+        let key = Key::checked(root, server, java_home).inspect_err(|_| *slot = None)?;
+        let file = target::checked(root, relative).ok_or(INVALID)?;
+        let uri = Url::from_file_path(&file).map_err(|_| INVALID)?;
+        if slot.as_ref().is_some_and(|s| {
+            s.key != key || (s.commands.len() >= MAX_COMMANDS && !s.commands.contains(&file))
+        }) {
+            *slot = None;
+        }
+        let arguments =
+            if java_home.is_none() && !slot.as_ref().is_some_and(|s| s.commands.contains(&file)) {
+                Some(
+                    clang::database::arguments(root, &file, language, &stop).map_err(|e| {
+                        if stop() {
+                            CANCELLED.to_owned()
+                        } else if matches!(e, super::Failure::Database) {
+                            DB_GUIDE.to_owned()
+                        } else {
+                            clang::diagnostic(e).message
+                        }
+                    })?,
+                )
+            } else {
+                None
+            };
+        if stop() {
+            return Err(CANCELLED.into());
+        }
+
+        // Take ownership before any I/O; a failed or cancelled transaction
+        // cannot leave a late reply queued for a subsequent document.
+        let mut session = match slot.take() {
+            Some(existing) => {
+                if let Some(args) = &arguments {
+                    existing
+                        .client
+                        .clang_command(
+                            file.to_str().ok_or(INVALID)?,
+                            root.to_str().ok_or(INVALID)?,
+                            args,
+                        )
+                        .map_err(|e| key.error(e))?;
+                }
+                existing
+            }
+            None => launch::start(key, &file, arguments.as_deref(), &stop)?,
+        };
+        if arguments.is_some() {
+            session.commands.insert(file);
+        }
+        let client = &mut session.client;
+        client
+            .did_open(uri.as_str(), language, text)
+            .map_err(|e| session.key.error(e))?;
+        let reply = client
+            .definition_while(uri.as_str(), position, Duration::from_secs(7), &stop)
+            .map_err(|e| session.key.error(e))?;
+        client
+            .did_close(uri.as_str())
+            .map_err(|e| session.key.error(e))?;
+        let result = target::locations(&reply, root, relative, text, &name, &stop)?;
+        session.last = Instant::now();
+        *slot = Some(session);
+        Ok(result)
+    }
+}

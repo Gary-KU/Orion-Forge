@@ -1,6 +1,60 @@
 //! Fjord plate. The native wallpaper renderer and the standalone artwork
 //! compiler use the same geometry, with independent framing for each aspect.
 pub(super) type Ink = [f32; 3];
+
+/// Light of day for the Nordlys fjord. The two classic plates use `Day`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hour {
+    Dawn,
+    Day,
+    Dusk,
+    Night,
+}
+
+impl Hour {
+    pub(crate) fn at(hour: u32) -> Self {
+        match hour {
+            5..=7 => Self::Dawn,
+            8..=16 => Self::Day,
+            17..=18 => Self::Dusk,
+            _ => Self::Night,
+        }
+    }
+
+    /// Local wall-clock phase. Only the hour is read; nothing is stored.
+    pub(crate) fn now() -> Self {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+            // SAFETY: GetLocalTime fills a caller-owned SYSTEMTIME.
+            let mut t = unsafe { std::mem::zeroed() };
+            unsafe { GetLocalTime(&mut t) };
+            Self::at(u32::from(t.wHour))
+        }
+        #[cfg(not(windows))]
+        {
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            Self::at((secs / 3600 % 24) as u32)
+        }
+    }
+
+    /// Colour grade applied after the daylight plate is painted. `v` is the
+    /// vertical position (0 top, 1 bottom) so skies tint more than water.
+    fn grade(self, c: Ink, v: f32) -> Ink {
+        match self {
+            Self::Day => c,
+            Self::Dawn => light(tint(c, [234., 172., 164.], 0.30 * (1. - v * 0.5)), -14.),
+            Self::Dusk => tint(
+                tint(c, [226., 138., 92.], 0.30 * (1. - v * 0.5)),
+                [44., 40., 72.],
+                0.12 + v * 0.18,
+            ),
+            Self::Night => tint(c.map(|x| x * 0.30), [16., 26., 50.], 0.38 - v * 0.1),
+        }
+    }
+}
 pub(super) fn tint(a: Ink, b: Ink, t: f32) -> Ink {
     let k = t.clamp(0., 1.);
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * k)
@@ -110,6 +164,7 @@ pub(super) fn paint(
     width: u32,
     height: u32,
     mist: bool,
+    hour: Hour,
     cancelled: &impl Fn() -> bool,
 ) -> Option<()> {
     let (w, h) = (width as i32, height as i32);
@@ -145,6 +200,9 @@ pub(super) fn paint(
             p.dot(x, y, tint(light(c, fog), [253., 242., 211.], disk));
         }
     }
+    // Remember the bare sky so night stars only appear where no ridge,
+    // tree or bird was painted on top of it.
+    let bare_sky = (hour == Hour::Night).then(|| p.buf[..(shore * w * 4) as usize].to_vec());
 
     for (x, y, r) in [
         (0.29, 0.185, 0.012),
@@ -341,8 +399,64 @@ pub(super) fn paint(
         if y % 32 == 0 && cancelled() {
             return None;
         }
+        let v = y as f32 / fh;
         for x in 0..w {
-            p.dot(x, y, light(p.get(x, y), hash(x, y) * 4.3));
+            let mut c = hour.grade(light(p.get(x, y), hash(x, y) * 4.3), v);
+            if let Some(sky) = &bare_sky
+                && y < shore
+            {
+                let pos = ((y * w + x) * 4) as usize;
+                let open = p.buf[pos..pos + 3] == sky[pos..pos + 3];
+                if open {
+                    // Moon in place of the sun, with a cool halo.
+                    let u = x as f32 / fw;
+                    let r = (((u - sun) * fw).powi(2) + ((v - 0.222) * fh).powi(2)).sqrt();
+                    let halo = 0.30 / (1. + (r / (lens * 2.4)).powi(2));
+                    c = tint(c, [150., 170., 205.], halo);
+                    c = tint(c, [228., 234., 242.], ((lens * 0.82 - r) * 1.4).clamp(0., 1.));
+                    // Sparse stars, denser and brighter towards the zenith.
+                    let s = hash(x * 7 + 3, y * 5 + 11);
+                    let fade = (1. - v / 0.5).clamp(0., 1.);
+                    if s > 0.9972 - 0.0012 * fade {
+                        c = tint(c, [236., 240., 250.], (0.35 + 0.65 * fade) * ((s - 0.996) * 260.).min(1.));
+                    }
+                }
+            }
+            p.dot(x, y, c);
+        }
+    }
+    // Lit cabin windows: warm light pooling softly on the timber and snow.
+    if matches!(hour, Hour::Night | Hour::Dusk) && !mist {
+        let size = scale * 0.039;
+        let base_x = fw * 0.33;
+        let base_y = fh * (0.72 + 0.13 * 0.33);
+        let windows = [
+            (base_x - 0.505 * size, base_y - 0.185 * size),
+            (base_x + 0.38 * size, base_y - 0.185 * size),
+        ];
+        let night = hour == Hour::Night;
+        let reach = size * if night { 1.6 } else { 0.9 };
+        let strength = if night { 0.42 } else { 0.22 };
+        let (x0, x1) = ((base_x - size * 2.6) as i32, (base_x + size * 2.4) as i32);
+        let (y0, y1) = ((base_y - size * 1.6) as i32, (base_y + size * 1.2) as i32);
+        for y in y0.max(0)..y1.min(h) {
+            for x in x0.max(0)..x1.min(w) {
+                let (fx, fy) = (x as f32, y as f32);
+                let mut k = 0f32;
+                let mut core = false;
+                for (wx, wy) in windows {
+                    let d = ((fx - wx) / 1.6).hypot(fy - wy);
+                    // Falls to exactly zero at `reach`, so the pool has no edge.
+                    let f = (1. - d / reach).max(0.);
+                    k = k.max(strength * f * f);
+                    core |= (fx - wx).abs() < 0.085 * size && (fy - wy).abs() < 0.095 * size;
+                }
+                if core {
+                    p.dot(x, y, [255., 205., 128.]);
+                } else if k > 0. {
+                    p.dot(x, y, tint(p.get(x, y), [255., 178., 100.], k));
+                }
+            }
         }
     }
     Some(())

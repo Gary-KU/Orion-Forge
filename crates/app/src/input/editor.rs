@@ -39,6 +39,20 @@ impl Editor {
             .min(row)
             .max((row + 1).saturating_sub(grid.1.into()));
         self.left = self.left.min(x).max((x + 1).saturating_sub(width));
+        // The caret is just past a search match. Keeping only that cell in
+        // view can leave every selected glyph clipped off the left edge.
+        if self.left > 0
+            && let Some(((start_row, start_col), end)) = self.doc.selection()
+            && start_row == row
+            && end == (row, col)
+        {
+            let start = edit_columns(&self.doc, row, start_col, ty.tab_width);
+            if start < self.left {
+                self.left = start
+                    .saturating_sub((width / 5).min(10))
+                    .max((x + 1).saturating_sub(width));
+            }
+        }
     }
 
     pub(super) fn hit(

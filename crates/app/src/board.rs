@@ -2,10 +2,13 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, rc::Weak, time::Duration};
+mod panes;
+use panes::{Placement, Plan};
 
 #[derive(Default)]
 pub(crate) struct Board {
     ratio: i8,
+    busy: bool,
     seen: HashSet<String>,
     tip: Option<Weak<()>>,
     pub(crate) scroll: Option<crate::input::Glide>,
@@ -18,9 +21,17 @@ impl Board {
         (50 + self.ratio) as u8
     }
 }
-fn unsafe_control(c: char) -> bool {
-    (c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
-        || matches!(c,'\u{061c}'|'\u{200e}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+use forge_terminal::forbidden_paste_char as unsafe_control;
+
+pub(crate) struct Paste {
+    pub id: Weak<()>,
+    pub bracketed: bool,
+}
+
+impl Prompt {
+    pub(crate) fn raw_paste(&self) -> bool {
+        matches!(&self.mode, Mode::Paste(paste) if !paste.bracketed)
+    }
 }
 pub(crate) fn needs_preview(text: &str) -> bool {
     text.chars().any(|c| c.is_control() || unsafe_control(c))
@@ -29,7 +40,7 @@ pub(crate) fn preview(text: &str) -> String {
     let notice = if text.chars().any(unsafe_control) {
         "已阻止不安全控制符"
     } else {
-        "换行可能执行命令"
+        "请核对发送内容"
     };
     let cleaned = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut lines = cleaned.split('\n');
@@ -61,64 +72,98 @@ pub(crate) fn preview(text: &str) -> String {
     )
 }
 #[derive(Debug, PartialEq, Eq)]
+enum Saved {
+    Legacy { split: u8, serial: String },
+    Exact(Plan),
+}
+#[derive(Debug, PartialEq, Eq)]
 struct Snapshot {
     percent: u8,
-    split: u8,
     tree: u8,
     tab: u8,
-    serial: String,
+    panes: Saved,
 }
 const BAD: &str = "项目布局受损，已保留原文件";
 impl Snapshot {
     fn bytes(&self) -> Vec<u8> {
-        let data = format!(
-            "board1 {} {} {} {} {}",
-            self.percent, self.split, self.tree, self.tab, self.serial
-        );
+        let data = match &self.panes {
+            Saved::Legacy { split, serial } => format!(
+                "board1 {} {split} {} {} {serial}",
+                self.percent, self.tree, self.tab
+            ),
+            Saved::Exact(plan) => format!(
+                "board2 {} {} {} {}",
+                self.percent,
+                self.tree,
+                self.tab,
+                plan.encode()
+            ),
+        };
         format!("{data}\n{:x}", Sha256::digest(data.as_bytes())).into_bytes()
     }
     fn parse(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() > 1024 {
+            return Err(BAD.into());
+        }
         let input = std::str::from_utf8(bytes).map_err(|_| BAD)?;
         let (data, hash) = input.split_once('\n').ok_or(BAD)?;
         if hash != format!("{:x}", Sha256::digest(data.as_bytes())) {
             return Err(BAD.into());
         }
-        let mut words = data.splitn(6, ' ');
-        if words.next() != Some("board1") {
+        let legacy = data.starts_with("board1 ");
+        let mut words = data.splitn(if legacy { 6 } else { 5 }, ' ');
+        if !matches!(words.next(), Some("board1" | "board2")) {
             return Err(BAD.into());
         }
         let mut next = || words.next().and_then(|w| w.parse::<u8>().ok()).ok_or(BAD);
-        let (percent, split, tree, tab) = (next()?, next()?, next()?, next()?);
-        let serial = words.next().ok_or(BAD)?;
+        let percent = next()?;
+        let split = if legacy { next()? } else { 0 };
+        let (tree, tab) = (next()?, next()?);
+        let payload = words.next().ok_or(BAD)?;
         if !(20..=80).contains(&percent)
-            || split > 3
-            || tree > 2
+            || tree > 15
             || !matches!(tab, 0 | 2 | 4 | 8 | 12 | 14 | 18)
-            || serial.len() > 48
-            || !serial
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b' ')
         {
             return Err(BAD.into());
         }
-        Ok(Self {
+        let panes = if legacy {
+            if split > 3
+                || tree > 2
+                || payload.len() > 48
+                || !payload
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b' ')
+            {
+                return Err(BAD.into());
+            }
+            Saved::Legacy {
+                split,
+                serial: payload.into(),
+            }
+        } else {
+            Saved::Exact(Plan::parse(payload, percent).ok_or(BAD)?)
+        };
+        let snapshot = Self {
             percent,
-            split,
             tree,
             tab,
-            serial: serial.into(),
-        })
+            panes,
+        };
+        if !legacy && snapshot.bytes() != bytes {
+            return Err(BAD.into());
+        }
+        Ok(snapshot)
     }
-    fn access(key: String, write: Option<Self>) -> Result<Self, String> {
-        let dir = layout::config_directory()?;
-        let _lock = layout::lock(&dir, write.is_some())?;
+    fn access(dir: &std::path::Path, key: &str, write: Option<Self>) -> Result<Self, String> {
+        let _lock = layout::lock(dir, write.is_some())?;
+        // Keep the lookup path stable. The checksummed body carries the version.
         let name = format!("board-{:x}.v1", Sha256::digest(key.as_bytes()));
-        let before = layout::read_bytes(&dir.join(&name))?;
+        let before = layout::read_limited(&dir.join(&name), 1024)?;
         let old = before.as_deref().map(Self::parse).transpose()?;
         if let Some(data) = write {
             let bytes = data.bytes();
             Self::parse(&bytes)?;
-            layout::commit(&dir, &name, before.as_deref(), &bytes)?;
+            layout::commit(dir, &name, before.as_deref(), &bytes)?;
             Ok(data)
         } else {
             old.ok_or_else(|| "此主机和项目还没有保存布局".into())
@@ -126,17 +171,23 @@ impl Snapshot {
     }
 }
 impl Workspace {
-    pub(crate) fn confirm_paste(&mut self, id: Weak<()>, value: &str) {
-        if value.chars().any(unsafe_control) {
-            self.status = "粘贴已取消，请移除不可见控制符后重试".into();
+    pub(crate) fn confirm_paste(&mut self, paste: Paste, value: &str) {
+        let Some(Content::Shell(sh)) = self.tabs.get_mut(self.active).map(|t| &mut t.content)
+        else {
+            self.status = "目标会话已变化，未发送".into();
             return;
-        }
-        if !matches!(self.tabs.get(self.active).map(|t|&t.content),Some(Content::Shell(sh)) if id.ptr_eq(&Rc::downgrade(&sh.id))&&!sh.term.exited())
-        {
+        };
+        if !paste.id.ptr_eq(&Rc::downgrade(&sh.id)) || sh.term.exited() {
             self.status = "目标会话已变化，未发送".into();
             return;
         }
-        self.insert(value);
+        match sh.term.paste(value, paste.bracketed) {
+            Err(error) => self.status = error.into(),
+            Ok(()) => {
+                self.selection = None;
+                self.edit_drag = None;
+            }
+        }
     }
     pub(crate) fn suggest_ft(&mut self, cx: &mut Context<Self>) {
         let Some(d) = self.desk() else {
@@ -282,95 +333,239 @@ impl Workspace {
         } else {
             "修订模式"
         };
-        Some(format!("SSH · {ft} · {save} · {}", d.clangd.label()))
+        let label = d
+            .index
+            .label(d.bound_project())
+            .unwrap_or_else(|| d.clangd.label());
+        Some(format!("SSH · {ft} · {save} · {label}"))
+    }
+    // A focused SSH tab (or its editor) always wins. Other panes can
+    // bookmark a project only when there is one unambiguous visible owner.
+    pub(crate) fn board_desk(&self) -> Option<&bridge::Desk> {
+        if let Some(d) = self.desk() {
+            return Some(d);
+        }
+        let mut found: Option<&bridge::Desk> = None;
+        for i in self.visible_all().into_iter().flatten() {
+            let tab = self.tabs.get(i)?;
+            let d = match &tab.content {
+                Content::Shell(_) => tab.desk(),
+                Content::Code(e) => e.origin.peer().and_then(|(file, owner)| {
+                    self.tabs
+                        .iter()
+                        .filter_map(Tab::desk)
+                        .find(|d| d.host == file.host && d.owner().ptr_eq(owner))
+                }),
+            };
+            if let Some(d) = d.filter(|d| d.scope.is_some()) {
+                if found.is_some_and(|prev| !prev.owner().ptr_eq(&d.owner())) {
+                    return None;
+                }
+                found = Some(d);
+            }
+        }
+        found
     }
     fn board_key(&self) -> Option<(Weak<()>, String)> {
-        let d = self.desk()?;
+        let d = self.board_desk()?;
         Some((
             d.owner(),
             format!("{}\n{}", d.host, d.scope.as_ref()?.root()),
         ))
     }
+    fn capture_board(&self, owner: &Weak<()>, key: &str) -> Result<Snapshot, String> {
+        let ty = self.prefs.ty;
+        let section = match self.section {
+            Section::Sessions => 0,
+            Section::Remote => 1,
+            Section::Project => 2,
+            Section::Tools => 3,
+        };
+        let plan = Plan::capture(
+            &panes::keys(&self.tabs, owner, key),
+            self.split.as_ref(),
+            self.active,
+            self.maximized,
+        )?;
+        Ok(Snapshot {
+            percent: self.split_ratio(),
+            tree: section
+                | (u8::from(self.sidebar_hidden) << 2)
+                | (u8::from(self.right_tools) << 3),
+            tab: if ty.auto_indent {
+                0
+            } else {
+                ty.tab_width as u8 + if ty.spaces { 10 } else { 0 }
+            },
+            panes: Saved::Exact(plan),
+        })
+    }
+
+    fn legacy_board(
+        &self,
+        owner: &Weak<()>,
+        split: u8,
+        serial: &str,
+        pct: u8,
+    ) -> Result<Placement, String> {
+        use tiles::Tree;
+        let shell = self
+            .tabs
+            .iter()
+            .position(|t| t.desk().is_some_and(|d| d.owner().ptr_eq(owner)))
+            .ok_or(BAD)?;
+        let code = || {
+            let linked = |i: usize| matches!(&self.tabs[i].content,Content::Code(e) if e.origin.peer().is_some_and(|(_,id)|id.ptr_eq(owner)));
+            [Some(self.active), self.peer_index()]
+                .into_iter()
+                .flatten()
+                .chain(0..self.tabs.len())
+                .find(|&i| linked(i))
+                .ok_or("请先打开本项目关联的代码文件，再恢复旧版布局")
+        };
+        let tree = if split == 0 {
+            Tree::Leaf(shell)
+        } else if serial.is_empty() {
+            Tree::pair(shell, code()?, split == 2, pct)
+        } else {
+            let port = self.tabs.iter().position(|t| t.name==serial &&
+                matches!(&t.content,Content::Shell(sh) if sh.term.serial_log().is_some()&&!sh.term.exited()))
+                .ok_or_else(||format!("请先手动连接 {serial}，再恢复旧版布局"))?;
+            if split == 3 {
+                Tree::branch(
+                    Tree::Leaf(code()?),
+                    Tree::pair(shell, port, true, 50),
+                    false,
+                    pct,
+                )
+            } else {
+                Tree::pair(shell, port, split == 2, pct)
+            }
+        };
+        let active = if tree.contains(self.active) {
+            self.active
+        } else {
+            shell
+        };
+        Ok(Placement {
+            tree,
+            active,
+            maximized: false,
+        })
+    }
+
+    fn restore_board(
+        &mut self,
+        snapshot: Snapshot,
+        owner: &Weak<()>,
+        key: &str,
+    ) -> Result<(), String> {
+        // Resolve the entire layout before mutating the current view.
+        let placement = match &snapshot.panes {
+            Saved::Legacy { split, serial } => {
+                self.legacy_board(owner, *split, serial, snapshot.percent)?
+            }
+            Saved::Exact(plan) => plan.resolve(&panes::keys(&self.tabs, owner, key))?,
+        };
+        self.single();
+        if matches!(placement.tree, tiles::Tree::Cut { .. }) {
+            self.split = Some(placement.tree);
+        }
+        self.select(placement.active);
+        self.maximized = placement.maximized;
+        self.board.ratio = snapshot.percent as i8 - 50;
+        if matches!(snapshot.panes, Saved::Legacy { .. }) {
+            self.sidebar_hidden = snapshot.tree == 0;
+            self.section = if snapshot.tree == 1 {
+                Section::Remote
+            } else {
+                Section::Sessions
+            };
+        } else {
+            self.sidebar_hidden = snapshot.tree & 4 != 0;
+            self.right_tools = snapshot.tree & 8 != 0;
+            self.section = match snapshot.tree & 3 {
+                1 => Section::Remote,
+                2 => Section::Project,
+                3 => Section::Tools,
+                _ => Section::Sessions,
+            };
+        }
+        self.prefs.ty.auto_indent = snapshot.tab == 0;
+        if snapshot.tab != 0 {
+            self.prefs.ty.tab_width = (snapshot.tab % 10) as usize;
+            self.prefs.ty.spaces = snapshot.tab > 10;
+        }
+        self.reveal_layout = true;
+        Ok(())
+    }
+
     pub(crate) fn board_snapshot(&mut self, save: bool, cx: &mut Context<Self>) {
         let Some((owner, key)) = self.board_key() else {
             self.status = "请先用 Ctrl+Shift+E 确认项目".into();
             return;
         };
+        if self.board.busy || self.operation.is_some() || self.prompt.is_some() {
+            self.status = "请等待当前操作完成".into();
+            return;
+        }
         let id = key.clone();
-        let write = save.then(|| {
-            let ty = self.prefs.ty;
-            let serial = self
-                .visible_all()
-                .into_iter()
-                .flatten()
-                .filter_map(|i| self.tabs.get(i))
-                .find(|t| matches!(&t.content,Content::Shell(sh) if sh.term.serial_log().is_some()))
-                .map(|t| t.name.clone())
-                .unwrap_or_default();
-            Snapshot {
-                percent: self.split_ratio(),
-                split: if self.split.is_none() {
-                    0
-                } else if self.visible_all()[2].is_some() && !serial.is_empty() {
-                    3
-                } else if self.stack() {
-                    2
-                } else {
-                    1
-                },
-                tree: if self.sidebar_hidden {
-                    0
-                } else if self.section == Section::Remote {
-                    1
-                } else {
-                    2
-                },
-                tab: if ty.auto_indent {
-                    0
-                } else {
-                    ty.tab_width as u8 + if ty.spaces { 10 } else { 0 }
-                },
-                serial,
+        let write = match save.then(|| self.capture_board(&owner, &key)).transpose() {
+            Ok(data) => data,
+            Err(e) => {
+                self.status = e;
+                return;
             }
-        });
-        cx.spawn(async move|this,cx|{
-            let result=cx.background_executor().spawn(async move{Snapshot::access(id,write)}).await;
-            let _=this.update(cx,|s,cx|{
-                if !s.board_key().is_some_and(|(o,k)|o.ptr_eq(&owner)&&k==key)||s.appearance_open(){return;}
-                match result{
-                    Err(e)=>s.status=e,
-                    Ok(_) if save=>s.status="已记住当前主机和项目的布局".into(),
-                    Ok(snapshot)=>{
-                        s.board.ratio=snapshot.percent as i8-50;
-                        s.sidebar_hidden=snapshot.tree==0;
-                        s.section=if snapshot.tree==1{Section::Remote}else{Section::Sessions};
-                        s.prefs.ty.auto_indent=snapshot.tab==0;
-                        if snapshot.tab!=0 {s.prefs.ty.tab_width=(snapshot.tab%10) as usize;s.prefs.ty.spaces=snapshot.tab>10;}
-                        let serial=snapshot.serial;
-                        let other=if snapshot.split==0 {None}else if serial.is_empty(){s.peer_index()}else{
-                            s.tabs.iter().position(|t|t.name==serial&&matches!(&t.content,Content::Shell(sh) if sh.term.serial_log().is_some()&&!sh.term.exited()))
-                        };
-                        s.single();
-                        if let Some(j)=other && j!=s.active {
-                            let (first,second)=if s.desk_index()==Some(s.active){(s.active,j)}else{(j,s.active)};
-                            s.split=Some(tiles::Tree::pair(first,second,snapshot.split==2,snapshot.percent));
-                            if snapshot.split==3 && let Some(code)=s.peer_index() && let Some(shell)=s.desk_index(){
-                                let editor=if s.active==shell {code}else{s.active};
-                                s.split=Some(tiles::Tree::branch(tiles::Tree::Leaf(editor),tiles::Tree::pair(shell,j,true,50),false,snapshot.percent));
-                            }
-                        }
-                        s.reveal_layout=true;
-                        s.status=if !serial.is_empty()&&s.split.is_none(){format!("布局已恢复 · 请手动连接 {serial}")}else{"已恢复本窗口的项目布局及缩进".into()};
+        };
+        self.board.busy = true;
+        let ticket = (!save).then(|| self.ticket("正在读取项目布局…"));
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { Snapshot::access(&layout::config_directory()?, &id, write) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.board.busy = false;
+                if let Some(ticket) = ticket {
+                    if ticket.upgrade().is_none() {
+                        return;
                     }
+                    s.operation = None;
                 }
+                if s.prompt.is_some()
+                    || s.picker.is_some()
+                    || s.welcome.is_some()
+                    || s.operation.is_some()
+                {
+                    return;
+                }
+                if !s
+                    .board_key()
+                    .is_some_and(|(o, k)| o.ptr_eq(&owner) && k == key)
+                {
+                    if !save {
+                        s.status = "项目已变化，未恢复布局".into();
+                        cx.notify();
+                    }
+                    return;
+                }
+                s.status = match result {
+                    Err(e) => e,
+                    Ok(_) if save => "已记住当前主机和项目的布局".into(),
+                    Ok(snapshot) => match s.restore_board(snapshot, &owner, &key) {
+                        Ok(()) => "已恢复本窗口的项目布局及缩进".into(),
+                        Err(e) => e,
+                    },
+                };
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 }
 #[cfg(test)]
 mod tests {
-    use super::{Snapshot, needs_preview, preview};
+    use super::{Saved, Snapshot, needs_preview, preview};
     #[test]
     fn paste_shows_whole_lines_and_blocks_hidden_controls() {
         assert!(!needs_preview("中文"));
@@ -383,16 +578,21 @@ mod tests {
     fn no_paths_or_commands_in_board_file() {
         let mut data = Snapshot {
             percent: 65,
-            split: 1,
             tree: 1,
             tab: 18,
-            serial: "COM4 115200".into(),
+            panes: Saved::Legacy {
+                split: 1,
+                serial: "COM4 115200".into(),
+            },
         };
         let mut bytes = data.bytes();
         assert_eq!(Snapshot::parse(&bytes).unwrap(), data);
         bytes[7] ^= 1;
         assert!(Snapshot::parse(&bytes).is_err());
-        data.serial = "x\rstart".into();
+        data.panes = Saved::Legacy {
+            split: 1,
+            serial: "x\rstart".into(),
+        };
         assert!(Snapshot::parse(&data.bytes()).is_err());
     }
 }

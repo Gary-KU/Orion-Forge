@@ -49,30 +49,35 @@ fn special(key: &str) -> Option<&'static [u8]> {
         _ => return None,
     })
 }
-fn selected_text(frame: &Frame, from: (usize, usize), to: (usize, usize)) -> String {
-    let (a, b) = (from.min(to), from.max(to));
-    let mut rows = Vec::new();
-    for (i, row) in frame.lines.iter().enumerate().take(b.0 + 1).skip(a.0) {
-        let mut x = 0;
-        let mut text = String::new();
-        for run in row {
-            for ch in run.text.chars() {
-                if (i, x) >= a && (i, x) < b {
-                    text.push(ch);
-                }
-                x += cell_width(ch);
-            }
-        }
-        rows.push(text.trim_end().to_owned());
-    }
-    rows.join("\r\n")
-}
 impl Prompt {
+    pub(super) fn ssh_error(&self) -> Option<&str> {
+        match &self.mode {
+            Mode::Ssh { error } => error.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn edit_value(&mut self) -> &mut String {
+        match &mut self.mode {
+            Mode::Ssh { error } => *error = None,
+            Mode::Quick(files) => files.reset(),
+            Mode::Switch(index) => *index = 0,
+            _ => {}
+        }
+        &mut self.value
+    }
+
     pub(super) fn mount_consent(&self) -> bool {
         matches!(&self.mode, Mode::DropUpload(offer) if offer.authorizing())
     }
 
+    pub(super) fn tool_confirmation(&self) -> bool {
+        matches!(&self.mode,Mode::Index(req) if req.changes_tools())
+    }
     pub(super) fn editable(&self) -> bool {
+        if let Mode::Index(req) = &self.mode {
+            return req.editable();
+        }
         if self.mount_consent() {
             return false;
         }
@@ -92,7 +97,7 @@ impl Prompt {
                 | Mode::Browse
                 | Mode::AgentSearch(_)
                 | Mode::Mkdir(_)
-                | Mode::Ssh
+                | Mode::Ssh { .. }
                 | Mode::Sftp
                 | Mode::Search
                 | Mode::Serial
@@ -108,6 +113,19 @@ impl Workspace {
     pub(super) fn prompt_key(&mut self, key: &str, cx: &mut Context<Self>) {
         self.marked.clear();
         match key {
+            "escape" if matches!(self.prompt.as_ref().map(|p|&p.mode),Some(Mode::Index(req)) if req.settings()) =>
+            {
+                self.ask(Mode::Appearance);
+            }
+            "escape"
+                if matches!(
+                    self.prompt.as_ref().map(|p| &p.mode),
+                    Some(Mode::ReloadLocal(_))
+                ) =>
+            {
+                self.prompt = None;
+                self.status = "已取消重新加载，当前修改已保留".into();
+            }
             "escape" => {
                 if let Some(Prompt {
                     mode:
@@ -126,6 +144,9 @@ impl Workspace {
     }
 
     pub fn insert(&mut self, text: &str) {
+        self.insert_text(text, false);
+    }
+    fn insert_text(&mut self, text: &str, typing: bool) {
         if self.hub_open() {
             self.hub_insert(text);
             return;
@@ -138,13 +159,7 @@ impl Workspace {
                 && !text.contains(char::is_control)
                 && p.value.len() + text.len() <= 1024
             {
-                if let Mode::Quick(files) = &mut p.mode {
-                    files.reset();
-                }
-                if let Mode::Switch(index) = &mut p.mode {
-                    *index = 0;
-                }
-                p.value.push_str(text);
+                p.edit_value().push_str(text);
             }
             return;
         }
@@ -162,7 +177,12 @@ impl Workspace {
                     return;
                 }
                 e.doc.set_default_crlf(self.prefs.crlf);
-                if let Err(error) = e.doc.insert_checked(text) {
+                let result = if typing {
+                    e.doc.type_text(text)
+                } else {
+                    e.doc.insert_checked(text)
+                };
+                if let Err(error) = result {
                     self.status = error;
                     return;
                 }
@@ -172,28 +192,32 @@ impl Workspace {
         }
     }
     pub(crate) fn paste(&mut self, cx: &mut Context<Self>) {
-        let editor = matches!(
-            self.tabs.get(self.active).map(|t| &t.content),
-            Some(Content::Code(_))
-        );
         if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-            if text.len() > 1024 * 1024 {
-                self.status = "粘贴上限为 1 MiB".into();
-            } else if !editor && self.prompt.is_none() && board::needs_preview(&text) {
-                let Some(Tab {
-                    content: Content::Shell(sh),
-                    ..
-                }) = self.tabs.get(self.active)
-                else {
-                    return;
-                };
+            self.paste_text(text);
+        }
+    }
+    pub(crate) fn paste_text(&mut self, text: String) {
+        if text.len() > 1024 * 1024 {
+            self.status = "粘贴上限为 1 MiB".into();
+        } else if self.prompt.is_none()
+            && self.picker.is_none()
+            && self.appearance.recording.is_none()
+            && let Some(Content::Shell(sh)) = self.tabs.get(self.active).map(|t| &t.content)
+        {
+            let paste = board::Paste {
+                id: Rc::downgrade(&sh.id),
+                bracketed: sh.term.bracketed_paste(),
+            };
+            if board::needs_preview(&text) {
                 self.prompt = Some(Prompt {
-                    mode: Mode::Paste(Rc::downgrade(&sh.id)),
+                    mode: Mode::Paste(paste),
                     value: text,
                 });
             } else {
-                self.insert(&text);
+                self.confirm_paste(paste, &text);
             }
+        } else {
+            self.insert(&text);
         }
     }
     pub(crate) fn context_grid(
@@ -221,11 +245,13 @@ impl Workspace {
         }) = self.tabs.get(self.active)
         {
             let text = if let Some((a, b)) = self.selection.filter(|(a, b)| a != b) {
-                selected_text(&s.frame, a, b)
+                s.frame.selected_text(a, b)
             } else {
-                selected_text(&s.frame, (0, 0), (s.frame.lines.len(), 0))
+                let mut text = s.frame.selected_text((0, 0), (s.frame.lines.len(), 0));
+                text.truncate(text.trim_end_matches(['\r', '\n']).len());
+                text
             };
-            cx.write_to_clipboard(ClipboardItem::new_string(text.trim_end().into()));
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.status = "已复制终端文本".into();
         } else {
             self.copy_code(false, cx);
@@ -395,6 +421,19 @@ impl Workspace {
         if self.prompt.is_none() && self.welcome.is_none() {
             if !m.platform && self.marked.is_empty() {
                 let consumed = match (k, m.control, m.alt, m.shift) {
+                    ("o", true, false, true) | ("t", true, false, false)
+                        if editor && self.tabs[self.active].remote_file().is_some() =>
+                    {
+                        if !event.is_held {
+                            self.dismiss();
+                            self.ask_index(if k == "o" {
+                                language::index::Op::Outline
+                            } else {
+                                language::index::Op::Fuzzy
+                            });
+                        }
+                        true
+                    }
                     ("p", true, false, false) => {
                         self.quick_files(cx);
                         true
@@ -408,6 +447,12 @@ impl Workspace {
                         true
                     }
                     ("r", true, false, false) => self.open_history(event.is_held, cx),
+                    ("r", true, false, true) if editor => {
+                        if !event.is_held {
+                            self.request_reload(cx);
+                        }
+                        true
+                    }
                     ("f3" | "f4" | "f8", false, false, reverse) if self.paged() => {
                         self.log_key(k, reverse, cx);
                         true
@@ -517,10 +562,20 @@ impl Workspace {
             self.paste(cx);
         } else if self.prompt.is_some() {
             match k {
+                "enter" if self.prompt.as_ref().is_some_and(Prompt::tool_confirmation) => {}
+                "enter"
+                    if self.prompt.as_ref().is_some_and(Prompt::raw_paste)
+                        && (!m.control
+                            || m.platform
+                            || m.alt
+                            || m.shift
+                            || !self.marked.is_empty()) => {}
                 "enter"
                     if matches!(
                         self.prompt.as_ref().map(|p| &p.mode),
-                        Some(Mode::DropUpload(_) | Mode::ConfirmFtProject(_))
+                        Some(
+                            Mode::DropUpload(_) | Mode::ConfirmFtProject(_) | Mode::ReloadLocal(_)
+                        )
                     ) && (!m.control
                         || m.platform
                         || m.shift != self.prompt.as_ref().is_some_and(Prompt::mount_consent)
@@ -531,33 +586,31 @@ impl Workspace {
                     if event.is_held
                         && matches!(
                             self.prompt.as_ref().map(|p| &p.mode),
-                            Some(Mode::Paste(_))
+                            Some(Mode::Paste(_) | Mode::Index(_))
                         ) => {}
                 "escape" | "enter" => return self.prompt_key(k, cx),
                 "u" if m.control
                     && !m.alt
-                    && !self.prompt.as_ref().is_some_and(Prompt::mount_consent) =>
+                    && self.prompt.as_ref().is_some_and(Prompt::editable) =>
                 {
-                    if let Some(Prompt {
-                        mode:
-                            Mode::RemoteDirectory { .. } | Mode::DropUpload(_) | Mode::FilterProfiles,
-                        value,
-                    }) = &mut self.prompt
+                    if let Some(p) = &mut self.prompt
+                        && matches!(
+                            p.mode,
+                            Mode::RemoteDirectory { .. }
+                                | Mode::DropUpload(_)
+                                | Mode::FilterProfiles
+                                | Mode::Index(_)
+                                | Mode::Ssh { .. }
+                        )
                     {
-                        value.clear();
+                        p.edit_value().clear();
                     }
                 }
                 "backspace" => {
                     if let Some(p) = &mut self.prompt
                         && p.editable()
                     {
-                        if let Mode::Quick(files) = &mut p.mode {
-                            files.reset();
-                        }
-                        if let Mode::Switch(index) = &mut p.mode {
-                            *index = 0;
-                        }
-                        p.value.pop();
+                        p.edit_value().pop();
                     }
                 }
                 _ => return,
@@ -985,7 +1038,7 @@ impl EntityInputHandler for Workspace {
     ) {
         self.marked.clear();
         if self.welcome.is_none() && !text.is_empty() && !text.contains(char::is_control) {
-            self.insert(text);
+            self.insert_text(text, true);
         }
         cx.notify();
     }
@@ -1032,6 +1085,31 @@ impl EntityInputHandler for Workspace {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn ssh_port_errors_stay_local_to_the_field_until_edited() {
+        use super::{Mode, Prompt};
+
+        for value in [
+            "dev@build:",
+            "dev@build:0",
+            "dev@build:65536",
+            "test@127.0.0.1:99999",
+            "dev@build:22x",
+            "dev@[::1]:-1",
+        ] {
+            let error = forge_remote::ssh(value).unwrap_err();
+            let mut prompt = Prompt {
+                mode: Mode::Ssh { error: Some(error) },
+                value: value.into(),
+            };
+            assert!(prompt.editable());
+            assert_eq!(prompt.ssh_error(), Some("端口必须是 1 到 65535 的整数"));
+            assert_eq!(prompt.value, value);
+            prompt.edit_value().pop();
+            assert_eq!(prompt.ssh_error(), None);
+        }
+    }
+
+    #[test]
     fn printable_prefix_matches_cell_width_with_control_and_mixed_text() {
         for text in ["", "abcdef  ", "A\tB\r\n", "x\u{7f}z", "a中🙂e\u{301}"] {
             for n in [0, 1, 2, 3, 5, usize::MAX] {
@@ -1040,7 +1118,7 @@ mod tests {
             }
         }
     }
-    use super::{Frame, selected_text, special};
+    use super::{Frame, special};
     #[test]
     fn ime_and_scroll_follow_wide_glyphs_and_settle_without_drift() {
         assert_eq!(super::ime_columns("中🙂a", 2), 2);
@@ -1068,10 +1146,9 @@ mod tests {
                 fg: 0,
                 bg: 0,
             }]],
-            cursor: None,
-            exited: false,
+            ..Default::default()
         };
-        assert_eq!(selected_text(&frame, (0, 3), (0, 1)), "中");
+        assert_eq!(frame.selected_text((0, 3), (0, 1)), "中");
     }
     #[test]
     fn special_keys() {

@@ -46,7 +46,7 @@ pub(crate) fn cover(forest: bool) -> Arc<gpui::Image> {
         FJORD.clone()
     }
 }
-const LANDSCAPES: [&str; 3] = ["雾林", "峡湾", "沙丘"];
+const LANDSCAPES: [&str; 4] = ["雾林", "峡湾", "沙丘", "北境"];
 
 #[derive(Clone)]
 enum Source {
@@ -62,6 +62,7 @@ pub struct Backdrop {
     image: Option<Prepared>,
     warning: Option<String>,
     opacity: u8,
+    hour: Option<crate::landscape::Hour>,
     pub chime: bool,
     pub minimal_tabs: bool,
 }
@@ -360,8 +361,16 @@ impl Backdrop {
             source: Some(Source::Landscape(index)),
             image: Some(image),
             opacity: 28,
+            hour: (index == 3).then(crate::landscape::Hour::now),
             ..Self::default()
         })
+    }
+
+    /// The Nordlys scene follows the local hour. True when the plate was
+    /// painted for a different phase of the day than the current one.
+    pub fn stale_hour(&self) -> bool {
+        self.hour
+            .is_some_and(|painted| painted != crate::landscape::Hour::now())
     }
 
     pub fn preset(&self) -> Option<usize> {

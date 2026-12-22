@@ -66,6 +66,8 @@ pub fn write_frame(writer: &mut impl Write, body: &[u8]) -> io::Result<()> {
 
 pub struct ToolProcess {
     child: Child,
+    #[cfg(target_os = "linux")]
+    private_group: bool,
     tx: SyncSender<Vec<u8>>,
     rx: Receiver<io::Result<Vec<u8>>>,
     #[cfg(windows)]
@@ -75,10 +77,31 @@ pub struct ToolProcess {
 impl ToolProcess {
     /// Spawn a trusted executable directly. The parent owns only its direct child.
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
+        Self::spawn_inner(command, false)
+    }
+
+    // A remote launcher may start a JVM or other children that inherit the
+    // pipes. Own that tree before the first protocol message is sent.
+    pub(crate) fn spawn_isolated(command: &mut Command) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+            Self::spawn_inner(command, true)
+        }
+        #[cfg(not(target_os = "linux"))]
+        Self::spawn_project(command)
+    }
+
+    fn spawn_inner(command: &mut Command, private_group: bool) -> io::Result<Self> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(if private_group {
+                Stdio::null()
+            } else {
+                Stdio::inherit()
+            })
             .spawn()?;
         let mut input = child.stdin.take().expect("piped stdin");
         let mut output = BufReader::new(child.stdout.take().expect("piped stdout"));
@@ -86,6 +109,8 @@ impl ToolProcess {
         let (incoming, rx) = mpsc::sync_channel(QUEUE_DEPTH);
         let proc = Self {
             child,
+            #[cfg(target_os = "linux")]
+            private_group,
             tx,
             rx,
             #[cfg(windows)]
@@ -156,6 +181,10 @@ impl ToolProcess {
         let start = std::time::Instant::now();
         loop {
             if let Some(status) = self.child.try_wait()? {
+                #[cfg(target_os = "linux")]
+                {
+                    self.private_group = false;
+                }
                 return Ok(status);
             }
             let remaining = timeout
@@ -166,6 +195,15 @@ impl ToolProcess {
     }
 
     pub fn close(&mut self) -> io::Result<()> {
+        // Reap only after signalling. While the direct child is still owned
+        // (including a zombie), its PID cannot be reused as another PGID.
+        #[cfg(target_os = "linux")]
+        if std::mem::take(&mut self.private_group)
+            && self.child.id() > 1
+            && let Some(pid) = rustix::process::Pid::from_raw(self.child.id() as i32)
+        {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
         if self.child.try_wait()?.is_none() {
             self.child.kill()?;
             self.child.wait()?;

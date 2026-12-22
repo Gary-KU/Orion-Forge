@@ -1,6 +1,7 @@
 //! Read v1 through v3 as migration sources. Only write v4 after explicit Apply.
 //! A damaged newer generation must never fall back to an older file.
 use super::{Face, Options, Typography, layout};
+use crate::ambience;
 use std::{
     path::{Path, PathBuf},
     str::FromStr,
@@ -43,6 +44,50 @@ fn read(dir: &Path, file: &str) -> Result<Option<Vec<u8>>, String> {
     let path = dir.join(file);
     layout::inspect(&path, true, true)?;
     layout::read_bytes(&path)
+}
+
+// Keep audio independent of the v1–v4 typography migration. Opening an old
+// workspace is silent and never rewrites it. Focus sessions are transient.
+const AUDIO_FILE: &str = "ambience-v1";
+const AUDIO_HEADER: &[u8] = b"ForgeTerm/Ambience/1\n";
+const BAD_AUDIO: &str = "声音设置无效，已保留原文件并关闭声音";
+impl ambience::Preferences {
+    fn load_at(dir: &Path) -> Result<(Self, Option<Vec<u8>>), String> {
+        let Some(bytes) = read(dir, AUDIO_FILE)? else {
+            return Ok((Self::default(), None));
+        };
+        if bytes.len() > 1024 {
+            return Err(BAD_AUDIO.into());
+        }
+        let p: Self = serde_json::from_slice(bytes.strip_prefix(AUDIO_HEADER).ok_or(BAD_AUDIO)?)
+            .map_err(|_| BAD_AUDIO)?;
+        if !p.valid() {
+            return Err(BAD_AUDIO.into());
+        }
+        Ok((p, Some(bytes)))
+    }
+    pub(crate) fn read() -> Result<Self, String> {
+        Self::load_at(&layout::config_directory()?).map(|(p, _)| p)
+    }
+    pub(super) fn save(self, expected: Self) -> Result<(), String> {
+        self.save_at(&layout::config_directory()?, expected)
+    }
+    fn save_at(self, dir: &Path, expected: Self) -> Result<(), String> {
+        if !self.valid() {
+            return Err(BAD_AUDIO.into());
+        }
+        let _guard = layout::lock(dir, true)?;
+        let (current, bytes) = Self::load_at(dir)?;
+        if current == self {
+            return Ok(());
+        }
+        if current != expected {
+            return Err("其他窗口已更新声音设置，未覆盖".into());
+        }
+        let mut next = AUDIO_HEADER.to_vec();
+        serde_json::to_writer(&mut next, &self).map_err(|_| BAD_AUDIO)?;
+        layout::commit(dir, AUDIO_FILE, bytes.as_deref(), &next)
+    }
 }
 
 fn flag(v: &str) -> Result<bool, String> {
@@ -250,6 +295,45 @@ mod tests {
         fs,
         hash::{BuildHasher, RandomState},
     };
+
+    #[test]
+    fn silent_legacy_audio_and_atomic_conflict_protection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let empty = ambience::Preferences::default();
+        assert_eq!(ambience::Preferences::load_at(&dir).unwrap(), (empty, None));
+        assert!(!empty.success && !empty.failure && !empty.enabled.contains(&true));
+        let mut p = empty;
+        p.minutes = 50;
+        p.success = true;
+        p.toggle(2).unwrap();
+        p.toggle(4).unwrap();
+        assert!(p.toggle(0).is_err());
+        p.save_at(&dir, empty).unwrap();
+        assert!(empty.save_at(&dir, empty).is_err());
+        assert_eq!(ambience::Preferences::load_at(&dir).unwrap().0, p);
+        p.master = 101;
+        assert!(!p.valid());
+        let file = dir.join(AUDIO_FILE);
+        // Legacy ambience-v1 records without `cue_style` default cleanly to Marimba.
+        fs::write(
+            &file,
+            b"ForgeTerm/Ambience/1\n{\"enabled\":[false,false,false,false,false],\"volume\":[55,55,55,55,55],\"master\":40,\"muted\":false,\"success\":true,\"failure\":false,\"minutes\":25}",
+        )
+        .unwrap();
+        let legacy = ambience::Preferences::load_at(&dir).unwrap().0;
+        assert!(legacy.success && legacy.cue_style == ambience::CueStyle::Marimba);
+        let mut wood = legacy;
+        wood.cue_style = ambience::CueStyle::WoodStone;
+        wood.save_at(&dir, legacy).unwrap();
+        assert_eq!(
+            ambience::Preferences::load_at(&dir).unwrap().0.cue_style,
+            ambience::CueStyle::WoodStone
+        );
+        fs::write(&file, b"ForgeTerm/Ambience/2\n{}").unwrap();
+        assert!(empty.save_at(&dir, empty).is_err());
+        assert_eq!(fs::read(file).unwrap(), b"ForgeTerm/Ambience/2\n{}");
+    }
 
     #[test]
     fn all_groups_round_trip_and_obey_bounds() {

@@ -230,6 +230,33 @@ fn fixture_link(base: &Path, target: &str, alias: &Path) -> bool {
 
 #[test]
 #[ignore = "requires FORGETERM_TEST_SFTP_SERVER local OpenSSH subsystem"]
+fn tool_stage_is_exclusive_and_bound_to_the_sftp_login() {
+    let server = PathBuf::from(std::env::var_os("FORGETERM_TEST_SFTP_SERVER").unwrap());
+    let fixture = Fixture(Staging::new().unwrap());
+    let home = fixture.0.0.join("home");
+    let token = "A123456789abcdefghijKLMN";
+    let stage = home
+        .join(crate::bundle::MANAGED)
+        .join(format!(".staging-{token}"));
+    fs::create_dir_all(&stage).unwrap();
+    let mut session = ReadSession::local_fixture(&server, &home).unwrap();
+    let login = server_path(&mut session);
+    let payload = stage.join("payload");
+    let mut send = |user: &str, id: &str, mut data: &[u8]| {
+        let size = data.len() as u64;
+        session.upload_tool_stage("fixture", user, id, &mut data, size)
+    };
+    let bytes = vec![42; 131_099];
+    assert!(send("/other", token, &bytes).is_err());
+    assert!(send(&login, "../tool", &bytes).is_err());
+    assert!(!payload.exists());
+    send(&login, token, &bytes).unwrap();
+    assert!(send(&login, token, b"replacement").is_err());
+    assert_eq!(fs::read(payload).unwrap(), bytes);
+}
+
+#[test]
+#[ignore = "requires FORGETERM_TEST_SFTP_SERVER local OpenSSH subsystem"]
 fn project_roots_reconnect_and_revalidate_realpath_in_local_fixture() {
     let server = PathBuf::from(std::env::var_os("FORGETERM_TEST_SFTP_SERVER").unwrap());
     let fixture = Fixture(Staging::new().unwrap());

@@ -3,6 +3,8 @@ use super::*;
 use crate::icons::icon;
 use crate::motion::{SESSION_HEADER, SESSION_ROW};
 
+mod search;
+
 // Keep the ordinal and glyph in one column. The row still owns its hit
 // target, hover, title truncation and dirty/split indicators. Right-align
 // ordinals so moving across 99/100 cannot shift the icon or title.
@@ -252,7 +254,7 @@ impl Workspace {
             .flex_none()
             .flex()
             .items_center()
-            .w(px(navigation_width()))
+            .w(px(self.navigation_width()))
             .h(px(34.))
             .rounded(px(9.))
             .bg(rgb(p.canvas))
@@ -549,14 +551,7 @@ impl Workspace {
                     ),
             );
             for (i, hit) in self.project.hits.iter().enumerate() {
-                let path = hit.path.strip_prefix(&self.cwd).unwrap_or(&hit.path);
-                side = side.child(self.button(
-                    2000 + i,
-                    format!("{}  {}", path.display(), hit.row + 1),
-                    "",
-                    Action::Hit(i),
-                    cx,
-                ));
+                side = side.child(self.search_hit(i, hit, cx));
             }
         }
         side
@@ -687,7 +682,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(BAR))
+            .w(px(self.rail_width()))
             .overflow_hidden()
             .h_full()
             .bg(rgb(p.surface))
@@ -702,14 +697,12 @@ impl Workspace {
                     .gap(px(10.))
                     .h(px(TOP))
                     .child(
-                        div()
-                            .id("brand-drag")
+                        native_caption("brand-drag", WindowControlArea::Drag)
                             .flex_1()
                             .h_full()
                             .flex()
                             .items_center()
                             .gap(px(10.))
-                            .window_control_area(WindowControlArea::Drag)
                             .child(icon("logo", 25., p.accent))
                             .child(
                                 div()
@@ -784,44 +777,78 @@ impl Workspace {
         side.child(divider(p))
             .child(
                 div()
-                    .id("theme-cycle")
                     .flex()
                     .flex_none()
                     .items_center()
                     .mx(px(10.))
-                    .px(px(10.))
-                    .gap(px(11.))
-                    .h(px(36.))
-                    .hover(move |d| d.bg(rgb(p.hover)))
-                    .rounded(px(4.))
-                    .cursor_pointer()
+                    .my(px(6.))
+                    .gap(px(4.))
+                    .h(px(34.))
                     .child(
                         div()
-                            .size(px(15.))
-                            .rounded_full()
-                            .bg(rgb(p.canvas))
-                            .border_1()
-                            .border_color(rgb(p.secondary))
+                            .id("theme-cycle")
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .child(div().size(px(7.)).rounded_full().bg(rgb(p.accent))),
+                            .px(px(9.))
+                            .gap(px(9.))
+                            .hover(move |d| d.bg(rgb(p.hover)))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .child(
+                                div()
+                                    .size(px(14.))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .bg(rgb(p.canvas))
+                                    .border_1()
+                                    .border_color(rgb(p.secondary))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(div().size(px(6.)).rounded_full().bg(rgb(p.accent))),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .font_family(fonts::UI)
+                                    .text_size(px(12.))
+                                    .child(self.theme.title()),
+                            )
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                w.focus(&s.focus);
+                                s.open_appearance(cx);
+                            })),
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .font_family(fonts::UI)
-                            .text_size(px(13.))
-                            .child(self.theme.name()),
-                    )
-                    .child(icon("right", 13., p.secondary))
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        w.focus(&s.focus);
-                        s.open_appearance(cx);
-                    })),
+                            .id("welcome-settings")
+                            .flex_none()
+                            .h_full()
+                            .px(px(9.))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.secondary))
+                            .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                            .child(icon("sliders", 14., p.secondary))
+                            .child("引导")
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                w.focus(&s.focus);
+                                s.act(Action::Welcome, cx);
+                            })),
+                    ),
             )
-            .child(self.button(63, "启动设置".into(), "", Action::Welcome, cx))
-            .child(div().h(px(13.)).flex_none())
+            .child(div().h(px(6.)).flex_none())
     }
     fn tool(
         &self,
@@ -1028,13 +1055,26 @@ impl Workspace {
             .flex_none()
             .h_full()
             .overflow_hidden()
+            .when(g.tab * (self.tabs.len() as f32) < g.width, |d| {
+                // Only the unoccupied tail can drag. Tabs keep click, drop
+                // and scroll handling even when there are hundreds of them.
+                d.child(
+                    native_caption("tab-tail-drag", WindowControlArea::Drag)
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .left(px(g.tab * self.tabs.len() as f32)),
+                )
+            })
             .child(strip)
             .when(!self.tabs.is_empty(), |d| {
-                let inset = (4. * self.motion.tab_entry()).round();
+                let full = (g.tab - 24.).max(20.);
+                let inset = (full * 0.25 * self.motion.tab_entry()).round();
                 d.child(
                     marker(p)
                         .left(px(self.motion.indicator() - offset + 12. + inset))
-                        .w(px(24. - 2. * inset)),
+                        .w(px((full - 2. * inset).max(12.))),
                 )
             })
             .on_scroll_wheel(cx.listener(move |s, event: &ScrollWheelEvent, _, cx| {
@@ -1076,7 +1116,12 @@ impl Workspace {
             .when(self.tabs.len() > 1, |d| {
                 d.child(self.tool("down", "", Action::Switch, cx))
             })
-            .child(div().flex_1().min_w_0())
+            .child(
+                native_caption("rail-gap-drag", WindowControlArea::Drag)
+                    .flex_1()
+                    .min_w_0()
+                    .h_full(),
+            )
             .child(self.tool(
                 "plus",
                 if compact { "" } else { "新建终端" },

@@ -3,14 +3,19 @@ use super::*;
 use backdrop::Backdrop;
 use std::sync::Arc;
 mod logs;
+mod sounds;
+pub(crate) use sounds::Sound;
 mod preview;
 mod storage;
 pub(crate) use logs::Log;
 
 #[derive(Default)]
 pub(super) struct Settings {
+    pub audio: ambience::Preferences,
+    pub focus_change: Option<bool>,
     pub page: usize,
     pub log_editor: bool,
+    pub rule_editor: logs::RuleEditor,
     pub log_draft: serial_log::Preferences,
     log_picker: Option<Rc<()>>,
     pub updates: support::Preferences,
@@ -33,6 +38,9 @@ pub(super) struct Settings {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Choice {
+    Index(language::index::Op),
+    Sound(Sound),
+    Sky(crate::weather::Sky),
     Log(Log),
     Support(support::Command),
     Page(usize),
@@ -47,7 +55,6 @@ pub(crate) enum Choice {
     Plain,
     Strength(u8),
     Chime,
-    Listen,
     Face(bool, Face),
     Wrap,
     Restore,
@@ -71,7 +78,7 @@ pub(crate) enum Choice {
 }
 impl Settings {
     pub(crate) fn gallery_columns(&self) -> usize {
-        if self.compact_gallery.get() { 4 } else { 6 }
+        if self.compact_gallery.get() { 5 } else { 7 }
     }
     pub(crate) fn can_restore_picture(&self) -> bool {
         self.original.as_ref().is_some_and(|(_, initial)| {
@@ -129,6 +136,8 @@ impl Workspace {
             self.appearance.error.clear();
             self.appearance.notice.clear();
             self.appearance.updates = self.support.prefs;
+            self.appearance.audio = self.audio.saved;
+            self.appearance.focus_change = None;
             self.appearance.log_draft = self.logging.prefs.clone();
             self.appearance.log_editor = false;
             self.appearance.fast_save = self.desk_index().and_then(|i| {
@@ -177,6 +186,48 @@ impl Workspace {
             });
         })
         .detach();
+        self.watch_daylight(cx);
+    }
+    /// Repaint the Nordlys fjord when the local hour crosses into dawn, day,
+    /// dusk or night. Checks every five minutes and never while the user is
+    /// previewing settings, so an open dialog is never changed underneath.
+    fn watch_daylight(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(300))
+                    .await;
+                let due = this.update(cx, |s, _| {
+                    s.appearance.backdrop.stale_hour()
+                        && !s.appearance_open()
+                        && !s.appearance.busy()
+                        && !s.appearance.restoring_picture
+                });
+                match due {
+                    Err(_) => break,
+                    Ok(false) => continue,
+                    Ok(true) => {}
+                }
+                let fresh = cx
+                    .background_executor()
+                    .spawn(async { Backdrop::landscape(3, &|| false) })
+                    .await;
+                let _ = this.update(cx, |s, cx| {
+                    let Ok(mut fresh) = fresh else { return };
+                    let old = &s.appearance.backdrop;
+                    if old.preset() != Some(3) || s.appearance_open() {
+                        return;
+                    }
+                    fresh.set_opacity(old.opacity());
+                    fresh.chime = old.chime;
+                    fresh.minimal_tabs = old.minimal_tabs;
+                    let previous = std::mem::replace(&mut s.appearance.backdrop, fresh);
+                    discard(&previous, &s.appearance.backdrop, cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
     pub(crate) fn appearance_key(&mut self, k: &str, cx: &mut Context<Self>) {
         if self.appearance.page != 0 {
@@ -211,9 +262,14 @@ impl Workspace {
         self.appearance.notice.clear();
         let previous = self.prefs;
         match choice {
+            Choice::Index(op) => self.ask_index(op),
+            Choice::Sound(op) => self.sound_choice(op),
             Choice::Log(action) => self.log_choice(action, cx),
             Choice::Support(op) => self.support_action(op, cx),
             Choice::Page(page) => {
+                if self.appearance.page == 7 && page != 7 && self.audio.preview.is_some() {
+                    self.audio.update(self.appearance.audio, None);
+                }
                 self.appearance.log_editor = false;
                 self.appearance.log_picker = None;
                 self.appearance.page = page;
@@ -281,7 +337,11 @@ impl Workspace {
                 Err(e) => self.appearance.error = e,
             },
             Choice::Defaults => {
+                self.appearance.audio = Default::default();
+                self.appearance.focus_change = Some(false);
+                self.audio.update(self.appearance.audio, None);
                 self.appearance.log_draft = Default::default();
+                self.appearance.rule_editor = Default::default();
                 self.appearance.log_picker = None;
                 if self.appearance.log_editor
                     && let Some(prompt) = &mut self.prompt
@@ -325,11 +385,7 @@ impl Workspace {
                 self.appearance.preview_strength = Some(self.appearance.backdrop.opacity());
             }
             Choice::Chime => self.appearance.backdrop.chime = !self.appearance.backdrop.chime,
-            Choice::Listen => {
-                if let Err(e) = chime::preview() {
-                    self.appearance.error = e;
-                }
-            }
+            Choice::Sky(sky) => self.weather.trigger(sky),
             Choice::Picture => self.pick_picture(cx),
             Choice::Scene(index) => self.preview_scene(index, cx),
             Choice::StopPreview => self.appearance.preview.cancel(),
@@ -369,6 +425,7 @@ impl Workspace {
         let update_prefs = (self.appearance.updates != self.support.prefs)
             .then_some((self.appearance.updates, self.support.prefs));
         if !apply {
+            self.audio.update(self.audio.saved, None);
             discard(&self.appearance.backdrop, &bg, cx);
             self.appearance.backdrop = bg;
             self.keys = self.appearance.keys.clone();
@@ -393,11 +450,11 @@ impl Workspace {
             });
             let selected = self.appearance.backdrop.clone();
             self.appearance.saving = true;
-            if selected.chime
-                && let Err(e) = chime::preview()
-            {
-                self.status = e;
-            }
+            let next_audio = self.appearance.audio;
+            let prior_audio = self.audio.saved;
+            let focus_change = self.appearance.focus_change.take();
+            self.audio.update(next_audio, None);
+            let play_apply = selected.chime;
             cx.spawn(async move |this, cx| {
                 let result = cx
                     .background_executor()
@@ -413,19 +470,39 @@ impl Workspace {
                         if let Some((next, old)) = update_prefs {
                             next.save(old)?;
                         }
-                        logs.map(|(next, old)| next.save(&old)).transpose()
+                        let logs = logs.map(|(next, old)| next.save(&old)).transpose()?;
+                        let sound = if next_audio != prior_audio {
+                            next_audio.save(prior_audio)
+                        } else {
+                            Ok(())
+                        };
+                        Ok::<_, String>((logs, sound))
                     })
                     .await;
                 let _ = this.update(cx, |s, cx| {
                     s.appearance.saving = false;
                     match result {
                         Err(e) => {
+                            s.audio.update(prior_audio, None);
                             if history_changed {
                                 s.prefs.history = s.appearance.prefs.history;
                             }
                             s.status = format!("设置已应用，部分偏好未保存。{e}");
                         }
-                        Ok(logs) => {
+                        Ok((logs, sound)) => {
+                            match sound {
+                                Ok(()) => {
+                                    s.audio.saved = next_audio;
+                                    s.audio.update(next_audio, focus_change);
+                                    if play_apply {
+                                        s.audio.cue(true);
+                                    }
+                                }
+                                Err(e) => {
+                                    s.audio.update(prior_audio, None);
+                                    s.status = format!("声音设置未保存 · {e}");
+                                }
+                            }
                             if let Some(config) = logs {
                                 s.logging = config;
                                 for tab in &s.tabs {
@@ -708,9 +785,11 @@ mod tests {
     #[test]
     fn navigation_tracks_the_displayed_columns_and_skips_empty_tiles() {
         let settings = Settings::default();
-        for (compact, columns) in [(true, 4), (false, 6)] {
+        for (compact, columns) in [(true, 5), (false, 7)] {
             settings.compact_gallery.set(compact);
             assert_eq!(settings.gallery_columns(), columns);
+        }
+        for columns in [4, 5, 6, 7] {
             for count in [Theme::ALL.len(), 1, 10, 13, 15] {
                 let step = |i, key| gallery_index(i, key, columns, count).unwrap();
                 for i in 0..count {

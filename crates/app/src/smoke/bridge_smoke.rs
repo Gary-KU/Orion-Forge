@@ -6,6 +6,7 @@ use std::{env, fs};
 #[cfg(windows)]
 mod clear;
 mod grants;
+mod revisions;
 pub(super) use grants::fixture_path;
 
 pub(super) fn shortcut(
@@ -766,6 +767,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     .unwrap();
     settle(window, view, cx).await;
     open_targets(window, view, cx).await;
+    revisions::run(window, view, cx, &project).await;
     let listing = view
         .update(cx, |s, cx| {
             let f = s

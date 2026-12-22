@@ -42,7 +42,7 @@ fn command(host: &str) -> Result<Command, String> {
 impl Workspace {
     // desk_index checks both host and editor owner. Pin that identity across
     // the consent prompt as well as the asynchronous request.
-    fn live_intel_owner(&self) -> Option<Weak<()>> {
+    pub(super) fn live_intel_owner(&self) -> Option<Weak<()>> {
         let shell = self.tabs.get(self.desk_index()?)?;
         let Content::Shell(sh) = &shell.content else {
             return None;
@@ -60,6 +60,13 @@ impl Workspace {
         let Some(file) = e.origin.remote() else {
             return;
         };
+        if definition
+            && !css_path(&e.origin.language_path())
+            && (self.project_for(file).is_some() || !intel::supported(&file.path))
+        {
+            self.ask_index(index::Op::Definition);
+            return;
+        }
         if !intel::supported(&file.path) {
             self.status = "远程语言服务支持 CSS、SCSS、Less 和 C/C++ 普通文档".into();
             return;

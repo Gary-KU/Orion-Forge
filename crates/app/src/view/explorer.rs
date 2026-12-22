@@ -195,9 +195,11 @@ impl Workspace {
                     .child("没有可见文件"),
             );
         } else {
+            // Keep the viewport when replacing an immutable listing. Row
+            // clicks still carry the exact snapshot to reject stale indices.
             let key = ElementId::NamedInteger(
-                "remote-entries".into(),
-                Rc::as_ptr(&folder) as usize as u64,
+                format!("remote-entries:{}", folder.path).into(),
+                d.owner().as_ptr() as usize as u64,
             );
             panel = panel.child(
                 uniform_list(

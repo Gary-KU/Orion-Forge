@@ -5,6 +5,10 @@ mod copy;
 pub mod diff;
 mod drafts;
 mod edit;
+mod graphemes;
+
+/// Stable conflict message shared with clients of the string-based save API.
+pub const LOCAL_SAVE_CONFLICT: &str = "File changed on disk. Reload before saving.";
 mod highlight;
 pub mod pages;
 mod remote;
@@ -18,9 +22,11 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 pub use syntax::{Syntax, SyntaxInput, analyze};
 
 const UNDO_LIMIT: usize = 512;
+const TYPING_PAUSE: Duration = Duration::from_millis(750);
 
 #[derive(Clone)]
 struct Snapshot {
@@ -55,6 +61,7 @@ pub struct Document {
     explicit_newline: bool,
     undo: VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
+    typing: Option<(Instant, usize)>,
 }
 
 impl Document {
@@ -132,6 +139,7 @@ impl Document {
             explicit_newline: first_line.is_some(),
             undo: VecDeque::new(),
             redo: Vec::new(),
+            typing: None,
         }
     }
 
@@ -192,7 +200,7 @@ impl Document {
             Some(disk.as_str())
         };
         if !original.is_some_and(|text| local.baseline == text) {
-            return Err(Error::other("File changed on disk. Reload before saving."));
+            return Err(Error::other(LOCAL_SAVE_CONFLICT));
         }
         file.persist(&local.path).map_err(|e| e.error)?;
         Ok(())
@@ -320,34 +328,22 @@ impl Document {
             self.state.row = row;
             self.state.col = self.preferred_col.min(self.width(row));
         }
-        if dx == 0 {
-            return;
-        }
-        let (mut row, mut col) = self.cursor();
-        let mut distance = dx.unsigned_abs() as usize;
-        if dx > 0 {
-            while distance > self.width(row) - col && row + 1 < self.line_count() {
-                distance -= self.width(row) - col + 1;
-                row += 1;
-                col = 0;
-            }
-            self.set_cursor(row, col.saturating_add(distance));
-        } else {
-            while distance > col && row > 0 {
-                distance -= col + 1;
-                row -= 1;
-                col = self.width(row);
-            }
-            self.set_cursor(row, col.saturating_sub(distance));
+        if dx != 0 {
+            self.seek(graphemes::advance(&self.state.text, self.offset(), dx));
         }
     }
 
     fn checkpoint(&mut self) {
+        self.typing = None;
         if self.undo.len() == UNDO_LIMIT {
             self.undo.pop_front();
         }
         self.undo.push_back(self.state.clone());
         self.redo.clear();
+        self.advance_revision();
+    }
+
+    fn advance_revision(&mut self) {
         self.state.revision = self.next_revision;
         self.next_revision += 1;
     }
@@ -385,6 +381,41 @@ impl Document {
         let _ = self.insert_checked(s);
     }
 
+    /// Keyboard/IME commits only. Pasting even a single character uses
+    /// insert_checked so it always has an independent undo boundary.
+    pub fn type_text(&mut self, s: &str) -> Result<(), String> {
+        self.type_text_at(s, Instant::now())
+    }
+
+    fn type_text_at(&mut self, s: &str, now: Instant) -> Result<(), String> {
+        let Some(ch) = s
+            .chars()
+            .next()
+            .filter(|c| c.len_utf8() == s.len() && !c.is_control())
+        else {
+            return self.insert_checked(s);
+        };
+        if self.page.is_some() || self.selection().is_some() || !self.state.secondary.is_empty() {
+            return self.insert_checked(s);
+        }
+        let at = self.offset();
+        if self.dirty()
+            && self
+                .typing
+                .is_some_and(|(last, end)| end == at && now.duration_since(last) < TYPING_PAUSE)
+        {
+            // Undo groups share a checkpoint, never a revision. Stale LSP
+            // replies, diffs and save acknowledgments must still be rejected.
+            self.advance_revision();
+        } else {
+            self.checkpoint();
+        }
+        self.state.text.insert_char(at, ch);
+        self.seek(at + 1);
+        self.typing = Some((now, at + 1));
+        Ok(())
+    }
+
     pub fn insert_checked(&mut self, s: &str) -> Result<(), String> {
         if s.is_empty() {
             return Ok(());
@@ -403,7 +434,7 @@ impl Document {
         Ok(())
     }
 
-    /// A whole CRLF is one logical cursor step and one undo action.
+    /// One extended grapheme (including CRLF) is one undoable deletion.
     fn erase(&mut self, direction: i32) {
         if self.page.is_some() {
             return;
@@ -416,13 +447,9 @@ impl Document {
             self.replace_range(range, "");
             return;
         }
-        let start = self.offset();
-        let original = self.cursor();
-        self.move_by(direction, 0);
-        let end = self.offset();
-        self.set_cursor(original.0, original.1);
-        if start != end {
-            self.replace_range(start.min(end)..start.max(end), "");
+        let range = graphemes::erase_span(&self.state.text, self.offset(), direction);
+        if !range.is_empty() {
+            self.replace_range(range, "");
         }
     }
 
@@ -435,6 +462,7 @@ impl Document {
     }
 
     pub fn undo(&mut self) {
+        self.typing = None;
         if let Some(previous) = self.undo.pop_back() {
             self.redo.push(std::mem::replace(&mut self.state, previous));
             self.preferred_col = self.state.col;
@@ -442,6 +470,7 @@ impl Document {
     }
 
     pub fn redo(&mut self) {
+        self.typing = None;
         if let Some(next) = self.redo.pop() {
             self.undo
                 .push_back(std::mem::replace(&mut self.state, next));

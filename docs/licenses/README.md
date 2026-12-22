@@ -59,11 +59,21 @@
 | unicode-ident 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | AND |
 | unicode-properties 0.1.5 | (MIT OR Apache-2.0) AND Unicode-3.0 | AND |
 
+## 可选的远程开发工具
+
+这些工具作为独立的外部程序运行，默认安装包不包含其二进制。下列核对项独立于 Cargo 清单。分发附带工具的安装包前，应核实所用版本、构建依赖及二进制来源，保留对应的源代码、版权和许可证记录。
+
+| 外部工具 | 随附与复核要求 |
+|---|---|
+| [clangd 与配套头文件](https://www.llvm.org/docs/DeveloperPolicy.html#licensing) | Apache-2.0 WITH LLVM-exception。随包保留 `LICENSE.TXT`，核对修改声明、NOTICE 和其他适用的第三方许可。 |
+| [Universal Ctags](https://github.com/universal-ctags/ctags/blob/master/COPYING) | GPL-2.0。独立可执行文件，不静态链接到 ForgeTerm。保留 `COPYING`，按 GPL 第 3 节提供该构建的完整对应源码或满足适用条件的书面要约。单独提供许可证文件无法履行源码义务。 |
+| [Eclipse JDT Language Server](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/main/LICENSE) | EPL-2.0。只配置服务器已有的工具，不分发 JDT LS 或 JDK。若另行再分发，须单独核对 EPL、第三方组件及 JDK 授权。 |
+
 ## 复现与覆盖范围
 
 在工作区根目录使用 PowerShell 7.4 或更新版本并准备好 Cargo 离线缓存。运行 `pwsh -NoProfile -File ./docs/licenses/collect.ps1` 重新生成文件，或加 `-Check` 只比较现有内容。归档固定时间戳和文件顺序，压缩字节可能随 .NET 版本变化。
 
 脚本调用 `cargo metadata --locked --filter-platform x86_64-pc-windows-msvc --format-version 1 --offline`，使用默认功能，排除工作区成员，纳入依赖图中的构建、开发和传递依赖。按包名、版本和来源去重，不保证所有清单项都进入最终 EXE。只匹配 crate 顶层普通文件 LICENSE*、COPYING* 和 NOTICE*，忽略大小写。未递归扫描内嵌第三方源码、资源、字体、工具链和外部程序。若随包分发这些内容，应另做清点。
 
-- Cargo.lock SHA-256 为 `ca3d774438a73edf60035d6b4305406846eadbc4b2d7474f0ef9bc43c5933622`。
+- Cargo.lock SHA-256 为 `c7669f51d019c97f5a423bf0b43aba348e1409e49c3308aaf35e19d83e28fb01`。
 - notices.zip SHA-256 为 `44f41e42834b72665836ba7bf3873688588f635990133864b9d1db60be348d8a`。

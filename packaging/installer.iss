@@ -23,6 +23,9 @@ DirExistsWarning=no
 DisableProgramGroupPage=yes
 UsePreviousAppDir=no
 UsePreviousLanguage=no
+#ifdef WithTools
+UsePreviousSetupType=no
+#endif
 CloseApplications=no
 RestartApplications=no
 UninstallDisplayName={code:InstalledName}
@@ -88,6 +91,31 @@ english.Unsafe=Use a separate local folder. Drive roots, network drives, links a
 zhcn.Unsafe=请选择独立的本地目录。不支持磁盘根目录、网络盘、链接或嵌套安装。
 english.Runtime=The Microsoft Visual C++ x64 runtime is required. Install the runtime from Microsoft and try again.
 zhcn.Runtime=缺少 Microsoft Visual C++ x64 运行库。请从微软官网安装后重试。
+#ifdef WithTools
+english.StandardType=ForgeTerm only
+zhcn.StandardType=仅 ForgeTerm
+english.CustomType=Choose optional offline tools
+zhcn.CustomType=自选离线工具
+english.ClangdBundle=Include Linux clangd bundle (C/C++/Kernel/AOSP Native)
+zhcn.ClangdBundle=附带远程 Linux clangd 离线包（C/C++/Kernel/AOSP Native）
+english.CtagsBundle=Include Linux universal-ctags bundle (AOSP Java/Kotlin/DTS)
+zhcn.CtagsBundle=附带远程 Linux universal-ctags 离线包（AOSP Java/Kotlin/DTS 免编译索引）
+english.ToolExists=An offline tool directory already exists or is unsafe. Deselect the component or move the old directory first.
+zhcn.ToolExists=离线工具目录已存在或路径不安全。请取消勾选相应组件，或先移走原目录。
+
+[Types]
+Name: "standard"; Description: "{cm:StandardType}"
+Name: "custom"; Description: "{cm:CustomType}"; Flags: iscustom
+
+[Components]
+Name: "main"; Description: "ForgeTerm"; Types: standard custom; Flags: fixed
+#ifdef ClangdBundle
+Name: "clangd"; Description: "{cm:ClangdBundle}"
+#endif
+#ifdef CtagsBundle
+Name: "ctags"; Description: "{cm:CtagsBundle}"
+#endif
+#endif
 
 [Files]
 Source: "{#Payload}"; DestDir: "{app}"; DestName: "ForgeTerm.exe"; Flags: ignoreversion; Check: NeedPayload
@@ -97,6 +125,12 @@ Source: "..\docs\licenses\notices.zip"; DestDir: "{app}\docs\licenses"; Flags: i
 Source: "..\docs\licenses\packages.csv"; DestDir: "{app}\docs\licenses"; Flags: ignoreversion
 Source: "..\docs\licenses\files.csv"; DestDir: "{app}\docs\licenses"; Flags: ignoreversion
 Source: "..\docs\licenses\README.md"; DestDir: "{app}\docs\licenses"; Flags: ignoreversion
+#ifdef ClangdBundle
+Source: "{#ClangdBundle}\*"; DestDir: "{app}\tools\clangd-linux-{#ClangdArch}"; Components: clangd; Flags: ignoreversion recursesubdirs
+#endif
+#ifdef CtagsBundle
+Source: "{#CtagsBundle}\*"; DestDir: "{app}\tools\ctags-linux-{#CtagsArch}"; Components: ctags; Flags: ignoreversion recursesubdirs
+#endif
 
 [Icons]
 Name: "{userprograms}\{code:ShortcutName}"; Filename: "{app}\ForgeTerm.exe"; AppUserModelID: "OrionForge.ForgeTerm"; WorkingDir: "{%USERPROFILE}"; Check: not ExtractOnly

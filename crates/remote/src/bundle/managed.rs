@@ -1,0 +1,78 @@
+use std::path::{Path, PathBuf};
+
+#[cfg(not(target_os = "linux"))]
+pub fn managed(_home: &Path, _name: &str) -> Vec<(String, PathBuf)> {
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+pub fn managed(home: &Path, name: &str) -> Vec<(String, PathBuf)> {
+    use super::{MANAGED, MARKER, ordinary_dir, read_manifest, supported, version_ok};
+    use std::os::unix::fs::MetadataExt;
+    let uid = rustix::process::geteuid().as_raw();
+    if uid == 0 || !supported(name) || ordinary_dir(home).is_err() {
+        return Vec::new();
+    }
+    let clean = |p: &Path, dir: bool| {
+        p.symlink_metadata().is_ok_and(|m| {
+            m.uid() == uid
+                && m.mode() & 0o7022 == 0
+                && if dir {
+                    m.is_dir()
+                } else {
+                    m.is_file() && m.nlink() == 1
+                }
+        })
+    };
+    let mut folder = home.to_path_buf();
+    for segment in MANAGED.split('/').chain([name]) {
+        if !clean(&folder, true) {
+            return Vec::new();
+        }
+        folder.push(segment);
+    }
+    if !clean(&folder, true) {
+        return Vec::new();
+    }
+    let Ok(entries) = folder.read_dir() else {
+        return Vec::new();
+    };
+    let mut versions = Vec::new();
+    for entry in entries.take(256).flatten() {
+        let Ok(version) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !version_ok(&version) {
+            continue;
+        }
+        let root = entry.path();
+        let marker = root.join(MARKER);
+        if !clean(&root, true) || !clean(&marker, false) || !clean(&root.join("bin"), true) {
+            continue;
+        }
+        let Ok(m) = read_manifest(&marker) else {
+            continue;
+        };
+        if m.version != version || m.require(name, std::env::consts::ARCH).is_err() {
+            continue;
+        }
+        let bin = root.join(&m.entry);
+        if clean(&bin, false) && bin.metadata().is_ok_and(|attr| attr.mode() & 0o100 != 0) {
+            versions.push((version, bin));
+        }
+    }
+    let order = |s: &str| {
+        s.split('.')
+            .take(4)
+            .map(|v| {
+                v.split(|c: char| !c.is_ascii_digit())
+                    .next()
+                    .unwrap_or("")
+                    .parse::<u64>()
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+    };
+    versions.sort_by_cached_key(|(v, _)| std::cmp::Reverse((order(v), v.clone())));
+    versions
+}

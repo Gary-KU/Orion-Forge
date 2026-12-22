@@ -1,4 +1,24 @@
 use super::*;
+use std::time::{Duration, Instant};
+
+impl Hub {
+    // Opening a tab moves both host lists under the pointer. Track the gesture
+    // across rows, including small slips outside the OS double-click rectangle.
+    pub(crate) fn accept_connection_click(&mut self, event: &ClickEvent, now: Instant) -> bool {
+        if !event.standard_click() {
+            return false;
+        }
+        let Some(at) = event.mouse_position() else {
+            return true;
+        };
+        let previous = self.last_connection_click.replace((now, at));
+        event.click_count() == 1
+            && !previous.is_some_and(|(then, pos)| {
+                now.duration_since(then) < Duration::from_millis(650)
+                    && (at - pos).magnitude() <= 8.
+            })
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct HostDrag {
@@ -249,7 +269,13 @@ impl Workspace {
                                 .font_family(fonts::mono())
                                 .child(crate::view::labels::fit(&entry.label, 17)),
                         )
-                        .on_click(cx.listener(move |s, _, w, cx| {
+                        .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                            if s.prompt.is_some()
+                                || s.picker.is_some()
+                                || !s.hub.accept_connection_click(e, Instant::now())
+                            {
+                                return;
+                            }
                             w.focus(&s.focus);
                             s.hub_action(action.clone(), cx);
                         })),
@@ -296,5 +322,48 @@ impl Workspace {
             ..Default::default()
         });
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, Hub, Instant};
+    use gpui::{ClickEvent, MouseClickEvent, point, px};
+
+    fn click(y: f32, count: usize) -> ClickEvent {
+        let mut mouse = MouseClickEvent::default();
+        mouse.down.position = point(px(80.), px(y));
+        mouse.up.position = mouse.down.position;
+        mouse.down.click_count = count;
+        mouse.up.click_count = count;
+        ClickEvent::Mouse(mouse)
+    }
+
+    #[test]
+    fn host_reflow_cannot_retarget_a_repeated_click() {
+        let now = Instant::now();
+        for row in [30., 35.] {
+            let mut hub = Hub::default();
+            // Opening SSH from a local tab adds a tab row and a project button.
+            let y = 4.5 * row;
+            let shifted = y - crate::motion::SESSION_ROW - row;
+            assert_eq!((shifted / row) as usize, 2);
+            assert!(hub.accept_connection_click(&click(y, 1), now));
+            assert!(!hub.accept_connection_click(&click(y, 2), now + Duration::from_millis(200)));
+            assert!(
+                !hub.accept_connection_click(&click(y + 6., 1), now + Duration::from_millis(700))
+            );
+            assert!(hub.accept_connection_click(&click(y, 1), now + Duration::from_millis(1400)));
+        }
+    }
+
+    #[test]
+    fn deliberate_row_change_and_keyboard_activation_stay_immediate() {
+        let now = Instant::now();
+        let mut hub = Hub::default();
+        assert!(hub.accept_connection_click(&click(100., 1), now));
+        assert!(hub.accept_connection_click(&click(130., 1), now));
+        assert!(hub.accept_connection_click(&ClickEvent::default(), now));
+        assert!(!hub.accept_connection_click(&click(130., 3), now + Duration::from_secs(1)));
     }
 }

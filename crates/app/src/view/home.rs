@@ -50,6 +50,13 @@ impl Workspace {
             (width - 36.).clamp(0., 438.)
         };
         let figure = (measure * 0.405).min((height - 128.).max(0.) * 0.9);
+        let hour = crate::landscape::Hour::now();
+        let (moment, quiet) = match hour {
+            crate::landscape::Hour::Dawn => ("晨光微亮", "一切安静 · 按 Ctrl+Shift+T 开始新的一天"),
+            crate::landscape::Hour::Day => ("北境工作台", "简洁、专注 · 让终端与代码在同一张桌面"),
+            crate::landscape::Hour::Dusk => ("暮色渐沉", "天色转暖 · 适合收尾今天的改动"),
+            crate::landscape::Hour::Night => ("极夜时刻", "小屋已亮灯 · 按 Ctrl+Shift+T 生一堆火"),
+        };
         let mut sheet = div().flex().flex_col().w(px(measure)).child(
             div()
                 .flex()
@@ -63,36 +70,45 @@ impl Workspace {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(11.))
-                        .child(icon("logo", 21., p.accent))
+                        .gap(px(9.))
+                        .child(div().size(px(6.)).rounded_full().bg(rgb(p.accent)))
                         .child(
                             div()
-                                .text_size(px(17.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("ForgeTerm"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.secondary))
-                                .child("工作台"),
+                                .child(moment),
                         ),
                 )
                 .child(
                     div()
                         .font_family(fonts::mono())
                         .text_size(px(12.))
-                        .text_color(rgb(p.secondary))
+                        .text_color(rgb(p.muted))
                         .child(concat!("v", env!("CARGO_PKG_VERSION"))),
                 ),
         );
         let mut links = div().flex().flex_col().flex_1().min_w_0().child(
             div()
-                .text_size(px(if compact { 23. } else { 31. }))
-                .font_weight(FontWeight::SEMIBOLD)
-                .line_height(px(if compact { 30. } else { 44. }))
-                .mb(px(if compact { 8. } else { 20. }))
-                .child("开始工作"),
+                .flex()
+                .flex_col()
+                .gap(px(if compact { 2. } else { 5. }))
+                .mb(px(if compact { 8. } else { 18. }))
+                .child(
+                    div()
+                        .text_size(px(if compact { 23. } else { 31. }))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_height(px(if compact { 30. } else { 40. }))
+                        .child("开始工作"),
+                )
+                .when(!compact, |d| {
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.secondary))
+                            .child(quiet),
+                    )
+                }),
         );
         let items = self.home_items();
         for (i, (title, hint, action)) in items.into_iter().enumerate() {

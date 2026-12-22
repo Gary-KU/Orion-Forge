@@ -1,14 +1,18 @@
-# ForgeTerm 0.14.0 · RK3566 工作流预览 / Windows x64
+# ForgeTerm 0.14.1 · RK3566 工作流预览 / Windows x64
 
 Orion Forge 仓库中的 Rust 原生终端和编辑工作区。使用 GPUI、Alacritty 终端内核和 Rope 文本缓冲区。
+
+## 0.14.1 交互修订
+
+拖动顶栏空白或左上角品牌区移动窗口。拖动左侧栏边界调整宽度，双击恢复默认值。全文结果显示行号和命中摘录，悬停查看路径，单击定位到匹配文字。SSH 地址校验失败可在原输入框直接更正。详见[变更与验收记录](docs/phases/14-1-window.md)。
 
 ## 0.14.0 内核开发
 
 SSH Bash 会话的状态栏显示命令耗时与退出码，10 秒及以上任务可触发 Windows 完成通知。启用会话历史后按 **Ctrl+R** 模糊搜索。在远程树按住 **Shift** 点击日志文件，用 **F4** 追踪、**F8** 定位错误。往已确认的挂载项目拖入文件时，需单独批准本次上传。详见[使用与验证记录](docs/phases/14-kernel.md)。
 
-## 0.14.0 安装与便携版
+## 0.14.1 安装与便携版
 
-运行 **ForgeTerm-Setup-0.14.0-x64.exe**，在「选择安装位置」确认目录，或解压便携包后运行 **ForgeTerm.exe**。可先查看 [ft 实战手册](docs/guides/ft.md)、[进阶指南](docs/guides/productivity.md) 和 [0.12 验收记录](docs/phases/rk3566-d.md)。参见 [RK3566 工作流、快捷键及测试范围](docs/phases/rk3566-c.md)、[远程服务配置](crates/remote-agent/CLANGD.md) 和 [文件清单](docs/phases/rk3566-changes.md)。代理需在 Linux 服务端按配套源码构建。请先阅读新版的草稿暂存和会话授权说明。
+运行 **ForgeTerm-Setup-0.14.1-x64.exe**，在「选择安装位置」确认目录，或直接运行单独提供的 **ForgeTerm.exe**。可先查看 [ft 实战手册](docs/guides/ft.md)、[进阶指南](docs/guides/productivity.md) 和 [0.12 验收记录](docs/phases/rk3566-d.md)。参见 [RK3566 工作流、快捷键及测试范围](docs/phases/rk3566-c.md)、[远程服务配置](crates/remote-agent/CLANGD.md) 和 [文件清单](docs/phases/rk3566-changes.md)。代理需在 Linux 服务端按配套源码构建。请先阅读新版的草稿暂存和会话授权说明。
 
 在 `ft` 打开的代码中按 **Esc** 可回到发起操作的 SSH 会话，文件与修改保留。按 **Ctrl+,** 在「工作区 → 动态效果」中预览「细腻」，默认维持「标准」。详见 [0.13.3 动效与 Esc 说明](docs/phases/13-3-motion.md)。
 
@@ -67,11 +71,12 @@ SSH Bash 会话的状态栏显示命令耗时与退出码，10 秒及以上任�
 | 本地工作区 | 侧栏「保存布局」记录目录、本地文件位置和分屏。「恢复布局」确认后合并已有标签。不会保存正文、终端或远程凭据。布局内的文件路径为明文 |
 | 语法着色 | .rs 和 .css 正文不超过 1 MiB 时使用 Tree-sitter。状态栏显示解析状态。其他文档和等待解析时使用逐行着色 |
 | 重新连接 | 交互 SSH 或 SFTP 退出后，点「重新连接」打开新标签。图形 SFTP 对瞬时失败的只读请求最多重试一次，不重放写操作 |
-| 复制与粘贴 | 拖选后 Ctrl+Shift+C，未选中时复制当前屏幕。Ctrl+Shift+V 粘贴。包含控制字符时要求确认。Ctrl+C 在终端发送中断 |
+| 复制与粘贴 | Ctrl+Shift+C 复制选区或当前屏幕，自动折行会拼回原行。Ctrl+Shift+V 粘贴，多行需确认。终端启用括号粘贴时不追加回车。未启用时 Ctrl+Enter 才会按原文发送，换行可能立即执行命令。Esc 取消。Ctrl+C 在终端发送中断 |
+| 本地文件变更 | 重新激活窗口时检查活动文本。Ctrl+Shift+R 从磁盘重新加载，若有未保存内容，先按 Esc 取消并用 Ctrl+Shift+S 另存副本，或按 Ctrl+Enter 确认放弃修改 |
 | 连接 | 新建 SSH 或 SFTP，输入 user@host:port 或 SSH 配置别名。需要系统 OpenSSH。交互式 SFTP 支持 get、put 等操作 |
 | 收藏 | 在「收藏 SSH」或「收藏 SFTP」输入 `测试机 \| dev@board:22`，用「我的收藏」连接，Delete 确认删除。只保存显示名和目标，不保存密码 |
 | 远程文件 | 「远程文件」进入图形浏览，要求已信任的 SSH 主机和公钥认证。方向键选择，Enter 进入目录或下载，R 刷新，U 选择本地文件上传，重名停止 |
-| 远程编辑 | 选中文件按 E 打开 1 MiB 以内的 UTF-8 文本。Ctrl+S 确认发布新修订，若远端原文发生变化会停止。用 Ctrl+Shift+S 在本地另存副本 |
+| 远程编辑 | 选中文件按 E 打开 1 MiB 以内的 UTF-8 文本。修订模式下 Ctrl+S 打开审核，Ctrl+R 发布新修订，成功后同步当前会话对应目录。远端原文发生变化时停止。用 Ctrl+Shift+S 在本地另存副本 |
 | 传输队列 | 侧栏查看上传、下载和发布记录。每窗口串行，最多 16 项，Delete 取消等待项。选定上传文件后程序在本机暂存快照，请预留磁盘空间 |
 | 代码导航 | F12 查定义，Shift+F12 查引用。CSS、SCSS、Less 自定义属性内置查找。Rust、C/C++、JS/TS 支持外部语言服务，仅在手动打开项目和授权后启动。用方向键和 Enter 选择，Esc 取消，Alt+← 返回 |
 | 代码补全 | CSS、SCSS、Less 文件中按 Ctrl+Space，方向键选择，Tab 或 Enter 接受。补全和普通文档内 F12 会把当前文档文本交给本机可信 CSS 服务，JS 版本需要 Node.js。本地服务按窗口复用，空闲 60 秒释放 |

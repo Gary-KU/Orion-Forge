@@ -90,7 +90,7 @@ fn spans(
     let ansi = skin.ansi();
     rules
         .hits(text)
-        .map(|(range, ink)| (range, ansi[ink]))
+        .map(|(range, ink)| (range, ink.resolve(&ansi)))
         .collect()
 }
 

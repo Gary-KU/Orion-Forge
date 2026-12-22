@@ -1,8 +1,118 @@
 use crate::{Document, indent_for_path, tab_advance};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 fn doc(text: &str) -> Document {
     Document::from_remote(text).unwrap()
+}
+
+#[test]
+fn arrows_selection_and_erase_keep_user_characters_whole() {
+    for glyph in ["👍🏽", "👩‍💻", "🇨🇳", "e\u{301}", "❤️", "1️⃣"] {
+        let text = format!("A{glyph}B");
+        let mut d = doc(&text);
+        let end = 1 + glyph.chars().count();
+        d.set_cursor(0, usize::MAX);
+        d.move_by(-1, 0);
+        assert_eq!(d.cursor(), (0, end));
+        d.backspace();
+        assert_eq!(d.line(0), "AB");
+        d.undo();
+        assert_eq!(d.line(0), text);
+        d.move_by(-1, 0);
+        assert_eq!(d.cursor(), (0, 1));
+        d.extend_by(1, 0);
+        assert_eq!(d.selected_text().as_deref(), Some(glyph));
+        d.move_by(-1, 0);
+        d.delete();
+        assert_eq!(d.line(0), "AB");
+        d.undo();
+        d.select_word(0, 2);
+        assert_eq!(d.selected_text().as_deref(), Some(glyph));
+        d.set_cursor(0, 2);
+        d.backspace();
+        assert_eq!(d.line(0), "AB");
+    }
+}
+
+#[test]
+fn motion_and_erase_span_rope_chunks_and_multiple_carets() {
+    let glyph = format!("👩{}‍💻", "\u{301}".repeat(1500));
+    let mut d = doc(&format!("A{glyph}\r\nB"));
+    assert!(d.state.text.chunks().count() > 2);
+    d.move_by(3, 0);
+    assert_eq!(d.cursor(), (1, 0));
+    d.move_by(-2, 0);
+    assert_eq!(d.cursor(), (0, 1));
+    d.delete();
+    assert_eq!(d.export_text().unwrap(), "A\r\nB");
+
+    let mut d = doc("x x");
+    d.select_next_occurrence();
+    d.select_next_occurrence();
+    d.insert("👍🏽");
+    d.backspace();
+    assert_eq!(d.line(0), " ");
+    d.undo();
+    assert_eq!(d.line(0), "👍🏽 👍🏽");
+}
+
+#[test]
+fn consecutive_typing_shares_undo_but_not_revision() {
+    let mut d = doc("");
+    let now = Instant::now();
+    for (i, key) in ["h", "e", "l", "l", "o"].into_iter().enumerate() {
+        let revision = d.stamp().0;
+        d.type_text_at(key, now + Duration::from_millis(i as u64 * 220))
+            .unwrap();
+        assert_ne!(d.stamp().0, revision);
+    }
+    assert_eq!(d.line(0), "hello");
+    d.undo();
+    assert_eq!(d.line(0), "");
+    assert!(!d.dirty());
+    d.redo();
+    assert_eq!(d.line(0), "hello");
+    d.type_text_at("!", now + Duration::from_secs(1)).unwrap();
+    d.undo();
+    assert_eq!(d.line(0), "hello");
+}
+
+#[test]
+fn pause_navigation_save_paste_replacement_and_newline_break_typing() {
+    let mut d = doc("");
+    let now = Instant::now();
+    let later = now + Duration::from_secs(1);
+    d.type_text_at("a", now).unwrap();
+    d.type_text_at("b", later).unwrap();
+    d.move_by(-1, 0);
+    d.move_by(1, 0);
+    d.type_text_at("c", later).unwrap();
+    d.mark_published(d.stamp().0);
+    d.type_text_at("d", later).unwrap();
+    d.insert_checked("!").unwrap();
+    d.type_text_at("e", later).unwrap();
+    d.newline();
+    d.type_text_at("f", later).unwrap();
+    d.select_all();
+    d.type_text_at("x", later).unwrap();
+    d.type_text_at("y", later).unwrap();
+    for expected in [
+        "x",
+        "abcd!e\nf",
+        "abcd!e\n",
+        "abcd!e",
+        "abcd!",
+        "abcd",
+        "abc",
+        "ab",
+        "a",
+        "",
+    ] {
+        d.undo();
+        assert_eq!(d.export_text().unwrap(), expected);
+        assert_eq!(d.dirty(), expected != "abc");
+    }
 }
 
 #[test]
