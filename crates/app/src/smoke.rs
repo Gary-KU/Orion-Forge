@@ -580,6 +580,7 @@ mod editor_smoke;
 mod hosts_smoke;
 mod intel_smoke;
 mod motion_compare;
+mod motion_idle;
 mod motion_smoke;
 async fn settle(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
     for _ in 0..300 {

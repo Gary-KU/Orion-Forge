@@ -8,6 +8,7 @@
 | 把草稿保存到原路径并保留旧文件 | Ctrl+S 查看差异，Ctrl+R 核对，Ctrl+Enter 后输入 `SAVE` 并确认 | `--save-stdio` |
 | 查询当前 CSS、SCSS、Less 文档 | Ctrl+F12 跳转到定义，Ctrl+Alt+空格请求补全，逐次确认 | `--intel-stdio` |
 | 远端探测、模块索引和符号导航 | 在已确认项目中使用 F12、Ctrl+T、Ctrl+Shift+O | `--index-stdio` |
+| 只读 Git Graph | 在已绑定的远端 Git 项目中按 Ctrl+Shift+G | `--index-stdio` 的独立 Git 通道 |
 | 可选的 clangd 与 Universal Ctags 管理 | 设置 → 远程与集成 → 探测工具，另行点击确认部署或卸载 | `--install-stdio` |
 
 **配套要求**　代理包号沿用 0.10.0。较早的同号二进制可能没有新入口，部署前请核对本次产物的 SHA-256。见[索引使用与验收记录](../../docs/phases/14-project-index.md)和[离线目录及打包说明](../../packaging/README.md)。
@@ -16,13 +17,13 @@
 
 只允许在可信项目上探测、建索引和请求语义服务。探测会尝试执行已配置的程序和符合条件的工程预置程序。先检查工程来源，尤其是 AOSP 工具、Gradle 和 Maven 元数据。账户不应具有特权。版本检查和散列不提供发布者认证。
 
-- `--index-stdio` 使用带长度头的 JSON v1。一个 SSH 通道仅接受同一登录目录、项目物理路径与路径配置。桌面按 SSH 标签和项目分开管理连接。代理约 90 秒回收空闲语言服务，约 100 秒退出空闲通道。关闭 SSH 会话后不保留常驻服务。
+- `--index-stdio` 使用带长度头的 JSON v2。一个 SSH 通道仅接受同一登录目录、项目物理路径与路径配置。首个请求固定为 Git 或索引操作，两类请求不能复用同一管道。Git 只接受空工具配置，提交分页最多 300 条。桌面按 SSH 标签和项目分开管理连接。代理约 90 秒回收空闲语言服务，约 100 秒退出空闲通道。关闭 SSH 会话后不保留常驻服务。
 - 建索引前填写项目内子目录。缓存位于 `~/.local/share/forgeterm/index/<物理根路径的 SHA-256>/tags`。模块界限、符号数量和资源限制见上述验收记录。语言服务使用独立临时目录。只有 clangd 使用筛选后的编译参数，Java 服务需要外置 JDK、启动器、项目元数据及 Landlock ABI 3 以上。条件不足自动尝试 ctags。
 - `--install-stdio` 使用独立的 FTI1 消息。桌面先固定并验证离线包，代理按登录账号准备私有暂存目录，SFTP 独占写入 payload。代理再次验证文件、架构和摘要，禁止覆盖同名版本，运行版本自检后签发托管记录。仅记录、目录和文件均相符的版本可卸载。断线结果不明确时先检查当前状态，避免重复操作。
 
 ## 安装与升级
 
-1. 仅在获准管理的非特权 Linux 账号上部署。核对来源、目标架构和发布包的 SHA-256，在新的空目录解压。也可在目标 Linux 构建环境的源码根目录执行 `cargo build --release --locked -p forge-remote-agent`，默认输出为 `target/release/forge-remote-agent`。
+1. 仅在获准管理的非特权 Linux 账号上部署。核对来源、目标架构和发布包的 SHA-256，在新的空目录解压。也可在目标 Linux 构建环境的源码根目录执行 `cargo build --release --locked --offline -p forge-remote-agent`，默认输出为 `target/release/forge-remote-agent`。
 2. 核实登录目录与 `$HOME` 一致，安装目录及其上级可信且只有本人可修改。以下示例在**远端已核验的独立解压目录**执行。安装前确认目标不存在，最终文件应归当前用户所有。请勿使用提权或特权位。
 
 ~~~sh
@@ -79,6 +80,8 @@ export FORGETERM_NODE=/usr/bin/node
 
 ## 版本与停用
 
+包版本号 0.10.0 不足以判定 Git Graph 兼容性。请同时核对可信构建的 SHA-256 与 `--index-stdio` 返回的 `version=2`。该程序没有 `--version` 子命令。桌面后台连接只使用已验证主机上的公钥认证，终端密码登录不会给后台通道提供凭据。详见[代理与桌面回归验收](../../docs/phases/14-1-rail-agent.md)。
+
 0.8.0 的 `--stdio` 只读搜索协议 v1 在 0.10.0 继续保留。0.9 的终端与文件联动也可继续使用。旧代理不支持 `--save-stdio` 或 `--intel-stdio`。需要回退时先核对在途写入结果，再由账号管理者恢复已验证的旧二进制或停用该命令。仅停用 CSS 可撤销该服务入口配置。停用代理不会撤回已写入的文件，也不会清理备份。
 
 ## 历史记录
@@ -89,7 +92,7 @@ export FORGETERM_NODE=/usr/bin/node
 
 #### 使用
 
-1. 仅在自己获准管理的 Linux x86-64 账号上使用。先校验压缩包的 SHA-256，解压到新的空目录。可从仓库使用 `cargo build --release --locked -p forge-remote-agent` 自行构建适用于目标系统的二进制。
+1. 仅在自己获准管理的 Linux x86-64 账号上使用。先校验压缩包的 SHA-256，解压到新的空目录。可从仓库使用 `cargo build --release --locked --offline -p forge-remote-agent` 自行构建适用于目标系统的二进制。
 2. 在服务器上核对 `$HOME/.local/bin` 路径，确保只有本人可以修改。将二进制放在 `$HOME/.local/bin/forge-remote-agent`，设为本人可执行。下列示例使用不覆盖已有路径的硬链接，从解压目录执行，要求两处在同一文件系统。如果目标已存在，先核实版本和来源。
 
 ~~~sh

@@ -1,7 +1,7 @@
 //! Long samples distinct from the original density workload. Drive the
 //! production GPUI code path without awaiting a platform presentation.
 use super::*;
-use std::{cell::Cell, time::Instant};
+use std::time::Instant;
 
 const COUNT: usize = 100;
 const WARMUP: usize = 32;
@@ -142,6 +142,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     view.update(cx, |s, _| {
         s.sidebar_hidden = false;
         s.select(1);
+        s.motion.count_paints();
     })
     .unwrap();
     draw(window, cx);
@@ -158,22 +159,14 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         }
     }
     Timer::after(Duration::from_millis(80)).await;
-    let callbacks = Rc::new(Cell::new(0usize));
-    let count = callbacks.clone();
-    let subscription = cx
-        .update(|app| app.observe(view, move |_, _| count.set(count.get() + 1)))
-        .unwrap();
-    let start = Instant::now();
-    Timer::after(Duration::from_millis(500)).await;
-    let idle_ms = start.elapsed().as_millis();
-    drop(subscription);
-    let pending = view
-        .update(cx, |s, _| s.motion.animating() || s.syntax_jobs != 0)
-        .unwrap();
+    let idle = motion_idle::sample(window, view, cx, Duration::from_millis(500)).await;
+    let idle_ms = idle.elapsed_ms;
+    let pending = idle.pending();
     eprintln!(
         "motion: idle_ms={idle_ms} callbacks={} pending={pending}",
-        callbacks.get()
+        idle.callbacks
     );
+    idle.report();
     assert!(!pending);
     weather_frames(window, view, cx).await;
 }

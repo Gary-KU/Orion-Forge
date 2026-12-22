@@ -68,6 +68,17 @@ impl Rail {
     pub(super) fn release(&mut self) {
         self.grab = None;
     }
+
+    // Windows may deliver button-up before the next frame expands the grip,
+    // or coalesce the last pointer move. The release carries the final x.
+    fn finish(&mut self, x: f32) -> bool {
+        if self.grab.is_none() {
+            return false;
+        }
+        self.update(x);
+        self.release();
+        true
+    }
 }
 
 impl Workspace {
@@ -78,19 +89,22 @@ impl Workspace {
     pub(super) fn rail_grip(&self, cx: &mut Context<Self>) -> Div {
         let color = self.theme.palette().secondary;
         let active = self.rail.grab.is_some();
-        let end = |s: &mut Self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
-            s.rail.release();
-            cx.notify();
+        let end = |s: &mut Self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
+            if s.rail.finish(e.position.x.into()) {
+                cx.stop_propagation();
+                cx.notify();
+            }
         };
         div()
             .absolute()
             .occlude()
             .cursor(CursorStyle::ResizeLeftRight)
-            .when(active, |d| d.inset_0())
+            // Never occlude the native title row while awaiting a repaint.
+            .top(px(TOP))
+            .bottom_0()
+            .when(active, |d| d.left_0().right_0())
             .when(!active, |d| {
-                d.top(px(TOP))
-                    .bottom_0()
-                    .left(px(self.rail_width() - 4.))
+                d.left(px(self.rail_width() - 4.))
                     .w(px(8.))
                     .hover(move |d| d.bg(rgba((color << 8) | 0x24)))
             })
@@ -113,9 +127,9 @@ impl Workspace {
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(end))
-            .when(active, |d| {
-                d.on_mouse_up_out(MouseButton::Left, cx.listener(end))
-            })
+            // Register capture even on the original 8px grip. Unrelated
+            // releases pass through without consuming the click or redrawing.
+            .on_mouse_up_out(MouseButton::Left, cx.listener(end))
     }
 }
 
@@ -137,6 +151,28 @@ mod tests {
         assert_eq!(rail.layout(1200., false, false).0, 360.);
         rail.press(360., true);
         assert_eq!(rail.layout(1200., false, false).0, BAR);
+    }
+
+    #[test]
+    fn release_outside_commits_final_position_even_without_a_drag_frame() {
+        let mut rail = Rail::default();
+        let width = |rail: &mut Rail| rail.layout(1200., false, false).0;
+        assert_eq!(width(&mut rail), BAR);
+        assert!(!rail.finish(460.));
+        rail.press(BAR + 3., false);
+        assert!(rail.finish(413.));
+        assert_eq!(width(&mut rail), 410.);
+        assert!(!rail.update(305.));
+        assert!(!rail.finish(287.));
+        assert_eq!(width(&mut rail), 410.);
+
+        rail.press(408., false);
+        assert!(rail.update(330.));
+        assert!(rail.finish(BAR - 2.));
+        assert_eq!(width(&mut rail), BAR);
+        rail.press(BAR, true);
+        assert!(!rail.finish(410.));
+        assert_eq!(width(&mut rail), BAR);
     }
 
     #[test]

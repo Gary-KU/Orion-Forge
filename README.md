@@ -2,6 +2,10 @@
 
 Orion Forge 仓库中的 Rust 原生终端和编辑工作区。使用 GPUI、Alacritty 终端内核和 Rope 文本缓冲区。
 
+## 0.14.1 侧栏拖动与 Linux 代理
+
+快速拖动侧栏后，在原手柄外松开也会按最后位置确定宽度，拖动层避开标题栏。远端 Git Graph 和索引依赖支持 v2 的 Linux 代理，后台通道须能使用 SSH 公钥。详见[复测和部署说明](docs/phases/14-1-rail-agent.md)。
+
 ## 0.14.1 新建会话与设备收藏
 
 用「会话」菜单里的 **SSH、Shell、串口或 Telnet** 打开统一弹窗。**Ctrl+Tab** 切换类型，**Tab** 移动到下一项。选中「保存为常用会话」后，**Ctrl+S** 只保存，**Enter** 保存并连接。SSH 仍由 OpenSSH 管理。Shell 和设备可在「本地与设备」中单击直连，右键修改或删除。

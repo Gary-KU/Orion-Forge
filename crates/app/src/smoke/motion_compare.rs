@@ -438,11 +438,11 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     draw_us(window, cx);
     Timer::after(Duration::from_millis(500)).await;
     eprintln!("IDLE_BEGIN");
-    let idle_start = paints(view, cx);
-    Timer::after(Duration::from_secs(4)).await;
-    let idle_renders = paints(view, cx) - idle_start;
+    let idle = motion_idle::sample(window, view, cx, Duration::from_secs(4)).await;
+    let idle_renders = idle.renders();
     eprintln!("IDLE_END");
     eprintln!("MOTION_AB phase=idle workspace_renders={idle_renders}");
+    idle.report();
     interact(window, view, cx).await;
     check_controls(window, view, cx).await;
 
