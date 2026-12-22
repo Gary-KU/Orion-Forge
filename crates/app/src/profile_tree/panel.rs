@@ -68,7 +68,7 @@ impl Workspace {
 
     pub(crate) fn profile_group_choices(&self, prompt: &Prompt, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
-        let mut head = div()
+        let head = div()
             .flex()
             .items_center()
             .gap_2()
@@ -79,29 +79,6 @@ impl Workspace {
                     .unwrap_or("未分组")
                     .to_owned(),
             ));
-        for (i, title) in ["SSH", "SFTP"].into_iter().enumerate() {
-            let sftp = i == 1;
-            head = head.child(
-                div()
-                    .id(("favorite-protocol", i))
-                    .px_2()
-                    .py_1()
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .child(title)
-                    .when(sftp == matches!(prompt.mode, Mode::AddSftp), |d| {
-                        d.bg(rgba(p.soft)).text_color(rgb(p.primary))
-                    })
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if let Some(form) = &mut s.prompt
-                            && matches!(form.mode, Mode::AddSsh | Mode::AddSftp)
-                        {
-                            form.mode = if sftp { Mode::AddSftp } else { Mode::AddSsh };
-                            cx.notify();
-                        }
-                    })),
-            );
-        }
         let count = 1 + self.saved.paths.len();
         div()
             .flex()
@@ -144,7 +121,7 @@ impl Workspace {
                                         ))
                                         .on_click(cx.listener(move |s, _, w, cx| {
                                             if let Some(form) = &mut s.prompt
-                                                && matches!(form.mode, Mode::AddSsh | Mode::AddSftp)
+                                                && matches!(form.mode, Mode::AddSftp)
                                             {
                                                 // A direct choice replaces only the optional third field.
                                                 if let Some((at, _)) =
@@ -407,13 +384,14 @@ impl Workspace {
                                     }
                                     w.focus(&s.focus);
                                     s.dismiss();
-                                    s.begin_profile(false, target.clone());
+                                    s.new_ssh_favorite(target.clone(), cx);
                                     cx.notify();
                                 })),
                         )
                 }
                 Row::Item(index) => {
                     let item = tree.items[*index].clone();
+                    let edit = item.clone();
                     let depth = item
                         .group
                         .as_deref()
@@ -423,6 +401,13 @@ impl Workspace {
                         .gap_2()
                         .group("favorite-item")
                         .cursor_pointer()
+                        .when(!edit.sftp && !tree.moving, |d| {
+                            d.on_mouse_down(MouseButton::Right, cx.listener(move |s, _, w, cx| {
+                                cx.stop_propagation();
+                                w.focus(&s.focus);
+                                s.edit_ssh_favorite(edit.clone(),cx);
+                            }))
+                        })
                         .when(!tree.moving, |row| {
                             row.on_drag(
                                 FavoriteDrag { profile: item.clone(), colors: p },

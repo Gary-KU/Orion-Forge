@@ -3,6 +3,7 @@ use std::fs;
 
 fn serial() -> Device {
     Device {
+        extras: Default::default(),
         name: "开发板".into(),
         group: Some("实验室/RK3566".into()),
         target: Target::Serial(SerialConfig {
@@ -27,6 +28,7 @@ fn serial() -> Device {
 }
 fn telnet() -> Device {
     Device {
+        extras: Default::default(),
         name: "Telnet QA".into(),
         group: None,
         target: Target::Telnet {
@@ -88,11 +90,60 @@ fn legacy_telnet_name_can_be_loaded_and_repaired_but_not_reused() {
 }
 
 #[test]
+fn extra_fields_roundtrip_and_reject_cross_protocol_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lib = Library::default();
+    let mut shell = Device {
+        name: "工位".into(),
+        group: Some("开发/本地".into()),
+        target: Target::Shell(1),
+        extras: Extras {
+            description: "构建环境".into(),
+            directory: dir.path().to_str().unwrap().into(),
+            terminal: "vt100".into(),
+            ..Default::default()
+        },
+    };
+    lib.update(dir.path(), None, Some(shell.clone())).unwrap();
+    assert_eq!(Library::read_at(dir.path()).unwrap(), [shell.clone()]);
+    let mut bad = shell.clone();
+    bad.extras.directory = dir.path().join("missing").display().to_string();
+    assert!(
+        lib.update(dir.path(), Some(&shell.name), Some(bad))
+            .is_err()
+    );
+    assert_eq!(Library::read_at(dir.path()).unwrap(), [shell.clone()]);
+    let mut tel = telnet();
+    tel.extras = shell.extras.clone();
+    assert!(tel.validate().is_err());
+    tel.extras.directory.clear();
+    tel.extras.telnet_timeout = 0;
+    assert!(tel.validate().is_err());
+    tel.extras.telnet_timeout = 30;
+    lib.update(dir.path(), None, Some(tel.clone())).unwrap();
+    assert!(Library::read_at(dir.path()).unwrap().contains(&tel));
+    for invalid in ["relative", "//network/share", "/tmp/../bad", "\n"] {
+        shell.extras.directory = invalid.into();
+        assert!(shell.validate().is_err());
+    }
+    shell.extras.directory.clear();
+    shell.extras.terminal = "xterm -e".into();
+    assert!(shell.validate().is_err());
+    let old = serde_json::to_string(&telnet()).unwrap();
+    assert!(!old.contains("extras"));
+    assert_eq!(
+        serde_json::from_str::<Device>(&old).unwrap().extras,
+        Extras::default()
+    );
+}
+
+#[test]
 fn shell_identifiers_are_closed_and_platform_neutral() {
     let dir = tempfile::tempdir().unwrap();
     let mut lib = Library::default();
     for id in 1..=4 {
         let d = Device {
+            extras: Default::default(),
             name: format!("shell-{id}"),
             group: None,
             target: Target::Shell(id),
@@ -103,6 +154,7 @@ fn shell_identifiers_are_closed_and_platform_neutral() {
     for id in [0, 5, 255] {
         assert!(
             Device {
+                extras: Default::default(),
                 name: "unsupported".into(),
                 group: None,
                 target: Target::Shell(id)

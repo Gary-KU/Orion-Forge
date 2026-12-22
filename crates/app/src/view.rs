@@ -22,6 +22,7 @@ pub(crate) mod labels;
 pub(crate) mod lanes;
 mod panes;
 mod rail;
+mod weather_preview;
 use panes::{INSET_X, INSET_Y, Panes, pane_at, text_origin};
 pub(crate) use rail::Rail;
 #[derive(Default)]
@@ -595,6 +596,12 @@ impl Render for Workspace {
         self.sync_profile_query();
         let viewport = window.viewport_size();
         let skin = self.theme.palette();
+        if let Some(sky) = self.weather.preview_sky() {
+            if self.appearance_open() {
+                return self.weather_preview(sky, skin, window, cx);
+            }
+            self.weather.cancel_preview();
+        }
         let resizable = !self.sidebar_hidden
             && self.prompt.is_none()
             && self.picker.is_none()

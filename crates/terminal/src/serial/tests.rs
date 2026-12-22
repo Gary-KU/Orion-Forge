@@ -67,6 +67,7 @@ fn enumerated_ports_are_strict_deduplicated_and_numerically_sorted() {
     let ports = [
         "COM10",
         "com1",
+        "COM0",
         "COM2",
         "COM01",
         "CoM2",
@@ -81,7 +82,7 @@ fn enumerated_ports_are_strict_deduplicated_and_numerically_sorted() {
     ];
     assert_eq!(
         sorted_ports(ports.into_iter()),
-        ["COM1", "COM2", "COM10", "COM4096"]
+        ["COM0", "COM1", "COM2", "COM10", "COM4096"]
     );
     assert!(sorted_ports(std::iter::empty()).is_empty());
 }
@@ -125,10 +126,11 @@ fn accepts_com_names_only_and_bounds_baud() {
     }
     assert_eq!(validate("com12", 115_200).unwrap(), "COM12");
     assert!(validate("COM4096", 1_500_000).is_ok());
+    assert_eq!(validate("com0", 9600).unwrap(), "COM0");
     for port in [
         "",
         "COM",
-        "COM0",
+        "COM00",
         "COM01",
         "COM4097",
         "COM+3",

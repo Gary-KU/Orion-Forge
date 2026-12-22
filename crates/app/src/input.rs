@@ -103,7 +103,6 @@ impl Prompt {
                 | Mode::SerialLog(_)
                 | Mode::Switch(_)
                 | Mode::Replace(_)
-                | Mode::AddSsh
                 | Mode::AddSftp
                 | Mode::FilterProfiles
                 | Mode::RemoteDirectory { .. }
@@ -159,6 +158,9 @@ impl Workspace {
         self.insert_text(text, false);
     }
     fn insert_text(&mut self, text: &str, typing: bool) {
+        if self.weather.preview_sky().is_some() {
+            return;
+        }
         if self.session_insert(text) {
             return;
         }
@@ -220,6 +222,9 @@ impl Workspace {
         }
     }
     pub(crate) fn paste_text(&mut self, text: String) {
+        if self.weather.preview_sky().is_some() {
+            return;
+        }
         // A rejected paste must disarm the old endpoint even above the
         // generic terminal limit. Session fields enforce their own byte cap.
         if self.session_insert(&text) {
@@ -288,7 +293,16 @@ impl Workspace {
             self.copy_code(false, cx);
         }
     }
-    pub fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.weather.preview_sky().is_some() {
+            window.prevent_default();
+            cx.stop_propagation();
+            if event.keystroke.key == "escape" {
+                self.weather.cancel_preview();
+                cx.notify();
+            }
+            return;
+        }
         self.edit_drag = None;
         if self.session_key(event, cx) {
             return;
@@ -1079,6 +1093,9 @@ impl EntityInputHandler for Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.weather.preview_sky().is_some() {
+            return;
+        }
         self.marked.clear();
         if self.welcome.is_none() && !text.is_empty() && !text.contains(char::is_control) {
             self.insert_text(text, true);
@@ -1093,7 +1110,7 @@ impl EntityInputHandler for Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.welcome.is_some() {
+        if self.welcome.is_some() || self.weather.preview_sky().is_some() {
             return;
         }
         self.marked = text.into();

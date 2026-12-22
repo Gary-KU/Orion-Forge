@@ -31,7 +31,7 @@ impl CueStyle {
         match (self, ok) {
             (Self::Marimba, true) => "F4 → C5 · 柔和木琴双音",
             (Self::Marimba, false) => "D4 → A3 · 低缓木琴轻落",
-            (Self::WoodStone, true) => "桦木轻敲 · 溪石水韵",
+            (Self::WoodStone, true) => "松木轻敲 · 溪石水韵",
             (Self::WoodStone, false) => "温润木体 · 低闷落地",
         }
     }

@@ -31,6 +31,21 @@ fn key(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
 
+// Rebuild the entire allowlisted SSH command, including the exact host.
+// Never strip or ignore additional options supplied by a caller.
+fn matches_interactive_ssh(host: &str, cmd: &CommandSpec) -> Result<bool, String> {
+    let mut settings = remote::profiles::SshSettings::default();
+    for pair in cmd.args.chunks_exact(2).take_while(|p| p[0] == "-o") {
+        if let Some(seconds) = pair[1].strip_prefix("ConnectTimeout=") {
+            settings.timeout = seconds.parse().unwrap_or(u8::MAX);
+        }
+        if let Some(seconds) = pair[1].strip_prefix("ServerAliveInterval=") {
+            settings.keepalive = seconds.parse().unwrap_or(u8::MAX);
+        }
+    }
+    Ok(settings.validate().is_ok() && settings.command(host)? == *cmd)
+}
+
 impl Hosts {
     fn read(dir: &Path) -> Result<(Self, Option<Vec<u8>>), String> {
         layout::check_config_path(dir)?;
@@ -126,7 +141,7 @@ impl Hosts {
             return Ok(cmd);
         }
         // Never augment a custom program, batch SFTP or a different SSH destination.
-        if cmd != remote::ssh(host)? {
+        if !matches_interactive_ssh(host, &cmd)? {
             return Err("SSH 目标与 ft 设置不符，未连接".into());
         }
         let pos = cmd
@@ -192,6 +207,23 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ft_checks_tuned_ssh_against_the_whole_spec() {
+        let opts = forge_remote::profiles::SshSettings {
+            timeout: 30,
+            keepalive: 60,
+            ..Default::default()
+        };
+        let mut spec = opts.command("test@lab:2222").unwrap();
+        assert!(super::matches_interactive_ssh("test@lab:2222", &spec).unwrap());
+        assert!(!super::matches_interactive_ssh("other", &spec).unwrap());
+        spec.args
+            .splice(0..0, ["-o".into(), "ConnectTimeout=30".into()]);
+        assert!(!super::matches_interactive_ssh("test@lab:2222", &spec).unwrap());
+        spec.args[1] = "StrictHostKeyChecking=no".into();
+        assert!(!super::matches_interactive_ssh("test@lab:2222", &spec).unwrap());
+    }
+
     use super::{FILE, HEADER, Hosts, LEGACY, LEGACY_HEADER, ft_bootstrap, key, remote};
     use std::fs;
 

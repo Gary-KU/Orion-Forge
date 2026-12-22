@@ -2,6 +2,7 @@
 //! No user configuration writes, no playback, no hosts.
 use super::*;
 use appearance::{Choice, MotionLevel};
+mod weather;
 async fn show(window: AnyWindowHandle, cx: &mut AsyncApp, name: &str) {
     draw(window, cx);
     if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--inspect")) {
@@ -41,6 +42,9 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     wait_settings(view, cx).await;
     assert_eq!(theme::Theme::read(), theme::Theme::Pine);
     assert_eq!(backdrop::Backdrop::read().unwrap().opacity(), 20);
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-appearance")) {
+        weather::run(window, view, cx).await;
+    }
     for query in [
         "字号",
         "Tab",

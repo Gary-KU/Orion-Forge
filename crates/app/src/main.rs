@@ -62,6 +62,7 @@ use transfer::{Origin, RemoteFile, Transfers, Upload};
 struct Connection {
     command: CommandSpec,
     destination: String,
+    term: String,
 }
 struct Session {
     hex: serial_tools::History,
@@ -121,7 +122,6 @@ enum Mode {
     Replace(Box<review::Review>),
     Intel(Box<language::RemoteRequest>),
     Index(Box<language::index::Request>),
-    AddSsh,
     AddSftp,
     DeleteProfile,
     FilterProfiles,
@@ -508,14 +508,16 @@ impl Workspace {
                 self.picker = Some(*picker);
                 self.upload(file, source, cx);
             }
-            Mode::AddSsh => self.store_profile(&value, false),
-            Mode::AddSftp => self.store_profile(&value, true),
+            Mode::AddSftp => self.store_sftp_profile(&value),
             Mode::DeleteProfile => self.profile_list(remote::profiles::remove(&value)),
             Mode::FilterProfiles => self.saved.set_filter(value),
             Mode::ConfirmFollow => self.enable_follow(),
             Mode::RemoteDirectory { host, .. } => self.select_directory(host, value, cx),
             Mode::Browse => self.browse(value, ".".into(), cx),
-            Mode::Connect(form) => self.submit_session(form, value, false, cx),
+            Mode::Connect(form) => {
+                let save_only = form.save_on_enter();
+                self.submit_session(form, value, save_only, cx)
+            }
             Mode::Hex {
                 owner, generation, ..
             } => self.send_hex(owner, generation, value),
@@ -627,10 +629,11 @@ impl Workspace {
                     } else {
                         bridge::Protocol::Sftp
                     };
-                    self.launch_session(
+                    self.launch_session_with_term(
                         name.clone(),
                         Ok(spec.command),
                         Some((spec.destination, protocol)),
+                        &spec.term,
                         cx,
                     );
                 } else {
@@ -638,8 +641,8 @@ impl Workspace {
                 }
             }
             Action::Favorites => self.profile_list(remote::profiles::load()),
-            Action::AddSsh => self.begin_profile(false, None),
-            Action::AddSftp => self.begin_profile(true, None),
+            Action::AddSsh => self.new_ssh_favorite(None, cx),
+            Action::AddSftp => self.begin_sftp_profile(None),
             Action::Browse => {
                 // Keep the original destination (including aliases and custom ports).
                 // Never derive a connection from the terminal title, prompt, or OSC.

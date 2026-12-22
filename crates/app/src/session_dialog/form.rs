@@ -28,8 +28,10 @@ pub(super) enum Field {
     Baud,
     Host,
     TelnetPort,
+    Directory,
     Name,
     Group,
+    Description,
     None,
 }
 impl Field {
@@ -41,6 +43,8 @@ impl Field {
             Self::Host => "Telnet 主机",
             Self::Port => "串口",
             Self::Baud => "波特率",
+            Self::Directory => "启动目录",
+            Self::Description => "描述",
             Self::Name => "会话名称",
             Self::Group => "分组",
             Self::None => "输入",
@@ -52,8 +56,9 @@ struct Favorite {
     enabled: bool,
     name: String,
     group: String,
+    description: String,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Intent {
     Page(Kind),
     Focus(Field),
@@ -63,7 +68,13 @@ pub(super) enum Intent {
     SaveToggle,
     Shell(u8),
     Discover,
-    Port(usize),
+    Port(String),
+    Terminal(&'static str),
+    Timeout(u8),
+    Keepalive(u8),
+    Alias(String),
+    Group(String),
+    ChooseDirectory,
     Baud(u32),
     Advanced,
     Data(u8),
@@ -96,6 +107,13 @@ pub(crate) struct Form {
     pub(super) active: Field,
     pub(super) config: SerialConfig,
     pub(super) shell: u8,
+    pub(super) ssh: profiles::SshSettings,
+    pub(super) original_ssh: Option<Profile>,
+    // The favorites entry point must never connect on an ordinary Enter.
+    new_ssh_favorite: bool,
+    shell_term: String,
+    telnet_term: String,
+    pub(super) telnet_timeout: u8,
     pub(super) advanced: bool,
     pub(super) editing: Option<String>,
     pub(super) ports: Option<Result<Vec<ports::Port>, String>>,
@@ -107,10 +125,29 @@ pub(crate) struct Form {
     rejected: Vec<(Kind, Field, &'static str)>,
     // A hidden protocol never supplies a name/group to another protocol.
     favorites: [Favorite; 4],
-    text: [String; 7],
+    text: [String; 8],
 }
 
 impl Form {
+    pub(super) fn ssh_favorite(group: Option<String>) -> Self {
+        let mut form = Self::new(Kind::Ssh, 1);
+        form.new_ssh_favorite = true;
+        form.favorites[Kind::Ssh as usize] = Favorite {
+            enabled: true,
+            group: group.unwrap_or_default(),
+            ..Default::default()
+        };
+        form
+    }
+
+    pub(crate) fn save_on_enter(&self) -> bool {
+        self.new_ssh_favorite || self.original_ssh.is_some()
+    }
+
+    pub(super) fn can_switch_protocol(&self) -> bool {
+        self.editing.is_none() && !self.new_ssh_favorite
+    }
+
     pub(super) fn new(kind: Kind, shell: u8) -> Self {
         let mut text = std::array::from_fn(|_| String::new());
         text[Field::TelnetPort as usize] = "23".into();
@@ -118,6 +155,12 @@ impl Form {
         let mut form = Self {
             kind,
             shell,
+            ssh: Default::default(),
+            original_ssh: None,
+            new_ssh_favorite: false,
+            shell_term: "xterm-256color".into(),
+            telnet_term: "xterm-256color".into(),
+            telnet_timeout: 10,
             text,
             favorites: Default::default(),
             active: Field::None,
@@ -136,6 +179,64 @@ impl Form {
         form.active = form.first();
         form
     }
+    pub(super) fn from_ssh(item: Profile) -> Self {
+        let mut f = Self::new(Kind::Ssh, 1);
+        f.editing = Some(item.name.clone());
+        f.load_destination(&item.destination);
+        f.ssh = item.settings.clone();
+        f.favorites[Kind::Ssh as usize] = Favorite {
+            enabled: true,
+            name: item.name.clone(),
+            group: item.group.clone().unwrap_or_default(),
+            description: std::mem::take(&mut f.ssh.description),
+        };
+        f.original_ssh = Some(item);
+        f
+    }
+
+    pub(super) fn terminal(&self) -> &str {
+        if self.kind == Kind::Ssh {
+            &self.ssh.terminal
+        } else if self.kind == Kind::Telnet {
+            &self.telnet_term
+        } else {
+            &self.shell_term
+        }
+    }
+
+    fn description(&self) -> String {
+        if self.save() {
+            self.value(Field::Description).trim().into()
+        } else {
+            String::new()
+        }
+    }
+
+    pub(super) fn ssh_settings(&self) -> profiles::SshSettings {
+        profiles::SshSettings {
+            description: self.description(),
+            ..self.ssh.clone()
+        }
+    }
+    pub(super) fn extras(&self) -> devices::Extras {
+        let mut extras = devices::Extras {
+            description: self.description(),
+            ..Default::default()
+        };
+        if self.kind == Kind::Telnet {
+            extras.terminal.clone_from(&self.telnet_term);
+            extras.telnet_timeout = self.telnet_timeout;
+        }
+        if self.kind == Kind::Shell {
+            extras.terminal.clone_from(&self.shell_term);
+            extras.directory = self.value(Field::Directory).trim().to_owned();
+        }
+        extras
+    }
+    pub(super) fn choose_directory(&mut self, value: &mut String, selected: &str) {
+        self.change(Intent::Focus(Field::Directory), value);
+        self.insert(value, selected);
+    }
     #[cfg(test)]
     pub(crate) fn ssh_fixture(error: String) -> Self {
         let mut f = Self::new(Kind::Ssh, 1);
@@ -147,6 +248,7 @@ impl Form {
             name,
             group,
             target,
+            extras,
         } = device;
         let mut f = Self::new(
             match &target {
@@ -165,8 +267,14 @@ impl Form {
             Target::Telnet { host, port } => {
                 f.text[Field::Host as usize] = host;
                 f.text[Field::TelnetPort as usize] = port.to_string();
+                f.telnet_term = extras.terminal;
+                f.telnet_timeout = extras.telnet_timeout;
             }
-            Target::Shell(id) => f.shell = id,
+            Target::Shell(id) => {
+                f.shell = id;
+                f.shell_term = extras.terminal;
+                f.text[Field::Directory as usize] = extras.directory;
+            }
         }
         if edit {
             f.editing = Some(name.clone());
@@ -174,6 +282,7 @@ impl Form {
                 enabled: true,
                 name,
                 group: group.unwrap_or_default(),
+                description: extras.description,
             };
             if f.kind == Kind::Shell {
                 f.active = Field::Name;
@@ -185,7 +294,7 @@ impl Form {
         match self.kind {
             Kind::Ssh => Field::Address,
             Kind::Shell if self.save() => Field::Name,
-            Kind::Shell => Field::None,
+            Kind::Shell => Field::Directory,
             Kind::Serial => Field::Port,
             Kind::Telnet => Field::Host,
         }
@@ -204,18 +313,25 @@ impl Form {
             .iter()
             .rev()
             .find_map(|&(kind, field, reason)| {
-                (kind == self.kind && (self.save() || !matches!(field, Field::Name | Field::Group)))
-                    .then(|| {
-                        format!(
-                            "{reason}。请重新输入「{}」或按 Ctrl+U 清空该字段",
-                            field.label()
-                        )
-                    })
+                (kind == self.kind
+                    && (self.save()
+                        || !matches!(field, Field::Name | Field::Group | Field::Description)))
+                .then(|| {
+                    format!(
+                        "{reason}。请重新输入「{}」或按 Ctrl+U 清空该字段",
+                        field.label()
+                    )
+                })
             })
     }
     pub(super) fn corrected(&mut self, field: Field) {
         self.rejected
             .retain(|&(k, f, _)| k != self.kind || f != field);
+        self.error = self.blocked();
+    }
+    fn reject(&mut self, field: Field, reason: &'static str) {
+        self.corrected(field);
+        self.rejected.push((self.kind, field, reason));
         self.error = self.blocked();
     }
     pub(super) fn insert(&mut self, current: &mut String, text: &str) {
@@ -225,8 +341,7 @@ impl Form {
         let result = hub::field::insert(current, &mut self.caret, &mut self.selected, text);
         self.corrected(self.active);
         if let Err(reason) = result {
-            self.rejected.push((self.kind, self.active, reason));
-            self.error = self.blocked();
+            self.reject(self.active, reason);
         } else if text.len() > 1 {
             self.split_port_paste(current);
         }
@@ -236,6 +351,7 @@ impl Form {
         match key {
             Field::Name => &fav.name,
             Field::Group => &fav.group,
+            Field::Description => &fav.description,
             Field::None => "",
             f => &self.text[f as usize],
         }
@@ -252,6 +368,7 @@ impl Form {
         let slot = match self.active {
             Field::Name => &mut fav.name,
             Field::Group => &mut fav.group,
+            Field::Description => &mut fav.description,
             Field::None => return,
             f => &mut self.text[f as usize],
         };
@@ -280,6 +397,8 @@ impl Form {
             // Adding an SSH favorite succeeded. Retrying should only connect,
             // not add the same favorite again. The saved fields remain available.
             self.editing = None;
+            self.original_ssh = None;
+            self.new_ssh_favorite = false;
             if self.save() {
                 self.change(Intent::SaveToggle, current);
             }
@@ -293,12 +412,12 @@ impl Form {
     pub(super) fn cycle(&mut self, back: bool, current: &mut String) {
         let mut fields = match self.kind {
             Kind::Ssh => vec![Field::Address, Field::User, Field::SshPort],
-            Kind::Shell => Vec::new(),
+            Kind::Shell => vec![Field::Directory],
             Kind::Serial => vec![Field::Port, Field::Baud],
             Kind::Telnet => vec![Field::Host, Field::TelnetPort],
         };
         if self.save() {
-            fields.extend([Field::Name, Field::Group]);
+            fields.extend([Field::Name, Field::Group, Field::Description]);
         }
         if let Some(i) = fields.iter().position(|f| *f == self.active) {
             let n = fields.len();
@@ -316,11 +435,16 @@ impl Form {
         self.error = None;
         match intent {
             Intent::Focus(f) => self.load_field(f, current, true),
-            Intent::Page(k) if self.editing.is_none() && k != self.kind => {
+            Intent::Page(k) if self.can_switch_protocol() && k != self.kind => {
                 self.kind = k;
                 self.load_field(self.first(), current, false);
             }
-            Intent::SaveToggle if self.editing.is_none() => {
+            Intent::Group(group) if self.save() && self.active == Field::Group => {
+                self.favorites[self.kind as usize].group = group;
+                self.corrected(Field::Group);
+                self.load_field(Field::Group, current, false);
+            }
+            Intent::SaveToggle if self.can_switch_protocol() => {
                 let f = &mut self.favorites[self.kind as usize];
                 f.enabled = !f.enabled;
                 if f.enabled {
@@ -330,16 +454,29 @@ impl Form {
                 }
             }
             Intent::Shell(id) => self.shell = id,
-            Intent::Port(i) => {
+            Intent::Terminal(term) if self.kind == Kind::Shell => self.shell_term = term.into(),
+            Intent::Terminal(term) if self.kind == Kind::Ssh => self.ssh.terminal = term.into(),
+            Intent::Terminal(term) if self.kind == Kind::Telnet => self.telnet_term = term.into(),
+            Intent::Timeout(seconds) if self.kind == Kind::Telnet => self.telnet_timeout = seconds,
+            Intent::Timeout(seconds) if self.kind == Kind::Ssh => self.ssh.timeout = seconds,
+            Intent::Keepalive(seconds) => self.ssh.keepalive = seconds,
+            Intent::Alias(destination) if self.kind == Kind::Ssh => {
+                self.load_destination(&destination);
+                self.load_field(Field::Address, current, false);
+            }
+            Intent::Port(name) => {
                 if let Some(p) = self
                     .ports
                     .as_ref()
                     .and_then(|v| v.as_ref().ok())
-                    .and_then(|p| p.get(i))
+                    .and_then(|ports| ports.iter().find(|p| p.name == name))
                 {
                     self.text[Field::Port as usize] = p.name.clone();
                     self.corrected(Field::Port);
                     self.load_field(Field::Port, current, true);
+                } else {
+                    self.reject(Field::Port, "设备列表已变化，请重新选择串口");
+                    return;
                 }
             }
             Intent::Baud(n) => {
@@ -368,6 +505,29 @@ impl Form {
         }
         self.error = self.blocked();
     }
+    // A stored or selected endpoint is already validated. Keep the exact
+    // spelling (including brackets and leading zeroes in a port) on edit.
+    fn load_destination(&mut self, destination: &str) {
+        let [address, user, port] = Self::destination_fields(destination);
+        for (key, value) in [
+            (Field::Address, address),
+            (Field::User, user),
+            (Field::SshPort, port),
+        ] {
+            value.clone_into(&mut self.text[key as usize]);
+            self.corrected(key);
+        }
+    }
+
+    pub(super) fn destination_fields(destination: &str) -> [&str; 3] {
+        let (user, rest) = destination.split_once('@').unwrap_or(("", destination));
+        let (host, port) = match rest.rsplit_once(':') {
+            Some((host, port)) if !host.contains(':') || host.ends_with(']') => (host, port),
+            _ => (rest, ""),
+        };
+        [host, user, port]
+    }
+
     fn ssh(&self) -> Result<String, String> {
         let mut host = self.value(Field::Address).trim().to_owned();
         let user = self.value(Field::User).trim();
@@ -396,7 +556,7 @@ impl Form {
             host.push(':');
             host.push_str(port);
         }
-        remote::ssh(&host)?;
+        self.ssh_settings().command(&host)?;
         Ok(host)
     }
     // A pasted legacy pair must populate both visible controls. Never
@@ -468,6 +628,7 @@ impl Form {
                 Target::Serial(config)
             }
         };
+        self.extras().validate(&target)?;
         Ok(Plan::Device(target))
     }
     pub(super) fn identity(&self) -> Result<(String, Option<String>), String> {
@@ -477,6 +638,7 @@ impl Form {
             return Err("请填写会话名称".into());
         }
         profiles::validate_name(name)?;
+        profiles::validate_description(self.value(Field::Description).trim())?;
         if !group.is_empty() {
             profiles::validate_group(group)?;
         }

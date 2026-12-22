@@ -1,48 +1,95 @@
 use super::*;
 
 impl Sheet<'_> {
+    fn port_row(&self, item: &ports::Port, cx: &Context<Workspace>) -> Stateful<Div> {
+        let p = self.p;
+        let current = self.f.display(Field::Port, self.current).trim();
+        let chosen = if cfg!(windows) {
+            current.eq_ignore_ascii_case(&item.name)
+        } else {
+            current == item.name
+        };
+        let row = strip()
+            .w_full()
+            .h(px(PICKER_ROW))
+            .px_2()
+            .rounded(px(R_SM))
+            .when(chosen, |d| d.bg(rgba(p.soft)))
+            .child(icon(
+                if chosen { "check" } else { "plug" },
+                14.,
+                if chosen { p.accent } else { p.secondary },
+            ))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(if chosen { p.accent } else { p.primary }))
+                    .min_w_0()
+                    .truncate()
+                    .child(item.name.clone()),
+            )
+            .child(
+                caption(item.description.clone().unwrap_or_default(), p)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
+            )
+            .child(
+                caption(
+                    if item.present {
+                        "在线"
+                    } else if self.small {
+                        "未连接"
+                    } else {
+                        "未连接 · 可预填"
+                    },
+                    p,
+                )
+                .flex_none()
+                .when(item.present, |d| d.text_color(rgb(p.ok))),
+            );
+        self.action(
+            row,
+            SharedString::from(format!("com-{}", item.name)),
+            Intent::Port(item.name.clone()),
+            cx,
+        )
+    }
+
     pub(super) fn serial(&self, cx: &Context<Workspace>) -> Div {
         let p = self.p;
         let f = self.f;
-        let port = f.display(Field::Port, self.current);
         let baud = f.display(Field::Baud, self.current);
-        let mut head = strip().child(caption("可用串口", p)).child(div().flex_1());
-        if let Some(Ok(ports)) = &f.ports {
-            head = head.child(caption(format!("{} 个设备", ports.len()), p));
+        let mut head = strip().child(caption("本机串口", p)).child(div().flex_1());
+        if let Some(Ok(ports)) = &f.ports
+            && !ports.is_empty()
+        {
+            // Discovery groups connected ports before historical devices.
+            let online = ports.partition_point(|port| port.present);
+            let count = if self.small {
+                format!("{online}/{} 在线", ports.len())
+            } else {
+                format!("在线 {online} · 共 {} 个", ports.len())
+            };
+            head = head.child(caption(count, p).min_w_0().truncate());
         }
         head = head.child(self.choice("refresh-ports", "刷新", false, Intent::Discover, cx));
         let mut body = stack().gap(px(7.)).child(head);
         body = match &f.ports {
             None => body.child(caption("正在检测本机串口…", p)),
             Some(Err(e)) => body.child(caption(e.clone(), p)),
-            Some(Ok(ports)) if ports.is_empty() => {
-                body.child(caption("没有检测到串口，可先手动填写并保存。", p))
-            }
             Some(Ok(ports)) => {
-                let mut options = strip().flex_wrap();
-                for (i, item) in ports.iter().enumerate() {
-                    let title = match &item.description {
-                        Some(d) => format!("{}  ·  {d}", item.name),
-                        None => item.name.clone(),
-                    };
-                    options = options.child(
-                        self.choice(
-                            ("com", i),
-                            title,
-                            port.eq_ignore_ascii_case(&item.name),
-                            Intent::Port(i),
-                            cx,
-                        )
-                        .max_w_full(),
-                    );
+                if !ports.first().is_some_and(|port| port.present) {
+                    body = body.child(caption("未检测到在线串口，插入设备后自动刷新。", p))
                 }
-                body.child(
-                    div()
-                        .id("detected-ports")
-                        .max_h(px(116.))
-                        .overflow_y_scroll()
-                        .child(options),
-                )
+                body.when(!ports.is_empty(), |d| {
+                    d.child(
+                        self.picker_rows("detected-ports", ports.len(), cx, |ui, i, cx| {
+                            let item = ui.f.ports.as_ref()?.as_ref().ok()?.get(i)?;
+                            Some(ui.port_row(item, cx))
+                        }),
+                    )
+                })
             }
         };
         body = body.child(
@@ -50,8 +97,10 @@ impl Sheet<'_> {
                 .child(self.field(
                     Field::Port,
                     "端口",
-                    if cfg!(windows) {
-                        "COM1 – COM4096"
+                    if cfg!(windows) && self.small {
+                        "选择或输入"
+                    } else if cfg!(windows) {
+                        "点选上方串口或手动输入"
                     } else {
                         "/dev/ttyUSB0"
                     },
@@ -80,29 +129,80 @@ impl Sheet<'_> {
             Intent::Focus(Field::Baud),
             cx,
         )))
+        .child(self.protocol(cx))
     }
 
-    fn options(
-        &self,
-        title: &'static str,
-        prefix: &'static str,
-        items: &[(&'static str, bool, Intent)],
-        cx: &Context<Workspace>,
-    ) -> Div {
-        let mut d = strip().flex_wrap().child(caption(title, self.p).w(px(62.)));
-        for (i, &(name, on, intent)) in items.iter().enumerate() {
-            d = d.child(self.choice((prefix, i), name, on, intent, cx));
-        }
-        d
+    fn protocol(&self, cx: &Context<Workspace>) -> Div {
+        let c = &self.f.config;
+        let data = self.options(
+            "数据位",
+            "data-bits",
+            &[
+                ("8", c.data_bits == 8, Intent::Data(8)),
+                ("7", c.data_bits == 7, Intent::Data(7)),
+                ("6", c.data_bits == 6, Intent::Data(6)),
+                ("5", c.data_bits == 5, Intent::Data(5)),
+            ],
+            cx,
+        );
+        let parity = self.options(
+            "校验位",
+            "parity",
+            &[
+                ("无", c.parity == Parity::None, Intent::Parity(Parity::None)),
+                ("奇", c.parity == Parity::Odd, Intent::Parity(Parity::Odd)),
+                ("偶", c.parity == Parity::Even, Intent::Parity(Parity::Even)),
+            ],
+            cx,
+        );
+        let stop = self.options(
+            "停止位",
+            "stop",
+            &[
+                (
+                    "1",
+                    c.stop_bits == StopBits::One,
+                    Intent::Stop(StopBits::One),
+                ),
+                (
+                    "2",
+                    c.stop_bits == StopBits::Two,
+                    Intent::Stop(StopBits::Two),
+                ),
+            ],
+            cx,
+        );
+        let flow = self.options(
+            "流控",
+            "flow",
+            &[
+                (
+                    "无",
+                    c.flow_control == FlowControl::None,
+                    Intent::Flow(FlowControl::None),
+                ),
+                (
+                    if self.small { "硬件" } else { "RTS/CTS" },
+                    c.flow_control == FlowControl::RtsCts,
+                    Intent::Flow(FlowControl::RtsCts),
+                ),
+                (
+                    if self.small { "软件" } else { "XON/XOFF" },
+                    c.flow_control == FlowControl::XonXoff,
+                    Intent::Flow(FlowControl::XonXoff),
+                ),
+            ],
+            cx,
+        );
+        stack()
+            .gap(px(6.))
+            .child(self.pair(data, parity))
+            .child(self.pair(stop, flow))
     }
+
     pub(super) fn advanced(&self, cx: &Context<Workspace>) -> Div {
         let c = &self.f.config;
         let p = self.p;
-        let flow = match c.flow_control {
-            FlowControl::None => "无流控",
-            FlowControl::RtsCts => "RTS / CTS",
-            FlowControl::XonXoff => "XON / XOFF",
-        };
         let end = match c.line_ending {
             LineEnding::Cr => "CR",
             LineEnding::Lf => "LF",
@@ -113,9 +213,9 @@ impl Sheet<'_> {
             .rounded(px(R_SM))
             .w_full()
             .h(px(36.))
-            .child("协议参数")
+            .child("高级选项")
             .child(div().flex_1())
-            .child(caption(format!("{}  ·  {flow}  ·  {end}", c.protocol()), p))
+            .child(caption(format!("{}  ·  {end}", c.protocol()), p))
             .child(icon(
                 if self.f.advanced { "down" } else { "arrow" },
                 14.,
@@ -145,88 +245,31 @@ impl Sheet<'_> {
                 .px_2()
                 .pb_2()
                 .gap(px(5.))
-                .child(self.options(
-                    "数据位",
-                    "data-bits",
-                    &[
-                        ("8", c.data_bits == 8, Intent::Data(8)),
-                        ("7", c.data_bits == 7, Intent::Data(7)),
-                        ("6", c.data_bits == 6, Intent::Data(6)),
-                        ("5", c.data_bits == 5, Intent::Data(5)),
-                    ],
-                    cx,
-                ))
-                .child(self.options(
-                    "校验位",
-                    "parity",
-                    &[
-                        ("无", c.parity == Parity::None, Intent::Parity(Parity::None)),
-                        ("奇", c.parity == Parity::Odd, Intent::Parity(Parity::Odd)),
-                        ("偶", c.parity == Parity::Even, Intent::Parity(Parity::Even)),
-                    ],
-                    cx,
-                ))
-                .child(self.options(
-                    "停止位",
-                    "stop",
-                    &[
-                        (
-                            "1",
-                            c.stop_bits == StopBits::One,
-                            Intent::Stop(StopBits::One),
-                        ),
-                        (
-                            "2",
-                            c.stop_bits == StopBits::Two,
-                            Intent::Stop(StopBits::Two),
-                        ),
-                    ],
-                    cx,
-                ))
-                .child(self.options(
-                    "流控",
-                    "flow",
-                    &[
-                        (
-                            "无",
-                            c.flow_control == FlowControl::None,
-                            Intent::Flow(FlowControl::None),
-                        ),
-                        (
-                            "RTS / CTS",
-                            c.flow_control == FlowControl::RtsCts,
-                            Intent::Flow(FlowControl::RtsCts),
-                        ),
-                        (
-                            "XON / XOFF",
-                            c.flow_control == FlowControl::XonXoff,
-                            Intent::Flow(FlowControl::XonXoff),
-                        ),
-                    ],
-                    cx,
-                ))
-                .child(self.options(
-                    "回车换行",
-                    "ending",
-                    &[
-                        (
-                            "CR",
-                            c.line_ending == LineEnding::Cr,
-                            Intent::Ending(LineEnding::Cr),
-                        ),
-                        (
-                            "LF",
-                            c.line_ending == LineEnding::Lf,
-                            Intent::Ending(LineEnding::Lf),
-                        ),
-                        (
-                            "CRLF",
-                            c.line_ending == LineEnding::CrLf,
-                            Intent::Ending(LineEnding::CrLf),
-                        ),
-                    ],
-                    cx,
-                ))
+                .child(
+                    self.options(
+                        "换行",
+                        "ending",
+                        &[
+                            (
+                                "CR",
+                                c.line_ending == LineEnding::Cr,
+                                Intent::Ending(LineEnding::Cr),
+                            ),
+                            (
+                                "LF",
+                                c.line_ending == LineEnding::Lf,
+                                Intent::Ending(LineEnding::Lf),
+                            ),
+                            (
+                                "CRLF",
+                                c.line_ending == LineEnding::CrLf,
+                                Intent::Ending(LineEnding::CrLf),
+                            ),
+                        ],
+                        cx,
+                    )
+                    .flex_none(),
+                )
                 .child(lines)
                 .child(caption(
                     "DTR 与 RTS 默认关闭。切换电平可能复位开发板，打开时的瞬态取决于驱动。",

@@ -45,7 +45,8 @@ impl Panel {
                     Target::Shell(_) => "本地 shell",
                 };
                 let text = format!(
-                    "{} {} {alias} {} {}",
+                    "{} {} {alias} {} {} {}",
+                    d.extras.description,
                     d.name,
                     d.group.as_deref().unwrap_or("未分组"),
                     d.badge(),
@@ -356,6 +357,7 @@ mod tests {
         let group = "实验室/RK3566";
         library.install(vec![
             Device {
+                extras: Default::default(),
                 name: "控制台".into(),
                 group: Some(group.into()),
                 target: Target::Telnet {
@@ -364,6 +366,7 @@ mod tests {
                 },
             },
             Device {
+                extras: Default::default(),
                 name: "控制台 B".into(),
                 group: None,
                 target: Target::Shell(4),

@@ -185,6 +185,7 @@ async fn saved_device(view: &Entity<Workspace>, cx: &mut AsyncApp, _: &Profile) 
             } else {
                 s.smoke_save_telnet(expected.take(), cx);
                 expected = Some(Device {
+                    extras: Default::default(),
                     name: "测试板".into(),
                     group: Some("实验室/设备".into()),
                     target: Target::Telnet {

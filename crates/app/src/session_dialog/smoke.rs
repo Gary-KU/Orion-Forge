@@ -22,10 +22,11 @@ impl Workspace {
             .into_iter()
             .map(|name| ports::Port {
                 name: name.into(),
+                present: name == "COM2",
                 description: Some("USB-SERIAL CH340".into()),
             })
             .collect()));
-        f.change(Intent::Port(1), value);
+        f.change(Intent::Port("COM10".into()), value);
         assert_eq!(value, "COM10");
         assert!(f.error.is_none());
         f.change(Intent::Baud(1_500_000), value);

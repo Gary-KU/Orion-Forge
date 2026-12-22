@@ -28,6 +28,11 @@ pub(super) struct Settings {
     pub backdrop: Backdrop,
     pub search: String,
     pub search_focused: bool,
+    // The explicit weather preview replaces the whole GPUI element tree.
+    // Keep scroll positions outside that tree while the sheet is unmounted.
+    pub category_scroll: ScrollHandle,
+    pub appearance_scroll: ScrollHandle,
+    pub results_scroll: ScrollHandle,
     opened: Option<persist::Snapshot>,
     written: Option<persist::Snapshot>,
     queued: Option<persist::Snapshot>,
@@ -165,6 +170,9 @@ impl Workspace {
             self.appearance.initial_fast = self.appearance.fast_save.clone();
             self.appearance.search.clear();
             self.appearance.search_focused = false;
+            self.appearance.category_scroll = ScrollHandle::default();
+            self.appearance.appearance_scroll = ScrollHandle::default();
+            self.appearance.results_scroll = ScrollHandle::default();
             self.appearance.opened_at = (!self.prefs.reduce_motion).then(std::time::Instant::now);
             self.appearance.preview_strength = self
                 .appearance
@@ -266,8 +274,10 @@ impl Workspace {
         if !self.appearance_open() {
             return;
         }
-        self.appearance.error.clear();
-        self.appearance.notice.clear();
+        if !matches!(choice, Choice::Sky(_)) {
+            self.appearance.error.clear();
+            self.appearance.notice.clear();
+        }
         let previous = self.prefs;
         match choice {
             Choice::Index(op) => self.ask_index(op, cx),
@@ -393,7 +403,12 @@ impl Workspace {
                 self.appearance.preview_strength = Some(self.appearance.backdrop.opacity());
             }
             Choice::Chime => self.appearance.backdrop.chime = !self.appearance.backdrop.chime,
-            Choice::Sky(sky) => self.weather.trigger(sky),
+            Choice::Sky(sky) => {
+                self.weather
+                    .preview(sky, self.prefs.motion_level() == MotionLevel::Reduced);
+                cx.notify();
+                return;
+            }
             Choice::Picture => self.pick_picture(cx),
             Choice::Scene(index) => self.preview_scene(index, cx),
             Choice::StopPreview => {
@@ -417,7 +432,6 @@ impl Workspace {
                     | Choice::OpenConfig
                     | Choice::CopyIntegration
                     | Choice::Picture
-                    | Choice::Sky(_)
                     | Choice::StopPreview
                     | Choice::Sound(Sound::Solo(_) | Sound::Preview(_))
             )

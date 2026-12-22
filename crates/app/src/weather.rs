@@ -3,7 +3,8 @@
 //! drifts a soft cloud bank across the moon. Each trigger paints one small
 //! unpremultiplied BGRA texture (zero hard edges), composites it on the
 //! background layer with gentle opacity/drift, and frees it when calm.
-//! Text never moves, nothing intercepts the mouse, and idle skies request no frames.
+//! Command feedback never intercepts input. The explicit settings preview has
+//! its own lifetime and a dedicated view, sharing the same background worker.
 use crate::theme::Palette;
 use gpui::{RenderImage, prelude::*, *};
 use image::{Frame, Rgba, RgbaImage};
@@ -29,6 +30,7 @@ struct Recipe {
     seed: u32,
     sky: Sky,
     light: bool,
+    preview: bool,
 }
 
 struct Active {
@@ -42,6 +44,7 @@ struct Active {
 
 pub(crate) struct Weather {
     event: Option<Active>,
+    preview: Option<Active>,
     // Only one CPU job per window. Repeated triggers replace the desired
     // event, without adding work to the executor's queue.
     in_flight: bool,
@@ -56,6 +59,7 @@ impl Default for Weather {
             .map_or(0x2545_f491, |d| d.subsec_nanos() | 1);
         Self {
             event: None,
+            preview: None,
             in_flight: false,
             expired: Vec::new(),
             seed,
@@ -301,6 +305,37 @@ impl Weather {
         });
     }
 
+    pub(crate) fn preview(&mut self, sky: Sky, reduced: bool) {
+        self.cancel_preview();
+        self.preview = Some(Active {
+            sky,
+            start: Instant::now(), // reset on texture delivery
+            length: Duration::from_millis(if reduced { 1800 } else { 3600 }),
+            seed: self.next(),
+            light: None,
+            texture: None,
+        });
+    }
+
+    pub(crate) fn preview_sky(&self) -> Option<Sky> {
+        self.preview.as_ref().map(|active| active.sky)
+    }
+
+    pub(crate) fn cancel_preview(&mut self) {
+        if let Some(tex) = self.preview.take().and_then(|active| active.texture) {
+            self.expired.push(tex);
+        }
+    }
+
+    fn expire_preview(&mut self, seed: u32) -> bool {
+        if self.preview.as_ref().is_some_and(|e| e.seed == seed) {
+            self.cancel_preview();
+            true
+        } else {
+            false
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn active(&self) -> bool {
         self.event
@@ -309,15 +344,17 @@ impl Weather {
     }
 
     fn request(&mut self, light: bool, reduced: bool) -> Option<Recipe> {
-        let e = self.event.as_mut()?;
-        let desired = (!reduced).then_some(light);
+        let preview = self.preview.is_some();
+        let e = self.preview.as_mut().or(self.event.as_mut())?;
+        // Reduced motion still gets a real, stationary preview on request.
+        let desired = (preview || !reduced).then_some(light);
         if e.light != desired {
             e.light = desired;
             if let Some(old) = e.texture.take() {
                 self.expired.push(old);
             }
         }
-        if reduced || e.texture.is_some() || self.in_flight {
+        if desired.is_none() || e.texture.is_some() || self.in_flight {
             return None;
         }
         self.in_flight = true;
@@ -325,30 +362,39 @@ impl Weather {
             seed: e.seed,
             sky: e.sky,
             light,
+            preview,
         })
     }
 
-    fn finish(&mut self, recipe: Recipe, pixels: RgbaImage) {
+    fn finish(&mut self, recipe: Recipe, pixels: RgbaImage) -> Option<Duration> {
         self.in_flight = false;
         // A different command, theme, or reduced-motion setting can win
         // while the CPU job is running. Stale pixels never reach the atlas.
-        if let Some(e) = self.event.as_mut()
+        let target = if recipe.preview {
+            &mut self.preview
+        } else {
+            &mut self.event
+        };
+        if let Some(e) = target.as_mut()
             && e.seed == recipe.seed
             && e.sky == recipe.sky
             && e.light == Some(recipe.light)
         {
             e.texture = Some(Arc::new(RenderImage::new([Frame::new(pixels)])));
             e.start = Instant::now();
+            return recipe.preview.then_some(e.length);
         }
+        None
     }
 
     // The native motion smoke test observes lifetime without retaining images.
     pub(crate) fn texture_probe(&self) -> Option<(Sky, std::sync::Weak<RenderImage>)> {
-        let event = self.event.as_ref()?;
+        let event = self.preview.as_ref().or(self.event.as_ref())?;
         Some((event.sky, Arc::downgrade(event.texture.as_ref()?)))
     }
 
     pub(crate) fn release(&mut self, cx: &mut App) {
+        self.cancel_preview();
         if let Some(tex) = self.event.take().and_then(|e| e.texture) {
             cx.drop_image(tex, None);
         }
@@ -375,10 +421,21 @@ impl Weather {
             });
             cx.spawn(async move |this, cx| {
                 let pixels = job.await;
-                let _ = this.update(cx, |s, cx| {
-                    s.weather.finish(recipe, pixels);
+                let duration = this.update(cx, |s, cx| {
+                    let duration = s.weather.finish(recipe, pixels);
                     cx.notify();
+                    duration
                 });
+                if let Ok(Some(delay)) = duration {
+                    // A single wake also works for static previews and hidden
+                    // windows. A stale timer must never close a later preview.
+                    Timer::after(delay).await;
+                    let _ = this.update(cx, |s, cx| {
+                        if s.weather.expire_preview(recipe.seed) {
+                            cx.notify();
+                        }
+                    });
+                }
             })
             .detach();
         }
@@ -390,23 +447,35 @@ impl Weather {
                 }
             });
         }
-        let active = self.event.as_ref()?;
-        if !reduced && active.texture.is_none() {
+        let preview = self.preview.is_some();
+        let active = self.preview.as_ref().or(self.event.as_ref())?;
+        if (preview || !reduced) && active.texture.is_none() {
             return None;
         }
         let elapsed = active.start.elapsed();
-        let length = if reduced {
+        let length = if reduced && !preview {
             active.length.min(Duration::from_millis(1400))
         } else {
             active.length
         };
         if elapsed >= length {
+            if preview {
+                // The one-shot timer restores the sheet, not the paint pass.
+                return None;
+            }
             if let Some(old) = self.event.take().and_then(|e| e.texture) {
                 cx.defer(move |cx| cx.drop_image(old, None));
             }
             return None;
         }
         let t = elapsed.as_secs_f32() / length.as_secs_f32();
+        // Enter mid-attack so the first uploaded frame already shows the
+        // effect. Keep the actual command's full fade-in untouched.
+        let t = match (preview, reduced) {
+            (true, true) => 0.45,
+            (true, false) => 0.24 + t * 0.76,
+            _ => t,
+        };
         let sky = active.sky;
         let seed = active.seed;
         let tex = active.texture.clone();
@@ -516,20 +585,65 @@ mod tests {
             w.trigger(Sky::Cloud);
             assert!(w.request(false, false).is_none());
         }
-        w.finish(old, pixels());
+        assert_eq!(w.finish(old, pixels()), None);
         assert!(w.event.as_ref().unwrap().texture.is_none());
         let dark = w.request(false, false).unwrap();
         assert!(w.request(true, false).is_none());
-        w.finish(dark, pixels());
+        assert_eq!(w.finish(dark, pixels()), None);
         assert!(w.event.as_ref().unwrap().texture.is_none());
         let light = w.request(true, false).unwrap();
-        w.finish(light, pixels());
+        assert_eq!(w.finish(light, pixels()), None);
         assert!(w.event.as_ref().unwrap().texture.is_some());
         assert!(w.request(true, false).is_none());
         assert!(w.request(true, true).is_none());
         assert_eq!(w.expired.len(), 1);
         assert!(w.event.as_ref().unwrap().texture.is_none());
         assert!(!w.in_flight);
+    }
+
+    #[test]
+    fn manual_preview_is_isolated_from_command_feedback_and_stale_timers() {
+        let mut w = Weather::default();
+        let pixels = || image::RgbaImage::new(2, 2);
+        w.trigger(Sky::Cloud);
+        let command = w.request(false, false).unwrap();
+        w.preview(Sky::Aurora, false);
+        assert!(w.request(false, false).is_none());
+        assert_eq!(w.finish(command, pixels()), None);
+        let preview = w.request(false, false).unwrap();
+        assert!(preview.preview);
+        w.preview.as_mut().unwrap().start = Instant::now() - Duration::from_secs(20);
+        let since = Instant::now();
+        assert_eq!(
+            w.finish(preview, pixels()),
+            Some(Duration::from_millis(3600))
+        );
+        assert!(w.preview.as_ref().unwrap().start >= since);
+        assert_eq!(w.texture_probe().unwrap().0, Sky::Aurora);
+        w.cancel_preview();
+        assert_eq!(w.texture_probe().unwrap().0, Sky::Cloud);
+        w.preview(Sky::Cloud, true);
+        let still = w.request(false, true).unwrap();
+        assert!(!w.expire_preview(preview.seed));
+        w.trigger(Sky::Aurora);
+        assert_eq!(w.finish(still, pixels()), Some(Duration::from_millis(1800)));
+        assert_eq!(w.texture_probe().unwrap().0, Sky::Cloud);
+        assert!(w.expire_preview(still.seed));
+        let next = w.request(false, false).unwrap();
+        assert!(!next.preview);
+        assert_eq!(next.sky, Sky::Aurora);
+    }
+
+    #[test]
+    fn cancelling_preview_while_rendering_never_installs_late_pixels() {
+        let mut w = Weather::default();
+        w.preview(Sky::Aurora, false);
+        let old = w.request(false, false).unwrap();
+        w.cancel_preview();
+        w.preview(Sky::Cloud, false);
+        assert_eq!(w.finish(old, image::RgbaImage::new(2, 2)), None);
+        assert!(w.texture_probe().is_none());
+        assert_eq!(w.request(false, false).unwrap().sky, Sky::Cloud);
     }
 
     #[test]

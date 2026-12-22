@@ -1,12 +1,12 @@
 [package]
 name = "forgeterm"
-version = "0.14.1"
+version = "0.14.2"
 edition = "2024"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6.2"
 windows = { version = "0.61.3", features = ["UI_Notifications", "Data_Xml_Dom", "Win32_System_WinRT"] }
-windows-sys = {version = "0.61.2", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Storage_FileSystem", "Win32_Media_Audio", "Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_SystemInformation", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"]}
+windows-sys = {version = "0.61.2", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Storage_FileSystem", "Win32_Media_Audio", "Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"]}
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

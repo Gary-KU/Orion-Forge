@@ -1,5 +1,7 @@
-//! ForgeTerm-only destinations. Passwords, keys and SSH options are never fields
-//! in this format. The separate lock file remains stable across replacements.
+//! ForgeTerm-only destinations and bounded presets. No password, key or
+//! arbitrary SSH option fields. The lock file remains stable across replacements.
+mod settings;
+pub use settings::{SshSettings, validate_description};
 use std::{
     collections::HashSet,
     env,
@@ -12,6 +14,7 @@ const FILE: &str = "profiles.tsv";
 const LOCK: &str = "profiles.lock";
 const LEGACY: &str = "ForgeTerm/1";
 const MAGIC: &str = "ForgeTerm/2";
+const WITH_SETTINGS: &str = "ForgeTerm/3";
 const MAX_SIZE: u64 = 512 * 1024;
 const MAX_COUNT: usize = 512;
 
@@ -22,6 +25,7 @@ pub struct Profile {
     pub sftp: bool,
     /// A display hierarchy, never a local path or an argument to OpenSSH.
     pub group: Option<String>,
+    pub settings: SshSettings,
 }
 
 fn default_dir() -> Option<PathBuf> {
@@ -121,6 +125,10 @@ pub fn validate_group(group: &str) -> Result<(), String> {
 
 fn validate(profile: &Profile) -> Result<(), String> {
     validate_name(&profile.name)?;
+    profile.settings.validate()?;
+    if profile.sftp && !profile.settings.default_connection() {
+        return Err("SFTP 收藏不支持 SSH 终端参数".into());
+    }
     if let Some(group) = &profile.group {
         validate_group(group)?;
     }
@@ -135,16 +143,29 @@ fn validate(profile: &Profile) -> Result<(), String> {
     command(&profile.destination).map(|_| ())
 }
 
+fn preset_number(s: &str) -> Option<u8> {
+    if !matches!(s.len(), 1 | 2)
+        || !s.bytes().all(|b| b.is_ascii_digit())
+        || (s.len() == 2 && s.starts_with('0'))
+    {
+        return None;
+    }
+    s.parse().ok()
+}
+
 fn parse(raw: &[u8]) -> Result<Vec<Profile>, String> {
     let invalid = "收藏文件不完整或格式错误，已保留原文件";
     let text = std::str::from_utf8(raw).map_err(|_| invalid)?;
     let mut lines = text.strip_suffix('\n').ok_or(invalid)?.split('\n');
-    let (version, count) = lines
+    let (version, raw_count) = lines
         .next()
         .and_then(|line| line.split_once('\t'))
         .ok_or(invalid)?;
-    let count = count.parse::<usize>().map_err(|_| invalid)?;
-    if !matches!(version, MAGIC | LEGACY) || count > MAX_COUNT {
+    let count = raw_count.parse::<usize>().map_err(|_| invalid)?;
+    if !matches!(version, WITH_SETTINGS | MAGIC | LEGACY)
+        || count > MAX_COUNT
+        || version == WITH_SETTINGS && raw_count != count.to_string()
+    {
         return Err(invalid.into());
     }
     let mut profiles = Vec::new();
@@ -167,6 +188,16 @@ fn parse(raw: &[u8]) -> Result<Vec<Profile>, String> {
                     "" => None,
                     group => Some(group.to_owned()),
                 }
+            },
+            settings: if version == WITH_SETTINGS {
+                SshSettings {
+                    description: fields.next().ok_or(invalid)?.to_owned(),
+                    terminal: fields.next().ok_or(invalid)?.to_owned(),
+                    timeout: fields.next().and_then(preset_number).ok_or(invalid)?,
+                    keepalive: fields.next().and_then(preset_number).ok_or(invalid)?,
+                }
+            } else {
+                SshSettings::default()
             },
         };
         if fields.next().is_some()
@@ -224,17 +255,30 @@ fn open_file(path: &Path, exclusive: bool) -> io::Result<File> {
 
 fn commit(dir: &Path, before: Option<&[u8]>, profiles: &[Profile]) -> Result<(), String> {
     let path = dir.join(FILE);
-    // Reads never rewrite a v1 file. A successful mutation upgrades the
-    // entire file to v2, which requires a fourth field, empty if ungrouped.
-    let mut text = format!("{MAGIC}\t{}\n", profiles.len());
+    // Keep the v2 layout until a preset needs v3. An existing v3 file stays
+    // v3 even if the last customized row is removed. Reads never migrate data.
+    let extended = before.is_some_and(|raw| raw.starts_with(WITH_SETTINGS.as_bytes()))
+        || profiles
+            .iter()
+            .any(|p| !p.settings.description.is_empty() || !p.settings.default_connection());
+    let version = if extended { WITH_SETTINGS } else { MAGIC };
+    let mut text = format!("{version}\t{}\n", profiles.len());
     for profile in profiles {
         let scheme = if profile.sftp { "sftp" } else { "ssh" };
         text.push_str(&format!(
-            "{scheme}\t{}\t{}\t{}\n",
+            "{scheme}\t{}\t{}\t{}",
             profile.name,
             profile.destination,
             profile.group.as_deref().unwrap_or_default()
         ));
+        if extended {
+            let settings = &profile.settings;
+            text.push_str(&format!(
+                "\t{}\t{}\t{}\t{}",
+                settings.description, settings.terminal, settings.timeout, settings.keepalive
+            ));
+        }
+        text.push('\n');
     }
     if text.len() as u64 > MAX_SIZE {
         return Err("收藏文件超过 512 KiB".into());
@@ -265,6 +309,7 @@ fn commit(dir: &Path, before: Option<&[u8]>, profiles: &[Profile]) -> Result<(),
 
 enum Change<'a> {
     Add(Profile),
+    Replace(&'a Profile, Profile),
     Remove(&'a str),
     Regroup(&'a Profile, Option<&'a str>),
 }
@@ -274,6 +319,11 @@ fn update(dir: &Path, change: Change<'_>) -> Result<Vec<Profile>, String> {
         Change::Add(profile) => {
             validate(profile)?;
             profile.name.to_lowercase()
+        }
+        Change::Replace(expected, updated) => {
+            validate_name(&expected.name)?;
+            validate(updated)?;
+            expected.name.to_lowercase()
         }
         Change::Remove(name) => {
             validate_name(name)?;
@@ -310,6 +360,20 @@ fn update(dir: &Path, change: Change<'_>) -> Result<Vec<Profile>, String> {
             }
             profiles.push(profile);
         }
+        Change::Replace(expected, updated) => {
+            let index = index.ok_or("收藏不存在，请重新加载")?;
+            if &profiles[index] != expected {
+                return Err("收藏会话已更改，请重新加载后再编辑".into());
+            }
+            if expected == &updated {
+                return Ok(profiles);
+            }
+            let new_key = updated.name.to_lowercase();
+            if new_key != key && profiles.iter().any(|p| p.name.to_lowercase() == new_key) {
+                return Err("已存在同名收藏".into());
+            }
+            profiles[index] = updated;
+        }
         Change::Remove(_) => {
             profiles.remove(index.ok_or("收藏不存在，请重新加载")?);
         }
@@ -336,6 +400,11 @@ pub fn load() -> Result<Vec<Profile>, String> {
 
 pub fn add(profile: Profile) -> Result<Vec<Profile>, String> {
     update(&directory()?, Change::Add(profile))
+}
+
+/// Replace a snapshot only when the complete old row still matches under lock.
+pub fn replace(expected: &Profile, updated: Profile) -> Result<Vec<Profile>, String> {
+    update(&directory()?, Change::Replace(expected, updated))
 }
 
 pub fn remove(name: &str) -> Result<Vec<Profile>, String> {
@@ -383,6 +452,7 @@ mod tests {
             destination: "alice@dev:2222".into(),
             sftp: false,
             group: None,
+            settings: SshSettings::default(),
         }
     }
 
@@ -398,6 +468,7 @@ mod tests {
             destination: "admin@[::1]:2222".into(),
             sftp: true,
             group: None,
+            settings: SshSettings::default(),
         };
         update(dir, Change::Add(second.clone())).unwrap();
         assert!(update(dir, Change::Add(demo("测试 机房-a"))).is_err());
@@ -585,6 +656,179 @@ mod tests {
     }
 
     #[test]
+    fn presets_upgrade_only_on_customization_and_never_downgrade_v3() {
+        let dir = TestDir::new();
+        let path = dir.0.join(FILE);
+        let default = demo("build");
+        let sftp = Profile {
+            sftp: true,
+            ..demo("files")
+        };
+        update(&dir.0, Change::Add(default.clone())).unwrap();
+        update(&dir.0, Change::Add(sftp.clone())).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "ForgeTerm/2\t2\nssh\tbuild\talice@dev:2222\t\nsftp\tfiles\talice@dev:2222\t\n"
+        );
+        let custom = Profile {
+            settings: SshSettings {
+                description: "内核构建 · 第 1 台".into(),
+                terminal: "vt100".into(),
+                timeout: 30,
+                keepalive: 0,
+            },
+            group: Some("研发/编译".into()),
+            ..default.clone()
+        };
+        let expected = update(&dir.0, Change::Replace(&default, custom.clone())).unwrap();
+        assert_eq!(expected, [custom.clone(), sftp.clone()]);
+        assert_eq!(load_at(&dir.0).unwrap(), expected);
+        let v3 = fs::read_to_string(&path).unwrap();
+        assert!(v3.starts_with("ForgeTerm/3\t2\n"));
+        assert!(v3.lines().skip(1).all(|row| row.split('\t').count() == 8));
+        assert!(v3.contains("\t内核构建 · 第 1 台\tvt100\t30\t0\n"));
+        assert!(v3.ends_with("sftp\tfiles\talice@dev:2222\t\t\txterm-256color\t10\t15\n"));
+        let moved = update(&dir.0, Change::Regroup(&custom, None)).unwrap();
+        assert_eq!(moved[0].settings, custom.settings);
+        update(&dir.0, Change::Replace(&moved[0], default.clone())).unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .starts_with("ForgeTerm/3\t2\n")
+        );
+        update(&dir.0, Change::Remove(&default.name)).unwrap();
+        update(&dir.0, Change::Remove(&sftp.name)).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ForgeTerm/3\t0\n");
+    }
+
+    #[test]
+    fn replace_checks_the_snapshot_and_preserves_unrelated_rows_under_lock() {
+        let dir = TestDir::new();
+        let path = dir.0.join(FILE);
+        let old = demo("Dev");
+        let other = demo("Other");
+        let legacy = "ForgeTerm/1\t1\nssh\tDev\talice@dev:2222\n";
+        fs::write(&path, legacy).unwrap();
+        update(&dir.0, Change::Replace(&old, old.clone())).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+        update(&dir.0, Change::Add(other.clone())).unwrap();
+        let before = fs::read(&path).unwrap();
+        let lock = open_file(&dir.0.join(LOCK), false).unwrap();
+        lock.try_lock().unwrap();
+        assert!(update(&dir.0, Change::Replace(&old, demo("renamed"))).is_err());
+        drop(lock);
+        assert!(update(&dir.0, Change::Replace(&old, demo("OTHER"))).is_err());
+        let mut invalid = old.clone();
+        invalid.settings.timeout = 12;
+        assert!(update(&dir.0, Change::Replace(&old, invalid)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let mut updated = old.clone();
+        updated.settings.description = "机架 A".into();
+        update(&dir.0, Change::Replace(&old, updated.clone())).unwrap();
+        assert!(update(&dir.0, Change::Replace(&old, demo("stale"))).is_err());
+        assert!(update(&dir.0, Change::Regroup(&old, Some("stale"))).is_err());
+        let renamed = Profile {
+            name: "dev".into(),
+            destination: "alice@[::1]:2222".into(),
+            ..updated.clone()
+        };
+        update(&dir.0, Change::Replace(&updated, renamed.clone())).unwrap();
+        assert_eq!(load_at(&dir.0).unwrap(), [renamed, other]);
+    }
+
+    #[test]
+    fn rejected_settings_leave_no_credentials_or_partial_files() {
+        let dir = TestDir::new();
+        let path = dir.0.join(FILE);
+        for text in ["", "RK3566 / A · 1.5M", &"字".repeat(128), &"a".repeat(128)] {
+            assert!(validate_description(text).is_ok());
+        }
+        for text in [
+            "control\t",
+            "line\n",
+            "nul\0",
+            "\u{061c}",
+            "\u{200f}",
+            "\u{202e}",
+            "\u{2067}",
+            "密码：示例",
+            "authorization: Bearer example",
+            "pAssWord: example",
+            "PRIVATE KEY",
+            "ssh -i /path",
+            "~/.ssh/id_ed25519",
+            "node.PEM",
+            "user:pw@host",
+            "IdentityFile /tmp/x",
+            "-oProxyCommand=anything",
+            "node -F /tmp/config",
+            "StrictHostKeyChecking no",
+            "ProxyJump jump",
+            &"字".repeat(129),
+        ] {
+            let mut item = demo("node");
+            item.settings.description = text.into();
+            assert!(validate_description(text).is_err());
+            assert!(item.settings.command("host").is_err());
+            assert!(update(&dir.0, Change::Add(item)).is_err());
+        }
+        assert!(!path.exists() && !dir.0.join(LOCK).exists());
+    }
+
+    #[test]
+    fn preset_commands_can_change_only_two_existing_options() {
+        for target in ["host", "alice@dev:2222", "alice@[::1]:22"] {
+            let baseline = super::super::ssh(target).unwrap();
+            assert_eq!(SshSettings::default().command(target).unwrap(), baseline);
+            for (timeout, keepalive, terminal) in [
+                (5, 0, "xterm"),
+                (30, 30, "vt100"),
+                (60, 60, "xterm-256color"),
+            ] {
+                let settings = SshSettings {
+                    description: "display only".into(),
+                    terminal: terminal.into(),
+                    timeout,
+                    keepalive,
+                };
+                let command = settings.command(target).unwrap();
+                let mut expected = baseline.clone();
+                for arg in &mut expected.args {
+                    match arg.as_str() {
+                        "ConnectTimeout=10" => *arg = format!("ConnectTimeout={timeout}"),
+                        "ServerAliveInterval=15" => {
+                            *arg = format!("ServerAliveInterval={keepalive}")
+                        }
+                        _ => {}
+                    }
+                }
+                assert_eq!(command, expected);
+            }
+        }
+        assert!(
+            SshSettings::default()
+                .command("-oStrictHostKeyChecking=no")
+                .is_err()
+        );
+        for invalid in [
+            SshSettings {
+                terminal: "xterm -oX".into(),
+                ..Default::default()
+            },
+            SshSettings {
+                timeout: 0,
+                ..Default::default()
+            },
+            SshSettings {
+                keepalive: 1,
+                ..Default::default()
+            },
+        ] {
+            assert!(invalid.command("host").is_err());
+        }
+    }
+
+    #[test]
     fn malformed_file_is_preserved() {
         let tmp = TestDir::new();
         let path = tmp.0.join(FILE);
@@ -600,11 +844,22 @@ mod tests {
             "ForgeTerm/2\t1\nssh\tA\thost\tB//C\n",
             "ForgeTerm/2\t1\nsftp\tA\tuser:pw@host\tB\n",
             "ForgeTerm/3\t1\nssh\tA\thost\tB\n",
+            "ForgeTerm/3\t1\nssh\tA\thost\tB\ttext\txterm\t10\t15\textra\n",
+            "ForgeTerm/3\t1\nssh\tA\thost\tB\ttext\txterm\t10\n",
+            "ForgeTerm/3\t1\nssh\tA\thost\tB\ttext\tunknown\t10\t15\n",
+            "ForgeTerm/3\t1\nssh\tA\thost\tB\ttext\txterm\t05\t15\n",
+            "ForgeTerm/3\t1\nssh\tA\thost\tB\ttext\txterm\t10\t+0\n",
+            "ForgeTerm/3\t1\nssh\tA\thost\tB\ttext\txterm\t10\t10\n",
+            "ForgeTerm/3\t1\nssh\tA\thost\tB\tpwd=example\txterm\t10\t15\n",
+            "ForgeTerm/3\t1\nsftp\tA\thost\tB\ttext\tvt100\t10\t15\n",
+            "ForgeTerm/3\t+1\nssh\tA\thost\tB\ttext\txterm\t10\t15\n",
+            "ForgeTerm/4\t1\nssh\tA\thost\tB\ttext\txterm\t10\t15\n",
         ] {
             fs::write(&path, data).unwrap();
             assert!(load_at(&tmp.0).is_err());
             assert!(update(&tmp.0, Change::Add(demo("another"))).is_err());
             assert!(update(&tmp.0, Change::Remove("A")).is_err());
+            assert!(update(&tmp.0, Change::Replace(&demo("A"), demo("new"))).is_err());
             assert!(update(&tmp.0, Change::Regroup(&demo("A"), Some("新组"))).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), data);
         }

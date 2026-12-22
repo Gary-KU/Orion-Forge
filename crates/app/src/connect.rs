@@ -58,9 +58,34 @@ fn decode(raw: &str) -> Result<Vec<u8>, String> {
 // Bind each PTY and its capabilities to the originating session before handling events.
 impl Workspace {
     pub(super) fn launch_local(&mut self, name: &str, spec: CommandSpec, cx: &mut Context<Self>) {
+        let cwd = self.cwd.clone();
+        self.launch_local_at(name, spec, &cwd, Terminal::DEFAULT_TERM, cx);
+    }
+    pub(super) fn launch_local_at(
+        &mut self,
+        name: &str,
+        spec: CommandSpec,
+        cwd: &std::path::Path,
+        term: &str,
+        cx: &mut Context<Self>,
+    ) {
+        // portable-pty falls back to HOME for an invalid cwd. Do not bind
+        // links in that shell to a different, missing session directory.
+        if !cwd.is_absolute() || !cwd.is_dir() {
+            self.status = "本地启动目录不可用，请选择有效的绝对路径".into();
+            return;
+        }
+        let result =
+            Terminal::spawn_with_term(&spec.program, &spec.args, cwd, self.grid, term, true);
         let before = self.tabs.len();
-        self.launch(name.into(), Ok(spec), cx);
-        self.mark_local(before);
+        self.attach(name.into(), result, cx);
+        if let Some(Tab {
+            content: Content::Shell(sh),
+            ..
+        }) = self.tabs.get_mut(before)
+        {
+            sh.local_root = Some(cwd.to_owned());
+        }
     }
     pub(super) fn mark_local(&mut self, index: usize) {
         if let Some(Tab {
@@ -87,12 +112,23 @@ impl Workspace {
         destination: Option<(String, bridge::Protocol)>,
         cx: &mut Context<Self>,
     ) {
+        self.launch_session_with_term(name, spec, destination, Terminal::DEFAULT_TERM, cx);
+    }
+    pub(super) fn launch_session_with_term(
+        &mut self,
+        name: String,
+        spec: Result<CommandSpec, String>,
+        destination: Option<(String, bridge::Protocol)>,
+        term: &str,
+        cx: &mut Context<Self>,
+    ) {
         let ssh = matches!(destination, Some((_, bridge::Protocol::Ssh)));
         let reconnect = destination
             .zip(spec.as_ref().ok())
             .map(|((destination, _), command)| Connection {
                 destination,
                 command: command.clone(),
+                term: term.to_owned(),
             });
         // Keep the plain SSH spec for reconnect. Re-evaluate the per-host
         // preference each time, without duplicating a remote command.
@@ -125,17 +161,7 @@ impl Workspace {
             spec
         };
         let result = spec.and_then(|cmd| {
-            if ssh {
-                Terminal::spawn_with_directory_tracking(
-                    &cmd.program,
-                    &cmd.args,
-                    &self.cwd,
-                    self.grid.0,
-                    self.grid.1,
-                )
-            } else {
-                Terminal::spawn(&cmd.program, &cmd.args, &self.cwd, self.grid.0, self.grid.1)
-            }
+            Terminal::spawn_with_term(&cmd.program, &cmd.args, &self.cwd, self.grid, term, ssh)
         });
         let before = self.tabs.len();
         self.attach(name, result, cx);

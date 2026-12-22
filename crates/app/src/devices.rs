@@ -22,6 +22,54 @@ pub(crate) struct Device {
     pub name: String,
     pub group: Option<String>,
     pub target: Target,
+    #[serde(default, skip_serializing_if = "Extras::is_default")]
+    pub extras: Extras,
+}
+
+/// Extra presentation / PTY settings. Legacy records omit this field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub(crate) struct Extras {
+    pub description: String,
+    pub directory: String,
+    pub terminal: String,
+    pub telnet_timeout: u8,
+}
+
+impl Default for Extras {
+    fn default() -> Self {
+        Self {
+            description: String::new(),
+            directory: String::new(),
+            terminal: "xterm-256color".into(),
+            telnet_timeout: 10,
+        }
+    }
+}
+
+impl Extras {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub(crate) fn validate(&self, target: &Target) -> Result<(), String> {
+        profiles::validate_description(&self.description)?;
+        if !matches!(self.terminal.as_str(), "xterm-256color" | "xterm" | "vt100")
+            || (!matches!(target, Target::Shell(_)) && !self.directory.is_empty())
+            || (matches!(target, Target::Serial(_)) && self.terminal != "xterm-256color")
+            || !matches!(self.telnet_timeout, 5 | 10 | 30 | 60)
+            || (!matches!(target, Target::Telnet { .. }) && self.telnet_timeout != 10)
+        {
+            return Err("会话终端类型或启动目录与协议不匹配".into());
+        }
+        if !self.directory.is_empty() {
+            if self.directory.len() > 1024 {
+                return Err("启动目录过长".into());
+            }
+            layout::ordinary(Path::new(&self.directory))?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +149,7 @@ impl Device {
     // repair/delete without accepting them for new saves or connections.
     fn validate_stored(&self) -> Result<(), String> {
         profiles::validate_name(&self.name)?;
+        self.extras.validate(&self.target)?;
         if let Some(group) = &self.group {
             profiles::validate_group(group)?;
         }
@@ -128,7 +177,13 @@ impl Device {
             Target::Serial(s) => format!("{} · {}", s.port, baud_label(s.baud)),
             Target::Telnet { port, .. } => format!("Telnet · {port}"),
             Target::Shell(id) => match id {
-                1 => "CMD",
+                1 => {
+                    if cfg!(windows) {
+                        "CMD"
+                    } else {
+                        "Shell"
+                    }
+                }
                 2 => "PowerShell",
                 3 => "Git Bash",
                 4 => "WSL",
@@ -228,6 +283,10 @@ impl Library {
     ) -> Result<(), String> {
         if let Some(d) = &device {
             d.validate()?;
+            if !d.extras.directory.is_empty() {
+                layout::check_directory(Path::new(&d.extras.directory))
+                    .map_err(|e| format!("启动目录不可用 · {e}"))?;
+            }
         }
         let _guard = layout::lock(dir, true)?;
         let before = layout::read_bytes(&dir.join(FILE)).map_err(|_| INVALID)?;

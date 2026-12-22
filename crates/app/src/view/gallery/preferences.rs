@@ -2,10 +2,11 @@ use super::*;
 use crate::{appearance::Log, startup};
 
 // Give each page a stable scroll id so a long preview never scrolls the footer away.
-pub(super) fn scroll(id: &'static str, content: Div) -> Div {
+pub(super) fn scroll(id: &'static str, content: Div, handle: Option<&ScrollHandle>) -> Div {
     div().flex().flex_col().flex_1().min_h_0().min_w_0().child(
         div()
             .id(id)
+            .when_some(handle, |d, h| d.track_scroll(h))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()

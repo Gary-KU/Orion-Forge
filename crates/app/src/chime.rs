@@ -1,10 +1,10 @@
 //! Short stereo procedural cues (48 kHz), rendered on the audio thread.
-//! Two selectable Nordic voices: felt marimba (`Marimba`) and birch wood &
+//! Two selectable Nordic voices: felt marimba (`Marimba`) and pine wood &
 //! creek stone (`WoodStone`). Both use cascaded allpass diffusion and a
 //! 4-line Hadamard FDN with air-absorption damping instead of sparse echoes.
 use super::{
     HZ, RATE,
-    scenes::{Filter, Kind, Noise, smooth},
+    scenes::{Filter, Kind, Noise, Scene, smooth, splash},
 };
 use serde::{Deserialize, Serialize};
 use std::f32::consts::{FRAC_PI_4, TAU};
@@ -30,7 +30,7 @@ impl CueStyle {
         match (self, ok) {
             (Self::Marimba, true) => "F4 → C5 · 柔和木琴双音",
             (Self::Marimba, false) => "D4 → A3 · 低缓木琴轻落",
-            (Self::WoodStone, true) => "桦木轻敲 · 溪石水韵",
+            (Self::WoodStone, true) => "松木轻敲 · 溪石水韵",
             (Self::WoodStone, false) => "温润木体 · 低闷落地",
         }
     }
@@ -52,11 +52,10 @@ fn place(mix: &mut [[f32; 2]], clip: &[f32], start_ms: usize, pos: f32, gain_db:
     if start >= mix.len() {
         return;
     }
-    let gain = 10_f32.powf(gain_db / 20.);
+    let [left, right] = pan(10_f32.powf(gain_db / 20.), pos);
     for (dst, &src) in mix[start..].iter_mut().zip(clip) {
-        let [l, r] = pan(src * gain, pos);
-        dst[0] += l;
-        dst[1] += r;
+        dst[0] += src * left;
+        dst[1] += src * right;
     }
 }
 
@@ -88,42 +87,76 @@ fn marimba_bar(freq: f32, dur_ms: usize, brightness: f32, r: &mut Noise, felt_hz
         .collect()
 }
 
-fn soft_felt_bell(freq: f32, dur_ms: usize, r: &mut Noise) -> Vec<f32> {
-    let n = dur_ms * RATE / 1000;
-    let mut brush = Filter::new(Kind::Band, (freq * 2.4).min(3400.), 1.0);
-    let decay = 0.44;
-    (0..n)
+/// Short impulse response of timber at the contact point. Decay times vary
+/// independently: the high, brittle grain dies before the body stops moving.
+fn wood(pitch: f32, soft: bool, r: &mut Noise) -> Vec<f32> {
+    // Two coupled low modes beat together. The shorter transverse modes
+    // colour the impact but disappear before the body has settled.
+    let scale = pitch * if soft { 0.78 } else { 1. };
+    let mut modes = [
+        (153., 0.65, 0.040),
+        (175., 0.36, 0.044),
+        (257., -0.32, 0.023),
+        (376., 0.45, 0.024),
+        (508., 0.37, 0.015),
+        (703., -0.36, 0.012),
+        (876., 0.61, 0.013),
+        (1338., 0.43, 0.008),
+        (1720., -0.26, 0.005),
+    ]
+    .map(|(hz, gain, time)| {
+        let step = TAU * hz * scale * (0.988 + 0.024 * r.unit()) / HZ;
+        let seconds = time * (0.92 + 0.16 * r.unit()) * if soft { 0.54 } else { 1. };
+        let damping = (-1. / (HZ * seconds)).exp();
+        (step, damping, gain, 0.0_f32, 0.0_f32)
+    });
+    let mut grain = Filter::new(Kind::Band, 1390. * scale, 1.26);
+    let mut contact = Filter::new(Kind::Low, 2400. * scale, 0.68);
+    let rebound = (HZ * (0.031 + 0.007 * r.unit())) as usize;
+    let settle = rebound + (HZ * (0.017 + 0.007 * r.unit())) as usize;
+    let frames = RATE * 3 / 10;
+    let mut roughness = 0.;
+    let release = (-1. / (HZ * if soft { 0.008 } else { 0.005 })).exp();
+    (0..frames)
         .map(|i| {
-            let t = i as f32 / HZ;
-            let ph = TAU * freq * t;
-            let tone = ph.sin() * env(t, n, i, 0.007, decay, 0.14)
-                + 0.20 * (ph * 2.001 + 0.1).sin() * env(t, n, i, 0.005, decay * 0.40, 0.10)
-                + 0.05 * (ph * 3.004 + 0.6).sin() * env(t, n, i, 0.003, decay * 0.18, 0.06);
-            let air = brush.run(r.white()) * env(t, n, i, 0.002, 0.008, 0.04) * 0.08;
-            let tail_fade = smooth((n - 1 - i) as f32 / (0.14 * HZ));
-            (tone + air) * tail_fade
-        })
-        .collect()
-}
-
-fn warm_wood_knock(base_hz: f32, dur_ms: usize, damp: f32, r: &mut Noise) -> Vec<f32> {
-    let n = dur_ms * RATE / 1000;
-    let mut tap_bp = Filter::new(Kind::Band, base_hz * 3.8, 1.3);
-    let mut phase = 0f32;
-    (0..n)
-        .map(|i| {
-            let t = i as f32 / HZ;
-            let f = base_hz * (1. + 0.035 * (-t / 0.011).exp());
-            phase += TAU * f / HZ;
-            if phase >= TAU {
-                phase -= TAU;
+            // Alternate ends of a falling stick hit the ground in decreasing
+            // intervals. A held piece barely moves after the initial knock.
+            let hit = if i == 0 {
+                1.
+            } else if i == rebound {
+                if soft { 0.29 } else { 0.10 }
+            } else if i == settle {
+                if soft { 0.12 } else { 0.035 }
+            } else {
+                0.
+            };
+            roughness = (roughness + hit) * release;
+            let grit = grain.run(r.white()) * roughness;
+            let force = contact.run(hit + 0.063 * grit);
+            // A softer second contact excites little upper grain. Dampen
+            // the new force only, leaving the vibrating body continuous.
+            let landing = soft && i >= rebound;
+            let mut out = grit
+                * if landing {
+                    0.055
+                } else if soft {
+                    0.26
+                } else {
+                    0.42
+                };
+            for (step, damp, gain, pressure, speed) in &mut modes {
+                let tap = if landing && *step > TAU * 260. / HZ {
+                    0.24
+                } else {
+                    1.
+                };
+                *speed += force * *gain * tap - *step * *pressure;
+                *pressure += *step * *speed;
+                *speed *= *damp;
+                *pressure *= *damp;
+                out += *pressure;
             }
-            let body = 0.95 * phase.sin() * env(t, n, i, 0.0025, 0.075 * damp, 0.08)
-                + 0.52 * (phase * 1.62 + 0.4).sin() * env(t, n, i, 0.002, 0.048 * damp, 0.06)
-                + 0.24 * (phase * 2.71 + 1.1).sin() * env(t, n, i, 0.0015, 0.025 * damp, 0.04)
-                + 0.08 * (phase * 4.08 + 0.7).sin() * env(t, n, i, 0.001, 0.012 * damp, 0.03);
-            let tap = tap_bp.run(r.white()) * env(t, n, i, 0.0008, 0.0055, 0.03) * 0.34;
-            body + tap
+            out * smooth((frames - 1 - i) as f32 / (0.045 * HZ))
         })
         .collect()
 }
@@ -266,50 +299,48 @@ fn marimba_failure(pitch: f32, r: &mut Noise) -> Vec<[f32; 2]> {
 
 fn wood_stone_success(pitch: f32, r: &mut Noise) -> Vec<[f32; 2]> {
     let mut mix = vec![[0.; 2]; RATE * 22 / 10];
-    let k = warm_wood_knock(265. * pitch, 550, 1.1, r);
-    // Gentle low-amplitude droplet (580 -> 860 Hz), tucked behind ceramic D5 ring.
-    let dn = 420 * RATE / 1000;
-    let mut dph = 0f32;
-    let drop: Vec<f32> = (0..dn)
-        .map(|i| {
-            let t = i as f32 / HZ;
-            let f = (860. - 280. * (-t / 0.014).exp()) * pitch;
-            dph += TAU * f / HZ;
-            if dph >= TAU {
-                dph -= TAU;
-            }
-            dph.sin() * env(t, dn, i, 0.0015, 0.038, 0.08) * 0.34
-        })
-        .collect();
-    let ring = soft_felt_bell(587.33 * pitch, 1500, r); // D5
-    place(&mut mix, &k, 15, -0.20, 0.);
-    place(&mut mix, &drop, 160, 0.18, -5.0);
-    place(&mut mix, &ring, 165, 0.16, -4.0);
-    fdn_reverb(&mut mix, 0.36, 1.15, 2500.);
-    polish(&mut mix, 450, 95., 7800., -7.0);
+    place(&mut mix, &wood(pitch, false, r), 12, -0.16, 0.);
+
+    // A small splash, then a short wash of water receding over the stones.
+    // Both layers use the creek generator, without a sustained pitched bell.
+    // Leave a brief valley between the wooden contact and the first
+    // bubbles. When they coincide, the much louder wood masks the stream.
+    let onset = 182 + (r.unit() * 28.) as usize;
+    place(&mut mix, &splash(r), onset, 0.20, 2.5);
+    place(&mut mix, &splash(r), onset + 68, 0.05, -4.5);
+    let mut stream = Scene::new(2, r.next());
+    let wash = &mut mix[(onset - 17) * RATE / 1000..][..RATE * 11 / 10];
+    let count = wash.len();
+    for (i, frame) in wash.iter_mut().enumerate() {
+        let t = i as f32 / HZ;
+        let [l, r] = stream.sample();
+        let amplitude = env(t, count, i, 0.039, 0.39, 0.31) * 3.1;
+        frame[0] += amplitude * 0.87 * l;
+        frame[1] += amplitude * r;
+    }
+    fdn_reverb(&mut mix, 0.24, 0.84, 2350.);
+    polish(&mut mix, 410, 95., 5300., -7.);
     mix
 }
 
 fn wood_stone_failure(pitch: f32, r: &mut Noise) -> Vec<[f32; 2]> {
     let mut mix = vec![[0.; 2]; RATE * 16 / 10];
-    let pre: Vec<f32> = warm_wood_knock(240. * pitch, 250, 0.45, r)
-        .into_iter()
-        .map(|v| v * 0.28)
-        .collect();
-    let main = warm_wood_knock(168. * pitch, 700, 1.25, r);
-    let mn = 350 * RATE / 1000;
-    let mut moss_bp = Filter::new(Kind::Band, 310., 0.75);
-    let moss: Vec<f32> = (0..mn)
-        .map(|i| {
-            let t = i as f32 / HZ;
-            moss_bp.run(r.white()) * env(t, mn, i, 0.005, 0.045, 0.08) * 0.22
-        })
-        .collect();
-    place(&mut mix, &pre, 15, -0.05, -2.0);
-    place(&mut mix, &main, 62, 0.02, 0.);
-    place(&mut mix, &moss, 62, 0.0, -1.5);
-    fdn_reverb(&mut mix, 0.26, 0.82, 1450.);
-    polish(&mut mix, 380, 90., 3200., -10.0);
+    // The landing and both rebounds share the same resonating body.
+    // The slower, darker residue is ground vibration and displaced needles.
+    place(&mut mix, &wood(pitch, true, r), 18, 0.10, 0.);
+    let mut ground = Filter::new(Kind::Band, 134., 1.12);
+    let mut rustle = Filter::new(Kind::Band, 690., 1.25);
+    let soil = &mut mix[14 * RATE / 1000..][..RATE * 7 / 10];
+    let count = soil.len();
+    for (i, frame) in soil.iter_mut().enumerate() {
+        let t = i as f32 / HZ;
+        let body = ground.run(r.white()) * env(t, count, i, 0.008, 0.047, 0.2);
+        let grain = rustle.run(r.white()) * env(t, count, i, 0.011, 0.021, 0.2);
+        frame[0] += body * 1.15 + grain * 0.21;
+        frame[1] += body * 0.93 + grain * 0.31;
+    }
+    fdn_reverb(&mut mix, 0.19, 0.64, 1250.);
+    polish(&mut mix, 360, 86., 2550., -10.);
     mix
 }
 

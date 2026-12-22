@@ -64,6 +64,10 @@ impl Branch {
 }
 
 impl Tree {
+    pub(crate) fn groups(&self) -> &[String] {
+        &self.paths
+    }
+
     pub(crate) fn install(&mut self, items: Vec<Profile>) {
         self.revision += 1;
         self.loaded = true;
@@ -129,8 +133,11 @@ impl Tree {
             if !words.is_empty() {
                 let protocol = if item.sftp { "sftp" } else { "ssh" };
                 let path = item.group.as_deref().unwrap_or("未分组");
-                let text =
-                    format!("{path} {} {} {protocol}", item.name, item.destination).to_lowercase();
+                let text = format!(
+                    "{path} {} {} {protocol} {}",
+                    item.name, item.destination, item.settings.description
+                )
+                .to_lowercase();
                 if !words.iter().all(|word| text.contains(word)) {
                     continue;
                 }
@@ -252,9 +259,9 @@ impl Workspace {
         self.devices.filter(self.hub.active_drawer_query());
     }
 
-    pub(crate) fn begin_profile(&mut self, sftp: bool, group: Option<String>) {
+    pub(crate) fn begin_sftp_profile(&mut self, group: Option<String>) {
         self.saved.target = group;
-        self.ask(if sftp { Mode::AddSftp } else { Mode::AddSsh });
+        self.ask(Mode::AddSftp);
     }
 }
 
@@ -274,6 +281,7 @@ mod tests {
             ]
             .into_iter()
             .map(|(group, name, host, sftp)| Profile {
+                settings: Default::default(),
                 name: name.into(),
                 destination: host.into(),
                 sftp,

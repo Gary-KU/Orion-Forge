@@ -8,7 +8,10 @@ use crate::{
 };
 use form::Busy;
 
+mod connection;
 mod serial;
+
+const PICKER_ROW: f32 = 34.;
 
 struct Sheet<'a> {
     ws: &'a Workspace,
@@ -75,7 +78,7 @@ impl Sheet<'_> {
                     };
                     if form.kind == kind && s.same_form(&ticket) {
                         w.focus(&s.focus);
-                        s.session_action(intent, cx);
+                        s.session_action(intent.clone(), cx);
                     }
                 }),
             )
@@ -192,28 +195,98 @@ impl Sheet<'_> {
             .child(caption(label, p).when(active, |d| d.text_color(rgb(p.accent))))
             .child(d)
     }
-    fn ssh(&self, cx: &Context<Workspace>) -> Div {
+    fn options(
+        &self,
+        title: &'static str,
+        prefix: &'static str,
+        items: &[(&'static str, bool, Intent)],
+        cx: &Context<Workspace>,
+    ) -> Div {
         let p = self.p;
-        stack()
-            .child(strip().child(self.field(
-                Field::Address,
-                "主机或 SSH 别名",
-                "user@host:port  或  ~/.ssh/config 中的别名",
-                cx,
-            )))
-            .child(
-                strip()
-                    .child(self.field(Field::User, "登录用户", "跟随 OpenSSH", cx))
-                    .child(
-                        self.field(Field::SshPort, "端口", "跟随 OpenSSH", cx)
-                            .max_w(px(172.)),
-                    ),
-            )
-            .child(caption(
-                "可直接粘贴完整地址。密钥和登录凭据由 OpenSSH 管理。",
-                p,
-            ))
+        let mut choices = strip()
+            .gap(px(2.))
+            .p(px(2.))
+            .flex_1()
+            .rounded(px(R_MD))
+            .bg(rgb(p.surface));
+        for (i, (label, selected, intent)) in items.iter().enumerate() {
+            let option = div()
+                .flex_1()
+                .justify_center()
+                .rounded(px(R_SM))
+                .h(px(32.))
+                .text_size(px(12.))
+                .text_color(rgb(if *selected { p.primary } else { p.secondary }))
+                .when(*selected, |d| {
+                    d.bg(rgb(p.active)).font_weight(FontWeight::SEMIBOLD)
+                })
+                .child(div().min_w_0().truncate().child(*label));
+            choices = choices.child(self.action(option, (prefix, i), intent.clone(), cx));
+        }
+        strip()
+            .flex_1()
+            .child(caption(title, p).w(px(40.)).flex_none())
+            .child(choices)
     }
+
+    fn pair(&self, a: Div, b: Div) -> Div {
+        if self.small {
+            stack()
+                .gap(px(6.))
+                .child(a.flex_none())
+                .child(b.flex_none())
+        } else {
+            strip().gap(px(14.)).child(a).child(b)
+        }
+    }
+
+    // Only build visible entries and pin the current dialog. Re-enumeration
+    // can move a row, so actions capture a destination rather than an index.
+    fn picker_rows(
+        &self,
+        id: &'static str,
+        count: usize,
+        cx: &Context<Workspace>,
+        row: impl Fn(&Sheet<'_>, usize, &Context<Workspace>) -> Option<Stateful<Div>> + 'static,
+    ) -> Div {
+        let p = self.p;
+        let small = self.small;
+        let ticket = Rc::downgrade(&self.f.id);
+        let kind = self.f.kind;
+        let list = uniform_list(
+            (id, count),
+            count,
+            cx.processor(move |ws, range: std::ops::Range<usize>, _, cx| {
+                let Some(Prompt {
+                    mode: Mode::Connect(f),
+                    value,
+                }) = &ws.prompt
+                else {
+                    return Vec::new();
+                };
+                if f.kind != kind || !ws.same_form(&ticket) {
+                    return Vec::new();
+                }
+                let ui = Sheet {
+                    ws,
+                    f,
+                    current: value,
+                    p,
+                    small,
+                };
+                range.filter_map(|i| row(&ui, i, cx)).collect()
+            }),
+        );
+        div()
+            .flex_none()
+            .min_w_0()
+            .h(px(PICKER_ROW * count.min(3) as f32))
+            .rounded(px(R_MD))
+            .bg(rgb(p.surface))
+            .overflow_hidden()
+            .child(list.size_full())
+    }
+
     fn telnet(&self, cx: &Context<Workspace>) -> Div {
         stack()
             .child(
@@ -224,48 +297,34 @@ impl Sheet<'_> {
                             .max_w(px(120.)),
                     ),
             )
+            .child(self.timeout_selector(self.f.telnet_timeout, cx))
+            .child(self.term_selector(cx))
             .child(
                 caption("Telnet 使用明文传输，请勿发送密码或敏感信息。", self.p)
                     .text_color(rgb(self.p.warn)),
-            )
-    }
-    fn shell(&self, cx: &Context<Workspace>) -> Div {
-        let p = self.p;
-        let mut list = strip().flex_wrap();
-        for (id, name) in startup::available_shells()
-            .into_iter()
-            .filter(|(id, _)| *id > 0)
-        {
-            list = list.child(self.choice(
-                ("session-shell", id as usize),
-                name,
-                self.f.shell == id,
-                Intent::Shell(id),
-                cx,
-            ));
-        }
-        stack()
-            .child(caption("本机可用的 Shell", p))
-            .child(list)
-            .child(
-                stack()
-                    .p_3()
-                    .rounded(px(R_LG))
-                    .bg(rgb(p.surface))
-                    .gap_1()
-                    .child(caption("启动目录 · 当前工作区", p))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(self.ws.cwd.display().to_string()),
-                    ),
             )
     }
     fn heading(&self, cx: &Context<Workspace>) -> Div {
         let f = self.f;
         let p = self.p;
         let editing = f.editing.is_some();
+        if f.save_on_enter() {
+            return strip()
+                .gap_2()
+                .child(icon("star", 18., p.accent))
+                .child(
+                    div()
+                        .text_size(px(17.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(if editing {
+                            "编辑 SSH 收藏"
+                        } else {
+                            "收藏 SSH"
+                        }),
+                )
+                .child(div().flex_1())
+                .when(!self.small, |d| d.child(caption("Enter  仅保存", p)));
+        }
         let title = if editing {
             "编辑会话"
         } else {
@@ -329,6 +388,7 @@ impl Sheet<'_> {
             Kind::Serial => self.serial(cx),
             Kind::Telnet => self.telnet(cx),
         };
+        body = body.child(self.data_mode());
         let mut switches = strip().flex_wrap();
         if f.kind == Kind::Serial {
             switches = switches.child(self.toggle(
@@ -339,7 +399,7 @@ impl Sheet<'_> {
                 cx,
             ));
         }
-        if f.editing.is_none() {
+        if f.can_switch_protocol() {
             switches = switches.child(self.toggle(
                 "session-favorite",
                 "保存为常用会话",
@@ -348,15 +408,28 @@ impl Sheet<'_> {
                 cx,
             ));
         }
-        if f.kind == Kind::Serial || f.editing.is_none() {
+        if f.kind == Kind::Serial || f.can_switch_protocol() {
             body = body.child(switches)
         }
         if f.save() {
-            body = body.child(
-                strip()
-                    .child(self.field(Field::Name, "会话名称", "如 RK3566-Y51", cx))
-                    .child(self.field(Field::Group, "分组 · 可选", "如 实验室/开发板", cx)),
-            );
+            body = body
+                .child(
+                    strip()
+                        .child(self.field(Field::Name, "会话名称", "如 RK3566-Y51", cx))
+                        .child(self.field(Field::Group, "分组 · 可选", "如 实验室/开发板", cx)),
+                )
+                .when(
+                    f.kind == Kind::Ssh
+                        && f.active == Field::Group
+                        && !self.ws.saved.groups().is_empty(),
+                    |d| d.child(self.group_picker(cx)),
+                )
+                .child(strip().child(self.field(
+                    Field::Description,
+                    "描述 · 可选",
+                    "单行备注，请勿填写密码或密钥",
+                    cx,
+                )));
         }
         if f.kind == Kind::Serial {
             body = body.child(self.advanced(cx));
@@ -373,12 +446,23 @@ impl Sheet<'_> {
             Intent::Cancel,
             cx,
         ));
-        if f.save() {
+        let save_first = f.save_on_enter();
+        if save_first {
+            buttons = buttons.child(self.choice(
+                "connect-session",
+                "保存并连接",
+                false,
+                Intent::Connect,
+                cx,
+            ));
+        } else if f.save() {
             buttons = buttons.child(self.choice("save-session", "保存", false, Intent::Save, cx))
         }
         let label = match f.busy {
             Busy::Saving => "保存中…",
             Busy::Opening => "连接中…",
+            Busy::Idle if save_first && self.small => "保存",
+            Busy::Idle if save_first => "保存   Enter",
             Busy::Idle if self.small => "连接",
             Busy::Idle => "连接   Enter",
         };
@@ -392,8 +476,16 @@ impl Sheet<'_> {
                     .text_color(rgb(p.canvas))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(label),
-                "connect-session",
-                Intent::Connect,
+                if save_first {
+                    "save-session"
+                } else {
+                    "connect-session"
+                },
+                if save_first {
+                    Intent::Save
+                } else {
+                    Intent::Connect
+                },
                 cx,
             ),
         );

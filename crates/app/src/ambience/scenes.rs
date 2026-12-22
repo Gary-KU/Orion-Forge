@@ -123,8 +123,8 @@ impl Pink {
     }
 }
 
-// Overlap-add short grains into a bounded future queue. Even the last
-// crack in a four-grain burst ends in less than 84 ms.
+// Overlap-add short grains into a bounded future queue. Neither the last
+// crack in a burst nor an air pocket needs more than 84 ms.
 struct Grains {
     ring: Box<[f32; 4096]>,
     at: usize,
@@ -165,16 +165,81 @@ impl Grains {
         } else {
             self.wait -= 1;
         }
+        self.pop()
+    }
+    fn pop(&mut self) -> f32 {
         let v = std::mem::take(&mut self.ring[self.at]);
         self.at = (self.at + 1) & 4095;
         v
     }
+
+    // A collapsing air pocket starts with a small turbulent impulse. Use a
+    // short damped oscillator whose pitch rises as its effective radius shrinks.
+    // Advancing velocity before pressure keeps it stable without per-sample trig.
+    fn bubble(&mut self, r: &mut Noise, delay: usize, hz: f32, gain: f32) {
+        let step = TAU * hz / HZ;
+        let mut detune = step * (0.11 + 0.25 * r.unit());
+        let tau = HZ * ((3. + 5. * r.unit()) / hz).min(0.011);
+        let bend = (-2.5 / tau).exp();
+        let damping = (-1. / tau).exp();
+        let len = (5. * tau) as usize;
+        debug_assert!(delay + len < self.ring.len());
+        let mut speed = if r.unit() < 0.5 { -1. } else { 1. };
+        let mut pressure = 0.;
+        for i in 0..len {
+            let w = step - detune;
+            detune *= bend;
+            if i < 24 {
+                speed += 0.055 * r.white();
+            }
+            speed -= w * pressure;
+            pressure += w * speed;
+            speed *= damping;
+            pressure *= damping;
+            let edge = (i.min(len - i - 1) as f32 / 16.).min(1.);
+            self.ring[(self.at + delay + i) & 4095] += gain * pressure * edge;
+        }
+    }
+
+    fn water(&mut self, r: &mut Noise, current: f32) -> f32 {
+        if self.wait == 0 {
+            // Denser runs of small bubbles alternate with slower, deeper eddies.
+            let rate = 115. + 155. * current;
+            self.wait = (-(1. - r.unit()).ln() * HZ / rate) as usize;
+            let hz = 560. * 6.25_f32.powf(r.unit().powf(0.81));
+            let gain = (0.041 + 0.138 * r.unit().powi(3)) * (0.8 + 0.38 * current);
+            self.bubble(r, 0, hz, gain);
+            if r.unit() < 0.36 {
+                let delay = (HZ * (0.002 + 0.013 * r.unit())) as usize;
+                let smaller = hz * (1.15 + 0.48 * r.unit());
+                self.bubble(r, delay, smaller, gain * 0.58);
+            }
+        } else {
+            self.wait -= 1;
+        }
+        self.pop()
+    }
+}
+
+// One splash for the notification shares the stream's air-pocket model.
+// The first pocket has weight, the smaller ones break up irregularly.
+pub(super) fn splash(r: &mut Noise) -> Vec<f32> {
+    let mut grains = Grains::new();
+    let first = 405. + 180. * r.unit();
+    grains.bubble(r, 0, first, 0.42);
+    for _ in 0..8 {
+        let offset = (HZ * (0.003 + 0.023 * r.unit())) as usize;
+        let hz = 710. + r.unit() * 1250.;
+        let gain = 0.044 + 0.13 * r.unit();
+        grains.bubble(r, offset, hz, gain);
+    }
+    (0..grains.ring.len()).map(|_| grains.pop()).collect()
 }
 
 enum Texture {
     Wind(Pink, Pink, Filter, Filter),
     Rain(Filter, Filter, Grains, Walk),
-    Creek([(Filter, Walk); 4], Pink),
+    Creek([Filter; 4], Grains, Walk, Walk),
     Fire(Filter, Filter, Grains, Walk, Walk),
     Fjord(Filter, Walk, Walk, f32),
 }
@@ -207,16 +272,17 @@ impl Channel {
                 ),
             ),
             2 => (
-                600.,
+                8200.,
                 Texture::Creek(
                     [
-                        (420., 2., 1.3),
-                        (780., 2.5, 2.1),
-                        (1350., 3., 3.3),
-                        (2300., 3.5, 4.7),
-                    ]
-                    .map(|(f, q, rate)| (Filter::new(Band, f, q), Walk::new(rate, &mut r))),
-                    Pink::default(),
+                        Filter::new(Band, 365., 0.84),
+                        Filter::new(Band, 1130., 1.22),
+                        Filter::new(Band, 2630., 1.3),
+                        Filter::new(Band, 7880., 1.08),
+                    ],
+                    Grains::new(),
+                    Walk::new(0.53, &mut r),
+                    Walk::new(6.7, &mut r),
                 ),
             ),
             3 => (
@@ -262,14 +328,17 @@ impl Channel {
                 let sheet = lp.run(hp.run(r.white())) * 0.12 * (0.85 + 0.15 * strength.run(r));
                 (sheet + drops.tick(r, true) * 0.35 + self.low.run(r.white()) * 0.25) * 0.83
             }
-            Texture::Creek(layers, pink) => {
-                let mut sum = 0.;
-                for (k, (filter, walk)) in layers.iter_mut().enumerate() {
-                    sum += filter.run(r.white())
-                        * (0.3 + 0.7 * walk.run(r).powi(2))
-                        * (1. - k as f32 * 0.15);
-                }
-                (sum * 0.5 + self.low.run(pink.run(r)) * 0.6) * 0.18
+            Texture::Creek([pool, stones, rapids, spray], bubbles, current, eddies) => {
+                let flow = current.run(r);
+                let surge = eddies.run(r);
+                // The pool moves slowly while turbulence over stones churns
+                // faster. A nearby bubble adds a brief scattering of spray.
+                let under = pool.run(r.white()) * (0.102 + 0.054 * flow);
+                let wash = stones.run(r.white()) * (0.093 + 0.042 * surge);
+                let surface = bubbles.water(r, 0.42 * flow + 0.58 * surge);
+                let froth = rapids.run(r.white()) * (0.059 + 0.047 * surge);
+                let air = spray.run(r.white()) * (0.023 + 0.021 * flow + 0.21 * surface.abs());
+                self.low.run(under + wash + air + surface + froth)
             }
             Texture::Fire(bp, hp, cracks, roar, hiss) => {
                 let base = rumble(r) * 3. * (0.7 + 0.3 * roar.run(r));
@@ -357,6 +426,12 @@ impl Scene {
             0.
         };
         let mut out = self.channels.each_mut().map(|c| c.sample(gust));
+        if matches!(self.channels[0].texture, Texture::Creek(..)) {
+            // Keep a common centre on headphones without removing the two
+            // independent banks of water or introducing phase cancellation.
+            let [l, r] = out;
+            out = [0.91 * l + 0.4146 * r, 0.91 * r + 0.4146 * l];
+        }
         if self.wind {
             if self.until_bird == 0 {
                 self.bird = Some(Bird::new(&mut self.rand));
@@ -375,6 +450,10 @@ impl Scene {
         out
     }
 }
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod acoustics;
 
 #[cfg(test)]
 mod tests {

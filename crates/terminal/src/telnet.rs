@@ -1,5 +1,6 @@
 //! Basic, plaintext NVT. We accept remote echo and suppress-go-ahead on both
-//! ends. Reject BINARY, NAWS, TERMINAL-TYPE, LINEMODE and all other options.
+//! ends. Advertise only a configured RFC 1091 terminal type when requested.
+//! Reject BINARY, NAWS, LINEMODE and all other options.
 //! Do not locally echo user input, which may include an unmasked password.
 use super::{Input, Screen, Size, Terminal};
 use std::{
@@ -23,6 +24,47 @@ const SB: u8 = 250;
 const SE: u8 = 240;
 const ECHO: u8 = 1;
 const SGA: u8 = 3;
+const TERMINAL_TYPE: u8 = 24;
+const IS: u8 = 0;
+const SEND: u8 = 1;
+
+pub(super) struct Options {
+    terminal: Option<&'static str>,
+    budget: Duration,
+    per_address: Duration,
+}
+
+impl Options {
+    pub(super) const LEGACY: Self = Self {
+        terminal: None,
+        budget: Duration::from_secs(6),
+        per_address: Duration::from_secs(3),
+    };
+
+    pub(super) fn new(terminal: &str, timeout: u8) -> Result<Self, String> {
+        let terminal = Terminal::TERM_NAMES
+            .into_iter()
+            .find(|&name| name == terminal)
+            .ok_or("Telnet 终端类型仅支持 xterm-256color、xterm 或 vt100")?;
+        if !matches!(timeout, 5 | 10 | 30 | 60) {
+            return Err("Telnet 连接超时仅支持 5、10、30 或 60 秒".into());
+        }
+        let budget = Duration::from_secs(u64::from(timeout));
+        Ok(Self {
+            terminal: Some(terminal),
+            budget,
+            per_address: budget,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Sub {
+    Start,
+    TerminalType,
+    Send,
+    Ignore,
+}
 
 #[derive(Default, Clone, Copy)]
 enum State {
@@ -30,8 +72,8 @@ enum State {
     Data,
     Command,
     Option(u8),
-    Sub,
-    SubCommand,
+    Sub(Sub),
+    SubCommand(Sub),
 }
 #[derive(Default)]
 struct Decoder {
@@ -39,6 +81,8 @@ struct Decoder {
     remote_echo: bool,
     remote_sga: bool,
     local_sga: bool,
+    terminal: Option<&'static str>,
+    local_type: bool,
     cr: bool,
 }
 
@@ -52,6 +96,7 @@ impl Decoder {
             (true, ECHO) => &mut self.remote_echo,
             (true, SGA) => &mut self.remote_sga,
             (false, SGA) => &mut self.local_sga,
+            (false, TERMINAL_TYPE) if self.terminal.is_some() => &mut self.local_type,
             _ => return enable.then_some(negative),
         };
         if *flag == enable {
@@ -78,7 +123,7 @@ impl Decoder {
                     State::Data
                 }
                 (State::Command, DO | DONT | WILL | WONT) => State::Option(b),
-                (State::Command, SB) => State::Sub,
+                (State::Command, SB) => State::Sub(Sub::Start),
                 (State::Command, _) => State::Data,
                 (State::Option(verb), _) => {
                     if let Some(answer) = self.negotiate(verb, b) {
@@ -86,9 +131,23 @@ impl Decoder {
                     }
                     State::Data
                 }
-                (State::Sub, IAC) => State::SubCommand,
-                (State::SubCommand, SE) => State::Data,
-                (State::Sub | State::SubCommand, _) => State::Sub,
+                (State::Sub(Sub::Start), TERMINAL_TYPE) => State::Sub(Sub::TerminalType),
+                (State::Sub(Sub::TerminalType), SEND) => State::Sub(Sub::Send),
+                (State::Sub(stage), IAC) => State::SubCommand(stage),
+                (State::SubCommand(stage), SE) => {
+                    // Only an exact SEND after DO/WILL is valid. A session has
+                    // one type, so repeat it if the server searches for aliases.
+                    if self.local_type
+                        && matches!(stage, Sub::Send)
+                        && let Some(terminal) = self.terminal
+                    {
+                        replies.extend_from_slice(&[IAC, SB, TERMINAL_TYPE, IS]);
+                        replies.extend_from_slice(terminal.as_bytes());
+                        replies.extend_from_slice(&[IAC, SE]);
+                    }
+                    State::Data
+                }
+                (State::Sub(_) | State::SubCommand(_), _) => State::Sub(Sub::Ignore),
             };
         }
         n
@@ -183,18 +242,26 @@ impl Terminal {
     }
 }
 
-fn connect(host: &str, port: u16) -> Result<TcpStream, String> {
+fn connect(host: &str, port: u16, options: &Options) -> Result<TcpStream, String> {
     Terminal::validate_telnet(host, port)?;
-    let addresses = (host, port)
+    let mut addresses = (host, port)
         .to_socket_addrs()
-        .map_err(|_| "Telnet 主机解析失败")?;
-    let deadline = Instant::now() + Duration::from_secs(6);
-    for addr in addresses {
+        .map_err(|_| "Telnet 主机解析失败")?
+        .peekable();
+    let deadline = Instant::now() + options.budget;
+    while let Some(addr) = addresses.next() {
         let timeout = deadline.saturating_duration_since(Instant::now());
         if timeout.is_zero() {
             break;
         }
-        if let Ok(stream) = TcpStream::connect_timeout(&addr, timeout.min(Duration::from_secs(3))) {
+        // Preserve IPv4 fallback when a host also has an unreachable IPv6
+        // address. The last candidate can use the remaining configured budget.
+        let cap = if addresses.peek().is_some() {
+            Options::LEGACY.per_address
+        } else {
+            options.per_address
+        };
+        if let Ok(stream) = TcpStream::connect_timeout(&addr, timeout.min(cap)) {
             stream
                 .set_write_timeout(Some(Duration::from_secs(3)))
                 .map_err(|e| e.to_string())?;
@@ -205,8 +272,13 @@ fn connect(host: &str, port: u16) -> Result<TcpStream, String> {
     Err("Telnet 连接失败或超时".into())
 }
 
-pub(super) fn open(host: &str, port: u16, size: Size) -> Result<Terminal, String> {
-    let socket = connect(host, port)?;
+pub(super) fn open(
+    host: &str,
+    port: u16,
+    size: Size,
+    options: Options,
+) -> Result<Terminal, String> {
+    let socket = connect(host, port, &options)?;
     socket
         .set_read_timeout(Some(Duration::from_millis(250)))
         .map_err(|e| e.to_string())?;
@@ -240,7 +312,10 @@ pub(super) fn open(host: &str, port: u16, size: Size) -> Result<Terminal, String
                     socket,
                     writer: replies,
                     exited: &incoming.exited,
-                    decoder: Decoder::default(),
+                    decoder: Decoder {
+                        terminal: options.terminal,
+                        ..Decoder::default()
+                    },
                 },
                 false,
             );
@@ -302,6 +377,124 @@ mod tests {
         assert_eq!(d.negotiate(WILL, ECHO), Some(DO));
         assert_eq!(d.negotiate(WONT, ECHO), Some(DONT));
         assert_eq!(d.negotiate(WONT, ECHO), None);
+    }
+
+    #[test]
+    fn options_are_checked_before_connecting() {
+        assert_eq!(Options::LEGACY.budget, Duration::from_secs(6));
+        assert_eq!(Options::LEGACY.per_address, Duration::from_secs(3));
+        for name in ["xterm-256color", "xterm", "vt100"] {
+            for seconds in [5, 10, 30, 60] {
+                let options = Options::new(name, seconds).unwrap();
+                assert_eq!(options.terminal, Some(name));
+                assert_eq!(options.budget.as_secs(), u64::from(seconds));
+                assert_eq!(options.per_address, options.budget);
+            }
+        }
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let open = |name: &str, seconds| {
+            Terminal::telnet_with_options("127.0.0.1", port, 80, 24, name, seconds)
+        };
+        for name in [
+            "",
+            "vt220",
+            "XTERM",
+            "xterm ",
+            "xterm;id",
+            "vt100\r\n",
+            "xterm\0",
+        ] {
+            assert!(open(name, 10).is_err());
+        }
+        for seconds in [0, 1, 4, 6, 15, 59, 61, u8::MAX] {
+            assert!(open("xterm", seconds).is_err());
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+
+    const REQUEST: [u8; 6] = [IAC, SB, TERMINAL_TYPE, SEND, IAC, SE];
+
+    #[test]
+    fn type_requests_are_exact_and_revocable_at_all_fragment_sizes() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&REQUEST); // no agreement yet
+        raw.extend_from_slice(&[IAC, WILL, TERMINAL_TYPE, b'a']);
+        raw.extend_from_slice(&[IAC, DO, TERMINAL_TYPE, IAC, DO, TERMINAL_TYPE]);
+        raw.extend_from_slice(&[IAC, SB, TERMINAL_TYPE, IS, IAC, SE]);
+        raw.extend_from_slice(&[IAC, SB, 31, SEND, IAC, SE]);
+        raw.extend_from_slice(&[IAC, SB, TERMINAL_TYPE, SEND, 0, IAC, SE]);
+        raw.extend_from_slice(&[IAC, SB, TERMINAL_TYPE, SEND, IAC, IAC, SE, b'X', IAC, SE]);
+        raw.extend_from_slice(&REQUEST);
+        raw.extend_from_slice(&[b'b', IAC, DONT, TERMINAL_TYPE, IAC, DONT, TERMINAL_TYPE]);
+        raw.extend_from_slice(&REQUEST);
+        raw.extend_from_slice(&[b'c', IAC, DO, TERMINAL_TYPE]);
+        raw.extend_from_slice(&REQUEST);
+        let expected = [
+            &[IAC, DONT, TERMINAL_TYPE, IAC, WILL, TERMINAL_TYPE][..],
+            b"\xff\xfa\x18\x00vt100\xff\xf0",
+            &[IAC, WONT, TERMINAL_TYPE, IAC, WILL, TERMINAL_TYPE],
+            b"\xff\xfa\x18\x00vt100\xff\xf0",
+        ]
+        .concat();
+        for chunk in 1..=raw.len() {
+            let mut decoder = Decoder {
+                terminal: Some("vt100"),
+                ..Decoder::default()
+            };
+            let mut replies = Vec::new();
+            let mut visible = Vec::new();
+            for part in raw.clone().chunks_mut(chunk) {
+                let n = decoder.filter(part, &mut replies);
+                visible.extend_from_slice(&part[..n]);
+            }
+            assert_eq!(visible, b"abc");
+            assert_eq!(replies, expected, "fragment size {chunk}");
+        }
+    }
+
+    #[test]
+    fn legacy_decoder_does_not_disclose_a_type() {
+        let mut decoder = Decoder::default();
+        let mut replies = Vec::new();
+        decoder.filter(&mut [IAC, DO, TERMINAL_TYPE], &mut replies);
+        let mut send = REQUEST;
+        decoder.filter(&mut send, &mut replies);
+        assert_eq!(replies, [IAC, WONT, TERMINAL_TYPE]);
+    }
+
+    #[test]
+    fn loopback_returns_only_the_selected_type_on_each_send() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        for name in ["xterm-256color", "xterm", "vt100"] {
+            let _term = Terminal::telnet_with_options("127.0.0.1", port, 80, 24, name, 5).unwrap();
+            let (mut peer, _) = listener.accept().unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            peer.write_all(&[IAC, DO, TERMINAL_TYPE]).unwrap();
+            let mut ack = [0; 3];
+            peer.read_exact(&mut ack).unwrap();
+            assert_eq!(ack, [IAC, WILL, TERMINAL_TYPE]);
+            let expected = [
+                &[IAC, SB, TERMINAL_TYPE, IS][..],
+                name.as_bytes(),
+                &[IAC, SE],
+            ]
+            .concat();
+            let mut reply = vec![0; expected.len()];
+            for _ in 0..2 {
+                peer.write_all(&REQUEST).unwrap();
+                peer.read_exact(&mut reply).unwrap();
+                assert_eq!(reply, expected);
+            }
+            peer.write_all(&[IAC, DONT, TERMINAL_TYPE]).unwrap();
+            peer.read_exact(&mut ack).unwrap();
+            assert_eq!(ack, [IAC, WONT, TERMINAL_TYPE]);
+        }
     }
 
     #[test]

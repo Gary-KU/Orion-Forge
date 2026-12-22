@@ -1,5 +1,128 @@
-use super::{Form, Intent, Kind, Plan, Target, ports};
+use super::{Field, Form, Intent, Kind, Plan, Target, ports};
+
+#[test]
+fn port_click_tracks_identity_across_device_changes_and_offline_presets() {
+    let mut f = Form::new(Kind::Serial, 1);
+    let mut text = String::new();
+    let port = |name: &str, present| ports::Port {
+        name: name.into(),
+        present,
+        description: Some("USB UART".into()),
+    };
+    let (a, b) = if cfg!(windows) {
+        ("COM2", "COM10")
+    } else {
+        ("/dev/ttyUSB2", "/dev/ttyUSB10")
+    };
+    f.ports = Some(Ok(vec![port(a, true), port(b, false)]));
+    let click = Intent::Port(b.into());
+    f.ports = Some(Ok(vec![port(b, true), port(a, false)]));
+    f.change(click, &mut text);
+    assert_eq!(text, b);
+    f.ports = Some(Ok(vec![port(a, false)]));
+    f.change(Intent::Port(b.into()), &mut text);
+    assert!(f.plan().unwrap_err().contains("重新选择"));
+    f.change(Intent::Port(a.into()), &mut text);
+    let Plan::Device(Target::Serial(config)) = f.plan().unwrap() else {
+        panic!()
+    };
+    assert_eq!(config.port, a);
+}
+
+#[test]
+fn picking_an_alias_resets_overrides_and_preserves_per_protocol_options() {
+    let mut f = Form::new(Kind::Ssh, 1);
+    let mut value = String::from("old");
+    f.cycle(false, &mut value);
+    value.push_str("other-user");
+    f.cycle(false, &mut value);
+    value.push_str("2222");
+    for action in [
+        Intent::Terminal("vt100"),
+        Intent::Keepalive(0),
+        Intent::Timeout(30),
+        Intent::Alias("build".into()),
+    ] {
+        f.change(action, &mut value);
+    }
+    assert_eq!(f.plan(), Ok(Plan::Ssh("build".into())));
+    f.change(Intent::Page(Kind::Shell), &mut value);
+    assert_eq!(f.terminal(), "xterm-256color");
+    f.change(Intent::Terminal("xterm"), &mut value);
+    let dir = tempfile::tempdir().unwrap();
+    f.choose_directory(&mut value, "replaced");
+    f.choose_directory(&mut value, dir.path().to_str().unwrap());
+    f.change(Intent::Page(Kind::Ssh), &mut value);
+    assert_eq!(f.terminal(), "vt100");
+    assert_eq!((f.ssh.timeout, f.ssh.keepalive), (30, 0));
+    assert_eq!(value, "build");
+    f.change(Intent::Page(Kind::Shell), &mut value);
+    assert_eq!(value, dir.path().to_str().unwrap());
+    assert_eq!(f.extras().terminal, "xterm");
+    assert!(f.extras().validate(&Target::Shell(1)).is_ok());
+}
+
+#[test]
+fn editing_ssh_favorite_keeps_original_snapshot_and_description() {
+    let item = super::Profile {
+        name: "Kernel".into(),
+        group: Some("Boards/RK".into()),
+        destination: "dev@builder:2201".into(),
+        sftp: false,
+        settings: forge_remote::profiles::SshSettings {
+            terminal: "xterm".into(),
+            description: "编译机".into(),
+            ..Default::default()
+        },
+    };
+    let mut f = Form::from_ssh(item.clone());
+    assert_eq!(f.plan(), Ok(Plan::Ssh(item.destination.clone())));
+    assert_eq!(f.ssh_settings(), item.settings);
+    assert_eq!(f.value(Field::Address), "builder");
+    assert_eq!(f.value(Field::User), "dev");
+    assert_eq!(f.value(Field::SshPort), "2201");
+    let mut value = f.value(Field::Address).to_owned();
+    f.change(Intent::Focus(Field::SshPort), &mut value);
+    f.insert(&mut value, "2222");
+    f.flush(&value);
+    assert_eq!(f.plan(), Ok(Plan::Ssh("dev@builder:2222".into())));
+    f.change(Intent::Focus(Field::Description), &mut value);
+    f.insert(&mut value, "开发板");
+    f.flush(&value);
+    assert_eq!(f.ssh_settings().description, "开发板");
+    assert_eq!(
+        f.identity().unwrap(),
+        (item.name.clone(), item.group.clone())
+    );
+    assert_eq!(f.original_ssh, Some(item));
+}
+
 use forge_terminal::{FlowControl, LineEnding, Parity, StopBits};
+
+#[test]
+fn ssh_favorite_is_save_first_and_group_selection_cannot_retarget_a_connection() {
+    let mut form = Form::ssh_favorite(Some("RK3566/板卡".into()));
+    let mut current = "board.invalid".to_owned();
+    assert!(form.save() && form.save_on_enter());
+    assert!(!form.can_switch_protocol());
+    form.change(Intent::Page(Kind::Serial), &mut current);
+    form.change(Intent::SaveToggle, &mut current);
+    assert!(form.save() && form.kind == Kind::Ssh);
+    form.change(Intent::Focus(super::Field::Name), &mut current);
+    form.insert(&mut current, "调试板");
+    form.change(Intent::Focus(super::Field::Group), &mut current);
+    assert_eq!(current, "RK3566/板卡");
+    form.change(Intent::Group("RK3566/串口".into()), &mut current);
+    assert_eq!(
+        form.identity().unwrap(),
+        ("调试板".into(), Some("RK3566/串口".into()))
+    );
+    form.change(Intent::Group(String::new()), &mut current);
+    assert_eq!(form.identity().unwrap(), ("调试板".into(), None));
+    assert_eq!(form.plan(), Ok(Plan::Ssh("board.invalid".into())));
+    let ordinary = Form::new(Kind::Ssh, 1);
+    assert!(!ordinary.save_on_enter() && ordinary.can_switch_protocol());
+}
 
 #[test]
 fn rejected_insert_blocks_old_host_until_that_field_is_corrected() {
@@ -89,6 +212,24 @@ fn switching_protocol_preserves_edits_but_never_leaks_identity() {
 }
 
 #[test]
+fn selected_ssh_destinations_roundtrip_bracketed_and_bare_addresses() {
+    let mut f = Form::new(Kind::Ssh, 1);
+    let mut text = String::new();
+    for dest in [
+        "dev@[::1]:022",
+        "[::1]",
+        "dev@::1",
+        "192.0.2.2",
+        "builder:2222",
+        "u@host",
+    ] {
+        f.change(Intent::Alias(dest.into()), &mut text);
+        f.flush(&text);
+        assert_eq!(f.plan(), Ok(Plan::Ssh(dest.into())));
+    }
+}
+
+#[test]
 fn ssh_alias_and_ipv6_use_the_existing_destination_validator() {
     let mut f = Form::new(Kind::Ssh, 1);
     f.flush("alias");
@@ -103,6 +244,30 @@ fn ssh_alias_and_ipv6_use_the_existing_destination_validator() {
         f.flush(bad);
         assert!(f.plan().is_err());
     }
+}
+
+#[test]
+fn telnet_options_roundtrip_without_mutating_ssh() {
+    let mut f = Form::new(Kind::Telnet, 1);
+    let mut text = String::from("board");
+    f.change(Intent::Timeout(60), &mut text);
+    f.change(Intent::Terminal("vt100"), &mut text);
+    let Plan::Device(target) = f.plan().unwrap() else {
+        panic!()
+    };
+    let saved = super::Device {
+        name: "local".into(),
+        group: None,
+        target,
+        extras: f.extras(),
+    };
+    f.change(Intent::Page(Kind::Ssh), &mut text);
+    assert_eq!((f.terminal(), f.ssh.timeout), ("xterm-256color", 10));
+    let restored = Form::from_device(saved, false);
+    assert_eq!(
+        (restored.terminal(), restored.telnet_timeout),
+        ("vt100", 60)
+    );
 }
 
 #[test]
@@ -157,11 +322,12 @@ fn rk_preset_choices_are_side_effect_free_and_retain_uart_settings() {
     };
     f.ports = Some(Ok(vec![ports::Port {
         name: port.into(),
+        present: true,
         description: None,
     }]));
     let mut text = String::new();
     for intent in [
-        Intent::Port(0),
+        Intent::Port(port.into()),
         Intent::Baud(1500000),
         Intent::Advanced,
         Intent::Flow(FlowControl::XonXoff),

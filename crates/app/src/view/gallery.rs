@@ -370,6 +370,7 @@ impl Workspace {
         let p = self.theme.palette();
         let mut rail = div()
             .id("settings-categories")
+            .track_scroll(&self.appearance.category_scroll)
             .w(px(nav))
             .flex_none()
             .flex()
@@ -621,6 +622,7 @@ impl Workspace {
                 return preferences::scroll(
                     "log-settings",
                     list.child(self.log_preferences(compact, cx)),
+                    None,
                 );
             }
         }
@@ -676,7 +678,14 @@ impl Workspace {
                 _ => "appearance-scroll",
             }
         };
-        preferences::scroll(id, list)
+        let handle = if searching {
+            Some(&self.appearance.results_scroll)
+        } else if page == 0 {
+            Some(&self.appearance.appearance_scroll)
+        } else {
+            None
+        };
+        preferences::scroll(id, list, handle)
     }
 
     fn settings_footer(&self, searching: bool, cx: &mut Context<Self>) -> Div {

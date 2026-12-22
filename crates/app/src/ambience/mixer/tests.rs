@@ -116,7 +116,10 @@ fn variation_peak_and_decay_match_the_forest_cues() {
             }
             assert!(pcm[0][0].abs() < 1e-6 && pcm[0][1].abs() < 1e-6);
             assert!(pcm.last().unwrap()[0].abs() < 1e-6 && pcm.last().unwrap()[1].abs() < 1e-6);
-            assert!((peak - expected_peak).abs() < 1e-4, "{style:?} {ok}: {peak}");
+            assert!(
+                (peak - expected_peak).abs() < 1e-4,
+                "{style:?} {ok}: {peak}"
+            );
             assert!(width > 10., "{style:?} {ok} should be stereo: {width}");
             assert!(max_step < 0.20, "{style:?} {ok} click step: {max_step}");
             assert_ne!(pcm, chime::synthesize(ok, style, &mut r));

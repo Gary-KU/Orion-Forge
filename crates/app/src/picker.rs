@@ -118,6 +118,7 @@ fn parse_profile(value: &str, sftp: bool) -> Result<Profile, String> {
         None => (host, None),
     };
     Ok(Profile {
+        settings: Default::default(),
         name: name.trim().into(),
         destination: host.trim().into(),
         sftp,
@@ -153,8 +154,8 @@ impl Workspace {
             }
         }
     }
-    pub fn store_profile(&mut self, value: &str, sftp: bool) {
-        let result = parse_profile(value, sftp).and_then(|mut profile| {
+    pub fn store_sftp_profile(&mut self, value: &str) {
+        let result = parse_profile(value, true).and_then(|mut profile| {
             if profile.group.is_none() {
                 profile.group.clone_from(&self.saved.target);
             }
@@ -162,7 +163,7 @@ impl Workspace {
         });
         if result.is_err() {
             self.prompt = Some(Prompt {
-                mode: if sftp { Mode::AddSftp } else { Mode::AddSsh },
+                mode: Mode::AddSftp,
                 value: value.into(),
             });
         } else {
@@ -174,10 +175,11 @@ impl Workspace {
         if item.sftp {
             self.browse(item.destination.clone(), ".".into(), cx);
         } else {
-            self.launch_session(
+            self.launch_session_with_term(
                 item.name.clone(),
-                remote::ssh(&item.destination),
+                item.settings.command(&item.destination),
                 Some((item.destination.clone(), bridge::Protocol::Ssh)),
+                &item.settings.terminal,
                 cx,
             );
         }

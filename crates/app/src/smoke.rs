@@ -94,7 +94,7 @@ pub fn run(
                     // Cancel before submission. No test data goes on the network.
                     let Some(Tab{content:Content::Shell(shell),..})=s.tabs.first_mut() else{return false;};
                     let destination="dev@build.invalid:2944";
-                    shell.reconnect=Some(Connection {command:remote::ssh(destination).unwrap(),destination:destination.to_owned()});
+                    shell.reconnect=Some(Connection {command:remote::ssh(destination).unwrap(),destination:destination.to_owned(),term:Terminal::DEFAULT_TERM.into()});
                     s.act(Action::Browse,cx);
                     let valid=matches!(s.prompt.take(), Some(Prompt{mode:Mode::Browse,value}) if value==destination);
                     if let Content::Shell(shell)=&mut s.tabs[0].content { shell.reconnect=None; }

@@ -7,6 +7,10 @@ enum Saved {
     Device(devices::Library),
 }
 impl Workspace {
+    pub(crate) fn new_ssh_favorite(&mut self, group: Option<String>, cx: &mut Context<Self>) {
+        self.present_form(Form::ssh_favorite(group), cx);
+    }
+
     pub(crate) fn session_saving(&self) -> bool {
         self.discovery().is_some_and(Form::is_saving)
     }
@@ -34,6 +38,12 @@ impl Workspace {
         }
         cx.notify();
     }
+    pub(crate) fn edit_ssh_favorite(&mut self, item: Profile, cx: &mut Context<Self>) {
+        if !item.sftp && self.prompt.is_none() && self.picker.is_none() {
+            self.present_form(Form::from_ssh(item), cx);
+        }
+    }
+
     pub(crate) fn edit_device(&mut self, device: Device, cx: &mut Context<Self>) {
         self.present_form(Form::from_device(device, true), cx)
     }
@@ -65,19 +75,80 @@ impl Workspace {
             return;
         };
         form.scan = Rc::new(());
-        form.ports = None;
         let ticket = Rc::downgrade(&form.scan);
-        let work = cx.background_executor().spawn(async { ports::discover() });
+        // One outstanding scan per sheet. Closing or switching pages drops
+        // this ticket. An unchanged snapshot never requests a frame.
         cx.spawn(async move |this, cx| {
-            let rows = work.await;
+            while ticket.strong_count() > 0 {
+                let rows = cx
+                    .background_executor()
+                    .spawn(async { ports::discover() })
+                    .await;
+                if ticket.strong_count() == 0 {
+                    break;
+                }
+                let keep = this.update(cx, |s, cx| {
+                    let Some(Prompt {
+                        mode: Mode::Connect(f),
+                        ..
+                    }) = &mut s.prompt
+                    else {
+                        return false;
+                    };
+                    if f.kind != Kind::Serial || !ticket.ptr_eq(&Rc::downgrade(&f.scan)) {
+                        return false;
+                    }
+                    if f.ports.as_ref() != Some(&rows) {
+                        f.ports = Some(rows);
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(keep, Ok(true)) {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1500))
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    fn choose_shell_directory(&mut self, cx: &mut Context<Self>) {
+        let Some(f) = self.discovery().filter(|f| f.kind == Kind::Shell) else {
+            return;
+        };
+        let ticket = Rc::downgrade(&f.id);
+        let pending = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择 Shell 启动目录".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = match pending.await {
+                Ok(Ok(Some(paths))) if !paths.is_empty() => {
+                    layout::ordinary(&paths[0]).map(str::to_owned)
+                }
+                Ok(Ok(_)) => return,
+                _ => Err("无法选择启动目录".into()),
+            };
             let _ = this.update(cx, |s, cx| {
+                if !s.same_form(&ticket) {
+                    return;
+                }
                 if let Some(Prompt {
-                    mode: Mode::Connect(form),
-                    ..
+                    mode: Mode::Connect(f),
+                    value,
                 }) = &mut s.prompt
-                    && ticket.ptr_eq(&Rc::downgrade(&form.scan))
+                    && f.kind == Kind::Shell
+                    && f.busy == Busy::Idle
                 {
-                    form.ports = Some(rows);
+                    match result {
+                        Ok(dir) => f.choose_directory(value, &dir),
+                        Err(reason) => f.error = Some(reason),
+                    }
                     cx.notify();
                 }
             });
@@ -115,11 +186,18 @@ impl Workspace {
         }
         match k {
             "escape" => self.session_action(Intent::Cancel, cx),
-            "enter" if !event.is_held && !m.modified() => self.session_action(Intent::Connect, cx),
+            "enter" if !event.is_held && !m.modified() => {
+                let intent = if form.save_on_enter() {
+                    Intent::Save
+                } else {
+                    Intent::Connect
+                };
+                self.session_action(intent, cx)
+            }
             "s" if m.secondary() && !m.alt && !event.is_held && form.save() => {
                 self.session_action(Intent::Save, cx)
             }
-            "tab" if m.control && form.editing.is_none() => {
+            "tab" if m.control && form.can_switch_protocol() => {
                 let i = form.kind as usize;
                 let n = Kind::ALL.len();
                 self.session_action(
@@ -183,9 +261,13 @@ impl Workspace {
                 }
             }
             Intent::Discover => self.discover_ports(cx),
+            Intent::ChooseDirectory => self.choose_shell_directory(cx),
             _ => {
                 let before = form.kind;
                 form.change(intent, value);
+                if before == Kind::Serial && form.kind != Kind::Serial {
+                    form.scan = Rc::new(());
+                }
                 if before != form.kind && form.kind == Kind::Serial {
                     self.discover_ports(cx)
                 }
@@ -243,19 +325,29 @@ impl Workspace {
         }
         let (name, group) = form.identity()?;
         let old = form.editing.clone();
+        let original_ssh = form.original_ssh.clone();
+        let settings = form.ssh_settings();
+        let extras = form.extras();
         let id = Rc::downgrade(&form.id);
         let title = name.clone();
         let target = plan.clone();
         let mut library = self.devices.clone();
         let work = cx.background_executor().spawn(async move {
             match target {
-                Plan::Ssh(destination) => profiles::add(Profile {
-                    name,
-                    destination,
-                    group,
-                    sftp: false,
-                })
-                .map(Saved::Ssh),
+                Plan::Ssh(destination) => {
+                    let item = Profile {
+                        name,
+                        destination,
+                        group,
+                        sftp: false,
+                        settings,
+                    };
+                    match original_ssh {
+                        Some(old) => profiles::replace(&old, item),
+                        None => profiles::add(item),
+                    }
+                    .map(Saved::Ssh)
+                }
                 Plan::Device(target) => {
                     library.save(
                         old.as_deref(),
@@ -263,6 +355,7 @@ impl Workspace {
                             name,
                             group,
                             target,
+                            extras,
                         },
                     )?;
                     Ok(Saved::Device(library))
@@ -336,12 +429,17 @@ impl Workspace {
     fn launch_plan(&mut self, plan: Plan, label: Option<String>, cx: &mut Context<Self>) {
         match plan {
             Plan::Ssh(destination) => {
-                let command = remote::ssh(&destination);
+                let Some(f) = self.discovery() else {
+                    return;
+                };
+                let settings = f.ssh_settings();
+                let command = settings.command(&destination);
                 self.launch_from_form(|s| {
-                    s.launch_session(
+                    s.launch_session_with_term(
                         label.unwrap_or_else(|| format!("SSH  {destination}")),
                         command,
                         Some((destination, bridge::Protocol::Ssh)),
+                        &settings.terminal,
                         cx,
                     )
                 });
@@ -352,8 +450,28 @@ impl Workspace {
                     cx.notify();
                     return;
                 };
+                let Some(f) = self.discovery() else {
+                    return;
+                };
+                let extras = f.extras();
+                let cwd = if extras.directory.is_empty() {
+                    self.cwd.clone()
+                } else {
+                    let path = PathBuf::from(&extras.directory);
+                    if let Err(e) = layout::check_directory(&path) {
+                        self.session_error(format!("启动目录不可用 · {e}"));
+                        return;
+                    }
+                    path
+                };
                 self.launch_from_form(|s| {
-                    s.launch_local(label.as_deref().unwrap_or(name), cmd, cx)
+                    s.launch_local_at(
+                        label.as_deref().unwrap_or(name),
+                        cmd,
+                        &cwd,
+                        &extras.terminal,
+                        cx,
+                    )
                 });
             }
             Plan::Device(target) => {
@@ -368,6 +486,7 @@ impl Workspace {
                 form.error = None;
                 let id = Rc::downgrade(&form.id);
                 let (cols, rows) = self.grid;
+                let extras = form.extras();
                 let name = label.unwrap_or_else(|| match &target {
                     Target::Serial(config) => format!("{} {}", config.port, config.baud),
                     Target::Telnet { host, port } => format!("Telnet  {host}:{port}"),
@@ -376,7 +495,14 @@ impl Workspace {
                 let work = cx.background_executor().spawn(async move {
                     match target {
                         Target::Serial(config) => Terminal::open_serial(config, cols, rows),
-                        Target::Telnet { host, port } => Terminal::telnet(&host, port, cols, rows),
+                        Target::Telnet { host, port } => Terminal::telnet_with_options(
+                            &host,
+                            port,
+                            cols,
+                            rows,
+                            &extras.terminal,
+                            extras.telnet_timeout,
+                        ),
                         Target::Shell(_) => unreachable!(),
                     }
                 });

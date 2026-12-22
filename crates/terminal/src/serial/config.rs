@@ -105,8 +105,8 @@ impl Default for SerialConfig {
 impl SerialConfig {
     pub fn validate(&self) -> Result<(), String> {
         #[cfg(windows)]
-        if port_number(&self.port).is_none() {
-            return Err("请输入 COM1 至 COM4096 格式的串口名".into());
+        if Self::com_number(&self.port).is_none() {
+            return Err("请输入 COM0 至 COM4096 格式的串口名".into());
         }
         #[cfg(not(windows))]
         if !unix_port(&self.port) {
@@ -138,22 +138,24 @@ impl SerialConfig {
     }
 }
 
-#[cfg(any(windows, test))]
-fn port_number(port: &str) -> Option<u16> {
-    let prefix = port.get(..3)?;
-    let number = &port[3..];
-    if !prefix.eq_ignore_ascii_case("COM")
-        || number.starts_with('0')
-        || !number.bytes().all(|c| c.is_ascii_digit())
-    {
-        return None;
+impl SerialConfig {
+    /// Canonical Windows device names only, never raw paths or DOS aliases.
+    pub fn com_number(port: &str) -> Option<u16> {
+        let prefix = port.get(..3)?;
+        let number = &port[3..];
+        if !prefix.eq_ignore_ascii_case("COM")
+            || (number.len() > 1 && number.starts_with('0'))
+            || !number.bytes().all(|c| c.is_ascii_digit())
+        {
+            return None;
+        }
+        number.parse().ok().filter(|n| (0..=4096).contains(n))
     }
-    number.parse().ok().filter(|n| (1..=4096).contains(n))
 }
 
 #[cfg(any(windows, test))]
 pub(super) fn sorted_ports<'a>(ports: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let mut numbers: Vec<_> = ports.filter_map(port_number).collect();
+    let mut numbers: Vec<_> = ports.filter_map(SerialConfig::com_number).collect();
     numbers.sort_unstable();
     numbers.dedup();
     numbers.into_iter().map(|n| format!("COM{n}")).collect()

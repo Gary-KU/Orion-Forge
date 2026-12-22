@@ -335,12 +335,6 @@ impl Workspace {
             Mode::DropUpload(_) => ("upload", "确认 SFTP 上传", "远程路径，含文件名", "确认上传"),
             Mode::Mkdir(_) => ("folder", "新建远程目录", "仅输入一级目录名", "新建"),
             Mode::AgentSearch(_) => ("search", "远程搜索", "输入搜索内容", "搜索"),
-            Mode::AddSsh => (
-                "star",
-                "收藏 SSH",
-                "名称 | user@host:port | 可选分组",
-                "收藏",
-            ),
             Mode::AddSftp => (
                 "star",
                 "收藏 SFTP",
@@ -415,9 +409,7 @@ impl Workspace {
                 Some("可输入绝对路径或 ~/项目。软链接将先核对真实目录。Ctrl+U 清空")
             }
             Mode::Browse => Some("需要已知主机与公钥"),
-            Mode::AddSsh | Mode::AddSftp => {
-                Some("可选择已有分组，或在地址后加 | RK3566/开发板。最多三级。")
-            }
+            Mode::AddSftp => Some("可选择已有分组，或在地址后加 | RK3566/开发板。最多三级。"),
             Mode::FilterProfiles => Some("空格分隔多个条件。Ctrl+U 清空，Esc 取消。"),
             Mode::Hex { .. } => Some("按 Enter 或点击发送将直接发送原始字节，不转换换行。"),
             _ => None,
@@ -597,7 +589,7 @@ impl Workspace {
                         .child(error.to_owned()),
                 )
             })
-            .when(matches!(p.mode, Mode::AddSsh | Mode::AddSftp), |d| {
+            .when(matches!(p.mode, Mode::AddSftp), |d| {
                 d.child(self.profile_group_choices(p, cx))
             })
             .when(matches!(p.mode, Mode::FilterProfiles), |d| {
