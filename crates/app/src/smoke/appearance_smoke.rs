@@ -2,6 +2,7 @@
 //! No user configuration writes, no playback, no hosts.
 use super::*;
 use appearance::{Choice, MotionLevel};
+mod shortcuts;
 mod weather;
 async fn show(window: AnyWindowHandle, cx: &mut AsyncApp, name: &str) {
     draw(window, cx);
@@ -12,6 +13,9 @@ async fn show(window: AnyWindowHandle, cx: &mut AsyncApp, name: &str) {
 }
 
 pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
+    if std::env::args().nth(1).as_deref() == Some("--smoke-appearance") {
+        shortcuts::run(window, view, cx).await;
+    }
     view.update(cx, |s, cx| {
         s.tabs.clear();
         s.active = 0;

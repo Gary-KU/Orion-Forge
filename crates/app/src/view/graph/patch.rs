@@ -49,7 +49,7 @@ impl Workspace {
                                 .items_center()
                                 .gap_2()
                                 .px_2()
-                                .font_family(s.prefs.ty.editor.name())
+                                .font_family(s.prefs.ty.editor.render_family())
                                 .bg(rgba((fg << 8) | alpha))
                                 .text_color(rgb(fg))
                                 .whitespace_nowrap()

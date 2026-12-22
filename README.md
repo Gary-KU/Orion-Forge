@@ -73,7 +73,7 @@ Windows 串口列表在打开期间自动刷新，在线端口靠前。历史设
 
 ## 工作区与快捷键
 
-按 **Ctrl+K → 快捷键速查** 打开右栏，查看当前标签可用的操作。下表列出默认键位。
+标准布局在宽窗口默认显示右侧快捷键。点击「收起」可把空间还给终端，点击右边缘的「快捷键」或按 **Ctrl+K → 快捷键速查** 重新展开。窄窗口自动收起，原先选用会话栏的用户仍会先看到会话。面板随当前标签和自定义键位更新。下表列出默认键位。
 
 | 场景 | 操作 |
 | --- | --- |
@@ -85,6 +85,10 @@ Windows 串口列表在打开期间自动刷新，在线端口靠前。历史设
 | 设置 | **Ctrl+,** 打开设置，**Ctrl+F** 搜索主题、背景、字体、缩进、动效或快捷键。偏好自动保存，**Esc** 关闭，**Ctrl+Z** 在面板内撤销修改 |
 
 拖动顶栏空白处或抽屉标题移动窗口。拖动左侧栏边界调整宽度，双击恢复默认宽度。通过「窗口」菜单选择分屏布局。
+
+**从 SSH 终端看当前仓库**。在项目根运行 `ft .` 确认只读范围，然后按 **Ctrl+Shift+G**。此后同一 SSH 会话中执行 `cd`，图形页会跟随授权范围内最近的 Git 仓库。大型工程默认先显示已跟踪的变更和最近 30 条提交。需要查看新文件时，在 Git 侧栏点「加载未跟踪」。[代理要求与复测步骤](docs/phases/14-2-ssh-graph.md)
+
+**用文本管理偏好**。在设置中打开配置目录，复制 [forgeterm.toml 示例](examples/forgeterm.toml)，按需保留主题、字体、光标和缩进等字段。保存后自动重载。[配置说明](docs/architecture/forgeterm-toml.md) · [Linux 构建](docs/architecture/linux-run.md) · [Windows 终端基线](docs/performance/terminal-comparison.md)
 
 [进阶操作](docs/guides/productivity.md) · [工作台与设置](docs/phases/14-1-ergonomic.md) · [代码导航和 Git Graph](docs/phases/14-1-graph.md) · [远端 clangd 配置](crates/remote-agent/CLANGD.md)
 

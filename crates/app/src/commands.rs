@@ -408,6 +408,9 @@ impl Workspace {
         }
     }
     pub fn right_column(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        if !self.right_expanded() {
+            return self.shortcut_tab(width, cx);
+        }
         if self.shortcut_rail {
             return self.shortcut_reference(width, cx);
         }
@@ -448,7 +451,7 @@ impl Workspace {
                             .child("收起")
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.right_tools = false;
-                                s.reveal_layout = true;
+                                s.request_right(false);
                                 cx.notify();
                             })),
                     ),

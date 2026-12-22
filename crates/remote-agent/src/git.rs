@@ -250,11 +250,45 @@ impl Reply {
     }
 }
 
+/// Empty paths denote the grant itself. Only descendants can be requested.
+/// Once the first result arrives, pin that repository for details and paging.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub cwd: String,
+    pub expected: Option<String>,
+    pub tracked_only: bool,
+}
+impl Target {
+    pub(crate) fn accepts(&self, repo: &str) -> bool {
+        (repo.is_empty()
+            || (path_valid(repo)
+                && (self.cwd == repo
+                    || self
+                        .cwd
+                        .strip_prefix(repo)
+                        .is_some_and(|s| s.starts_with('/')))))
+            && self.expected.as_deref().is_none_or(|v| v == repo)
+    }
+    pub(crate) fn valid(&self) -> bool {
+        (self.cwd.is_empty() || path_valid(&self.cwd))
+            && self.expected.as_deref().is_none_or(|v| self.accepts(v))
+    }
+}
+
 pub fn local(root: &Path, query: &Query, cancel: impl Fn() -> bool) -> Result<Reply, String> {
-    if !query.valid() {
+    scoped(root, &Target::default(), query, cancel).map(|(_, data)| data)
+}
+pub(crate) fn scoped(
+    root: &Path,
+    target: &Target,
+    query: &Query,
+    cancel: impl Fn() -> bool,
+) -> Result<(String, Reply), String> {
+    if !query.valid() || !target.valid() {
         return Err(BAD.into());
     }
-    let result = command::execute(root, query, cancel)?;
+    let (dir, result) = command::execute(root, target, query, cancel)?;
     if !result.valid_for(query) {
         return Err(BAD.into());
     }
@@ -262,7 +296,25 @@ pub fn local(root: &Path, query: &Query, cancel: impl Fn() -> bool) -> Result<Re
     if serde_json::to_vec(&result).map_err(|_| BAD)?.len() > 1000 * 1024 {
         return Err(LARGE.into());
     }
-    Ok(result)
+    Ok((dir, result))
+}
+
+pub fn remote_at(
+    client: &mut index::Client,
+    project: &ProjectRoot,
+    target: Target,
+    query: Query,
+    cancel: impl Fn() -> bool,
+) -> Result<(String, Reply), String> {
+    match client.request(
+        project,
+        &Paths::default(),
+        index::Action::GitAt { target, query },
+        cancel,
+    )? {
+        index::ResultSet::GitAt { repo, reply } => Ok((repo, reply)),
+        _ => Err(BAD.into()),
+    }
 }
 
 /// Use a dedicated client. No compiler or language server path is accepted.

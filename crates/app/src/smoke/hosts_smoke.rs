@@ -403,6 +403,9 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     })
     .unwrap();
     show(window, cx, "window").await;
+    let viewport = cx
+        .update_window(window, |_, w, _| w.viewport_size())
+        .unwrap();
     view.update(cx, |s, cx| {
         s.hub_action(Op::Split(false), cx);
         assert!(!s.hub_open() && !s.stack() && s.visible_all()[0] == Some(s.active));
@@ -410,35 +413,43 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     })
     .unwrap();
     draw(window, cx);
-    let (side, first) = view
+    let (side, first, right) = view
         .update(cx, |s, cx| {
+            let [left, right] = s.smoke_pair_grids(viewport, false);
+            assert_eq!(s.grid, left);
             s.hub_action(Op::FocusPeer, cx);
             assert_eq!((s.active, s.other()), (1, Some(0)));
             assert!(s.visible_all()[1] == Some(s.active));
-            (s.grid, s.origin)
+            (s.grid, s.origin, right)
         })
         .unwrap();
     draw(window, cx);
     view.update(cx, |s, cx| {
-        assert_eq!(s.grid, side);
+        assert_eq!(s.grid, right);
+        assert_eq!(s.grid.1, side.1);
+        assert!(s.grid.0.abs_diff(side.0) <= 1);
         assert!(s.origin.x > first.x);
         s.hub_action(Op::Split(true), cx);
         assert!(s.stack() && s.visible_all()[1] == Some(s.active));
     })
     .unwrap();
     show(window, cx, "stack").await;
-    let (stack, last) = view
+    let (stack, last, upper) = view
         .update(cx, |s, cx| {
+            let [upper, lower] = s.smoke_pair_grids(viewport, true);
+            assert_eq!(s.grid, lower);
             assert!(s.grid.0 > side.0 && s.grid.1 < side.1);
             s.act(Action::Select(0), cx);
             assert_eq!((s.active, s.other()), (0, Some(1)));
             assert!(s.visible_all()[0] == Some(s.active));
-            (s.grid, s.origin)
+            (s.grid, s.origin, upper)
         })
         .unwrap();
     draw(window, cx);
     view.update(cx, |s, cx| {
-        assert_eq!(s.grid, stack);
+        assert_eq!(s.grid, upper);
+        assert_eq!(s.grid.0, stack.0);
+        assert!(s.grid.1.abs_diff(stack.1) <= 1);
         assert!(s.origin.y < last.y);
         s.hub_action(Op::Split(false), cx);
         assert!(!s.stack());

@@ -8,6 +8,10 @@ raw-window-handle = "0.6.2"
 windows = { version = "0.61.3", features = ["UI_Notifications", "Data_Xml_Dom", "Win32_System_WinRT"] }
 windows-sys = {version = "0.61.2", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Storage_FileSystem", "Win32_Media_Audio", "Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"]}
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Already locked by GPUI. WSLg lacks the GTK frame extents capability.
+x11rb = "0.13.2"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 rustix = { version = "1.1", features = ["process"] }
@@ -19,6 +23,7 @@ sha2 = "0.10.9"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
 ring = "0.17"
 tempfile = "3"
 hyper = { version = "1", features = ["client", "http1"] }

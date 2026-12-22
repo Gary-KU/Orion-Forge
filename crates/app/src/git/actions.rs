@@ -4,6 +4,7 @@ use super::*;
 pub(crate) enum Op {
     Open,
     Status,
+    IncludeUntracked,
     Refresh,
     Branch,
     Filter(bool),
@@ -31,11 +32,14 @@ impl Workspace {
                 desk.bound_project()?.clone(),
                 desk.owner(),
                 desk.index.binding_id(),
+                None,
             ))
         };
         match self.tabs.get(self.active).map(|t| &t.content) {
             Some(Content::Graph(g)) => g.check(self).then(|| g.source.clone()),
-            Some(Content::Shell(sh)) if sh.reconnect.is_some() || sh.desk.is_some() => project(),
+            Some(Content::Shell(sh)) if sh.reconnect.is_some() || sh.desk.is_some() => {
+                Source::shell(sh, false).ok()
+            }
             Some(Content::Code(ed)) if !matches!(ed.origin, Origin::Local(_)) => {
                 let source = project()?;
                 source.file(ed)?;
@@ -61,9 +65,88 @@ impl Workspace {
             .cloned()
     }
 
-    // Switching projects while the drawer is visible must never start a
-    // remote process on a different host. Require an explicit Git action.
-    pub(crate) fn sync_git(&mut self, _cx: &mut Context<Self>) {
+    pub(crate) fn git_hint(&self) -> &'static str {
+        match self.tabs.get(self.active).map(|t| &t.content) {
+            Some(Content::Shell(sh)) if sh.desk.is_some() || sh.reconnect.is_some() => {
+                Source::shell(sh, false)
+                    .err()
+                    .unwrap_or("点击读取当前 SSH 仓库")
+            }
+            _ => NO_ROOT,
+        }
+    }
+
+    // One SSH-following tab. Local graphs and explicit editor history stay pinned.
+    // Neither a terminal title nor a change of active tab grants remote Git access.
+    fn sync_ssh_graph(&mut self, cx: &mut Context<Self>) {
+        let graph = self
+            .tabs
+            .iter()
+            .position(|t| matches!(&t.content,Content::Graph(g) if g.source.follows()));
+        let drawer = self.section == Section::Git && !self.sidebar_hidden;
+        if !drawer && graph.is_none() {
+            return;
+        }
+        let old = graph.and_then(|i| match &self.tabs[i].content {
+            Content::Graph(g) => Some(g.clone()),
+            _ => None,
+        });
+        let sh = match self.tabs.get(self.active).map(|t| &t.content) {
+            Some(Content::Shell(sh)) if sh.desk.is_some() || sh.reconnect.is_some() => sh,
+            Some(Content::Graph(g)) if g.source.follows() && !g.model.borrow().revoked => {
+                let Source::Remote(_, owner, ..) = &g.source else {
+                    return;
+                };
+                let Some(sh) = self.tabs.iter().find_map(|t| match &t.content {
+                    Content::Shell(sh)
+                        if sh.desk.as_ref().is_some_and(|d| d.owner().ptr_eq(owner)) =>
+                    {
+                        Some(sh)
+                    }
+                    _ => None,
+                }) else {
+                    return;
+                };
+                sh
+            }
+            _ => return,
+        };
+        let source = match Source::shell(sh, false) {
+            Ok(src) => src,
+            Err(reason) => {
+                if let Some(repo) = old {
+                    repo.revoke(reason)
+                }
+                return;
+            }
+        };
+        if old
+            .as_ref()
+            .is_some_and(|g| !g.model.borrow().revoked && g.source.same(&source))
+        {
+            return;
+        }
+        let repo = if let Some(current) = self.git_for(&source) {
+            current
+        } else {
+            let repo = Rc::new(Repo::new(source));
+            repo.model.borrow_mut().terminal = Some(Rc::downgrade(&sh.id));
+            repo.request(Query::Status, cx);
+            repo
+        };
+        if let Some(index) = graph {
+            if let Some(prev) = old {
+                prev.revoke(REVOKED)
+            }
+            self.tabs[index].content = Content::Graph(repo.clone());
+            repo.reload(cx);
+        }
+        if drawer {
+            self.git_drawer = Some(repo);
+        }
+    }
+    pub(crate) fn sync_git(&mut self, cx: &mut Context<Self>) {
+        self.sync_ssh_graph(cx);
         for t in &self.tabs {
             if let Content::Graph(g) = &t.content {
                 g.check(self);
@@ -80,9 +163,18 @@ impl Workspace {
         self.git_drawer = next;
     }
     pub(crate) fn show_git_drawer(&mut self, cx: &mut Context<Self>) {
+        if let Some(Tab {
+            content: Content::Shell(sh),
+            ..
+        }) = self.tabs.get_mut(self.active)
+            && let Ok(Source::Remote(_, _, binding, _)) = Source::shell(sh, true)
+            && let Some(d) = sh.desk.as_mut()
+        {
+            d.git_binding = binding;
+        }
         let Some(source) = self.git_source().filter(|src| src.valid(self)) else {
             self.git_drawer = None;
-            self.status = NO_ROOT.into();
+            self.status = self.git_hint().into();
             return;
         };
         let repo = self
@@ -105,7 +197,7 @@ impl Workspace {
         let index = self
             .tabs
             .iter()
-            .position(|t| matches!(&t.content,Content::Graph(v) if Rc::ptr_eq(g,v)))
+            .position(|t| matches!(&t.content,Content::Graph(v) if Rc::ptr_eq(g,v) || (g.source.follows() && v.source.follows())))
             .unwrap_or_else(|| {
                 self.tabs.push(Tab {
                     name: "Git Graph".into(),
@@ -113,6 +205,7 @@ impl Workspace {
                 });
                 self.tabs.len() - 1
             });
+        self.tabs[index].content = Content::Graph(g.clone());
         self.select(index);
         self.reveal_section(Section::Git);
         self.git_drawer = Some(g.clone());
@@ -229,6 +322,11 @@ impl Workspace {
                 }
             }
             Op::Status => repo.request(Query::Status, cx),
+            Op::IncludeUntracked => {
+                let tracked = repo.model.borrow().tracked_only;
+                repo.model.borrow_mut().tracked_only = !tracked;
+                repo.request(Query::Status, cx)
+            }
             Op::Refresh => {
                 repo.request(Query::Status, cx);
                 repo.reload(cx);
@@ -277,7 +375,7 @@ impl Workspace {
                         return None;
                     };
                     let same = match &repo.source {
-                        Source::Remote(_, owner, _) => {
+                        Source::Remote(_, owner, ..) => {
                             sh.desk.as_ref().is_some_and(|d| owner.ptr_eq(&d.owner()))
                         }
                         Source::Local(root) => {

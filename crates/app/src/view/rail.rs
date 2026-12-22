@@ -5,12 +5,16 @@ use super::*;
 const MIN: f32 = ICONS + 200.;
 const MAX: f32 = ICONS + 480.;
 const MIN_WORK: f32 = 422.;
+const TAB: f32 = 32.;
 
 pub(crate) struct Rail {
     preferred: f32,
     width: f32,
     limit: f32,
     grab: Option<f32>,
+    wide: bool,
+    explicit: bool,
+    pub(super) folded_left: bool,
 }
 
 impl Default for Rail {
@@ -20,6 +24,9 @@ impl Default for Rail {
             width: BAR,
             limit: MAX,
             grab: None,
+            wide: false,
+            explicit: false,
+            folded_left: false,
         }
     }
 }
@@ -30,22 +37,33 @@ impl Rail {
     pub(super) fn layout(&mut self, viewport: f32, hidden: bool, tools: bool) -> (f32, f32, f32) {
         // A left-edge drag must not toggle the right column mid-gesture.
         let baseline = viewport - if hidden { ICONS } else { BAR };
-        let right = if tools && baseline >= 820. {
+        self.wide = baseline >= 820.;
+        if self.wide || !tools {
+            self.explicit = false;
+        }
+        // Keep a non-overlapping entry even when the footer is disabled.
+        // Only a deliberate click can trade a narrow drawer for the other.
+        let right = if tools && self.wide {
             (baseline * 0.21).clamp(204., 292.)
+        } else if tools && self.explicit {
+            (viewport - ICONS - MIN_WORK).clamp(186., 204.)
         } else {
-            0.
+            TAB
         };
-        self.limit = (viewport - right - MIN_WORK).clamp(MIN, MAX);
-        self.width = if hidden {
+        self.limit = (viewport - right - MIN_WORK).clamp(ICONS, MAX);
+        self.folded_left = !hidden && right > TAB && self.limit < MIN;
+        self.width = if hidden || self.folded_left {
             ICONS
         } else {
-            self.preferred.clamp(MIN, self.limit)
+            self.preferred.max(MIN).min(self.limit)
         };
         (self.width, (viewport - self.width - right).max(0.), right)
     }
 
     fn press(&mut self, x: f32, double: bool) {
-        if double {
+        if self.limit < MIN {
+            self.release();
+        } else if double {
             self.preferred = BAR;
             self.release();
         } else {
@@ -57,6 +75,10 @@ impl Rail {
         let Some(offset) = self.grab else {
             return false;
         };
+        if self.limit < MIN {
+            self.release();
+            return false;
+        }
         let width = (x - offset).round().clamp(MIN, self.limit);
         if self.preferred == width {
             return false;
@@ -82,6 +104,52 @@ impl Rail {
 }
 
 impl Workspace {
+    /// The host smoke fixture uses two ordinary text tabs at the default 50% split.
+    /// Use the actual two rectangles: the trailing pane gets a spare logical pixel.
+    pub(crate) fn smoke_pair_grids(
+        &mut self,
+        viewport: Size<Pixels>,
+        down: bool,
+    ) -> [(u16, u16); 2] {
+        assert!(!self.prefs.hide_status);
+        let (_, room, _) = self.rail.layout(
+            viewport.width.into(),
+            self.sidebar_hidden,
+            self.right_tools || self.shortcut_rail,
+        );
+        let halves = Panes::with_ratio(
+            room,
+            f32::from(viewport.height) - TOP - BOTTOM,
+            true,
+            down,
+            false,
+            50,
+        );
+        [
+            Panes::extent(halves.active.size, self.face(0)),
+            Panes::extent(halves.peer.unwrap().size, self.face(1)),
+        ]
+    }
+
+    pub(crate) fn right_expanded(&self) -> bool {
+        (self.shortcut_rail || self.right_tools) && (self.rail.wide || self.rail.explicit)
+    }
+
+    pub(crate) fn request_right(&mut self, open: bool) {
+        self.rail.explicit = open && !self.rail.wide;
+        self.reveal_layout = true;
+    }
+
+    pub(super) fn left_resizable(&self) -> bool {
+        !self.sidebar_hidden && !self.rail.folded_left && self.rail.limit >= MIN
+    }
+
+    pub(super) fn reveal_left(&mut self) {
+        if self.rail.width == ICONS {
+            self.rail.explicit = false;
+        }
+    }
+
     pub(crate) fn rail_width(&self) -> f32 {
         self.rail.width
     }
@@ -135,19 +203,28 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{BAR, ICONS, MAX, MIN, MIN_WORK, Rail};
+    use super::{BAR, ICONS, MAX, MIN, MIN_WORK, Rail, TAB};
 
     #[test]
     fn drag_preserves_grab_offset_and_double_click_resets() {
         let mut rail = Rail::default();
-        assert_eq!(rail.layout(1200., false, false), (BAR, 1200. - BAR, 0.));
+        assert_eq!(
+            rail.layout(1200., false, false),
+            (BAR, 1200. - BAR - TAB, TAB)
+        );
         rail.press(BAR + 3., false);
         assert!(rail.update(363.));
         rail.release();
         assert!(!rail.update(100.));
-        assert_eq!(rail.layout(1200., false, false), (360., 840., 0.));
-        assert_eq!(rail.layout(660., false, false), (MIN, 660. - MIN, 0.));
-        assert_eq!(rail.layout(1200., true, false), (ICONS, 1200. - ICONS, 0.));
+        assert_eq!(rail.layout(1200., false, false), (360., 840. - TAB, TAB));
+        assert_eq!(
+            rail.layout(660., false, false),
+            (660. - MIN_WORK - TAB, MIN_WORK, TAB)
+        );
+        assert_eq!(
+            rail.layout(1200., true, false),
+            (ICONS, 1200. - ICONS - TAB, TAB)
+        );
         assert_eq!(rail.layout(1200., false, false).0, 360.);
         rail.press(360., true);
         assert_eq!(rail.layout(1200., false, false).0, BAR);
@@ -173,6 +250,26 @@ mod tests {
         rail.press(BAR, true);
         assert!(!rail.finish(410.));
         assert_eq!(width(&mut rail), BAR);
+    }
+
+    #[test]
+    fn narrow_reference_reserves_a_real_column_and_restores_the_drawer() {
+        let mut rail = Rail::default();
+        for width in [660., 704., 800., 900., 1024., 1119.] {
+            let (left, room, tab) = rail.layout(width, false, true);
+            assert_eq!(tab, TAB);
+            assert!(room >= MIN_WORK);
+            rail.explicit = true;
+            let (drawer, room, right) = rail.layout(width, false, true);
+            assert!(room >= MIN_WORK && right >= 186.);
+            assert_eq!(drawer + room + right, width);
+            assert_eq!(rail.folded_left, drawer == ICONS);
+            assert_eq!(rail.layout(width, false, false).0, left);
+            assert!(!rail.folded_left);
+        }
+        assert!(rail.layout(1200., false, true).2 > TAB);
+        assert_eq!(rail.layout(720., false, true).2, TAB);
+        assert!(rail.layout(1200., false, true).2 > TAB);
     }
 
     #[test]

@@ -201,6 +201,8 @@ async fn weather_frames(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         let ready_ms = started.elapsed().as_millis();
         draw(window, cx);
         draw(window, cx);
+        #[cfg(target_os = "linux")]
+        present_frame(window, cx).await;
         if let Some(old) = previous.replace(image) {
             assert!(old.upgrade().is_none(), "stale weather texture retained");
         }

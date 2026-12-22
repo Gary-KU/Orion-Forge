@@ -228,3 +228,32 @@ fn picker_only_accepts_bounded_relative_source_locations() {
         &good
     ));
 }
+
+#[test]
+fn git_at_keeps_rpc_bound_to_cwd_ancestor_and_expected_repository() {
+    let at = |cwd: &str, expected: Option<&str>| Action::GitAt {
+        query: Query::Log {
+            reference: None,
+            path: None,
+            skip: 0,
+            limit: 30,
+        },
+        target: crate::git::Target {
+            cwd: cwd.into(),
+            expected: expected.map(str::to_owned),
+            tracked_only: true,
+        },
+    };
+    let reply = |dir: &str| ResultSet::GitAt {
+        repo: dir.into(),
+        reply: Reply::Log(vec![]),
+    };
+    let action = at("kernel/drivers", Some("kernel"));
+    assert!(action.valid() && action.git_only());
+    assert!(valid_reply(&action, &reply("kernel")));
+    for dir in ["", "ker", "kernel/drivers", "kernel2", "../kernel", "/etc"] {
+        assert!(!valid_reply(&action, &reply(dir)));
+    }
+    assert!(!at("a/../b", None).valid());
+    assert!(!at("kernel2", Some("kernel")).valid());
+}

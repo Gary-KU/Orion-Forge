@@ -275,7 +275,7 @@ impl Workspace {
             Menu::Bar(_) => vec![
                 I::new("快捷命令", "terminal", Op::Commands).key("Ctrl+Shift+K"),
                 I::new(
-                    if self.shortcut_rail {
+                    if self.shortcut_rail && self.right_expanded() {
                         "收起快捷键速查"
                     } else {
                         "快捷键速查"
@@ -284,10 +284,10 @@ impl Workspace {
                     Op::ShortcutRail,
                 ),
                 I::new(
-                    if self.right_tools || self.shortcut_rail {
-                        "收起右栏"
+                    if self.right_tools && self.right_expanded() && !self.shortcut_rail {
+                        "收起会话工具栏"
                     } else {
-                        "展开右栏"
+                        "展开会话工具栏"
                     },
                     "panel",
                     Op::RightTools,

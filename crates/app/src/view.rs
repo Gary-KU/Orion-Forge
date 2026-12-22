@@ -94,7 +94,7 @@ pub(crate) const R_XL: f32 = 20.; // dialogs and sheets
 /// The entire title row belongs to native caption buttons at the right edge.
 pub(crate) const CAPTION: f32 = TOP;
 
-mod caption;
+pub(crate) mod caption;
 pub(crate) use caption::native_caption;
 
 /// Native minimize / maximize / close hit areas drawn in the client area.
@@ -211,7 +211,9 @@ fn grid_runs(text: &str, mut emit: impl FnMut(usize, &str)) {
         emit(start, &text[p..]);
     }
 }
+mod grid;
 mod shapes;
+pub(crate) use grid::Grids;
 pub(crate) use shapes::Shapes;
 impl Workspace {
     fn project_panel(&self, cx: &mut Context<Self>) -> Div {
@@ -463,134 +465,171 @@ impl Workspace {
             .map(|(a, b)| (a.min(b), a.max(b)));
         let shapes = self.shapes.clone();
         let glide = self.glide_offset(index);
+        let terminal = matches!(
+            self.tabs.get(index).map(|t| &t.content),
+            Some(Content::Shell(_))
+        );
+        let bands = if terminal {
+            let slot = self
+                .visible()
+                .iter()
+                .position(|x| *x == Some(index))
+                .unwrap_or(0);
+            self.grid_batches.borrow_mut().bands(
+                grid::Pane {
+                    slot,
+                    frame: &frame,
+                    selection,
+                    theme: self.theme,
+                    face,
+                    active,
+                    stamp: stamp_width,
+                    shift,
+                    glide,
+                },
+                &shapes,
+                cx,
+            )
+        } else {
+            Vec::new()
+        };
         let marked = self.marked.clone();
         let prompt = self.prompt.is_some() || self.picker.is_some() || self.drawer_focused();
-        canvas(
-            |_, _, _| (),
-            move |bounds, _, w, cx| {
-                if active && !prompt {
-                    w.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
-                }
-                let left = f32::from(bounds.left()) + INSET_X + shift + stamp_width;
-                let top = f32::from(bounds.top()) + INSET_Y + glide;
-                if active && pane {
-                    w.paint_quad(fill(
-                        box_at(f32::from(bounds.left()), top, 1.5, 22.),
-                        rgb(skin.accent),
-                    ));
-                }
-                let mut cache = shapes.borrow_mut();
-                cache.begin(w.scale_factor());
-                for (i, line) in frame.lines.iter().enumerate() {
-                    let y = top + height * i as f32;
-                    if stamp_width > 0.
-                        && let Some(Some(ms)) = frame.serial_timestamps.get(i)
-                    {
-                        cache.paint_text(
-                            &forge_terminal::serial_timestamp(*ms),
-                            skin.secondary,
-                            point(px(left - stamp_width), px(y)),
-                            face,
-                            w,
-                            cx,
-                        );
+        div().size_full().relative().children(bands).child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, w, cx| {
+                    if active && !prompt {
+                        w.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
                     }
-                    let mut x = left;
-                    for run in line {
-                        let width = columns(&run.text, usize::MAX) as f32 * cell;
-                        if run.bg != skin.canvas {
-                            w.paint_quad(fill(box_at(x, y, width, height), rgb(run.bg)));
-                        }
-                        if let Some((a, b)) = selection
-                            && i >= a.0
-                            && i <= b.0
-                        {
-                            let start = if i == a.0 {
-                                (left + a.1 as f32 * cell).max(x)
-                            } else {
-                                x
-                            };
-                            let end = if i == b.0 {
-                                (left + b.1 as f32 * cell).min(x + width)
-                            } else {
-                                x + width
-                            };
-                            if end > start {
-                                w.paint_quad(fill(
-                                    box_at(start, y, end - start, height),
-                                    rgba(skin.soft),
-                                ));
+                    let left = f32::from(bounds.left()) + INSET_X + shift + stamp_width;
+                    let top = f32::from(bounds.top()) + INSET_Y + glide;
+                    if active && pane {
+                        w.paint_quad(fill(
+                            box_at(f32::from(bounds.left()), top, 1.5, 22.),
+                            rgb(skin.accent),
+                        ));
+                    }
+                    let mut cache = shapes.borrow_mut();
+                    cache.begin(w.scale_factor());
+                    if !terminal {
+                        for (i, line) in frame.lines.iter().enumerate() {
+                            let y = top + height * i as f32;
+                            if stamp_width > 0.
+                                && let Some(Some(ms)) = frame.serial_timestamps.get(i)
+                            {
+                                cache.paint_text(
+                                    &forge_terminal::serial_timestamp(*ms),
+                                    skin.secondary,
+                                    point(px(left - stamp_width), px(y)),
+                                    face,
+                                    w,
+                                    cx,
+                                );
+                            }
+                            let mut x = left;
+                            for run in line {
+                                let width = columns(&run.text, usize::MAX) as f32 * cell;
+                                if run.bg != skin.canvas {
+                                    w.paint_quad(fill(box_at(x, y, width, height), rgb(run.bg)));
+                                }
+                                if let Some((a, b)) = selection
+                                    && i >= a.0
+                                    && i <= b.0
+                                {
+                                    let start = if i == a.0 {
+                                        (left + a.1 as f32 * cell).max(x)
+                                    } else {
+                                        x
+                                    };
+                                    let end = if i == b.0 {
+                                        (left + b.1 as f32 * cell).min(x + width)
+                                    } else {
+                                        x + width
+                                    };
+                                    if end > start {
+                                        w.paint_quad(fill(
+                                            box_at(start, y, end - start, height),
+                                            rgba(skin.soft),
+                                        ));
+                                    }
+                                }
+                                cache.paint_text(
+                                    run.text.trim_end(),
+                                    if run.bg == skin.canvas {
+                                        skin.contrast(run.fg, active)
+                                    } else {
+                                        run.fg
+                                    },
+                                    point(px(x), px(y)),
+                                    face,
+                                    w,
+                                    cx,
+                                );
+                                x += width;
                             }
                         }
-                        cache.paint_text(
-                            run.text.trim_end(),
-                            if run.bg == skin.canvas {
-                                skin.contrast(run.fg, active)
-                            } else {
-                                run.fg
-                            },
-                            point(px(x), px(y)),
-                            face,
-                            w,
-                            cx,
-                        );
-                        x += width;
                     }
-                }
-                if let Some(mark) = symbol {
-                    let x = left + mark.start as f32 * cell;
-                    let y = top + (mark.row + 1) as f32 * height - 2.;
-                    w.paint_quad(fill(
-                        box_at(x, y, (mark.end - mark.start) as f32 * cell, 1.),
-                        rgba((skin.accent << 8) | 0xb0),
-                    ));
-                }
-                if let Some(link) = &link {
-                    let x = left + link.start as f32 * cell;
-                    let y = top + (link.row + 1) as f32 * height - 2.;
-                    w.paint_quad(fill(
-                        box_at(x, y, (link.end - link.start) as f32 * cell, 1.),
-                        rgb(skin.secondary),
-                    ));
-                }
-                if let Some((x, y)) = frame.cursor
-                    && active
-                    && !prompt
-                    && !frame.exited
-                {
-                    let x = left + x as f32 * cell;
-                    let y = top + y as f32 * height;
-                    match cursor {
-                        1 => w.paint_quad(fill(
-                            box_at(x, y + 1., cell, height - 2.),
-                            rgba((skin.accent << 8) | 0x99),
-                        )),
-                        2 => w.paint_quad(fill(
-                            box_at(x, y + height - 3., cell, 2.),
-                            rgb(skin.accent),
-                        )),
-                        _ => {
-                            w.paint_quad(fill(box_at(x, y + 2., 2., height - 3.), rgb(skin.accent)))
+                    if let Some(mark) = symbol {
+                        let x = left + mark.start as f32 * cell;
+                        let y = top + (mark.row + 1) as f32 * height - 2.;
+                        w.paint_quad(fill(
+                            box_at(x, y, (mark.end - mark.start) as f32 * cell, 1.),
+                            rgba((skin.accent << 8) | 0xb0),
+                        ));
+                    }
+                    if let Some(link) = &link {
+                        let x = left + link.start as f32 * cell;
+                        let y = top + (link.row + 1) as f32 * height - 2.;
+                        w.paint_quad(fill(
+                            box_at(x, y, (link.end - link.start) as f32 * cell, 1.),
+                            rgb(skin.secondary),
+                        ));
+                    }
+                    if let Some((x, y)) = frame.cursor
+                        && active
+                        && !prompt
+                        && !frame.exited
+                    {
+                        let x = left + x as f32 * cell;
+                        let y = top + y as f32 * height;
+                        match cursor {
+                            1 => w.paint_quad(fill(
+                                box_at(x, y + 1., cell, height - 2.),
+                                rgba((skin.accent << 8) | 0x99),
+                            )),
+                            2 => w.paint_quad(fill(
+                                box_at(x, y + height - 3., cell, 2.),
+                                rgb(skin.accent),
+                            )),
+                            _ => w.paint_quad(fill(
+                                box_at(x, y + 2., 2., height - 3.),
+                                rgb(skin.accent),
+                            )),
+                        }
+                        if !prompt && !marked.is_empty() {
+                            cache.paint_text(
+                                &marked,
+                                skin.accent,
+                                point(px(x + 2.), px(y)),
+                                face,
+                                w,
+                                cx,
+                            );
                         }
                     }
-                    if !prompt && !marked.is_empty() {
-                        cache.paint_text(
-                            &marked,
-                            skin.accent,
-                            point(px(x + 2.), px(y)),
-                            face,
-                            w,
-                            cx,
-                        );
-                    }
-                }
-            },
+                },
+            )
+            .size_full(),
         )
-        .size_full()
     }
 }
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.grid_batches.borrow_mut().begin(
+            window.scale_factor(),
+            self.visible().iter().flatten().count(),
+        );
         self.sync_git(cx);
         self.sync_drafts(window, cx);
         self.sync_profile_query();
@@ -602,7 +641,12 @@ impl Render for Workspace {
             }
             self.weather.cancel_preview();
         }
-        let resizable = !self.sidebar_hidden
+        let (rail, room, right) = self.rail.layout(
+            f32::from(viewport.width),
+            self.sidebar_hidden,
+            self.right_tools || self.shortcut_rail,
+        );
+        let resizable = self.left_resizable()
             && self.prompt.is_none()
             && self.picker.is_none()
             && !self.hub_open()
@@ -611,11 +655,6 @@ impl Render for Workspace {
         if !resizable {
             self.rail.release();
         }
-        let (rail, room, right) = self.rail.layout(
-            f32::from(viewport.width),
-            self.sidebar_hidden,
-            self.right_tools || self.shortcut_rail,
-        );
         self.schedule_follow(cx);
         let (slide, animating) = self.slide_frame(room + right, window);
         let hint = self.history_hint();
@@ -638,7 +677,10 @@ impl Render for Workspace {
             return guide
                 .render(&self.focus, viewport, skin, cx)
                 .relative()
-                .child(caption_overlay(skin, maxed))
+                .when(self.client_caption, |d| {
+                    d.child(caption_overlay(skin, maxed))
+                })
+                .map(|d| caption::frame(d, window, self.client_caption))
                 .when(self.hub_open(), |d| {
                     d.child(self.hub_overlay(
                         f32::from(viewport.width),
@@ -754,7 +796,7 @@ impl Render for Workspace {
                 ))
             }
             Some(Content::Graph(repo)) => {
-                label = format!("Git Graph    ·    {}    ·    只读", repo.title);
+                label = format!("Git Graph    ·    {}    ·    只读", repo.caption());
                 Rc::new(Frame::default())
             }
             None => Rc::new(Frame::default()),
@@ -1001,25 +1043,19 @@ impl Render for Workspace {
                             d.child(chip)
                                 .child(div().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
                         })
-                        .when(right == 0. && !self.shortcut_rail && room > 820., |d| {
-                            d.child(self.shortcut_button(cx))
+                        .when(!self.right_expanded() && room > 680., |d| {
+                            d.child(
+                                div()
+                                    .id("open-quick-commands")
+                                    .cursor_pointer()
+                                    .rounded(px(4.))
+                                    .px_1()
+                                    .hover(move |d| d.bg(rgb(skin.hover)))
+                                    .child("快捷命令")
+                                    .on_click(cx.listener(|s, _, _, cx| s.show_commands(cx))),
+                            )
+                            .child(div().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
                         })
-                        .when(
-                            !self.right_tools && !self.shortcut_rail && room > 680.,
-                            |d| {
-                                d.child(
-                                    div()
-                                        .id("open-quick-commands")
-                                        .cursor_pointer()
-                                        .rounded(px(4.))
-                                        .px_1()
-                                        .hover(move |d| d.bg(rgb(skin.hover)))
-                                        .child("快捷命令")
-                                        .on_click(cx.listener(|s, _, _, cx| s.show_commands(cx))),
-                                )
-                                .child(div().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
-                            },
-                        )
                         .when(self.can_session_log(), |d| d.child(self.log_indicator(cx)))
                         .when(self.tabs.is_empty() && self.operation.is_none(), |d| {
                             d.child(div().size(px(5.)).rounded_full().bg(rgb(skin.ok)))
@@ -1054,7 +1090,7 @@ impl Render for Workspace {
             .flex()
             .bg(rgb(skin.canvas))
             .text_color(rgb(skin.primary))
-            .font_family(fonts::UI)
+            .font_family(fonts::ui())
             .text_size(px(13.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
@@ -1222,32 +1258,10 @@ impl Render for Workspace {
                                     )
                                     .when(footer_visible, |d| d.child(footer)),
                             )
-                            .when(right > 0., |d| d.child(self.right_column(right, cx))),
+                            .child(self.right_column(right, cx)),
                     ),
             )
             .when(resizable, |d| d.child(self.rail_grip(cx)))
-            .when(
-                self.shortcut_rail
-                    && right == 0.
-                    && self.prompt.is_none()
-                    && self.picker.is_none()
-                    && !self.hub_open(),
-                |d| {
-                    // Narrow windows keep their original terminal grid dimensions.
-                    let width = (f32::from(viewport.width) - 16.).clamp(0., 272.);
-                    d.child(
-                        div()
-                            .absolute()
-                            .right(px(8.))
-                            .top(px(TOP + 6.))
-                            .bottom(px(8.))
-                            .occlude()
-                            .rounded(px(R_LG))
-                            .overflow_hidden()
-                            .child(self.shortcut_reference(width, cx)),
-                    )
-                },
-            )
             .children(self.session_overlay(viewport, cx))
             .when(appearance, |d| {
                 let (w, h) = (f32::from(viewport.width), f32::from(viewport.height));
@@ -1279,6 +1293,7 @@ impl Render for Workspace {
             .when(self.hub_open(), |d| {
                 d.child(self.hub_overlay(f32::from(viewport.width), f32::from(viewport.height), cx))
             })
+            .map(|d| caption::frame(d, window, self.client_caption))
     }
 }
 #[cfg(test)]

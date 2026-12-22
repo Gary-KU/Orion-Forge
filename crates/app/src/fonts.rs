@@ -2,11 +2,23 @@
 use crate::appearance::{Face, Typography};
 
 /// GPUI resolves this to the platform's UI family, including locale fallbacks.
-pub(crate) const UI: &str = ".SystemUIFont";
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::init_linux;
+
+pub(crate) fn ui() -> &'static str {
+    #[cfg(target_os = "linux")]
+    if let Some(f) = linux::SYSTEM.get() {
+        return f.ui;
+    }
+    ".SystemUIFont"
+}
 
 /// Paths, accelerators and ordinals use the same stable monospace family.
 pub(crate) fn mono() -> &'static str {
-    Face::default().name()
+    Face::default().render_family()
 }
 
 pub(crate) const FIELD_SIZE: f32 = 15.;
@@ -24,12 +36,23 @@ pub(crate) fn pane(ty: &Typography, editor: bool) -> Face {
 }
 
 impl Face {
+    /// Keep the requested family in the file, use the same resolved face for
+    /// drawing, the caret, IME and hit testing.
+    pub(crate) fn render_family(self) -> &'static str {
+        #[cfg(target_os = "linux")]
+        if let Some(f) = linux::SYSTEM.get()
+            && let Some(&family) = f.grid.get(self.family as usize)
+        {
+            return family;
+        }
+        self.name()
+    }
     /// Logical pixels per terminal column. Keep font shaping, IME, pointer
     /// coordinates and the PTY on one grid. GPUI applies DPI scaling once.
     pub(crate) fn cell(self) -> f32 {
         // Monospace advance in em. In particular, Consolas at 13 px needs
         // 7 px, while Cascadia Mono at the same size needs 8 px.
-        let advance = match self.name() {
+        let advance = match self.render_family() {
             "Consolas" => 1126. / 2048.,
             "Cascadia Mono" => 1200. / 2048.,
             "Lucida Console" => 1234. / 2048.,

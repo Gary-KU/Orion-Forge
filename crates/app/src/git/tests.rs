@@ -6,7 +6,7 @@ use super::{
 #[test]
 fn status_retry_keeps_the_active_commit_and_patch() {
     let mut m = Model::default();
-    m.append(vec![entry()], 1);
+    m.append(vec![entry()], 1, PAGE);
     m.selected = Some(entry().sha);
     m.patch = Some(Patch::new("file.c".into(), "+line".into()));
     assert!(matches!(m.status_action(true), ("刷新", Op::Refresh)));
@@ -25,7 +25,7 @@ fn full_window() -> Model {
     let mut m = Model::default();
     m.reset();
     for _ in 0..WINDOW / PAGE {
-        m.append(vec![entry(); PAGE], PAGE);
+        m.append(vec![entry(); PAGE], PAGE, PAGE);
     }
     m.selected = Some(entry().sha);
     m
@@ -44,7 +44,7 @@ fn full_window_survives_failure_and_an_empty_final_page() {
     assert!(matches!(m.page_action(), Some(("重试", Op::More))));
     let token = m.start(LOG);
     assert!(m.jobs[LOG].finish(&token));
-    m.append(vec![], 0);
+    m.append(vec![], 0, PAGE);
     assert_eq!((m.rows.len(), m.skip), (WINDOW, WINDOW));
     assert_eq!(m.selected, Some(entry().sha));
     assert!(m.empty_message().is_none());
@@ -62,13 +62,13 @@ fn sparse_search_rolls_only_on_hits_and_rejects_late_responses() {
     assert!(pending.load(Ordering::Acquire));
     assert!(!m.jobs[LOG].finish(&pending));
     let diff = m.start(DIFF);
-    m.append(vec![], PAGE);
+    m.append(vec![], PAGE, PAGE);
     assert_eq!(m.rows.len(), WINDOW - 1);
     assert!(!m.next_on_scroll());
     assert_eq!(m.selected, Some(entry().sha));
     let mut next = entry();
     next.sha = "a".repeat(40);
-    m.append(vec![next.clone(), entry()], PAGE);
+    m.append(vec![next.clone(), entry()], PAGE, PAGE);
     assert_eq!((m.rows.len(), m.skip), (2, WINDOW + 2 * PAGE));
     assert_eq!(m.rows[0].0, next);
     assert_eq!(m.rows.capacity(), capacity);
@@ -96,7 +96,7 @@ fn initial_failure_never_claims_empty_results_and_retry_clears_only_pending_erro
     m.start(STATUS);
     assert!(m.status_error.is_none());
     assert!(m.jobs[LOG].finish(&token));
-    m.append(vec![], 0);
+    m.append(vec![], 0, PAGE);
     assert_eq!(m.empty_message(), Some("未找到提交"));
     assert_eq!(m.footer(), "0 条提交");
     assert!(m.page_action().is_none());
@@ -109,7 +109,7 @@ fn paging_error_survives_selection_and_retries_from_last_successful_offset() {
         ..Default::default()
     };
     m.reset();
-    m.append(vec![entry()], PAGE);
+    m.append(vec![entry()], PAGE, PAGE);
     m.fail(LOG, "connection lost".into());
     m.clear_selection();
     m.error = None;
@@ -119,7 +119,7 @@ fn paging_error_survives_selection_and_retries_from_last_successful_offset() {
     let retry = m.start(LOG);
     assert_eq!((m.skip, m.rows.len()), (PAGE, 1));
     assert!(m.jobs[LOG].finish(&retry));
-    m.append(vec![], 7);
+    m.append(vec![], 7, PAGE);
     assert_eq!(m.skip, PAGE + 7);
     assert!(m.problem().is_none());
     assert!(m.page_action().is_none());
@@ -186,15 +186,15 @@ fn sparse_message_search_advances_by_scanned_count_and_stops_after_five_pages() 
     };
     m.reset();
     for _ in 0..4 {
-        m.append(vec![], PAGE);
+        m.append(vec![], PAGE, PAGE);
         assert!(m.next_on_scroll());
     }
-    m.append(vec![entry()], PAGE);
+    m.append(vec![entry()], PAGE, PAGE);
     assert_eq!((m.skip, m.rows.len()), (5 * PAGE, 1));
     assert!(m.more);
     assert!(!m.next_on_scroll());
     m.reset();
-    m.append(vec![], 2);
+    m.append(vec![], 2, PAGE);
     assert!(!m.more);
     assert_eq!(m.skip, 2);
 }
@@ -212,4 +212,26 @@ fn patch_hunks_wrap_and_never_match_added_text_or_file_headers() {
     let mut binary = Patch::new("b".into(), "Binary files differ".into());
     binary.jump(true);
     assert!(binary.hunks.is_empty());
+}
+
+#[test]
+fn ssh_first_page_continues_from_actual_length_and_rejects_similar_prefixes() {
+    let root = "/mnt/alice/operation";
+    assert_eq!(super::within(root, root).as_deref(), Some(""));
+    assert_eq!(
+        super::within(root, "/mnt/alice/operation/kernel/drivers").as_deref(),
+        Some("kernel/drivers")
+    );
+    assert!(super::within(root, "/mnt/alice/operation-old/kernel").is_none());
+    let mut m = Model::default();
+    m.append(
+        vec![entry(); super::SSH_FIRST_PAGE],
+        super::SSH_FIRST_PAGE,
+        super::SSH_FIRST_PAGE,
+    );
+    assert!(m.more);
+    assert_eq!(m.skip, 30);
+    m.append(vec![entry(); 17], 17, PAGE);
+    assert!(!m.more);
+    assert_eq!(m.skip, 47);
 }

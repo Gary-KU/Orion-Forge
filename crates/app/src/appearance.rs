@@ -274,6 +274,11 @@ impl Workspace {
         if !self.appearance_open() {
             return;
         }
+        if self.config_file.manages(choice) {
+            self.appearance.notice = crate::config_file::MANAGED.into();
+            cx.notify();
+            return;
+        }
         if !matches!(choice, Choice::Sky(_)) {
             self.appearance.error.clear();
             self.appearance.notice.clear();
@@ -376,8 +381,9 @@ impl Workspace {
                 self.appearance.reset_requested = true;
                 self.appearance.recording = None;
                 self.keys = bindings::Bindings::default();
-                self.prefs = Options::default();
-                self.paint_theme(theme::Theme::default());
+                let (theme, prefs) = self.config_file.defaults();
+                self.prefs = prefs;
+                self.paint_theme(theme);
                 if let Some((_, original)) = &self.appearance.original {
                     discard(&self.appearance.backdrop, original, cx);
                 }
@@ -457,7 +463,8 @@ impl Workspace {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum MotionLevel {
     Reduced,
     Standard,
@@ -555,7 +562,7 @@ impl Face {
             .copied()
             .unwrap_or(Self::FAMILIES[0])
     }
-    fn bounded(self) -> Self {
+    pub(crate) fn bounded(self) -> Self {
         let size = self.size.clamp(10, 30);
         Self {
             family: if (self.family as usize) < Self::FAMILIES.len() {
@@ -634,7 +641,7 @@ impl Options {
         }
     }
 
-    fn set_motion(&mut self, level: MotionLevel) {
+    pub(crate) fn set_motion(&mut self, level: MotionLevel) {
         self.reduce_motion = level == MotionLevel::Reduced;
         self.rich_motion = level == MotionLevel::Rich;
     }

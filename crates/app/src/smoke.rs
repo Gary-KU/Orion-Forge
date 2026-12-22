@@ -11,6 +11,24 @@ fn draw(window: AnyWindowHandle, cx: &mut AsyncApp) {
     })
     .expect("smoke window");
 }
+// A manual draw queues atlas uploads without presenting. Linux's Blade
+// renderer must submit those uploads before a test releases the texture.
+#[cfg(target_os = "linux")]
+async fn present_frame(window: AnyWindowHandle, cx: &mut AsyncApp) {
+    let presented = std::rc::Rc::new(std::cell::Cell::new(false));
+    let ready = presented.clone();
+    cx.update_window(window, |_, w, _| {
+        w.on_next_frame(move |_, _| ready.set(true));
+        w.refresh();
+    })
+    .expect("smoke window");
+    let start = std::time::Instant::now();
+    while !presented.get() {
+        assert!(start.elapsed() < Duration::from_secs(5), "no Linux frame");
+        Timer::after(Duration::from_millis(10)).await;
+    }
+}
+
 pub fn run(
     window: AnyWindowHandle,
     view: Entity<Workspace>,
@@ -19,6 +37,11 @@ pub fn run(
     measure: bool,
 ) {
     cx.spawn(async move |cx| {
+        if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-config")) {
+            crate::config_file::smoke::run(window, &view, cx).await;
+            let _ = cx.update(|cx| cx.quit());
+            return;
+        }
         let started=metrics.start;
         let event_loop_us=started.elapsed().as_micros();
         for _ in 0..100 {
@@ -147,6 +170,11 @@ pub fn run(
                 .unwrap_or(false);
             if !ok {
                 std::process::exit(25)
+            }
+            if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--smoke-grid")){
+                grid_smoke::run(window,&view,cx).await;
+                let _ = cx.update(|cx| cx.quit());
+                return;
             }
             remote_workflow(window, &view, cx).await;
             if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--smoke-backdrop")){
@@ -571,6 +599,7 @@ async fn remote_workflow(window: AnyWindowHandle, view: &Entity<Workspace>, cx: 
 mod agent_smoke;
 mod appearance_smoke;
 mod bridge_smoke;
+mod grid_smoke;
 mod live_ssh;
 pub(crate) fn live_ssh_enabled() -> bool {
     std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-bridge"))

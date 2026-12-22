@@ -77,6 +77,8 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         };
         draw(window, cx);
         assert!(image.upgrade().is_some());
+        #[cfg(target_os = "linux")]
+        present_frame(window, cx).await;
         key(window, cx, "enter");
         view.update(cx, |s, _| {
             s.insert("unexpected");

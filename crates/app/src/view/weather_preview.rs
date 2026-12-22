@@ -37,7 +37,7 @@ impl Workspace {
             .relative()
             .overflow_hidden()
             .bg(rgb(skin.canvas))
-            .font_family(fonts::UI)
+            .font_family(fonts::ui())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .when_some(backdrop.image(), |d, image| {

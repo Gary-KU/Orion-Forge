@@ -49,8 +49,8 @@ impl Guide {
     pub(super) fn columns(&self, p: Palette, compact: bool, cx: &mut Context<Workspace>) -> Div {
         let mut row = div().flex().flex_none().gap(px(8.));
         for (right, name, detail) in [
-            (false, "双栏", "导航与工作区"),
-            (true, "三栏", "右侧会话与命令"),
+            (false, "标准", "右侧快捷键"),
+            (true, "会话", "右侧会话与命令"),
         ] {
             let chosen = self.draft.right == right;
             let accent = if chosen { p.accent } else { p.secondary };

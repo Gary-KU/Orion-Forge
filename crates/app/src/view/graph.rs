@@ -119,7 +119,7 @@ impl Workspace {
                     div()
                         .p_2()
                         .text_color(rgb(p.secondary))
-                        .child("远端仓库需先绑定 SSH 目录"),
+                        .child(self.git_hint()),
                 )
                 .child(
                     div()
@@ -174,11 +174,7 @@ impl Workspace {
                         cx,
                     )),
             )
-            .child(
-                label(repo.title.clone(), p.secondary)
-                    .text_size(px(11.))
-                    .px_1(),
-            )
+            .child(label(repo.caption(), p.secondary).text_size(px(11.)).px_1())
             .child(
                 control("git-card", "打开 Git Graph", p, repo, Op::Open, cx)
                     .my_2()
@@ -187,6 +183,20 @@ impl Workspace {
                     .h(px(42.))
                     .rounded(px(R_LG)),
             );
+        if repo.follows_shell() {
+            list = list.child(control(
+                "git-untracked",
+                if m.tracked_only {
+                    "已跟踪文件 · 加载未跟踪"
+                } else {
+                    "含未跟踪 · 仅看已跟踪"
+                },
+                p,
+                repo,
+                Op::IncludeUntracked,
+                cx,
+            ));
+        }
         if let Some(e) = &m.status_error {
             return list.child(div().text_color(rgb(p.warn)).p_2().child(e.clone()));
         }
@@ -253,7 +263,7 @@ impl Workspace {
             .text_color(rgb(p.secondary))
             .p_3()
             .cursor_pointer()
-            .child(label(format!("Git Graph    ·    {}", repo.title), p.primary).mb_3());
+            .child(label(format!("Git Graph    ·    {}", repo.caption()), p.primary).mb_3());
         for (c, row) in m.rows.iter().take(32) {
             d = d.child(
                 div()

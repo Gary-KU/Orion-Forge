@@ -501,6 +501,9 @@ impl Workspace {
         } else {
             self.sidebar_hidden = snapshot.tree & 4 != 0;
             self.right_tools = snapshot.tree & 8 != 0;
+            if self.right_tools {
+                self.shortcut_rail = false;
+            }
             self.section = match snapshot.tree & 3 {
                 1 => Section::Remote,
                 2 => Section::Project,

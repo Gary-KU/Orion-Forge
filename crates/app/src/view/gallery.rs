@@ -237,7 +237,7 @@ impl Workspace {
                             d.hover(move |d| d.border_color(rgb(p.secondary)))
                         })
                         .active(|s| s.opacity(0.83))
-                        .child(preview(t, compact, self.prefs.ty.editor.name()))
+                        .child(preview(t, compact, self.prefs.ty.editor.render_family()))
                         .child(
                             div()
                                 .flex()

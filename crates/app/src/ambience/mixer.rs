@@ -135,6 +135,7 @@ impl Mixer {
     pub(super) fn paused(&self) -> bool {
         self.gate.target == 0. && self.gate.value == 0.
     }
+    #[cfg(windows)]
     pub(super) fn unmuted(&self) -> bool {
         self.prefs.audible()
     }

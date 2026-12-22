@@ -81,7 +81,7 @@ fn execute(
         }
         ResultSet::Built(summary) => Ok(Output::Indexed(module, summary)),
         ResultSet::Matches(hits) => Ok(Output::Hits(hits)),
-        ResultSet::Git(_) => Err("索引服务返回了不匹配的响应".into()),
+        ResultSet::Git(_) | ResultSet::GitAt { .. } => Err("索引服务返回了不匹配的响应".into()),
     }
 }
 

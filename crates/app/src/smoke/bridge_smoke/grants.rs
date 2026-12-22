@@ -263,9 +263,10 @@ async fn msm(
     #[cfg(debug_assertions)]
     {
         view.update(cx, |s, cx| {
-            assert!(!s.shortcut_rail);
-            s.toggle_shortcut_rail(cx);
-            assert!(s.shortcut_rail && s.prompt.is_none());
+            if !s.shortcut_rail || !s.right_expanded() {
+                s.toggle_shortcut_rail(cx);
+            }
+            assert!(s.shortcut_rail && s.right_expanded() && s.prompt.is_none());
         })
         .unwrap();
         draw(window, cx);

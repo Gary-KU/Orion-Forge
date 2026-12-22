@@ -1,0 +1,202 @@
+//! Versioned, allowlisted display settings. No paths, commands, clipboard
+//! policy, authentication, trust grants or machine-local session state.
+use crate::{
+    appearance::{Choice, Face, MotionLevel, Options},
+    theme::Theme,
+};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    version: u16,
+    #[serde(default)]
+    appearance: Appearance,
+    #[serde(default)]
+    terminal: Terminal,
+    #[serde(default)]
+    editor: Editor,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Appearance {
+    theme: Option<String>,
+    motion: Option<MotionLevel>,
+    dense: Option<bool>,
+    show_status_bar: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Font {
+    family: String,
+    size: u8,
+    line_height: u8,
+}
+impl Font {
+    fn face(self) -> Result<Face, String> {
+        let Some(index) = Face::FAMILIES.iter().position(|&name| name == self.family) else {
+            return Err("font.family 不在内置字体列表".into());
+        };
+        let face = Face {
+            family: index as u8,
+            size: self.size,
+            height: self.line_height,
+        };
+        if face != face.bounded() {
+            return Err("字号须为 10–30，行高须在字号加 2 至 48 之间".into());
+        }
+        Ok(face)
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Cursor {
+    Bar,
+    Block,
+    Underline,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Terminal {
+    cursor: Option<Cursor>,
+    font: Option<Font>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Editor {
+    font: Option<Font>,
+    line_numbers: Option<bool>,
+    word_wrap: Option<bool>,
+    indent: Option<Indent>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Indent {
+    tab_width: usize,
+    spaces: bool,
+}
+
+/// An omitted key is owned by the GUI. A font or indentation preset is
+/// one setting, so no invalid size/leading pair can be created by merging.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Layer {
+    pub(super) theme: Option<Theme>,
+    motion: Option<MotionLevel>,
+    dense: Option<bool>,
+    show_status_bar: Option<bool>,
+    cursor: Option<u8>,
+    terminal_font: Option<Face>,
+    editor_font: Option<Face>,
+    line_numbers: Option<bool>,
+    word_wrap: Option<bool>,
+    indent: Option<Indent>,
+}
+
+impl Layer {
+    pub(super) fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let source = std::str::from_utf8(bytes).map_err(|_| "请使用 UTF-8 编码")?;
+        let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+        let doc: Document = toml::from_str(source).map_err(|error| {
+            // Parser messages can contain secrets from a wrongly pasted file.
+            // Show the location, never excerpts or untrusted diagnostic text.
+            let at = error.span().map_or(0, |s| s.start.min(source.len()));
+            let line = 1 + source.as_bytes()[..at]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count();
+            format!("请检查第 {line} 行的格式、字段或类型")
+        })?;
+        if doc.version != 1 {
+            return Err("仅支持 version = 1".into());
+        }
+        let a = doc.appearance;
+        let theme = a
+            .theme
+            .map(|name| {
+                Theme::ALL
+                    .into_iter()
+                    .find(|t| t.name() == name)
+                    .ok_or("appearance.theme 须为内置主题英文名")
+            })
+            .transpose()?;
+        if doc
+            .editor
+            .indent
+            .is_some_and(|i| !matches!(i.tab_width, 2 | 4 | 8))
+        {
+            return Err("editor.indent.tab_width 须为 2、4 或 8".into());
+        }
+        Ok(Self {
+            theme,
+            motion: a.motion,
+            dense: a.dense,
+            show_status_bar: a.show_status_bar,
+            cursor: doc.terminal.cursor.map(|c| match c {
+                Cursor::Bar => 0,
+                Cursor::Block => 1,
+                Cursor::Underline => 2,
+            }),
+            terminal_font: doc.terminal.font.map(Font::face).transpose()?,
+            editor_font: doc.editor.font.map(Font::face).transpose()?,
+            line_numbers: doc.editor.line_numbers,
+            word_wrap: doc.editor.word_wrap,
+            indent: doc.editor.indent,
+        })
+    }
+
+    pub(super) fn manages(self, choice: Choice) -> bool {
+        match choice {
+            Choice::Theme(_) => self.theme.is_some(),
+            Choice::Motion(_) | Choice::Option(2) => self.motion.is_some(),
+            Choice::Option(1) => self.show_status_bar.is_some(),
+            Choice::Option(3) => self.dense.is_some(),
+            Choice::Cursor(_) => self.cursor.is_some(),
+            Choice::Face(false, _) => self.terminal_font.is_some(),
+            Choice::Face(true, _) => self.editor_font.is_some(),
+            Choice::Wrap => self.word_wrap.is_some(),
+            Choice::Numbers => self.line_numbers.is_some(),
+            Choice::AutoIndent | Choice::Spaces | Choice::TabWidth(_) => self.indent.is_some(),
+            _ => false,
+        }
+    }
+
+    /// With no base, apply TOML. With a base, restore just the keys it owned.
+    /// The same field list controls removal and projection for GUI autosave.
+    pub(super) fn merge(self, p: &mut Options, base: Option<Options>) {
+        if let Some(v) = self.motion {
+            p.set_motion(base.map_or(v, Options::motion_level));
+        }
+        if let Some(v) = self.dense {
+            p.dense = base.map_or(v, |b| b.dense);
+        }
+        if let Some(v) = self.show_status_bar {
+            p.hide_status = base.map_or(!v, |b| b.hide_status);
+        }
+        if let Some(v) = self.cursor {
+            p.cursor = base.map_or(v, |b| b.cursor);
+        }
+        if let Some(v) = self.terminal_font {
+            p.ty.terminal = base.map_or(v, |b| b.ty.terminal);
+        }
+        if let Some(v) = self.editor_font {
+            p.ty.editor = base.map_or(v, |b| b.ty.editor);
+        }
+        if let Some(v) = self.line_numbers {
+            p.ty.numbers = base.map_or(v, |b| b.ty.numbers);
+        }
+        if let Some(v) = self.word_wrap {
+            p.wrap = base.map_or(v, |b| b.wrap);
+        }
+        if let Some(v) = self.indent {
+            p.ty.auto_indent = base.is_some_and(|b| b.ty.auto_indent);
+            p.ty.tab_width = base.map_or(v.tab_width, |b| b.ty.tab_width);
+            p.ty.spaces = base.map_or(v.spaces, |b| b.ty.spaces);
+        }
+    }
+}

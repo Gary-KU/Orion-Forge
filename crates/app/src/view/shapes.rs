@@ -123,13 +123,27 @@ impl Cache {
         w: &mut Window,
         cx: &mut App,
     ) {
+        let height = px(f32::from(face.height));
+        self.with_span(text, fg, face, w, |line, w| {
+            let _ = line.paint(at, height, w, cx);
+        });
+    }
+
+    pub(super) fn with_span(
+        &mut self,
+        text: &str,
+        fg: u32,
+        face: Face,
+        w: &mut Window,
+        draw: impl FnOnce(&ShapedLine, &mut Window),
+    ) {
         if text.trim().is_empty() {
             return;
         }
         let shape = || {
             let run = TextRun {
                 len: text.len(),
-                font: font(face.name()),
+                font: font(face.render_family()),
                 color: rgb(fg).into(),
                 background_color: None,
                 underline: None,
@@ -143,11 +157,10 @@ impl Cache {
                 width,
             )
         };
-        let height = px(f32::from(face.height));
         if text.len() > MAX_BYTES {
-            let _ = shape().paint(at, height, w, cx);
+            draw(&shape(), w)
         } else {
-            let _ = self.resolve(text, face, fg, shape).paint(at, height, w, cx);
+            draw(self.resolve(text, face, fg, shape), w)
         }
     }
 }

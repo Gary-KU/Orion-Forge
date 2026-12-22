@@ -62,15 +62,24 @@ impl Workspace {
     pub(crate) fn reveal_section(&mut self, section: Section) {
         self.blur_drawer_filter();
         self.section = section;
+        self.reveal_left();
         self.sidebar_hidden = false;
     }
     pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.blur_drawer_filter();
-        self.sidebar_hidden = !self.sidebar_hidden;
+        self.sidebar_hidden = !self.sidebar_hidden && !self.rail.folded_left;
+        if !self.sidebar_hidden {
+            self.reveal_left();
+        }
         self.reveal_layout = true;
         cx.notify();
     }
     pub(crate) fn cycle_theme(&mut self, cx: &mut Context<Self>) {
+        if self.config_file.controls_theme() {
+            self.status = crate::config_file::MANAGED.into();
+            cx.notify();
+            return;
+        }
         self.paint_theme(self.theme.next());
         self.persist_theme(cx);
     }
@@ -633,7 +642,7 @@ impl Workspace {
     /// open item again tucks the drawer away and returns the width to the panes.
     fn activity_rail(&self, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
-        let open = !self.sidebar_hidden;
+        let open = !self.sidebar_hidden && !self.rail.folded_left;
         let mut rail = div()
             .flex()
             .flex_col()
@@ -715,7 +724,7 @@ impl Workspace {
                     .child(title)
                     .on_click(cx.listener(move |s, _, w, cx| {
                         w.focus(&s.focus);
-                        if s.section == section && !s.sidebar_hidden {
+                        if s.section == section && !s.sidebar_hidden && !s.rail.folded_left {
                             s.toggle_sidebar(cx);
                         } else {
                             s.reveal_section(section);
@@ -769,7 +778,7 @@ impl Workspace {
             .overflow_hidden()
             .bg(rgb(p.surface))
             .child(self.activity_rail(cx));
-        if self.sidebar_hidden {
+        if self.sidebar_hidden || self.rail.folded_left {
             return outer;
         }
         let title = match self.section {
@@ -1136,6 +1145,8 @@ impl Workspace {
                 cx,
             ))
             .child(div().w(px(6.)).flex_none())
-            .child(crate::view::caption_buttons(p, maxed))
+            .when(self.client_caption, |d| {
+                d.child(crate::view::caption_buttons(p, maxed))
+            })
     }
 }

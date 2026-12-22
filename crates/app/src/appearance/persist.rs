@@ -8,6 +8,7 @@ pub(super) struct Snapshot {
     picture: Backdrop,
     keys: bindings::Bindings,
     prefs: Options,
+    for_disk: Options,
     disk_options: Options,
     audio: ambience::Preferences,
     updates: support::Preferences,
@@ -23,6 +24,7 @@ impl Snapshot {
             picture: a.backdrop.clone(),
             keys: s.keys.clone(),
             prefs: s.prefs,
+            for_disk: s.config_file.for_disk(s.prefs, a.disk_options),
             disk_options: a.disk_options,
             audio: a.audio,
             updates: a.updates,
@@ -73,7 +75,7 @@ impl Snapshot {
         }
         if next.reset || self.prefs != next.prefs {
             match next
-                .prefs
+                .for_disk
                 .save((!next.reset).then_some(self.prefs.ty), self.disk_options)
             {
                 Ok(actual) => {
@@ -172,6 +174,7 @@ impl Workspace {
                 if !s.appearance.saving && std::mem::take(&mut s.appearance.cue_on_save) {
                     s.audio.cue(true);
                 }
+                s.apply_pending_config(cx);
                 cx.notify();
             });
         })
@@ -257,6 +260,7 @@ impl Workspace {
             self.audio.update(self.appearance.audio, None);
         }
         discard(&bg, &self.appearance.backdrop, cx);
+        self.apply_pending_config(cx);
         cx.notify();
     }
 }

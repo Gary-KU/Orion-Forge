@@ -8,12 +8,25 @@ mod caption;
 struct Probe {
     focus: FocusHandle,
     start: Point<Pixels>,
+    client_caption: bool,
+}
+
+// The standalone probe is the root of its own window. It never owns a
+// terminal session or an unsaved document that could block closing it.
+#[cfg(target_os = "linux")]
+type Workspace = Probe;
+
+#[cfg(target_os = "linux")]
+impl Probe {
+    fn allow_window_close(&mut self, _: bool, _: &mut Context<Self>) -> bool {
+        true
+    }
 }
 
 impl Render for Probe {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let delta = window.bounds().origin - self.start;
-        div()
+        let root = div()
             .size_full()
             .bg(rgb(0x19191b))
             .text_color(rgb(0xe6e3dc))
@@ -58,7 +71,8 @@ impl Render for Probe {
                         f32::from(delta.x),
                         f32::from(delta.y)
                     )),
-            )
+            );
+        caption::frame(root, window, self.client_caption)
     }
 }
 
@@ -69,6 +83,8 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                #[cfg(target_os = "linux")]
+                window_decorations: Some(WindowDecorations::Client),
                 titlebar: Some(TitlebarOptions {
                     title: Some("GPUI Caption Probe".into()),
                     appears_transparent: true,
@@ -77,6 +93,10 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
+                #[cfg(target_os = "linux")]
+                let client_caption = caption::configure(window, cx.compositor_name());
+                #[cfg(not(target_os = "linux"))]
+                let client_caption = false;
                 cx.new(|cx| {
                     let focus = cx.focus_handle();
                     window.focus(&focus);
@@ -85,6 +105,7 @@ fn main() {
                     Probe {
                         focus,
                         start: window.bounds().origin,
+                        client_caption,
                     }
                 })
             },

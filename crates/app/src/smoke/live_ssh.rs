@@ -2,6 +2,7 @@
 //! A fresh throwaway profile, an already known host + key and no save action.
 use super::*;
 use sha2::{Digest, Sha256};
+mod git_cwd;
 
 async fn until(
     window: AnyWindowHandle,
@@ -10,8 +11,12 @@ async fn until(
     stage: &str,
     matches: impl Fn(&Workspace) -> bool,
 ) {
-    for _ in 0..720 {
+    for step in 0..720 {
         Timer::after(Duration::from_millis(25)).await;
+        if step % 5 == 0 {
+            // Hidden smoke windows receive no periodic presentation callbacks.
+            draw(window, cx);
+        }
         if view
             .update(cx, |s, _| s.operation.is_none() && matches(s))
             .unwrap()
@@ -37,6 +42,10 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     let host = std::env::var("FORGETERM_LIVE_HOST").unwrap();
     let path = std::env::var("FORGETERM_LIVE_CD").unwrap();
     let physical = std::env::var("FORGETERM_LIVE_PHYSICAL").unwrap();
+    if std::env::args_os().nth(3).as_deref() == Some(std::ffi::OsStr::new("--git-cwd")) {
+        git_cwd::run(window, view, cx, &host, &path, &physical).await;
+        return;
+    }
     let sub = std::env::var("FORGETERM_LIVE_DIRECTORY").unwrap();
     let sha = std::env::var("FORGETERM_LIVE_MAKEFILE_SHA256").unwrap();
     assert!(remote::ssh(&host).is_ok());

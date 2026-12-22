@@ -104,7 +104,7 @@ impl Workspace {
             .shadow_md()
             .text_size(px(13.))
             .text_color(rgb(p.primary))
-            .font_family(fonts::UI)
+            .font_family(fonts::ui())
             .child(
                 div()
                     .flex()

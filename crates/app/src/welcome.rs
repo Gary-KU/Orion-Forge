@@ -153,6 +153,7 @@ impl Workspace {
                 return;
             }
             self.right_tools = right;
+            self.shortcut_rail = !right;
         }
         self.welcome = None;
         self.marked.clear();
@@ -491,7 +492,7 @@ impl Guide {
             .justify_center()
             .track_focus(focus)
             .on_key_down(cx.listener(Workspace::guide_key))
-            .font_family(fonts::UI)
+            .font_family(fonts::ui())
             .text_size(px(13.))
             .text_color(rgb(p.primary))
             .bg(rgb(p.canvas))

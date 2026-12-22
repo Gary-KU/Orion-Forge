@@ -15,7 +15,7 @@ fn detail(tab: &Tab) -> (&'static str, Cow<'_, str>) {
                 ("terminal", Cow::Borrowed("本地终端"))
             }
         }
-        Content::Graph(g) => ("git", Cow::Borrowed(&g.title)),
+        Content::Graph(g) => ("git", Cow::Owned(g.caption())),
         Content::Code(editor) => match &editor.origin {
             Origin::Local(path) => ("file", path.to_string_lossy()),
             Origin::Remote { file, .. } | Origin::Log { file, .. } => {

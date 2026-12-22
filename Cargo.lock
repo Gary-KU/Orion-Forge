@@ -1924,10 +1924,12 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "toml 1.2.3+spec-1.1.0",
  "unicode-segmentation",
  "unicode-width",
  "windows 0.61.3",
  "windows-sys 0.61.2",
+ "x11rb",
 ]
 
 [[package]]

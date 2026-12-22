@@ -504,9 +504,10 @@ impl Workspace {
             }
             Op::RightTools => {
                 self.close_hub();
-                self.right_tools = !(self.right_tools || self.shortcut_rail);
+                self.right_tools =
+                    !(self.right_tools && self.right_expanded() && !self.shortcut_rail);
                 self.shortcut_rail = false;
-                self.reveal_layout = true;
+                self.request_right(self.right_tools);
             }
             Op::ShortcutRail => {
                 self.close_hub();

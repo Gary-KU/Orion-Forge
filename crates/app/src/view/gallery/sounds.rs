@@ -137,6 +137,7 @@ impl Workspace {
             }
             return beds;
         }
+        debug_assert_eq!(card, Card::Timer);
         let focused = a.focus_change.unwrap_or(self.audio.focus != Focus::Off);
         let label = if !focused {
             "开始专注"

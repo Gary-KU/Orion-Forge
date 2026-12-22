@@ -101,7 +101,7 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .font_family(s.prefs.ty.editor.name())
+                            .font_family(s.prefs.ty.editor.render_family())
                             .bg(rgba((fg << 8) | tint))
                             .text_size(px(13.))
                             .text_color(rgb(fg));
@@ -203,7 +203,7 @@ impl Workspace {
                     .child(
                         div()
                             .text_color(rgb(p.secondary))
-                            .font_family(self.prefs.ty.editor.name())
+                            .font_family(self.prefs.ty.editor.render_family())
                             .id("review-file")
                             .max_h(px(if short { 24. } else { 46. }))
                             .overflow_y_scroll()

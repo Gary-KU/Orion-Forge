@@ -8,6 +8,7 @@ mod board;
 mod bridge;
 mod commands;
 mod completion;
+mod config_file;
 mod connect;
 mod debug;
 mod devices;
@@ -161,6 +162,7 @@ enum Section {
     Git,
 }
 struct Workspace {
+    client_caption: bool,
     git_drawer: Option<Rc<git::Repo>>,
     audio: ambience::Audio,
     support: support::Center,
@@ -171,8 +173,10 @@ struct Workspace {
     motion: motion::Motion,
     tab_names: view::Captions,
     shapes: view::Shapes,
+    grid_batches: view::Grids,
     theme: theme::Theme,
     saving_theme: bool,
+    config_file: config_file::State,
     appearance: appearance::Settings,
     logging: serial_log::Config,
     keys: bindings::Bindings,
@@ -331,6 +335,9 @@ impl Workspace {
         self.terminal_drag = false;
         self.edit_drag = None;
         self.active = index;
+        if !self.sidebar_hidden && self.active_git().is_some() {
+            self.reveal_section(Section::Git);
+        }
         self.reveal_layout = true;
         self.track_peer();
         self.dismiss();
@@ -801,12 +808,90 @@ impl Workspace {
         cx.notify();
     }
 }
+impl Workspace {
+    // Native close events and Linux client-side controls must run identical guards.
+    fn allow_window_close(&mut self, smoke: bool, cx: &mut Context<Self>) -> bool {
+        let s = self;
+        if s.session_saving() || s.device_deleting {
+            s.status = "正在更新会话配置，请稍候".into();
+            cx.notify();
+            false
+        } else if s.appearance.saving || s.saving_theme {
+            s.status = "正在保存外观设置，请稍候".into();
+            cx.notify();
+            false
+        } else if s.tool_change {
+            s.status = "请等待托管工具操作结束".into();
+            cx.notify();
+            false
+        } else if s.saving_layout {
+            s.status = "请等待布局保存完成".into();
+            cx.notify();
+            false
+        } else if s.support.downloading() {
+            s.status = "更新包正在写入，请稍候".into();
+            cx.notify();
+            false
+        } else if s.preparing_upload {
+            s.status = "正在创建上传快照，请等待完成".into();
+            cx.notify();
+            false
+        } else if s.copying {
+            s.status = "正在另存本地副本，请等待完成".into();
+            cx.notify();
+            false
+        } else if let Some(i) = s.tabs.iter().position(Tab::writing_log) {
+            s.reveal_unsaved(i, cx);
+            s.status = "会话日志正在写入 · Ctrl+Alt+L 停止记录并等待写入完成".into();
+            cx.notify();
+            false
+        } else if s.transfers.pending() > 0 {
+            s.status = "尚有传输未完成，可在传输队列中取消等待项。".into();
+            cx.notify();
+            false
+        } else if let Some(i) = s.tabs.iter().position(Tab::dirty) {
+            s.reveal_unsaved(i, cx);
+            s.status = format!(
+                "还有未保存的修改。{} 保存，或 {} 后确认放弃。",
+                s.keys.hint("Ctrl+S"),
+                s.keys.hint("Ctrl+Shift+W")
+            );
+            cx.notify();
+            false
+        } else {
+            if !smoke && !s.close_drafts(cx) {
+                return false;
+            }
+            if !smoke
+                && s.prefs.restore
+                && !s.appearance_open()
+                && !s.restoring
+                && let Err(err) = s.save_resume()
+            {
+                s.status = format!("自动保存布局失败，原布局已保留。{err}");
+                eprintln!("{}", s.status);
+            }
+            if !smoke && let Err(err) = s.recents.save() {
+                eprintln!("未能保存最近记录 · {err}");
+            }
+            s.audio.shutdown();
+            true
+        }
+    }
+}
 fn main() {
     let started = std::time::Instant::now();
     let arg = std::env::args_os().nth(1);
     if matches!(
         arg.as_ref().and_then(|arg| arg.to_str()),
-        Some("--smoke-bridge" | "--smoke-appearance" | "--smoke-editor" | "--smoke-motion")
+        Some(
+            "--smoke-bridge"
+                | "--smoke-appearance"
+                | "--smoke-editor"
+                | "--smoke-motion"
+                | "--smoke-config"
+                | "--smoke-grid"
+        )
     ) && std::env::var_os("FORGETERM_BRIDGE_PROBE").is_none()
     {
         // Isolate simulated grants and automatically saved UI smoke preferences.
@@ -817,6 +902,7 @@ fn main() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(std::env::args_os().skip(1))
             .env("FORGETERM_BRIDGE_PROBE", "1")
+            .env_remove("FORGETERM_CONFIG_FILE")
             .env(
                 "FORGETERM_CONFIG_DIR",
                 sandbox.path().join("bridge-probe-profile"),
@@ -829,11 +915,13 @@ fn main() {
     let serial = arg.as_deref() == Some(std::ffi::OsStr::new("--measure-serial"));
     let measure = serial || arg.as_deref() == Some(std::ffi::OsStr::new("--measure"));
     let smoke = measure
+        || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-config"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-navigation"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-lsp"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-backdrop"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-appearance"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-motion"))
+        || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-grid"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-settings"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-editor"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-hosts"))
@@ -857,6 +945,8 @@ fn main() {
     Application::new()
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
+            #[cfg(target_os = "linux")]
+            fonts::init_linux(cx);
             let app_us = started.elapsed().as_micros();
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {
@@ -869,6 +959,11 @@ fn main() {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(660.), px(420.))),
+                    #[cfg(target_os = "linux")]
+                    window_decorations: Some(WindowDecorations::Client),
+                    #[cfg(windows)]
+                    show: !smoke || measure || std::env::args_os().any(|a| a == "--inspect"),
+                    focus: !smoke || measure,
                     // The single tab row doubles as the caption and hosts the drag
                     // region and the native min / max / close hit areas.
                     titlebar: Some(TitlebarOptions {
@@ -879,6 +974,10 @@ fn main() {
                     ..Default::default()
                 },
                 |window, cx| {
+                    #[cfg(target_os = "linux")]
+                    let client_caption = view::caption::configure(window, cx.compositor_name());
+                    #[cfg(not(target_os = "linux"))]
+                    let client_caption = true;
                     let first = startup.map(|startup| startup.finish(app_us));
                     let mut metrics = None;
                     let view = cx.new(|cx| {
@@ -910,6 +1009,7 @@ fn main() {
                             .or(recents.as_ref().err())
                             .cloned();
                         let mut s = Workspace {
+                            client_caption,
                             audio: Default::default(),
                             support: Default::default(),
                             weather: Default::default(),
@@ -919,12 +1019,14 @@ fn main() {
                             motion: Default::default(),
                             tab_names: Default::default(),
                             shapes: Default::default(),
+                            grid_batches: Default::default(),
                             file_worker: Default::default(),
                             debugger: Default::default(),
                             language_worker: Default::default(),
                             navigation: Default::default(),
                             theme,
                             saving_theme: false,
+                            config_file: Default::default(),
                             appearance: appearance::Settings::with_options(
                                 opts.as_ref().copied().unwrap_or_default(),
                             ),
@@ -935,7 +1037,7 @@ fn main() {
                             sidebar_hidden: false,
                             rail: view::Rail::default(),
                             right_tools,
-                            shortcut_rail: false,
+                            shortcut_rail: !right_tools,
                             welcome: (launch.show && !workbench).then(|| {
                                 welcome::Guide::new(powershell, false).with_right(right_tools)
                             }),
@@ -986,6 +1088,7 @@ fn main() {
                             metrics = Some(first.metrics);
                         }
                         if !smoke {
+                            s.start_config_file(cx);
                             match ambience::Preferences::read() {
                                 Ok(prefs) => s.audio.start(window, prefs, cx),
                                 Err(e) => {
@@ -1028,80 +1131,15 @@ fn main() {
                     }
                     let weak = view.downgrade();
                     window.on_window_should_close(cx, move |_, cx| {
-                        weak.update(cx, |s, cx| {
-                            if s.session_saving() || s.device_deleting {
-                                s.status = "正在更新会话配置，请稍候".into();
-                                cx.notify();
-                                false
-                            } else if s.appearance.saving || s.saving_theme {
-                                s.status = "正在保存外观设置，请稍候".into();
-                                cx.notify();
-                                false
-                            } else if s.tool_change {
-                                s.status = "请等待托管工具操作结束".into();
-                                cx.notify();
-                                false
-                            } else if s.saving_layout {
-                                s.status = "请等待布局保存完成".into();
-                                cx.notify();
-                                false
-                            } else if s.support.downloading() {
-                                s.status = "更新包正在写入，请稍候".into();
-                                cx.notify();
-                                false
-                            } else if s.preparing_upload {
-                                s.status = "正在创建上传快照，请等待完成".into();
-                                cx.notify();
-                                false
-                            } else if s.copying {
-                                s.status = "正在另存本地副本，请等待完成".into();
-                                cx.notify();
-                                false
-                            } else if let Some(i) = s.tabs.iter().position(Tab::writing_log) {
-                                s.reveal_unsaved(i, cx);
-                                s.status =
-                                    "会话日志正在写入 · Ctrl+Alt+L 停止记录并等待写入完成".into();
-                                cx.notify();
-                                false
-                            } else if s.transfers.pending() > 0 {
-                                s.status = "尚有传输未完成，可在传输队列中取消等待项。".into();
-                                cx.notify();
-                                false
-                            } else if let Some(i) = s.tabs.iter().position(Tab::dirty) {
-                                s.reveal_unsaved(i, cx);
-                                s.status = format!(
-                                    "还有未保存的修改。{} 保存，或 {} 后确认放弃。",
-                                    s.keys.hint("Ctrl+S"),
-                                    s.keys.hint("Ctrl+Shift+W")
-                                );
-                                cx.notify();
-                                false
-                            } else {
-                                if !smoke && !s.close_drafts(cx) {
-                                    return false;
-                                }
-                                if !smoke
-                                    && s.prefs.restore
-                                    && !s.appearance_open()
-                                    && !s.restoring
-                                    && let Err(err) = s.save_resume()
-                                {
-                                    s.status = format!("自动保存布局失败，原布局已保留。{err}");
-                                    eprintln!("{}", s.status);
-                                }
-                                if !smoke && let Err(err) = s.recents.save() {
-                                    eprintln!("未能保存最近记录 · {err}");
-                                }
-                                s.audio.shutdown();
-                                true
-                            }
-                        })
-                        .unwrap_or(true)
+                        weak.update(cx, |s, cx| s.allow_window_close(smoke, cx))
+                            .unwrap_or(true)
                     });
                     view
                 },
             )
             .expect("无法创建 GPUI 窗口");
-            cx.activate(true);
+            if !smoke || measure {
+                cx.activate(true);
+            }
         });
 }

@@ -54,7 +54,10 @@ const EDITOR: Group = &[
     ("保存", "Ctrl+S"),
     ("另存副本", "Ctrl+Shift+S"),
     ("下个报错", "F8"),
+    ("上个报错", "Shift+F8"),
 ];
+const HISTORY: Group = &[("提示符历史", "Ctrl+R")];
+const RELOAD: Group = &[("从磁盘重载", "Ctrl+Shift+R")];
 const REMOTE: Group = &[
     ("文件大纲", "Ctrl+Shift+O"),
     ("查找符号", "Ctrl+T"),
@@ -65,6 +68,10 @@ const GRAPH: Group = &[
     ("搜索提交", "Ctrl+F"),
     ("刷新", "F5"),
     ("选择提交", "↑ / ↓"),
+];
+const PATCH: Group = &[
+    ("搜索提交", "Ctrl+F"),
+    ("刷新", "F5"),
     ("下个变更块", "F7"),
     ("上个变更块", "Shift+F7"),
     ("退出差异", "Esc"),
@@ -94,6 +101,7 @@ enum Focus {
     Remote,
     Log,
     Graph,
+    Patch,
 }
 
 impl Focus {
@@ -108,6 +116,7 @@ impl Focus {
             Self::Local | Self::Remote => Some(("编辑器", EDITOR)),
             Self::Log => Some(("日志阅读", LOG)),
             Self::Graph => Some(("Git Graph", GRAPH)),
+            Self::Patch => Some(("Git 差异", PATCH)),
         }
     }
     fn extra(self) -> impl Iterator<Item = (&'static str, Group)> {
@@ -139,6 +148,7 @@ fn resolved(keys: &Bindings, default: &'static str, editor: bool) -> Option<Cow<
         "Ctrl+Shift+K" => Some(("k", true)),
         "Ctrl+Shift+G" => Some(("g", true)),
         "Ctrl+Shift+O" => Some(("o", true)),
+        "Ctrl+Shift+R" => Some(("r", true)),
         _ => None,
     } && keys.translate_for(k, shift, false, editor) != Some((k, shift, false))
     {
@@ -150,10 +160,41 @@ fn resolved(keys: &Bindings, default: &'static str, editor: bool) -> Option<Cow<
 impl Workspace {
     pub(crate) fn toggle_shortcut_rail(&mut self, cx: &mut Context<Self>) {
         if self.prompt.is_none() && self.picker.is_none() && self.welcome.is_none() {
-            self.shortcut_rail = !self.shortcut_rail;
-            self.reveal_layout = true;
+            self.shortcut_rail = !(self.shortcut_rail && self.right_expanded());
+            self.request_right(self.shortcut_rail || self.right_tools);
             cx.notify();
         }
+    }
+
+    /// A full-height layout sibling, never a mouse target above terminal text.
+    pub(crate) fn shortcut_tab(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let p = self.theme.palette();
+        div()
+            .w(px(width))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(p.surface))
+            .pt_1()
+            .child(
+                div()
+                    .id("show-shortcuts")
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .py(px(8.))
+                    .text_size(px(12.))
+                    .text_color(rgb(p.secondary))
+                    .rounded(px(view::R_SM))
+                    .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                    .cursor_pointer()
+                    .child(crate::icons::icon("bolt", 14., p.secondary))
+                    .children(["快", "捷", "键"])
+                    .on_click(cx.listener(|s, _, _, cx| s.toggle_shortcut_rail(cx))),
+            )
     }
 
     pub(crate) fn shortcut_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -177,7 +218,9 @@ impl Workspace {
 
     pub(crate) fn shortcut_reference(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
-        let focus = match self.tabs.get(self.active).map(|t| &t.content) {
+        let active = self.tabs.get(self.active).map(|t| &t.content);
+        let focus = match active {
+            Some(Content::Graph(repo)) if repo.model.borrow().patch.is_some() => Focus::Patch,
             Some(Content::Graph(_)) => Focus::Graph,
             Some(Content::Shell(s)) if s.desk.is_some() => Focus::Ssh,
             Some(Content::Shell(s)) if s.term.serial_state().is_some() => Focus::Serial,
@@ -202,6 +245,9 @@ impl Workspace {
                         .child(title),
                 )
                 .children(rows.iter().filter_map(|&(action, key)| {
+                    if key == "Ctrl+Shift+L" && self.config_file.controls_theme() {
+                        return None;
+                    }
                     let label = resolved(&self.keys, key, focus.editor())?;
                     Some(
                         div()
@@ -225,8 +271,9 @@ impl Workspace {
                                     .bg(rgb(p.elevated))
                                     .px(px(5.))
                                     .py(px(2.))
-                                    .text_size(px(11.5))
-                                    .child(label.into_owned()),
+                                    .text_size(px(12.))
+                                    .line_height(px(17.))
+                                    .child(SharedString::from(label)),
                             ),
                     )
                 }))
@@ -239,7 +286,15 @@ impl Workspace {
         if let Some((title, rows)) = focus.primary() {
             list = list.child(group(title, rows));
         }
-        if matches!(focus, Focus::Remote) {
+        if matches!(active, Some(Content::Shell(s))
+            if s.recall.enabled && s.recall_supported() && !s.term.alternate_screen())
+        {
+            list = list.child(group("命令记录", HISTORY));
+        }
+        if matches!(focus, Focus::Local) && self.can_reload() && !self.reload_key().is_empty() {
+            list = list.child(group("本地文件", RELOAD));
+        }
+        if matches!(focus, Focus::Remote) && self.desk_index().is_some() {
             list = list.child(group("远端索引", REMOTE));
         }
         for (title, rows) in focus.extra() {
@@ -261,7 +316,8 @@ impl Workspace {
             .py(px(10.))
             .gap_2()
             .bg(rgb(p.surface))
-            .text_size(px(12.))
+            .text_size(px(13.))
+            .line_height(px(19.))
             .text_color(rgb(p.primary))
             .child(
                 div()
@@ -320,7 +376,9 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bindings, EDITOR, Focus, GRAPH, REMOTE, SSH, TERMINAL, WORKSPACE, resolved};
+    use super::{
+        Bindings, EDITOR, Focus, GRAPH, PATCH, REMOTE, SSH, TERMINAL, WORKSPACE, resolved,
+    };
     use crate::bindings::COMMANDS;
     #[test]
     fn every_configurable_action_has_a_reference_entry() {
@@ -348,6 +406,9 @@ mod tests {
         keys.assign(save, "k", false, false).unwrap();
         assert!(resolved(&keys, "Ctrl+K", true).is_none());
         assert_eq!(resolved(&keys, "Ctrl+K", false).unwrap(), "Ctrl+K");
+        keys.assign(save, "r", true, false).unwrap();
+        assert!(resolved(&keys, "Ctrl+Shift+R", true).is_none());
+        assert_eq!(resolved(&keys, "Ctrl+S", true).unwrap(), "Ctrl+Shift+R");
     }
     #[test]
     fn only_offer_commands_supported_by_the_transport() {
@@ -387,9 +448,15 @@ mod tests {
         );
         assert!(REMOTE.contains(&("查找符号", "Ctrl+T")));
         assert_eq!(Focus::Graph.primary().unwrap().1, GRAPH);
-        for key in ["Ctrl+F", "F5", "F7", "Shift+F7", "Esc"] {
+        assert_eq!(Focus::Patch.primary().unwrap().1, PATCH);
+        for key in ["Ctrl+F", "F5", "↑ / ↓"] {
             assert!(GRAPH.iter().any(|(_, k)| *k == key));
         }
+        for key in ["F7", "Shift+F7", "Esc"] {
+            assert!(!GRAPH.iter().any(|(_, k)| *k == key));
+            assert!(PATCH.iter().any(|(_, k)| *k == key));
+        }
+        assert!(!PATCH.iter().any(|(_, k)| *k == "↑ / ↓"));
         assert!(WORKSPACE.contains(&("Git Graph", "Ctrl+Shift+G")));
         assert!(!Focus::Graph.editor());
     }

@@ -109,6 +109,10 @@ pub struct Document {
 #[serde(deny_unknown_fields)]
 pub enum Action {
     Git(crate::git::Query),
+    GitAt {
+        target: crate::git::Target,
+        query: crate::git::Query,
+    },
     Probe,
     Build(String),
     Outline(String),
@@ -121,7 +125,7 @@ pub enum Action {
 }
 impl Action {
     fn git_only(&self) -> bool {
-        matches!(self, Self::Git(_))
+        matches!(self, Self::Git(_) | Self::GitAt { .. })
     }
     fn accepts_paths(&self, paths: &Paths) -> bool {
         if self.git_only() {
@@ -133,6 +137,7 @@ impl Action {
     fn valid(&self) -> bool {
         match self {
             Self::Git(query) => query.valid(),
+            Self::GitAt { target, query } => target.valid() && query.valid(),
             Self::Probe => true,
             Self::Build(m) => valid_module(m),
             Self::Outline(file) => relative(file),
@@ -170,6 +175,10 @@ pub struct Matches {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum ResultSet {
     Git(crate::git::Reply),
+    GitAt {
+        repo: String,
+        reply: crate::git::Reply,
+    },
     Probe(Box<Report>),
     Built(String),
     Matches(Matches),
@@ -180,6 +189,9 @@ fn short(s: &str) -> bool {
 fn valid_reply(action: &Action, result: &ResultSet) -> bool {
     match (action, result) {
         (Action::Git(query), ResultSet::Git(reply)) => reply.valid_for(query),
+        (Action::GitAt { target, query }, ResultSet::GitAt { repo, reply }) => {
+            target.accepts(repo) && reply.valid_for(query)
+        }
         (Action::Probe, ResultSet::Probe(report)) => report.valid(),
         (Action::Build(_), ResultSet::Built(s)) => short(s),
         (
@@ -445,6 +457,10 @@ impl Server {
         authorize(s)?;
         let mut note = String::new();
         let (mode, q) = match &req.action {
+            Action::GitAt { target, query } => {
+                return crate::git::scoped(root, target, query, cancel)
+                    .map(|(repo, reply)| ResultSet::GitAt { repo, reply });
+            }
             Action::Git(query) => {
                 return crate::git::local(root, query, cancel).map(ResultSet::Git);
             }

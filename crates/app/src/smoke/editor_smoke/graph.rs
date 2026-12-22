@@ -93,8 +93,10 @@ pub(super) async fn run(
     })
     .await;
     view.update(cx, |s, cx| {
-        s.toggle_shortcut_rail(cx);
-        assert!(s.shortcut_rail);
+        if !s.shortcut_rail || !s.right_expanded() {
+            s.toggle_shortcut_rail(cx);
+        }
+        assert!(s.shortcut_rail && s.right_expanded());
         let r = s.active_git().unwrap();
         let m = r.model.borrow();
         assert_eq!(m.file.as_deref(), Some("README.md"));

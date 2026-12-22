@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const UNSAFE: &str = "仅支持项目根下的普通 .git 目录，不允许链接、外部对象库、过滤器或外部配置";
+const UNSAFE: &str = "不允许不安全或越界的仓库元数据，请检查 .git 链接、过滤器和外部配置";
 const FAILED: &str = "Git 只读查询失败，请检查仓库、引用或系统 Git 版本";
 const IO_LIMIT: usize = 2 * 1024 * 1024;
 const CONFIG_LIMIT: usize = 256 * 1024;
@@ -85,7 +85,35 @@ fn config_allowed(text: &str) -> bool {
     })
 }
 
-fn repository(root: &Path) -> Result<PathBuf, String> {
+struct Repository {
+    worktree: PathBuf,
+    metadata: PathBuf,
+    relative: String,
+}
+
+// Some Android trees use a relative .git pointer to a sibling metadata
+// collection. Match its exact spelling against *known ancestors*. Never
+// canonicalize an untrusted pointer, traverse it, or probe above the grant.
+fn split_metadata(floor: &Path, worktree: &Path) -> Result<PathBuf, String> {
+    let raw = fs::read_link(worktree.join(".git")).map_err(|_| UNSAFE)?;
+    let mut parent = worktree;
+    let mut parts = Vec::new();
+    while parent != floor {
+        parts.push(parent.file_name().and_then(|v| v.to_str()).ok_or(UNSAFE)?);
+        parent = parent.parent().ok_or(UNSAFE)?;
+        let name = parts.iter().rev().copied().collect::<Vec<_>>().join("-");
+        let rel = format!(".allgitrepositories/{name}.git");
+        let wanted = format!("{}{rel}", "../".repeat(parts.len()));
+        if raw.as_os_str() == std::ffi::OsStr::new(&wanted)
+            && checked(parent, &rel)?.is_some_and(|m| m.is_dir())
+        {
+            return Ok(parent.join(rel));
+        }
+    }
+    Err("不受支持或越界的 .git 链接，请授权包含 .allgitrepositories 的项目目录".into())
+}
+
+fn repository(root: &Path, target: &super::Target) -> Result<Repository, String> {
     if !root.is_absolute()
         || !root
             .symlink_metadata()
@@ -94,38 +122,66 @@ fn repository(root: &Path) -> Result<PathBuf, String> {
         return Err(UNSAFE.into());
     }
     let root = root.canonicalize().map_err(|_| UNSAFE)?;
-    if !checked(&root, ".git")?.is_some_and(|m| m.is_dir()) {
-        return Err("当前项目根没有普通 .git 目录，请打开 Git 仓库根目录".into());
+    if !target.cwd.is_empty() && !checked(&root, &target.cwd)?.is_some_and(|m| m.is_dir()) {
+        return Err("当前 SSH 目录不可用，请核对终端路径".into());
     }
+    let mut relative = target.cwd.as_str();
+    let (worktree, metadata) = loop {
+        let dir = root.join(relative);
+        let git = dir.join(".git");
+        match git.symlink_metadata() {
+            Ok(m) => {
+                if !target.accepts(relative) {
+                    return Err("仓库位置已变化，请重新打开 Git Graph".into());
+                }
+                // An invalid nearer repository must never reveal the outer one.
+                let metadata = if link(&m) {
+                    split_metadata(&root, &dir)?
+                } else if m.is_dir() {
+                    git
+                } else {
+                    return Err(UNSAFE.into());
+                };
+                break (dir, metadata);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if relative.is_empty() {
+                    return Err("当前目录在授权范围内没有 Git 仓库，请确认仓库根目录".into());
+                }
+                relative = relative.rsplit_once('/').map_or("", |(p, _)| p);
+            }
+            _ => return Err(UNSAFE.into()),
+        }
+    };
     for entry in [
-        ".git/commondir",
-        ".git/config.worktree",
-        ".git/objects/info/alternates",
-        ".git/objects/info/http-alternates",
+        "commondir",
+        "config.worktree",
+        "objects/info/alternates",
+        "objects/info/http-alternates",
     ] {
-        if checked(&root, entry)?.is_some() {
+        if checked(&metadata, entry)?.is_some() {
             return Err(UNSAFE.into());
         }
     }
     for entry in [
-        ".git/HEAD",
-        ".git/index",
-        ".git/packed-refs",
-        ".git/shallow",
-        ".git/objects/pack",
-        ".git/info/attributes",
-        ".git/refs/heads",
-        ".git/refs/tags",
-        ".git/refs/remotes",
+        "HEAD",
+        "index",
+        "packed-refs",
+        "shallow",
+        "objects/pack",
+        "info/attributes",
+        "refs/heads",
+        "refs/tags",
+        "refs/remotes",
     ] {
-        checked(&root, entry)?;
+        checked(&metadata, entry)?;
     }
-    if let Some(m) = checked(&root, ".git/config")? {
+    if let Some(m) = checked(&metadata, "config")? {
         if !m.is_file() || m.len() > CONFIG_LIMIT as u64 {
             return Err(UNSAFE.into());
         }
         let mut config = String::new();
-        File::open(root.join(".git/config"))
+        File::open(metadata.join("config"))
             .map_err(|_| UNSAFE)?
             .take(CONFIG_LIMIT as u64 + 1)
             .read_to_string(&mut config)
@@ -134,10 +190,14 @@ fn repository(root: &Path) -> Result<PathBuf, String> {
             return Err(UNSAFE.into());
         }
     }
-    Ok(root)
+    Ok(Repository {
+        worktree,
+        metadata,
+        relative: relative.into(),
+    })
 }
 
-fn command(root: &Path) -> Result<Command, String> {
+fn command(root: &Path, metadata: &Path) -> Result<Command, String> {
     let mut cmd = Command::new("git");
     cmd.current_dir(root)
         .env_clear()
@@ -175,13 +235,15 @@ fn command(root: &Path) -> Result<Command, String> {
     }
     #[cfg(not(windows))]
     cmd.env("PATH", "/usr/bin:/bin");
-    cmd.args([
-        "--no-optional-locks",
-        "--no-pager",
-        "--literal-pathspecs",
-        "--git-dir=.git",
-        "--work-tree=.",
-    ]);
+    cmd.args(["--no-optional-locks", "--no-pager", "--literal-pathspecs"]);
+    let mut git_dir = std::ffi::OsString::from("--git-dir=");
+    // Git for Windows cannot consume the verbatim prefix of a canonical path.
+    if metadata == root.join(".git") {
+        git_dir.push(".git");
+    } else {
+        git_dir.push(metadata);
+    }
+    cmd.arg(git_dir).arg("--work-tree=.");
     for value in [
         "core.hooksPath=/dev/null",
         "core.fsmonitor=false",
@@ -203,6 +265,8 @@ fn command(root: &Path) -> Result<Command, String> {
 
 struct Run<'a> {
     root: &'a Path,
+    metadata: &'a Path,
+    tracked_only: bool,
     cancelled: &'a dyn Fn() -> bool,
     end: Instant,
 }
@@ -219,7 +283,7 @@ impl Run<'_> {
     }
     fn output(&self, args: &[&str], limit: usize, no_index: bool) -> Result<String, String> {
         self.check()?;
-        let mut child = command(self.root)?
+        let mut child = command(self.root, self.metadata)?
             .args(args)
             .spawn()
             .map_err(|_| "无法启动系统 Git，请检查安装")?;
@@ -275,7 +339,11 @@ impl Run<'_> {
                 "--branch",
                 "--no-ahead-behind",
                 "--ignore-submodules=all",
-                "--untracked-files=all",
+                if self.tracked_only {
+                    "--untracked-files=no"
+                } else {
+                    "--untracked-files=all"
+                },
                 "--renames",
                 "-z",
             ],
@@ -374,19 +442,23 @@ impl Run<'_> {
 
 pub(super) fn execute(
     root: &Path,
+    target: &super::Target,
     query: &Query,
     cancel: impl Fn() -> bool,
-) -> Result<Reply, String> {
+) -> Result<(String, Reply), String> {
     if cancel() {
         return Err("Git 查询已取消".into());
     }
-    let root = repository(root)?;
+    let repo = repository(root, target)?;
+    let root = repo.worktree;
     let run = Run {
         root: &root,
+        metadata: &repo.metadata,
+        tracked_only: target.tracked_only,
         cancelled: &cancel,
         end: Instant::now() + Duration::from_secs(14),
     };
-    match query {
+    let reply = match query {
         Query::Status => run.status().map(Reply::Status),
         Query::Detail { sha } => run.detail(sha).map(Reply::Detail),
         Query::Diff { sha, path } => run.diff(sha.as_deref(), path).map(Reply::Diff),
@@ -431,7 +503,8 @@ pub(super) fn execute(
             }
             parse::log(&run.output(&args, IO_LIMIT, false)?, *limit, search)
         }
-    }
+    }?;
+    Ok((repo.relative, reply))
 }
 
 #[cfg(test)]
@@ -442,7 +515,7 @@ mod tests {
     #[test]
     fn git_has_fixed_read_only_flags_no_user_configuration_or_network_transport() {
         let temp = tempfile::tempdir().unwrap();
-        let cmd = command(temp.path()).unwrap();
+        let cmd = command(temp.path(), Path::new(".git")).unwrap();
         assert_eq!(cmd.get_program(), "git");
         let args: Vec<_> = cmd.get_args().collect();
         for arg in [

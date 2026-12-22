@@ -21,6 +21,17 @@ mod actions;
 mod tests;
 pub(crate) use actions::Op;
 const PAGE: usize = 200;
+const SSH_FIRST_PAGE: usize = 30;
+const NO_CWD: &str = "SSH 尚未报告目录，请先启用 ft 集成";
+const OUTSIDE: &str = "当前 SSH 目录超出项目授权，请在终端执行 ft . 确认新项目";
+const NEED_GIT: &str = "请在当前 SSH 会话点击「读取当前项目」启用 Git";
+fn within(root: &str, cwd: &str) -> Option<String> {
+    let suffix = cwd.strip_prefix(root)?;
+    if suffix.is_empty() {
+        return Some(String::new());
+    }
+    suffix.strip_prefix('/').map(str::to_owned)
+}
 const WINDOW: usize = 10_000;
 const NO_ROOT: &str = "请先打开本地仓库，或在当前 SSH 会话中绑定并授权仓库根目录";
 const REVOKED: &str = "项目或连接已变化，请从对应会话重新打开 Git";
@@ -29,7 +40,7 @@ const REVOKED: &str = "项目或连接已变化，请从对应会话重新打开
 // diagnostics, never turn a repository or authorization error into a key error.
 fn remote_git_error(reason: String) -> String {
     if reason.starts_with("索引代理不可用") {
-        "远端 Git 通道不可用。后台 SSH 需已核验的主机密钥和公钥登录，不复用终端密码。请核对连接与 Linux 代理 ~/.local/bin/forge-remote-agent（--index-stdio v2）。".into()
+        "远端 Git 通道不可用。后台 SSH 需已核验的主机密钥和公钥登录，不复用终端密码。请核对连接并更新 Linux 代理 ~/.local/bin/forge-remote-agent（--index-stdio v2，需支持 GitAt）。".into()
     } else if reason.starts_with("索引代理响应超时") {
         "远端 Git 查询超时，请检查 SSH 连接或缩小查询范围".into()
     } else if reason.starts_with("索引请求或响应无效") {
@@ -42,21 +53,48 @@ fn remote_git_error(reason: String) -> String {
 #[derive(Clone)]
 enum Source {
     Local(PathBuf),
-    Remote(ProjectRoot, Weak<()>, Weak<()>),
+    Remote(ProjectRoot, Weak<()>, Weak<()>, Option<String>),
 }
 
 impl Source {
+    fn shell(sh: &Session, explicit: bool) -> Result<Self, &'static str> {
+        let d = sh.desk.as_ref().ok_or(NO_ROOT)?;
+        if sh.term.exited() {
+            return Err(REVOKED);
+        }
+        let root = d.bound_project().ok_or(NO_ROOT)?;
+        let reported = sh.term.working_directory().ok_or(NO_CWD)?;
+        let cwd = within(root.physical(), &reported).ok_or(OUTSIDE)?;
+        let bound = d
+            .scope
+            .as_ref()
+            .and_then(|s| s.resolve_ft(&reported))
+            .ok_or(OUTSIDE)?;
+        if !root.contains(&bound) {
+            return Err(OUTSIDE);
+        }
+        let binding = d.index.binding_id();
+        if !explicit && !d.git_binding.ptr_eq(&binding) {
+            return Err(NEED_GIT);
+        }
+        Ok(Self::Remote(root.clone(), d.owner(), binding, Some(cwd)))
+    }
+    fn follows(&self) -> bool {
+        matches!(self, Self::Remote(_, _, _, Some(_)))
+    }
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Local(a), Self::Local(b)) => a == b,
-            (Self::Remote(a, o, g), Self::Remote(b, p, h)) => a == b && o.ptr_eq(p) && g.ptr_eq(h),
+            (Self::Remote(a, o, g, x), Self::Remote(b, p, h, y)) => {
+                x == y && a == b && o.ptr_eq(p) && g.ptr_eq(h)
+            }
             _ => false,
         }
     }
     fn valid(&self, s: &Workspace) -> bool {
         match self {
             Self::Local(root) => root == &s.cwd,
-            Self::Remote(root, owner, generation) => s.tabs.iter().any(|t| {
+            Self::Remote(root, owner, generation, cwd) => s.tabs.iter().any(|t| {
                 let Content::Shell(sh) = &t.content else {
                     return false;
                 };
@@ -65,6 +103,13 @@ impl Source {
                     && desk.index.binding_id().ptr_eq(generation)
                     && desk.bound_project() == Some(root)
                     && !sh.term.exited()
+                    && cwd.as_ref().is_none_or(|rel| {
+                        sh.term
+                            .working_directory()
+                            .and_then(|v| within(root.physical(), &v))
+                            .as_ref()
+                            == Some(rel)
+                    })
             }),
         }
     }
@@ -74,7 +119,7 @@ impl Source {
                 let path = path.strip_prefix(root).ok()?.to_str()?;
                 Some(path.replace(std::path::MAIN_SEPARATOR, "/"))
             }
-            (Self::Remote(root, id, _), origin) => {
+            (Self::Remote(root, id, ..), origin) => {
                 let (file, owner) = origin.peer()?;
                 if !owner.ptr_eq(id) || root.host() != file.host || !root.contains(&file.path) {
                     return None;
@@ -172,6 +217,8 @@ impl Patch {
 #[derive(Default)]
 pub(crate) struct Model {
     pub status: Option<Status>,
+    pub repository: Option<String>,
+    pub tracked_only: bool,
     pub status_error: Option<String>,
     pub rows: Vec<(Commit, Row)>,
     pub layout: Layout,
@@ -315,7 +362,7 @@ impl Model {
         self.search_left = 5;
         self.scroll = Default::default();
     }
-    fn append(&mut self, commits: Vec<Commit>, scanned: usize) {
+    fn append(&mut self, commits: Vec<Commit>, scanned: usize, requested: usize) {
         // Only a validated, current response can replace the visible batch.
         // Searches may return fewer matches than scanned records, so the
         // remaining space need not be a multiple of PAGE. Keep lane continuity.
@@ -325,7 +372,7 @@ impl Model {
             self.error = None;
             self.scroll = Default::default();
         }
-        self.more = scanned == PAGE;
+        self.more = scanned == requested;
         self.skip += scanned;
         self.search_left = self.search_left.saturating_sub(1);
 
@@ -346,20 +393,47 @@ pub(crate) struct Repo {
     source: Source,
     pub title: String,
     pub model: RefCell<Model>,
-    client: Arc<Mutex<Client>>,
+    clients: [Arc<Mutex<Client>>; 2],
 }
 impl Repo {
     fn new(source: Source) -> Self {
         let title = match &source {
             Source::Local(root) => root.display().to_string(),
+            Source::Remote(root, _, _, Some(cwd)) if !cwd.is_empty() => {
+                format!("{} · {}/{cwd}", root.host(), root.path())
+            }
             Source::Remote(root, ..) => format!("{} · {}", root.host(), root.path()),
         };
+        let tracked_only = source.follows();
         Self {
             source,
             title,
-            model: Default::default(),
-            client: Default::default(),
+            model: RefCell::new(Model {
+                tracked_only,
+                ..Default::default()
+            }),
+            clients: Default::default(),
         }
+    }
+    pub fn follows_shell(&self) -> bool {
+        self.source.follows()
+    }
+    pub fn caption(&self) -> String {
+        let m = self.model.borrow();
+        if m.revoked {
+            return "SSH · 未绑定仓库".into();
+        }
+        if let Source::Remote(root, _, _, Some(cwd)) = &self.source {
+            let rel = m.repository.as_ref().unwrap_or(cwd);
+            let path = if rel.is_empty() {
+                root.path().to_owned()
+            } else {
+                format!("{}/{rel}", root.path())
+            };
+            let name = path.rsplit('/').next().unwrap_or_default();
+            return format!("{name}    ·    {}    ·    {path}", root.host());
+        }
+        self.title.clone()
     }
     fn check(&self, s: &Workspace) -> bool {
         if self.model.borrow().revoked {
@@ -368,15 +442,23 @@ impl Repo {
         if self.source.valid(s) {
             return true;
         }
+        self.revoke(REVOKED);
+        false
+    }
+    fn revoke(&self, reason: &str) {
+        if self.model.borrow().revoked && self.model.borrow().error.as_deref() == Some(reason) {
+            return;
+        }
         *self.model.borrow_mut() = Model {
             revoked: true,
-            error: Some(REVOKED.into()),
+            error: Some(reason.into()),
             ..Default::default()
         };
-        if let Ok(mut c) = self.client.try_lock() {
-            c.reset();
+        for client in &self.clients {
+            if let Ok(mut c) = client.try_lock() {
+                c.reset();
+            }
         }
-        false
     }
     fn request(self: &Rc<Self>, query: Query, cx: &mut Context<Workspace>) {
         let kind = match query {
@@ -387,7 +469,22 @@ impl Repo {
         };
         let token = self.model.borrow_mut().start(kind);
         let flag = token.clone();
-        let client = self.client.clone();
+        // The untracked scan must never hold up log, detail or pagination.
+        let client = self.clients[usize::from(kind == STATUS)].clone();
+        let target = if let Source::Remote(_, _, _, Some(cwd)) = &self.source {
+            let m = self.model.borrow();
+            Some(backend::Target {
+                cwd: cwd.clone(),
+                expected: m.repository.clone(),
+                tracked_only: m.tracked_only,
+            })
+        } else {
+            None
+        };
+        let count_limit = match &query {
+            Query::Log { limit, .. } | Query::Search { limit, .. } => *limit,
+            _ => 0,
+        };
         let root = match &self.source {
             Source::Local(p) => Ok(p.clone()),
             Source::Remote(r, ..) => Err(r.clone()),
@@ -398,19 +495,30 @@ impl Repo {
             None
         };
         let work = cx.background_executor().spawn(async move {
+            // Coalesce bursts of OSC cwd reports. A superseded model drops the
+            // slot tokens before we start another pair of SSH processes.
+            if target.as_ref().is_some_and(|t| t.expected.is_none()) {
+                gpui::Timer::after(std::time::Duration::from_millis(100)).await;
+            }
             let stopped = || flag.load(Ordering::Acquire);
             if stopped() {
                 return Err("已取消".into());
             }
             match root {
-                Ok(path) => backend::local(&path, &query, stopped),
+                Ok(path) => {
+                    backend::local(&path, &query, stopped).map(|data| (String::new(), data))
+                }
                 Err(project) => {
                     let mut c = client.lock().map_err(|_| "Git 通道不可用")?;
                     if stopped() {
                         return Err("已取消".into());
                     }
-                    let result =
-                        backend::remote(&mut c, &project, query, stopped).map_err(remote_git_error);
+                    let result = match target {
+                        Some(t) => backend::remote_at(&mut c, &project, t, query, stopped),
+                        None => backend::remote(&mut c, &project, query, stopped)
+                            .map(|data| (String::new(), data)),
+                    }
+                    .map_err(remote_git_error);
                     if stopped() {
                         c.reset();
                     }
@@ -429,6 +537,13 @@ impl Repo {
                 let mut m = repo.model.borrow_mut();
                 let mut first = None;
                 let mut next = false;
+                let result = result.and_then(|(dir, reply)| {
+                    if m.repository.as_ref().is_some_and(|p| p != &dir) {
+                        return Err("仓库已切换，请重新打开 Git Graph".into());
+                    }
+                    m.repository = Some(dir);
+                    Ok(reply)
+                });
                 match result {
                     Ok(Reply::Status(v)) => {
                         m.status = Some(v);
@@ -438,9 +553,11 @@ impl Repo {
                         match result {
                             Reply::Log(page) => {
                                 let count = page.len();
-                                m.append(page, count);
+                                m.append(page, count, count_limit);
                             }
-                            Reply::Search { entries, scanned } => m.append(entries, scanned),
+                            Reply::Search { entries, scanned } => {
+                                m.append(entries, scanned, count_limit)
+                            }
                             _ => unreachable!(),
                         }
                         if m.selected.is_none() && m.patch.is_none() && m.jobs[DIFF].0.is_none() {
@@ -486,7 +603,11 @@ impl Repo {
                 reference,
                 path,
                 skip: m.skip,
-                limit: PAGE,
+                limit: if self.source.follows() && m.skip == 0 {
+                    SSH_FIRST_PAGE
+                } else {
+                    PAGE
+                },
             }
         } else {
             Query::Search {

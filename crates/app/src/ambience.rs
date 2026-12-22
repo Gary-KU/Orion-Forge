@@ -46,8 +46,11 @@ mod output;
 mod scenes;
 
 pub(super) const NAMES: [&str; 5] = ["林间微风", "小雨", "溪流", "壁炉", "峡湾夜"];
+#[cfg(any(windows, test))]
 const RATE: usize = 48_000;
+#[cfg(any(windows, test))]
 const HZ: f32 = RATE as f32;
+#[cfg(any(windows, test))]
 const BLOCK: usize = RATE / 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +99,7 @@ impl Preferences {
     }
 }
 
+#[cfg(any(windows, test))]
 #[derive(Default)]
 struct Commands {
     prefs: Option<Preferences>,
@@ -199,43 +203,39 @@ impl Audio {
         let _ = (window, cx);
         self.update(prefs, None);
     }
+    #[cfg(windows)]
     fn send(&mut self, c: Commands) {
-        #[cfg(windows)]
-        {
-            if self.worker.is_none() {
-                let Some(tx) = self.events.clone() else {
-                    return;
-                };
-                if !self.current.audible()
-                    || !(self.current.enabled.contains(&true)
-                        || c.cue.is_some()
-                        || self.preview.is_some()
-                        || self.focus == Focus::Running)
-                {
-                    return;
-                }
-                let hwnd = self.hwnd;
-                let prefs = self.current;
-                let mailbox = Arc::new(Mutex::new(Commands::default()));
-                let queue = mailbox.clone();
-                let notify = tx.clone();
-                match thread::Builder::new()
-                    .name("forge-ambience".into())
-                    .spawn(move || run(hwnd, prefs, queue, notify))
-                {
-                    Ok(thread) => self.worker = Some(Worker { thread, mailbox }),
-                    Err(e) => {
-                        let _ = tx.try_send(Event::Error(format!("音频线程不可用 · {e}")));
-                        return;
-                    }
-                }
+        if self.worker.is_none() {
+            let Some(tx) = self.events.clone() else {
+                return;
+            };
+            if !self.current.audible()
+                || !(self.current.enabled.contains(&true)
+                    || c.cue.is_some()
+                    || self.preview.is_some()
+                    || self.focus == Focus::Running)
+            {
+                return;
             }
-            if let Some(worker) = &self.worker {
-                worker.send(c);
+            let hwnd = self.hwnd;
+            let prefs = self.current;
+            let mailbox = Arc::new(Mutex::new(Commands::default()));
+            let queue = mailbox.clone();
+            let notify = tx.clone();
+            match thread::Builder::new()
+                .name("forge-ambience".into())
+                .spawn(move || run(hwnd, prefs, queue, notify))
+            {
+                Ok(thread) => self.worker = Some(Worker { thread, mailbox }),
+                Err(e) => {
+                    let _ = tx.try_send(Event::Error(format!("音频线程不可用 · {e}")));
+                    return;
+                }
             }
         }
-        #[cfg(not(windows))]
-        let _ = c;
+        if let Some(worker) = &self.worker {
+            worker.send(c);
+        }
     }
     pub fn update(&mut self, p: Preferences, focus: Option<bool>) {
         if let Some(start) = focus {
@@ -243,6 +243,7 @@ impl Audio {
         }
         self.current = p;
         self.preview = None;
+        #[cfg(windows)]
         self.send(Commands {
             prefs: Some(p),
             focus,
@@ -256,6 +257,7 @@ impl Audio {
         } else {
             Some(i)
         };
+        #[cfg(windows)]
         self.send(Commands {
             preview: Some(self.preview),
             ..Default::default()
@@ -263,12 +265,16 @@ impl Audio {
     }
     pub fn level(&mut self, p: Preferences) {
         self.current = p;
+        #[cfg(windows)]
         self.send(Commands {
             prefs: Some(p),
             ..Default::default()
         });
     }
     pub fn cue(&mut self, ok: bool) {
+        #[cfg(not(windows))]
+        let _ = ok;
+        #[cfg(windows)]
         if self.current.audible() {
             self.send(Commands {
                 cue: Some(ok),

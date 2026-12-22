@@ -1,0 +1,19 @@
+# Copy only this file into your dotfiles. Remove a key to use the GUI value.
+version = 1
+
+[appearance]
+theme = "Modern Dark"
+motion = "standard"  # reduced, standard, rich
+dense = true
+show_status_bar = true
+
+[terminal]
+cursor = "bar"      # bar, block, underline
+font = { family = "Cascadia Mono", size = 14, line_height = 18 }
+
+[editor]
+font = { family = "JetBrains Mono", size = 15, line_height = 21 }
+line_numbers = true
+word_wrap = false
+# Omit indent for automatic language-specific indentation from the GUI.
+# indent = { tab_width = 8, spaces = false }

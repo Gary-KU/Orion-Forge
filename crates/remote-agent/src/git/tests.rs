@@ -516,3 +516,87 @@ fn link_ancestors_are_rejected() {
     };
     assert!(local(root, &q, || false).is_err());
 }
+
+fn location(path: &str) -> Target {
+    Target {
+        cwd: path.into(),
+        tracked_only: true,
+        expected: None,
+    }
+}
+#[test]
+fn git_cwd_stops_at_nearest_repo_and_never_crosses_grant() {
+    let tmp = repo();
+    let top = tmp.path();
+    let nested = top.join("alps/kernel");
+    fs::create_dir_all(nested.join("drivers/gpu")).unwrap();
+    let mut target = location("alps/kernel/drivers/gpu");
+    let read = |base: &Path, t: &Target| scoped(base, t, &Query::Status, || false);
+    assert!(
+        read(&top.join("alps"), &location("kernel"))
+            .unwrap_err()
+            .contains("没有 Git")
+    );
+    assert_eq!(read(top, &target).unwrap().0, "");
+    git(&nested, &["init", "-q", "-b", "kernel"]);
+    fs::write(nested.join("untracked.c"), "untracked").unwrap();
+    let (dir, Reply::Status(stat)) = read(top, &target).unwrap() else {
+        panic!()
+    };
+    assert_eq!(dir, "alps/kernel");
+    assert_eq!(stat.branch, "kernel");
+    assert!(stat.files.is_empty());
+    target.tracked_only = false;
+    let (_, Reply::Status(all)) = read(top, &target).unwrap() else {
+        panic!()
+    };
+    assert_eq!(all.files[0].path, "untracked.c");
+    target.expected = Some(String::new());
+    assert!(read(top, &target).is_err());
+    fs::write(nested.join("drivers/.git"), "gitdir: /tmp/fake").unwrap();
+    assert!(read(top, &location("alps/kernel/drivers")).is_err());
+    for invalid in [
+        "..",
+        "a//b",
+        "/abs",
+        "x/../kernel",
+        ".git",
+        "alps/unknown",
+        "a\\b",
+        "--git-dir",
+    ] {
+        assert!(read(top, &location(invalid)).is_err());
+    }
+}
+#[cfg(unix)]
+#[test]
+fn git_cwd_split_metadata_requires_exact_in_grant_target() {
+    use std::os::unix::fs::symlink;
+    let tmp = repo();
+    let top = tmp.path();
+    let inner = top.join("alps/kernel-5.10");
+    fs::create_dir_all(inner.join("drivers")).unwrap();
+    git(&inner, &["init", "-q", "-b", "board"]);
+    git(&inner, &["commit", "-q", "--allow-empty", "-m", "kernel"]);
+    let store = top.join(".allgitrepositories");
+    fs::create_dir(&store).unwrap();
+    let real = store.join("alps-kernel-5.10.git");
+    let link = inner.join(".git");
+    fs::rename(&link, &real).unwrap();
+    symlink("../../.allgitrepositories/alps-kernel-5.10.git", &link).unwrap();
+    let target = location("alps/kernel-5.10/drivers");
+    let (dir, Reply::Log(page)) = scoped(top, &target, &query(), || false).unwrap() else {
+        panic!()
+    };
+    assert_eq!(dir, "alps/kernel-5.10");
+    assert_eq!(page[0].subject, "kernel");
+    assert!(scoped(&inner, &location("drivers"), &query(), || false).is_err());
+    symlink("alps", top.join("alias")).unwrap();
+    assert!(scoped(top, &location("alias/kernel-5.10"), &query(), || false).is_err());
+    fs::rename(&real, store.join("other.git")).unwrap();
+    symlink("other.git", &real).unwrap();
+    assert!(scoped(top, &target, &query(), || false).is_err());
+    fs::remove_file(&link).unwrap();
+    symlink("../../.allgitrepositories/other.git", &link).unwrap();
+    assert!(scoped(top, &target, &query(), || false).is_err());
+}
