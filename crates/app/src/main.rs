@@ -15,6 +15,7 @@ mod files;
 mod fonts;
 mod ft_bootstrap;
 mod ft_hosts;
+mod git;
 mod hosts;
 mod hub;
 mod icons;
@@ -30,10 +31,12 @@ mod profile_tree;
 mod project;
 mod project_grants;
 mod quick;
+mod recent;
 mod reload;
 mod restore;
 mod review;
 mod serial_log;
+mod serial_picker;
 mod smoke;
 mod startup;
 mod support;
@@ -85,6 +88,7 @@ struct Editor {
 enum Content {
     Shell(Box<Session>),
     Code(Box<Editor>),
+    Graph(Rc<git::Repo>),
 }
 struct Tab {
     name: String,
@@ -123,10 +127,11 @@ enum Mode {
     RemoteDirectory { host: String, reported: bool },
     Ssh { error: Option<String> },
     Sftp,
-    Serial,
+    Serial(serial_picker::Picker),
     Telnet,
     Hex,
     Search,
+    GitFilter(bool),
     Paste(board::Paste),
     EnableFt(std::rc::Weak<()>),
     ConfirmFtProject(Box<bridge::FtProject>),
@@ -144,8 +149,10 @@ enum Section {
     Project,
     Remote,
     Tools,
+    Git,
 }
 struct Workspace {
+    git_drawer: Option<Rc<git::Repo>>,
     audio: ambience::Audio,
     support: support::Center,
     weather: weather::Weather,
@@ -154,6 +161,7 @@ struct Workspace {
     ft_hosts: ft_hosts::Hosts,
     motion: motion::Motion,
     tab_names: view::Captions,
+    shapes: view::Shapes,
     theme: theme::Theme,
     saving_theme: bool,
     appearance: appearance::Settings,
@@ -164,6 +172,7 @@ struct Workspace {
     sidebar_hidden: bool,
     rail: view::Rail,
     right_tools: bool,
+    shortcut_rail: bool,
     file_worker: files::Worker,
     debugger: debug::Debugger,
     language_worker: language::Worker,
@@ -188,6 +197,7 @@ struct Workspace {
     split: Option<tiles::Tree>,
     project: project::Project,
     hub: hub::Hub,
+    recents: recent::Recents,
     saved: profile_tree::Tree,
     maximized: bool,
     divider_drag: Option<tiles::Drag>,
@@ -242,6 +252,8 @@ enum Action {
     Sftp,
     Adb,
     Git,
+    GitGraph,
+    GitHistory,
     Folder,
     Search,
     Hit(usize),
@@ -281,10 +293,9 @@ impl Workspace {
         "请在 SSH 终端中启用"
     }
     fn reveal_unsaved(&mut self, index: usize, cx: &mut Context<Self>) {
-        // Selecting a tab dismisses prompts. Roll back previews first so
-        // an intercepted window close cannot strand unsaved preferences.
+        // Cancel any outstanding picker without undoing saved preferences.
         if self.appearance_open() {
-            self.finish_appearance(false, cx);
+            self.close_settings(cx);
         }
         self.welcome = None;
         self.select(index);
@@ -401,6 +412,7 @@ impl Workspace {
             self.remember_location();
             self.select(i);
             self.focus_local(position, link);
+            self.recents.file(&path);
             return;
         }
         let ticket = self.ticket("正在读取文件…");
@@ -426,6 +438,10 @@ impl Workspace {
                 s.operation = None;
                 match loaded {
                     Ok(doc) => {
+                        // Never derive home shortcuts from PTY-reported paths.
+                        if link.is_none() {
+                            s.recents.file(&path);
+                        }
                         let i = s
                             .tabs
                             .iter()
@@ -524,14 +540,22 @@ impl Workspace {
         self.attach(name, result, cx);
         if let Some(Tab {
             content: Content::Shell(session),
+            name,
             ..
         }) = self.tabs.get_mut(before)
         {
             if ssh && let Some(conn) = &reconnect {
+                self.hub.expand_for_host(name, &conn.destination);
+                self.recents
+                    .host(&self.hub.entries, name, &conn.destination);
                 session.desk = Some(Box::new(bridge::Desk::new(conn.destination.clone())));
                 self.logging.apply(session);
             }
             session.reconnect = reconnect;
+            if ssh {
+                // attach() selects the tab before it has an SSH owner.
+                self.track_peer();
+            }
             if let Some(warning) = ft_warning {
                 self.status = warning;
             } else if ssh
@@ -650,7 +674,7 @@ impl Workspace {
             Mode::AgentSearch(panel) => self.search_remote(*panel, value, cx),
             Mode::Mkdir(picker) => self.create_directory(*picker, value, cx),
             Mode::Restore(snapshot) => self.restore_layout(*snapshot, cx),
-            Mode::Keys | Mode::Appearance => self.finish_appearance(true, cx),
+            Mode::Keys | Mode::Appearance => self.close_settings(cx),
             Mode::Switch(index) => self.commit_switcher(&value, index, cx),
             Mode::Publish(review) => self.accept_review(*review, false, cx),
             Mode::Replace(review) => {
@@ -677,18 +701,8 @@ impl Workspace {
             Mode::Telnet => self.connect_telnet(value, cx),
             Mode::Hex => self.send_hex(&value),
             Mode::Search => self.search(value, cx),
-            Mode::Serial => {
-                let parsed = value
-                    .trim()
-                    .split_once(' ')
-                    .and_then(|(port, n)| n.trim().parse::<u32>().ok().map(|baud| (port, baud)));
-                if let Some((port, baud)) = parsed {
-                    let result = Terminal::serial(port, baud, self.grid.0, self.grid.1);
-                    self.attach(value, result, cx);
-                } else {
-                    self.status = "格式示例  COM3 115200".into();
-                }
-            }
+            Mode::GitFilter(path) => self.git_filter(path, value, cx),
+            Mode::Serial(picker) => self.connect_serial(picker, value, cx),
             Mode::Ssh { .. } => match remote::ssh(&value) {
                 Ok(command) => self.launch_session(
                     format!("SSH  {value}"),
@@ -751,7 +765,7 @@ impl Workspace {
                     self.ask(Mode::Switch(0));
                 }
             }
-            Action::RemoteIntel(definition) => self.ask_intel(definition),
+            Action::RemoteIntel(definition) => self.ask_intel(definition, cx),
             Action::RemoteSearch => self.directory_search(),
             Action::RemoteParent => {
                 if self.section == Section::Remote
@@ -826,6 +840,7 @@ impl Workspace {
                 // Never derive a connection from the terminal title, prompt, or OSC.
                 let host = self.tabs.get(self.active).and_then(|t| match &t.content {
                     Content::Shell(s) => s.reconnect.as_ref().map(|c| c.destination.clone()),
+                    Content::Graph(_) => None,
                     Content::Code(_) => t.remote_file().map(|file| file.host.clone()),
                 });
                 self.prompt = Some(Prompt {
@@ -841,7 +856,7 @@ impl Workspace {
                     .and_then(Tab::remote_file)
                     .is_some() =>
             {
-                self.ask_intel(true);
+                self.ask_intel(true, cx);
             }
             Action::Definition => {
                 self.language(Some(forge_tools::workspace::Feature::Definition), cx)
@@ -901,6 +916,8 @@ impl Workspace {
                 Some((host, bridge::Protocol::Ssh)),
                 cx,
             ),
+            Action::GitGraph => self.open_git(false, cx),
+            Action::GitHistory => self.open_git(true, cx),
             Action::Git => self.launch("Git status".into(), Ok(remote::git_status()), cx),
             Action::Adb => self.launch("ADB".into(), Ok(remote::adb_shell()), cx),
             Action::Split => {
@@ -924,7 +941,7 @@ impl Workspace {
             Action::SerialLog => self.open_serial_log(),
             Action::RememberBoard => self.board_snapshot(true, cx),
             Action::RestoreBoard => self.board_snapshot(false, cx),
-            Action::Serial => self.ask(Mode::Serial),
+            Action::Serial => self.show_serial_picker(cx),
             Action::Search => self.ask(Mode::Search),
             Action::Hit(i) => {
                 if let Some(hit) = self.project.hits.get(i) {
@@ -978,10 +995,12 @@ impl Workspace {
 fn main() {
     let started = std::time::Instant::now();
     let arg = std::env::args_os().nth(1);
-    if arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-bridge"))
-        && std::env::var_os("FORGETERM_BRIDGE_PROBE").is_none()
+    if matches!(
+        arg.as_ref().and_then(|arg| arg.to_str()),
+        Some("--smoke-bridge" | "--smoke-appearance" | "--smoke-editor" | "--smoke-motion")
+    ) && std::env::var_os("FORGETERM_BRIDGE_PROBE").is_none()
     {
-        // Never persist simulated project grants into a user's settings.
+        // Isolate simulated grants and automatically saved UI smoke preferences.
         let sandbox = tempfile::Builder::new()
             .prefix("bridge-probe-")
             .tempdir()
@@ -1005,6 +1024,7 @@ fn main() {
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-lsp"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-backdrop"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-appearance"))
+        || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-motion"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-settings"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-editor"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-hosts"))
@@ -1040,7 +1060,7 @@ fn main() {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(660.), px(420.))),
-                    // The menu row doubles as the caption: it hosts the drag
+                    // The single tab row doubles as the caption and hosts the drag
                     // region and the native min / max / close hit areas.
                     titlebar: Some(TitlebarOptions {
                         title: Some(concat!("ForgeTerm ", env!("CARGO_PKG_VERSION")).into()),
@@ -1053,6 +1073,8 @@ fn main() {
                     let first = startup.map(|startup| startup.finish(app_us));
                     let mut metrics = None;
                     let view = cx.new(|cx| {
+                        cx.on_release(|s: &mut Workspace, cx| s.weather.release(cx))
+                            .detach();
                         let focus = cx.focus_handle();
                         window.focus(&focus);
                         let opts = if smoke {
@@ -1066,11 +1088,17 @@ fn main() {
                             bindings::Bindings::read()
                         };
                         let logging = serial_log::Config::read(smoke);
+                        let recents = if smoke {
+                            Ok(recent::Recents::default())
+                        } else {
+                            recent::Recents::load()
+                        };
                         let settings_warning = opts
                             .as_ref()
                             .err()
                             .or(keymap.as_ref().err())
                             .or(logging.as_ref().err())
+                            .or(recents.as_ref().err())
                             .cloned();
                         let mut s = Workspace {
                             audio: Default::default(),
@@ -1081,13 +1109,16 @@ fn main() {
                             ft_hosts: ft_hosts::Hosts::load().unwrap_or_default(),
                             motion: Default::default(),
                             tab_names: Default::default(),
+                            shapes: Default::default(),
                             file_worker: Default::default(),
                             debugger: Default::default(),
                             language_worker: Default::default(),
                             navigation: Default::default(),
                             theme,
                             saving_theme: false,
-                            appearance: Default::default(),
+                            appearance: appearance::Settings::with_options(
+                                opts.as_ref().copied().unwrap_or_default(),
+                            ),
                             logging: logging.unwrap_or_default(),
                             keys: keymap.unwrap_or_default(),
                             prefs: opts.unwrap_or_default(),
@@ -1095,6 +1126,7 @@ fn main() {
                             sidebar_hidden: false,
                             rail: view::Rail::default(),
                             right_tools,
+                            shortcut_rail: false,
                             welcome: (launch.show && !workbench).then(|| {
                                 welcome::Guide::new(powershell, false).with_right(right_tools)
                             }),
@@ -1120,6 +1152,7 @@ fn main() {
                             split: None,
                             project: project::Project::default(),
                             hub: Default::default(),
+                            recents: recents.unwrap_or_default(),
                             saved: Default::default(),
                             maximized: false,
                             divider_drag: None,
@@ -1130,6 +1163,7 @@ fn main() {
                             ime: Bounds::default(),
                             origin: Point::default(),
                             link_hover: None,
+                            git_drawer: None,
                             terminal_drag: false,
                             edit_drag: None,
                             selection: None,
@@ -1239,6 +1273,9 @@ fn main() {
                                 {
                                     s.status = format!("自动保存布局失败，原布局已保留。{err}");
                                     eprintln!("{}", s.status);
+                                }
+                                if !smoke && let Err(err) = s.recents.save() {
+                                    eprintln!("未能保存最近记录 · {err}");
                                 }
                                 s.audio.shutdown();
                                 true

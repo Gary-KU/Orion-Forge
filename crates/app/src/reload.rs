@@ -124,7 +124,7 @@ impl Workspace {
     fn reload_editor(&self) -> Option<&Editor> {
         match &self.tabs.get(self.active)?.content {
             Content::Code(e) => Some(e),
-            Content::Shell(_) => None,
+            Content::Shell(_) | Content::Graph(_) => None,
         }
     }
 

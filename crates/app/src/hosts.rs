@@ -57,6 +57,15 @@ fn alias_id(id: &str) -> bool {
         .is_some_and(|s| alias_name(s) && !s.bytes().any(|b| b.is_ascii_uppercase()))
 }
 
+pub(crate) fn valid_id(id: &str) -> bool {
+    alias_id(id)
+        || id.strip_prefix("local:").is_some_and(|s| {
+            s.len() == 32
+                && s.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+}
+
 fn validate(label: &str, destination: &str) -> Result<(), String> {
     if label.trim() != label
         || label.len() > 320
@@ -339,14 +348,7 @@ impl HostBook {
             {
                 return Err(INVALID.into());
             }
-            if !alias_id(id)
-                && (hidden
-                    || !id.strip_prefix("local:").is_some_and(|s| {
-                        s.len() == 32
-                            && s.bytes()
-                                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                    }))
-            {
+            if !valid_id(id) || (hidden && !alias_id(id)) {
                 return Err(INVALID.into());
             }
             let edit = if hidden && label.is_empty() && target.is_empty() {

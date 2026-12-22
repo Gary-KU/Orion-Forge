@@ -20,6 +20,153 @@ impl Hub {
     }
 }
 
+/// Only indices are cached. Host identity, destinations and credentials never come from a heading.
+#[derive(Debug, PartialEq)]
+enum Row {
+    Head(String, usize, bool),
+    Host(usize, bool),
+}
+
+#[derive(Default)]
+pub(super) struct HostList {
+    rows: Vec<Row>,
+    count: usize,
+}
+
+/// `gongyulong-113` → (`gongyulong`, `113`). Only a 2–4 digit suffix counts
+/// as a server number, so names like `build-x86` stay as they are.
+pub(crate) fn server_of(label: &str) -> Option<(&str, &str)> {
+    let (user, server) = label.rsplit_once('-')?;
+    (!user.is_empty()
+        && (2..=4).contains(&server.len())
+        && server.bytes().all(|b| b.is_ascii_digit()))
+    .then_some((user, server))
+}
+
+impl Hub {
+    pub(crate) fn expand_for_host(&mut self, label: &str, destination: &str) {
+        let entry = self
+            .entries
+            .iter()
+            .find(|e| !e.hidden && e.destination == destination);
+        let server = server_of(label)
+            .or_else(|| entry.and_then(|e| server_of(&e.label)))
+            .or_else(|| server_of(destination));
+        if let Some((_, server)) = server {
+            self.collapsed = false;
+            if self.expanded.insert(server.to_owned()) {
+                self.refresh_groups(None);
+            }
+        }
+    }
+
+    // Rebuild only on input or host changes, never on each terminal repaint.
+    // Match after grouping, so a single match still shows its server heading.
+    pub(super) fn refresh_groups(&mut self, recent: Option<&str>) {
+        let mut groups = std::collections::HashMap::<_, Vec<usize>>::new();
+        for (i, item) in self.entries.iter().enumerate() {
+            if !item.hidden
+                && let Some((_, server)) = server_of(&item.label)
+            {
+                groups.entry(server).or_default().push(i);
+            }
+        }
+        if !self.groups_initialized {
+            let first = self
+                .entries
+                .iter()
+                .filter(|e| !e.hidden)
+                .filter_map(|e| server_of(&e.label).map(|(_, k)| k))
+                .find(|k| groups[k].len() > 1);
+            if let Some(first) = first {
+                if !groups
+                    .iter()
+                    .any(|(k, m)| m.len() > 1 && self.expanded.contains(*k))
+                {
+                    let server = recent
+                        .and_then(|id| self.entries.iter().find(|e| !e.hidden && e.id == id))
+                        .and_then(|e| server_of(&e.label))
+                        .map(|(_, k)| k)
+                        .filter(|k| groups[k].len() > 1)
+                        .unwrap_or(first);
+                    self.expanded.insert(server.to_owned());
+                }
+                self.groups_initialized = true;
+            }
+        }
+        let list = &mut self.host_list;
+        list.rows.clear();
+        list.count = 0;
+        let filter = &self.drawer;
+        let matches =
+            |item: &HostEntry| filter.matches(&[&item.label, &item.destination, "SSH 主机"]);
+        for (i, item) in self.entries.iter().enumerate() {
+            if item.hidden {
+                continue;
+            }
+            if let Some((_, server)) = server_of(&item.label) {
+                let Some(mut members) = groups.remove(server) else {
+                    continue;
+                };
+                if members.len() > 1 {
+                    members.retain(|&id| matches(&self.entries[id]));
+                    if !members.is_empty() {
+                        let open = filter.active() || self.expanded.contains(server);
+                        list.count += members.len();
+                        list.rows
+                            .push(Row::Head(server.into(), members.len(), open));
+                        if open {
+                            list.rows
+                                .extend(members.into_iter().map(|id| Row::Host(id, true)));
+                        }
+                    }
+                    continue;
+                }
+            }
+            if matches(item) {
+                list.rows.push(Row::Host(i, false));
+                list.count += 1;
+            }
+        }
+    }
+}
+
+/// A stable hue per server so the same machine always reads the same colour.
+fn server_tint(p: theme::Palette, key: &str) -> u32 {
+    let hash = key
+        .bytes()
+        .fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
+    let ansi = p.ansi();
+    [p.accent, p.info, p.ok, p.warn, ansi[5], ansi[6]][(hash % 6) as usize]
+}
+
+/// Two-letter rounded-square badge: faster to recognise than a generic icon.
+fn monogram(p: theme::Palette, name: &str, server: &str) -> Div {
+    let tint = if server.is_empty() {
+        p.secondary
+    } else {
+        server_tint(p, server)
+    };
+    let letters: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase();
+    div()
+        .flex_none()
+        .size(px(22.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(crate::view::R_SM))
+        .bg(rgba((tint << 8) | 0x2e))
+        .text_color(rgb(tint))
+        .text_size(px(10.))
+        .font_weight(FontWeight::BOLD)
+        .child(letters)
+}
+
 #[derive(Clone)]
 pub(crate) struct HostDrag {
     id: String,
@@ -65,25 +212,34 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.theme.palette();
-        let n = self.hub.entries.iter().filter(|e| !e.hidden).count();
-        let collapsed = self.hub.collapsed;
+        let n = self.hub.host_list.count;
+        let searching = self.hub.drawer.active();
+        if n == 0 && searching {
+            return side;
+        }
+        let collapsed = self.hub.collapsed && !searching;
         let title = div()
             .id("ssh-group")
             .flex()
             .items_center()
             .gap_1()
             .flex_1()
-            .h(px(28.))
+            .h(px(32.))
             .text_color(rgb(p.secondary))
             .text_size(px(12.))
-            .cursor_pointer()
-            .hover(move |d| d.text_color(rgb(p.primary)))
-            .child(self.motion.chevron(!collapsed, 14., p.secondary, |b| {
-                matches!(b, crate::motion::Branch::Hosts)
-            }))
+            .when(!searching, |d| {
+                d.cursor_pointer()
+                    .hover(move |d| d.text_color(rgb(p.primary)))
+                    .child(self.motion.chevron(!collapsed, 16., p.secondary, |b| {
+                        matches!(b, crate::motion::Branch::Hosts)
+                    }))
+            })
             .child("SSH 主机")
             .child(div().ml_1().font_family(fonts::mono()).child(n.to_string()))
-            .on_click(cx.listener(|s, _, _, cx| {
+            .on_click(cx.listener(move |s, _, _, cx| {
+                if searching {
+                    return;
+                }
                 s.hub.collapsed = !s.hub.collapsed;
                 s.motion
                     .disclose(crate::motion::Branch::Hosts, !s.hub.collapsed);
@@ -108,11 +264,12 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(26.))
-                    .rounded(px(5.))
+                    .size(px(32.))
+                    .flex_none()
+                    .rounded(px(crate::view::R_SM + 2.))
                     .cursor_pointer()
                     .hover(move |d| d.bg(rgb(p.hover)))
-                    .child(icon(glyph, 15., p.secondary))
+                    .child(icon(glyph, 16., p.secondary))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         w.focus(&s.focus);
                         s.hub_action(op.clone(), cx);
@@ -160,6 +317,8 @@ impl Workspace {
             );
         }
         let view = self.motion.session_viewport();
+        let items = &self.hub.host_list.rows;
+        let n = items.len();
         let start = (((view.start - *top) / row_h).floor() as usize)
             .saturating_sub(2)
             .min(n);
@@ -171,15 +330,84 @@ impl Workspace {
         if start > 0 {
             side = side.child(gap(start));
         }
-        for (i, entry) in self
-            .hub
-            .entries
-            .iter()
-            .filter(|e| !e.hidden)
-            .enumerate()
-            .take(end)
-            .skip(start)
-        {
+        for (pos, item) in items.iter().enumerate().take(end).skip(start) {
+            let (i, entry, short) = match item {
+                Row::Head(key, count, open) => {
+                    let tint = server_tint(p, key);
+                    let key_for_click = key.clone();
+                    side = side.child(
+                        div()
+                            .id(("host-group", pos))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .h(px(row_h))
+                            .mx(px(8.))
+                            .pl(px(8.))
+                            .pr(px(12.))
+                            .gap(px(8.))
+                            .rounded(px(crate::view::R_MD))
+                            .when(!searching, |d| {
+                                d.cursor_pointer()
+                                    .hover(move |d| d.bg(rgb(p.hover)))
+                                    .child(icon(
+                                        if *open { "down" } else { "right" },
+                                        16.,
+                                        p.secondary,
+                                    ))
+                            })
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .px(px(6.))
+                                    .h(px(20.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(crate::view::R_SM))
+                                    .bg(rgba((tint << 8) | 0x2e))
+                                    .text_color(rgb(tint))
+                                    .text_size(px(11.))
+                                    .font_family(fonts::mono())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(key.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(p.secondary))
+                                    .child("服务器"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_family(fonts::mono())
+                                    .text_color(rgb(p.muted))
+                                    .child(count.to_string()),
+                            )
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                if searching {
+                                    return;
+                                }
+                                if !s.hub.expanded.remove(&key_for_click) {
+                                    s.hub.expanded.insert(key_for_click.clone());
+                                }
+                                s.hub.refresh_groups(None);
+                                cx.notify();
+                            })),
+                    );
+                    continue;
+                }
+                Row::Host(i, grouped) => {
+                    let entry = &self.hub.entries[*i];
+                    let short = if *grouped {
+                        server_of(&entry.label).map(|(name, _)| name)
+                    } else {
+                        None
+                    };
+                    (*i, entry, short)
+                }
+            };
             let drag = HostDrag {
                 id: entry.id.clone(),
                 label: entry.label.clone(),
@@ -198,9 +426,10 @@ impl Workspace {
                 .flex_none()
                 .items_center()
                 .h(px(row_h))
-                .mx(px(9.))
+                .mx(px(8.))
                 .px(px(3.))
-                .rounded(px(6.))
+                .when(short.is_some(), |d| d.pl(px(14.)))
+                .rounded(px(crate::view::R_MD))
                 .hover(move |d| d.bg(rgb(p.hover)))
                 .drag_over::<HostDrag>(move |d, info, _, _| {
                     if info.index == i {
@@ -229,7 +458,7 @@ impl Workspace {
                     div()
                         .id("grip")
                         .flex_none()
-                        .w(px(21.))
+                        .w(px(32.))
                         .h_full()
                         .flex()
                         .items_center()
@@ -237,7 +466,7 @@ impl Workspace {
                         .cursor_move()
                         .opacity(0.)
                         .group_hover("host-row", |s| s.opacity(1.))
-                        .child(icon("grip", 14., p.muted))
+                        .child(icon("grip", 16., p.muted))
                         .on_drag(drag, |info, _, _, cx| cx.new(|_| info.clone())),
                 )
                 .child(
@@ -250,14 +479,10 @@ impl Workspace {
                         .items_center()
                         .gap(px(8.))
                         .cursor_pointer()
-                        .child(icon(
-                            "server",
-                            15.,
-                            if entry.modified || !entry.imported {
-                                p.accent
-                            } else {
-                                p.secondary
-                            },
+                        .child(monogram(
+                            p,
+                            short.unwrap_or(&entry.label),
+                            server_of(&entry.label).map_or("", |(_, s)| s),
                         ))
                         .child(
                             div()
@@ -267,7 +492,7 @@ impl Workspace {
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .font_family(fonts::mono())
-                                .child(crate::view::labels::fit(&entry.label, 17)),
+                                .child(crate::view::labels::fit(short.unwrap_or(&entry.label), 17)),
                         )
                         .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                             if s.prompt.is_some()
@@ -286,9 +511,9 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(25.))
+                        .size(px(32.))
                         .flex_none()
-                        .rounded(px(5.))
+                        .rounded(px(crate::view::R_SM + 2.))
                         .cursor_pointer()
                         .opacity(0.)
                         .group_hover("host-row", |s| s.opacity(1.))
@@ -327,8 +552,115 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, Hub, Instant};
+    use super::{Duration, Hub, Instant, Row, server_of};
+    use crate::hosts::HostEntry;
     use gpui::{ClickEvent, MouseClickEvent, point, px};
+
+    fn entry(label: &str) -> HostEntry {
+        HostEntry {
+            id: label.into(),
+            label: label.into(),
+            destination: label.into(),
+            imported: true,
+            hidden: false,
+            modified: false,
+        }
+    }
+
+    #[test]
+    fn hosts_group_by_server_suffix_in_list_order() {
+        assert_eq!(server_of("gongyulong-113"), Some(("gongyulong", "113")));
+        assert_eq!(server_of("build-x86"), None);
+        assert_eq!(server_of("-113"), None);
+        assert_eq!(server_of("a-1"), None);
+        let mut hub = Hub {
+            entries: [
+                "daibaoye-113",
+                "gongyulong-112",
+                "gongyulong-113",
+                "timfeng-212",
+                "nas",
+            ]
+            .map(entry)
+            .into(),
+            ..Default::default()
+        };
+        hub.refresh_groups(None);
+        assert_eq!(
+            hub.host_list.rows,
+            [
+                Row::Head("113".into(), 2, true),
+                Row::Host(0, true),
+                Row::Host(2, true),
+                Row::Host(1, false),
+                Row::Host(3, false),
+                Row::Host(4, false)
+            ]
+        );
+        // An intentional fold survives a refresh.
+        hub.expanded.clear();
+        hub.refresh_groups(None);
+        assert_eq!(
+            hub.host_list.rows,
+            [
+                Row::Head("113".into(), 2, false),
+                Row::Host(1, false),
+                Row::Host(3, false),
+                Row::Host(4, false)
+            ]
+        );
+        hub.entries = ["a-112", "b-113", "c"].map(entry).into();
+        hub.refresh_groups(None);
+        assert_eq!(
+            hub.host_list.rows,
+            [
+                Row::Host(0, false),
+                Row::Host(1, false),
+                Row::Host(2, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn recent_group_wins_then_other_connections_reveal_their_own_group() {
+        let mut hub = Hub {
+            entries: ["a-113", "dev-112", "b-113", "build-112"].map(entry).into(),
+            ..Default::default()
+        };
+        hub.refresh_groups(Some("build-112"));
+        assert!(hub.expanded.contains("112") && !hub.expanded.contains("113"));
+        hub.expand_for_host("other label", "a-113");
+        assert_eq!(hub.host_list.rows[0], Row::Head("113".into(), 2, true));
+        assert!(hub.expanded.contains("112"));
+    }
+
+    #[test]
+    fn session_filter_expands_matches_without_changing_fold_or_exposing_hidden_hosts() {
+        let mut hub = Hub {
+            entries: ["a-113", "编译-113", "b-113"].map(entry).into(),
+            ..Default::default()
+        };
+        hub.entries[1].destination = "USER@Build".into();
+        hub.entries[2].hidden = true;
+        hub.refresh_groups(None);
+        hub.expanded.clear();
+        hub.drawer.value = "编译 build".into();
+        hub.drawer.update_terms();
+        hub.refresh_groups(None);
+        assert_eq!(
+            hub.host_list.rows,
+            [Row::Head("113".into(), 1, true), Row::Host(1, true)]
+        );
+        assert_eq!(hub.host_list.count, 1);
+        hub.drawer.value = "113".into();
+        hub.drawer.update_terms();
+        hub.refresh_groups(None);
+        assert_eq!(hub.host_list.count, 2);
+        hub.drawer.value.clear();
+        hub.drawer.update_terms();
+        hub.refresh_groups(None);
+        assert_eq!(hub.host_list.rows, [Row::Head("113".into(), 2, false)]);
+    }
 
     fn click(y: f32, count: usize) -> ClickEvent {
         let mut mouse = MouseClickEvent::default();
@@ -342,7 +674,7 @@ mod tests {
     #[test]
     fn host_reflow_cannot_retarget_a_repeated_click() {
         let now = Instant::now();
-        for row in [30., 35.] {
+        for row in [32., 35.] {
             let mut hub = Hub::default();
             // Opening SSH from a local tab adds a tab row and a project button.
             let y = 4.5 * row;

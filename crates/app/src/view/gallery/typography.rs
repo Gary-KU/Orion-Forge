@@ -35,7 +35,14 @@ static KERNEL: LazyLock<[Parts; 2]> = LazyLock::new(|| {
 
 // Use the workspace's text painter and logical grid. StyledText would use the
 // unrounded advance and make the caret drift away from its real column.
-fn sample(p: Palette, face: Face, editor: bool, numbers: bool, cursor: u8) -> Div {
+fn sample(
+    p: Palette,
+    face: Face,
+    editor: bool,
+    numbers: bool,
+    cursor: u8,
+    shapes: crate::view::Shapes,
+) -> Div {
     let cell = face.cell();
     let height = f32::from(face.height);
     div()
@@ -47,6 +54,8 @@ fn sample(p: Palette, face: Face, editor: bool, numbers: bool, cursor: u8) -> Di
             canvas(
                 |_, _, _| (),
                 move |bounds, _, w, cx| {
+                    let mut cache = shapes.borrow_mut();
+                    cache.begin(w.scale_factor());
                     let at = |row: usize, col: usize| {
                         bounds.origin + point(px(cell * col as f32), px(height * row as f32))
                     };
@@ -54,7 +63,7 @@ fn sample(p: Palette, face: Face, editor: bool, numbers: bool, cursor: u8) -> Di
                         for (i, parts) in KERNEL.iter().enumerate() {
                             let mut col = 0;
                             if numbers {
-                                paint_text(
+                                cache.paint_text(
                                     &(46 + i).to_string(),
                                     p.secondary,
                                     at(i, 0),
@@ -65,16 +74,23 @@ fn sample(p: Palette, face: Face, editor: bool, numbers: bool, cursor: u8) -> Di
                                 col = 3;
                             }
                             for (part, class) in parts {
-                                paint_text(part, p.ink(*class, true), at(i, col), face, w, cx);
+                                cache.paint_text(
+                                    part,
+                                    p.ink(*class, true),
+                                    at(i, col),
+                                    face,
+                                    w,
+                                    cx,
+                                );
                                 col += part.len(); // ASCII-only sample.
                             }
                         }
                     } else {
                         let a = p.ansi();
-                        paint_text("i2c:", a[12], at(0, 0), face, w, cx);
-                        paint_text(GLYPHS, p.primary, at(0, 5), face, w, cx);
-                        paint_text("$", a[10], at(1, 0), face, w, cx);
-                        paint_text(COMMAND, p.primary, at(1, 2), face, w, cx);
+                        cache.paint_text("i2c:", a[12], at(0, 0), face, w, cx);
+                        cache.paint_text(GLYPHS, p.primary, at(0, 5), face, w, cx);
+                        cache.paint_text("$", a[10], at(1, 0), face, w, cx);
+                        cache.paint_text(COMMAND, p.primary, at(1, 2), face, w, cx);
                         let pos = at(1, COMMAND.len() + 2);
                         let (x, y) = (f32::from(pos.x), f32::from(pos.y));
                         let caret = match cursor {
@@ -99,10 +115,11 @@ impl Workspace {
         let value = if line_height { face.height } else { face.size };
         let button = |delta| {
             let next = step(face, line_height, delta);
-            let id = (line_height as usize) * 2 + usize::from(delta > 0);
+            let id =
+                usize::from(editor) * 4 + usize::from(line_height) * 2 + usize::from(delta > 0);
             div()
                 .id(("type-step", id))
-                .size(px(26.))
+                .size(px(32.))
                 .rounded(px(6.))
                 .flex()
                 .items_center()
@@ -123,20 +140,18 @@ impl Workspace {
         div()
             .flex()
             .items_center()
-            .gap_3()
+            .gap(px(8.))
             .child(if line_height { "行高" } else { "字号" })
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .rounded(px(7.))
+                    .rounded_full()
                     .bg(rgb(p.canvas))
-                    .border_1()
-                    .border_color(rgba(p.edge))
                     .child(button(-1))
                     .child(
                         div()
-                            .w(px(56.))
+                            .w(px(46.))
                             .flex()
                             .justify_center()
                             .text_size(px(12.))
@@ -152,10 +167,17 @@ impl Workspace {
         let p = self.theme.palette();
         let h = if compact { 35. } else { 38. };
         let height = f32::from(face.height);
-        let preview = row(p, height * 2. + if compact { 12. } else { 24. }, false)
+        let preview = row(height * 2. + if compact { 12. } else { 24. })
             .bg(rgb(p.canvas))
-            .rounded_t(px(9.))
-            .child(sample(p, face, editor, ty.numbers, self.prefs.cursor))
+            .rounded_t(px(R_LG))
+            .child(sample(
+                p,
+                face,
+                editor,
+                ty.numbers,
+                self.prefs.cursor,
+                self.shapes.clone(),
+            ))
             .child(
                 div()
                     .flex_none()
@@ -174,56 +196,53 @@ impl Workspace {
                     })
                     .child(format!("每格 {} × {} px", face.cell(), face.height)),
             );
-        let mut controls = group(p).child(preview);
-        for (line, names) in Face::FAMILIES.chunks(4).enumerate() {
-            let mut families = row(p, h, line == 0).child(
-                div()
-                    .w(px(if compact { 40. } else { 68. }))
-                    .child(if line == 0 { "字体" } else { "" }),
-            );
-            for (column, name) in names.iter().enumerate() {
-                let i = line * 4 + column;
-                let selected = Face {
-                    family: i as u8,
-                    ..face
-                };
-                families = families.child(self.chip(
-                    100 + i,
-                    name,
-                    face == selected,
-                    Choice::Face(editor, selected),
-                    cx,
-                ));
-            }
-            controls = controls.child(families);
+
+        let offset = if editor { 120 } else { 100 };
+        let mut families = row(h).flex_wrap();
+        for (i, name) in Face::FAMILIES.iter().enumerate() {
+            let selected = Face {
+                family: i as u8,
+                ..face
+            };
+            families = families.child(self.chip(
+                offset + i,
+                name,
+                face == selected,
+                Choice::Face(editor, selected),
+                cx,
+            ));
         }
-        let metrics = row(p, h, true)
+        let metrics = row(h)
+            .gap(px(16.))
+            .flex_wrap()
             .child(self.metric(face, editor, false, cx))
-            .child(div().w(px(if compact { 22. } else { 42. })))
-            .child(self.metric(face, editor, true, cx))
-            .child(div().flex_1())
+            .child(self.metric(face, editor, true, cx));
+        let presets = row(h)
             .child(self.chip(
-                111,
+                offset + 11,
                 "紧凑 · 13/15",
                 face == Face::COMPACT,
                 Choice::Face(editor, Face::COMPACT),
                 cx,
             ))
             .child(self.chip(
-                110,
+                offset + 10,
                 "还原字体",
                 face == Face::for_pane(editor),
                 Choice::Face(editor, Face::for_pane(editor)),
                 cx,
             ));
-        controls.child(metrics)
+        group(p)
+            .child(preview)
+            .child(families)
+            .child(metrics)
+            .child(presets)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use core::prelude::v1::test;
+    use super::{Face, step};
 
     #[test]
     fn steppers_follow_zoom_and_preserve_valid_line_height() {

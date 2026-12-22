@@ -24,6 +24,13 @@ pub(crate) enum Sky {
     Cloud,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Recipe {
+    seed: u32,
+    sky: Sky,
+    light: bool,
+}
+
 struct Active {
     sky: Sky,
     start: Instant,
@@ -35,6 +42,9 @@ struct Active {
 
 pub(crate) struct Weather {
     event: Option<Active>,
+    // Only one CPU job per window. Repeated triggers replace the desired
+    // event, without adding work to the executor's queue.
+    in_flight: bool,
     expired: Vec<Arc<RenderImage>>,
     seed: u32,
 }
@@ -46,6 +56,7 @@ impl Default for Weather {
             .map_or(0x2545_f491, |d| d.subsec_nanos() | 1);
         Self {
             event: None,
+            in_flight: false,
             expired: Vec::new(),
             seed,
         }
@@ -80,8 +91,7 @@ fn luminance(rgb: u32) -> f32 {
 }
 
 fn hash2(seed: u32, x: i32, y: i32) -> f32 {
-    let v = seed
-        .wrapping_add((x as u32).wrapping_mul(0x9e37_79b9))
+    let v = seed.wrapping_add((x as u32).wrapping_mul(0x9e37_79b9))
         ^ (y as u32).wrapping_mul(0x8da6_b343);
     let v = (v ^ (v >> 16)).wrapping_mul(0x7feb_352d);
     let v = (v ^ (v >> 15)).wrapping_mul(0x846c_a68b);
@@ -155,12 +165,26 @@ fn paint_aurora(seed: u32, light: bool) -> RgbaImage {
         (0.50, 0.08, 1.7, ph1, 0.42, 1.0),
         (0.39, 0.07, 2.2, ph2, 0.36, 0.62),
     ];
+    // Horizontal noise and ribbon profiles depend only on x. Keep rows
+    // contiguous in memory, but sample the two hems just once per column.
+    let columns: Vec<_> = (0..AURORA_W)
+        .map(|x| {
+            let u = x as f32 / (AURORA_W - 1) as f32;
+            let edge_h = (u * PI).sin().max(0.).powf(1.35);
+            let bands: [_; 2] = std::array::from_fn(|k| {
+                let (base_y, amp, freq, ph, height, weight) = ribbons[k];
+                let s = seed.wrapping_add(k as u32 * 4099);
+                let wave = (u * freq * PI + ph).sin() * amp
+                    + (fbm(s, (u + shift_x) * 2.4, 0.5, 3) - 0.5) * 0.12;
+                (s, base_y + wave, height, weight)
+            });
+            (u, edge_h, bands)
+        })
+        .collect();
     for y in 0..AURORA_H {
         let v = y as f32 / (AURORA_H - 1) as f32;
         let edge_v = smooth(v / 0.14) * smooth((1. - v) / 0.14);
-        for x in 0..AURORA_W {
-            let u = x as f32 / (AURORA_W - 1) as f32;
-            let edge_h = (u * PI).sin().max(0.).powf(1.35);
+        for (x, &(u, edge_h, ref bands)) in columns.iter().enumerate() {
             let env = edge_h * edge_v;
             if env <= 0.001 {
                 continue;
@@ -168,11 +192,7 @@ fn paint_aurora(seed: u32, light: bool) -> RgbaImage {
             let warp = (fbm(seed, u * 3.1, v * 1.4, 3) - 0.5) * 0.09;
             let mut total_a = 0f32;
             let mut color_acc = [0f32; 3];
-            for (k, &(base_y, amp, freq, ph, height, weight)) in ribbons.iter().enumerate() {
-                let s = seed.wrapping_add(k as u32 * 4099);
-                let wave = (u * freq * PI + ph).sin() * amp
-                    + (fbm(s, (u + shift_x) * 2.4, 0.5, 3) - 0.5) * 0.12;
-                let hem = base_y + wave;
+            for &(s, hem, height, weight) in bands {
                 // Positive above the lower rim, negative below it.
                 let above = hem - (v + warp * 0.35);
                 let band = if above >= 0. {
@@ -202,7 +222,7 @@ fn paint_aurora(seed: u32, light: bool) -> RgbaImage {
             if total_a > 0.003 {
                 let rgb = std::array::from_fn(|i| color_acc[i] / total_a);
                 let final_a = (1. - (-total_a * 1.35).exp()) * peak * env;
-                put_bgra(&mut img, x, y, rgb, final_a);
+                put_bgra(&mut img, x as u32, y, rgb, final_a);
             }
         }
     }
@@ -288,16 +308,82 @@ impl Weather {
             .is_some_and(|e| e.start.elapsed() < e.length)
     }
 
-    /// The background layer for this frame, or `None` when the sky is calm.
-    /// `reduced` replaces motion with a brief change of light only.
-    pub(crate) fn layer<V: 'static>(
+    fn request(&mut self, light: bool, reduced: bool) -> Option<Recipe> {
+        let e = self.event.as_mut()?;
+        let desired = (!reduced).then_some(light);
+        if e.light != desired {
+            e.light = desired;
+            if let Some(old) = e.texture.take() {
+                self.expired.push(old);
+            }
+        }
+        if reduced || e.texture.is_some() || self.in_flight {
+            return None;
+        }
+        self.in_flight = true;
+        Some(Recipe {
+            seed: e.seed,
+            sky: e.sky,
+            light,
+        })
+    }
+
+    fn finish(&mut self, recipe: Recipe, pixels: RgbaImage) {
+        self.in_flight = false;
+        // A different command, theme, or reduced-motion setting can win
+        // while the CPU job is running. Stale pixels never reach the atlas.
+        if let Some(e) = self.event.as_mut()
+            && e.seed == recipe.seed
+            && e.sky == recipe.sky
+            && e.light == Some(recipe.light)
+        {
+            e.texture = Some(Arc::new(RenderImage::new([Frame::new(pixels)])));
+            e.start = Instant::now();
+        }
+    }
+
+    // The native motion smoke test observes lifetime without retaining images.
+    pub(crate) fn texture_probe(&self) -> Option<(Sky, std::sync::Weak<RenderImage>)> {
+        let event = self.event.as_ref()?;
+        Some((event.sky, Arc::downgrade(event.texture.as_ref()?)))
+    }
+
+    pub(crate) fn release(&mut self, cx: &mut App) {
+        if let Some(tex) = self.event.take().and_then(|e| e.texture) {
+            cx.drop_image(tex, None);
+        }
+        for tex in self.expired.drain(..) {
+            cx.drop_image(tex, None);
+        }
+    }
+
+    /// Waiting for pixels needs no animation frames. Completion only holds
+    /// a weak entity handle, so closing the window cannot resurrect a layer.
+    pub(crate) fn layer(
         &mut self,
         p: Palette,
         reduced: bool,
-        cx: &mut Context<V>,
+        cx: &mut Context<crate::Workspace>,
     ) -> Option<Div> {
+        let light = luminance(p.canvas) > 0.5;
+        if let Some(recipe) = self.request(light, reduced) {
+            let job = cx.background_executor().spawn(async move {
+                match recipe.sky {
+                    Sky::Aurora => paint_aurora(recipe.seed, recipe.light),
+                    Sky::Cloud => paint_cloud(recipe.seed, recipe.light),
+                }
+            });
+            cx.spawn(async move |this, cx| {
+                let pixels = job.await;
+                let _ = this.update(cx, |s, cx| {
+                    s.weather.finish(recipe, pixels);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         if !self.expired.is_empty() {
-            let old: Vec<_> = self.expired.drain(..).collect();
+            let old = std::mem::take(&mut self.expired);
             cx.defer(move |cx| {
                 for tex in old {
                     cx.drop_image(tex, None);
@@ -305,6 +391,9 @@ impl Weather {
             });
         }
         let active = self.event.as_ref()?;
+        if !reduced && active.texture.is_none() {
+            return None;
+        }
         let elapsed = active.start.elapsed();
         let length = if reduced {
             active.length.min(Duration::from_millis(1400))
@@ -318,28 +407,9 @@ impl Weather {
             return None;
         }
         let t = elapsed.as_secs_f32() / length.as_secs_f32();
-        let light = luminance(p.canvas) > 0.5;
         let sky = active.sky;
         let seed = active.seed;
-        if !reduced
-            && self
-                .event
-                .as_ref()
-                .is_some_and(|e| e.texture.is_none() || e.light != Some(light))
-        {
-            let img = match sky {
-                Sky::Aurora => paint_aurora(seed, light),
-                Sky::Cloud => paint_cloud(seed, light),
-            };
-            let tex = Arc::new(RenderImage::new([Frame::new(img)]));
-            if let Some(e) = self.event.as_mut() {
-                if let Some(prev) = e.texture.replace(tex) {
-                    cx.defer(move |cx| cx.drop_image(prev, None));
-                }
-                e.light = Some(light);
-            }
-        }
-        let tex = self.event.as_ref().and_then(|e| e.texture.clone());
+        let tex = active.texture.clone();
         let mut layer = div().absolute().inset_0().overflow_hidden();
         match sky {
             Sky::Aurora => {
@@ -434,6 +504,32 @@ mod tests {
         }
         w.event.as_mut().unwrap().start = Instant::now() - Duration::from_secs(10);
         assert!(!w.active());
+    }
+
+    #[test]
+    fn bursts_and_theme_changes_discard_stale_pixels_before_upload() {
+        let mut w = Weather::default();
+        let pixels = || image::RgbaImage::new(2, 2);
+        w.trigger(Sky::Aurora);
+        let old = w.request(false, false).unwrap();
+        for _ in 0..32 {
+            w.trigger(Sky::Cloud);
+            assert!(w.request(false, false).is_none());
+        }
+        w.finish(old, pixels());
+        assert!(w.event.as_ref().unwrap().texture.is_none());
+        let dark = w.request(false, false).unwrap();
+        assert!(w.request(true, false).is_none());
+        w.finish(dark, pixels());
+        assert!(w.event.as_ref().unwrap().texture.is_none());
+        let light = w.request(true, false).unwrap();
+        w.finish(light, pixels());
+        assert!(w.event.as_ref().unwrap().texture.is_some());
+        assert!(w.request(true, false).is_none());
+        assert!(w.request(true, true).is_none());
+        assert_eq!(w.expired.len(), 1);
+        assert!(w.event.as_ref().unwrap().texture.is_none());
+        assert!(!w.in_flight);
     }
 
     #[test]

@@ -90,16 +90,30 @@ impl OwnedWindow {
         self.thread();
         let scale = unsafe { GetDpiForWindow(self.hwnd) } as f32 / 96.;
         let at = |x: f32| packed((x * scale).round() as i32, (230. * scale).round() as i32);
-        self.send(WM_MOUSEMOVE, 0, at(238.));
-        self.send(WM_LBUTTONDOWN, 1, at(238.));
+        self.send(WM_MOUSEMOVE, 0, at(300.));
+        self.send(WM_LBUTTONDOWN, 1, at(300.));
         sleep(Duration::from_millis(130));
-        self.send(WM_MOUSEMOVE, 1, at(362.));
+        self.send(WM_MOUSEMOVE, 1, at(410.));
         sleep(Duration::from_millis(130));
-        self.send(WM_LBUTTONUP, 0, at(362.));
+        self.send(WM_LBUTTONUP, 0, at(410.));
         sleep(Duration::from_millis(130));
-        self.hit(260, 16, HTCAPTION);
-        self.hit(384, 16, HTCLIENT);
-        eprintln!("sidebar_drag=238->362 menu_relocated=true");
+        self.hit(350, 20, HTCAPTION);
+        self.hit(390, 20, HTCLIENT);
+        self.hit(520, 20, HTCLIENT);
+        let click = |x: f32, y: f32| {
+            let pos = packed((x * scale).round() as i32, (y * scale).round() as i32);
+            self.send(WM_MOUSEMOVE, 0, pos);
+            self.send(WM_LBUTTONDOWN, 1, pos);
+            self.send(WM_LBUTTONUP, 0, pos);
+            sleep(Duration::from_millis(180));
+        };
+        click(390., 20.); // collapse the drawer, leaving the activity rail
+        self.hit(100, 20, HTCLIENT);
+        self.hit(350, 20, HTCAPTION);
+        click(26., 80.); // sessions icon opens the drawer at its remembered width
+        self.hit(100, 20, HTCAPTION);
+        self.hit(520, 20, HTCLIENT);
+        eprintln!("sidebar_drag=300->410 drawer_and_tab_relocated=true collapse_reopen=true");
     }
 }
 
@@ -145,11 +159,12 @@ fn caption_regions_double_click_and_navigation_resize() {
         w.hit(-68, 16, HTMAXBUTTON);
         w.hit(-114, 16, HTMINBUTTON);
         if !welcome {
-            w.hit(260, 16, HTCLIENT);
-            w.hit(202, 40, HTCLIENT);
-            w.hit(100, 33, HTCAPTION);
-            w.hit(350, 55, HTCLIENT);
-            w.hit(690, 55, HTCAPTION);
+            w.hit(26, 20, HTCLIENT); // application menu
+            w.hit(100, 20, HTCAPTION); // drawer title
+            w.hit(278, 20, HTCLIENT); // collapse button
+            w.hit(350, 20, HTCLIENT); // active tab
+            w.hit(520, 20, HTCAPTION); // free tail, before resizing
+            w.hit(690, 55, HTCLIENT); // terminal below the single row
         }
         let point = w.hit(690, 16, HTCAPTION);
         w.send(WM_NCLBUTTONDBLCLK, HTCAPTION as usize, point);

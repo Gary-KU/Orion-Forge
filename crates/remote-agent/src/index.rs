@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const INVALID: &str = "索引请求或响应无效，请检查代理版本、项目路径和输入";
 const OFFLINE: &str = "索引代理不可用，请核对 SSH 公钥、主机密钥与 ~/.local/bin/forge-remote-agent（需 --index-stdio）";
 const DATABASE: &str = "缺少 compile_commands.json · Kernel 运行 scripts/clang-tools/gen_compile_commands.py，AOSP 构建设置 SOONG_GEN_COMPDB=1";
@@ -79,7 +79,7 @@ fn semantic_tools(
         Provider::Ctags => Err(INVALID.into()),
     }
 }
-fn relative(s: &str) -> bool {
+pub(crate) fn relative(s: &str) -> bool {
     !s.starts_with('/')
         && s.len() <= 1024
         && printable(s)
@@ -108,6 +108,7 @@ pub struct Document {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Action {
+    Git(crate::git::Query),
     Probe,
     Build(String),
     Outline(String),
@@ -119,8 +120,19 @@ pub enum Action {
     },
 }
 impl Action {
+    fn git_only(&self) -> bool {
+        matches!(self, Self::Git(_))
+    }
+    fn accepts_paths(&self, paths: &Paths) -> bool {
+        if self.git_only() {
+            *paths == Paths::default()
+        } else {
+            paths.valid()
+        }
+    }
     fn valid(&self) -> bool {
         match self {
+            Self::Git(query) => query.valid(),
             Self::Probe => true,
             Self::Build(m) => valid_module(m),
             Self::Outline(file) => relative(file),
@@ -157,6 +169,7 @@ pub struct Matches {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum ResultSet {
+    Git(crate::git::Reply),
     Probe(Box<Report>),
     Built(String),
     Matches(Matches),
@@ -166,6 +179,7 @@ fn short(s: &str) -> bool {
 }
 fn valid_reply(action: &Action, result: &ResultSet) -> bool {
     match (action, result) {
+        (Action::Git(query), ResultSet::Git(reply)) => reply.valid_for(query),
         (Action::Probe, ResultSet::Probe(report)) => report.valid(),
         (Action::Build(_), ResultSet::Built(s)) => short(s),
         (
@@ -213,6 +227,14 @@ struct Request {
     scope: Scope,
     action: Action,
 }
+impl Request {
+    fn bind(&self, binding: &mut Option<(Scope, bool)>) -> bool {
+        // A Git-only pipe cannot be repurposed to launch language tools.
+        let git_only = self.action.git_only();
+        let (scope, git) = binding.get_or_insert_with(|| (self.scope.clone(), git_only));
+        scope == &self.scope && *git == git_only
+    }
+}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Response {
@@ -225,6 +247,7 @@ struct Link {
     process: ToolProcess,
     project: ProjectRoot,
     paths: Paths,
+    git_only: bool,
     last: Instant,
 }
 #[derive(Default)]
@@ -252,15 +275,17 @@ impl Client {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000);
         }
-        if !action.valid() || !paths.valid() {
+        if !action.valid() || !action.accepts_paths(paths) {
             return Err(INVALID.into());
         }
         if cancel() {
             return Err("已取消".into());
         }
+        let git_only = action.git_only();
         if self.link.as_ref().is_some_and(|l| {
             &l.project != project
                 || &l.paths != paths
+                || l.git_only != git_only
                 || l.last.elapsed() >= Duration::from_secs(85)
         }) {
             self.reset();
@@ -287,6 +312,7 @@ impl Client {
                 process: ToolProcess::spawn(&mut command).map_err(|_| OFFLINE)?,
                 project: project.clone(),
                 paths: paths.clone(),
+                git_only,
                 last: Instant::now(),
             },
         };
@@ -413,12 +439,15 @@ impl Server {
     fn run(&mut self, req: &Request, cancel: impl Fn() -> bool) -> Result<ResultSet, String> {
         let s = &req.scope;
         let root = Path::new(&s.root);
-        if req.version != VERSION || !req.action.valid() {
+        if req.version != VERSION || !req.action.valid() || !req.action.accepts_paths(&s.paths) {
             return Err(INVALID.into());
         }
         authorize(s)?;
         let mut note = String::new();
         let (mode, q) = match &req.action {
+            Action::Git(query) => {
+                return crate::git::local(root, query, cancel).map(ResultSet::Git);
+            }
             Action::Probe => {
                 *self = Self::default();
                 return Ok(ResultSet::Probe(Box::new(toolchain::probe(
@@ -476,7 +505,7 @@ pub fn serve() -> io::Result<()> {
             }
             closed.store(true, Ordering::Release);
         })?;
-    let mut scope = None;
+    let mut binding = None;
     let mut server = Server::default();
     let mut last = Instant::now();
     loop {
@@ -489,7 +518,7 @@ pub fn serve() -> io::Result<()> {
             Err(_) => break,
         };
         let req: Request = serde_json::from_slice(&bytes).map_err(|_| io::Error::other(INVALID))?;
-        if scope.get_or_insert_with(|| req.scope.clone()) != &req.scope {
+        if !req.bind(&mut binding) {
             return Err(io::Error::other(INVALID));
         }
         server.pool.reap_idle();

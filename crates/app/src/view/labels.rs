@@ -20,6 +20,7 @@ pub(super) fn identity(tab: &Tab) -> (&str, &str, &str) {
                 .unwrap_or(""),
             "",
         ),
+        Content::Graph(g) => (title, "", &g.title),
         Content::Code(e) => match &e.origin {
             Origin::Remote { file, .. } | Origin::Log { file, .. } => {
                 (title, &file.host, &file.path)

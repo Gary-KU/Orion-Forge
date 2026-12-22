@@ -145,7 +145,7 @@ struct Screen {
     socket: Option<std::net::TcpStream>,
     shell: OnceLock<Mutex<ShellReports>>,
     completions: OnceLock<async_channel::Sender<CommandResult>>,
-    serial: OnceLock<SerialLog>,
+    serial: OnceLock<serial::Link>,
     ssh_log: OnceLock<SerialLog>,
     keywords: Mutex<Option<Arc<Keywords>>>,
     term: Mutex<Term<Replies>>,
@@ -254,26 +254,33 @@ impl Screen {
     }
 
     fn log(&self) -> Option<&SerialLog> {
-        self.serial.get().or_else(|| self.ssh_log.get())
+        self.serial
+            .get()
+            .map(|link| &link.log)
+            .or_else(|| self.ssh_log.get())
     }
 
-    fn read(&self, mut output: impl Read, pty: bool) {
+    fn read(&self, output: impl Read, pty: bool) {
+        if self.read_stream(output, pty).is_err() && !self.exited.load(Ordering::Acquire) {
+            self.errors.fetch_or(READ_FAILED, Ordering::Release);
+        }
+        self.finish();
+    }
+
+    // A re-enumerated UART starts a fresh VT stream on the same screen.
+    // Never carry a partial escape sequence across device lifetimes.
+    fn read_stream(&self, mut output: impl Read, pty: bool) -> std::io::Result<()> {
         let mut parser = Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
         let mut observer = cwd::Observer::default();
         let mut attached = false;
         let mut buf = [0; 16384];
-        loop {
+        let result = loop {
             match output.read(&mut buf) {
-                Ok(0) => break,
+                Ok(0) => break Ok(()),
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 // Windows ConPTY closes its output pipe when the child exits.
-                Err(e) if pty && e.kind() == ErrorKind::BrokenPipe => break,
-                Err(_) => {
-                    if !self.exited.load(Ordering::Acquire) {
-                        self.errors.fetch_or(READ_FAILED, Ordering::Release);
-                    }
-                    break;
-                }
+                Err(e) if pty && e.kind() == ErrorKind::BrokenPipe => break Ok(()),
+                Err(e) => break Err(e),
                 Ok(n) => {
                     let tap = self.log();
                     if !attached && let Some(log) = tap {
@@ -291,8 +298,12 @@ impl Screen {
                     self.mark_output(open);
                 }
             }
-        }
+        };
         parser.stop_sync(&mut *self.term.lock().unwrap());
+        result
+    }
+
+    fn finish(&self) {
         self.exited.store(true, Ordering::Release);
         if let Some(log) = self.log() {
             log.finish();
@@ -320,10 +331,13 @@ impl Terminal {
         serial::open(port, baud, Size::bounded(cols, rows))
     }
     pub fn serial_log(&self) -> Option<SerialLog> {
-        self.screen.serial.get().cloned()
+        self.screen.serial.get().map(|link| link.log.clone())
     }
     pub fn serial_recording(&self) -> bool {
-        self.screen.serial.get().is_some_and(SerialLog::recording)
+        self.screen
+            .serial
+            .get()
+            .is_some_and(|link| link.log.recording())
     }
     /// PTYs only acquire a bounded receive history on explicit request.
     /// Serial ports already have a tap so boot output is available immediately.
@@ -332,7 +346,7 @@ impl Terminal {
     }
 
     pub fn enable_session_log(&self) -> SerialLog {
-        let log = self.screen.serial.get().unwrap_or_else(|| {
+        let log = self.screen.log().unwrap_or_else(|| {
             self.screen
                 .ssh_log
                 .get_or_init(|| SerialLog::ssh(Arc::downgrade(&self.screen)))
@@ -484,7 +498,7 @@ impl Terminal {
 
     /// False means no bytes were accepted. Limit a single paste to 1 MiB.
     pub fn send(&mut self, bytes: &[u8]) -> bool {
-        if self.screen.exited.load(Ordering::Acquire) || !self.input.enqueue(bytes) {
+        if self.exited() || !self.screen.queue_input(|| self.input.enqueue(bytes)) {
             return false;
         }
         self.follow_input();
@@ -602,10 +616,12 @@ impl Terminal {
     pub fn take_io_error(&self) -> Option<String> {
         let flags = self.screen.errors.swap(0, Ordering::AcqRel);
         let log = self.screen.log().and_then(SerialLog::take_error);
-        if flags == 0 {
+        let notice = self.screen.serial.get().and_then(serial::Link::take_notice);
+        if flags == 0 && notice.is_none() {
             return log.map(str::to_owned);
         }
         let mut messages = Vec::with_capacity(3);
+        messages.extend(notice.as_deref());
         messages.extend(log);
         if flags & READ_FAILED != 0 {
             messages.push("读取失败，终端已断开");

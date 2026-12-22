@@ -97,6 +97,12 @@ struct History {
 }
 
 impl History {
+    fn end_stream(&mut self) {
+        if let Some(line) = std::mem::take(&mut self.decoder).pending(self.latest + 1) {
+            self.push(line);
+        }
+    }
+
     fn push(&mut self, line: SerialLine) {
         if let Some(writer) = &mut self.writer
             && writer.tx.is_some()
@@ -170,12 +176,15 @@ impl SerialLog {
         }
     }
 
+    // Keep the log writer running across a UART reconnect, but flush any
+    // partial text and discard unfinished ANSI decoder state from the old port.
+    pub(super) fn end_stream(&self) {
+        self.0.history.lock().unwrap().end_stream();
+    }
+
     pub(super) fn finish(&self) {
         let mut state = self.0.history.lock().unwrap();
-        if let Some(line) = state.decoder.pending(state.latest + 1) {
-            state.decoder = decode::Decoder::default();
-            state.push(line);
-        }
+        state.end_stream();
         state.ended = true;
         if let Some(writer) = &mut state.writer {
             writer.tx = None;

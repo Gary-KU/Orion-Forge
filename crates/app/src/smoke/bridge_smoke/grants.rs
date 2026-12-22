@@ -262,6 +262,18 @@ async fn msm(
     .unwrap();
     #[cfg(debug_assertions)]
     {
+        view.update(cx, |s, cx| {
+            assert!(!s.shortcut_rail);
+            s.toggle_shortcut_rail(cx);
+            assert!(s.shortcut_rail && s.prompt.is_none());
+        })
+        .unwrap();
+        draw(window, cx);
+        view.update(cx, |s, cx| {
+            s.toggle_shortcut_rail(cx);
+            assert!(!s.shortcut_rail && s.active == 2);
+        })
+        .unwrap();
         view.update(cx, |s, cx| s.smoke_index_settings(cx)).unwrap();
         draw(window, cx);
         escape(window, view, cx);

@@ -1,6 +1,7 @@
 //! Explicitly saved shortcuts and opt-in, volatile shell history.
 use super::*;
 use serde::{Deserialize, Serialize};
+mod reference;
 const HEADER: &[u8] = b"ForgeTerm/Commands/1\n";
 const FILE: &str = "commands-v1";
 const BAD: &str = "快捷命令文件损坏或版本不兼容，已保留原文件";
@@ -299,11 +300,16 @@ impl Session {
     // Only the echoed, complete command at a common end-of-line prompt.
     // Never track keyboard events, password input or output history.
     pub(crate) fn history_prefix(&self) -> Option<String> {
-        if !self.recall.enabled
-            || !self.recall_supported()
-            || self.term.is_dirty()
-            || self.term.alternate_screen()
-        {
+        if !self.recall.enabled {
+            return None;
+        }
+        self.prompt_text()
+    }
+
+    // An explicit user action may fill a fixed command without enabling history.
+    // This check does not capture keystrokes or add a history entry.
+    pub(crate) fn prompt_text(&self) -> Option<String> {
+        if !self.recall_supported() || self.term.is_dirty() || self.term.alternate_screen() {
             return None;
         }
         let (x, y) = self.frame.cursor?;
@@ -400,6 +406,9 @@ impl Workspace {
         }
     }
     pub fn right_column(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        if self.shortcut_rail {
+            return self.shortcut_reference(width, cx);
+        }
         let p = self.theme.palette();
         let label = |s: &'static str| {
             div()
@@ -424,6 +433,7 @@ impl Workspace {
                     .items_center()
                     .justify_between()
                     .child(label("会话"))
+                    .child(self.shortcut_button(cx))
                     .child(
                         div()
                             .id("hide-right")

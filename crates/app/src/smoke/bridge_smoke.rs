@@ -549,10 +549,12 @@ async fn fast_save(
                     .as_ref()
                     .is_some_and(|(pending, on)| pending.ptr_eq(&owner) && *on)
             );
-            assert!(!s.fast_save_enabled(1));
-            s.style_choice(appearance::Choice::Cancel, cx);
-            assert!(!s.fast_save_enabled(1));
-            s.apply_fast_save(&owner, true);
+            // The explicit switch is live and scoped to the original owner.
+            assert!(s.fast_save_enabled(1) && !s.fast_save_enabled(0));
+            s.undo_settings(cx);
+            assert!(!s.fast_save_enabled(1) && !s.fast_save_enabled(0));
+            s.style_choice(appearance::Choice::FastSave, cx);
+            s.close_settings(cx);
             assert!(s.fast_save_enabled(1) && !s.fast_save_enabled(0));
             s.act(Action::Save, cx);
             owner
@@ -928,7 +930,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         assert!(s.tabs[0].dirty());
         s.quick_files(cx);
         assert!(s.prompt.is_none() && s.status.contains("原 SSH 已断开"));
-        eprintln!("ssh: cancel_fast_save=true orphan_quick_open_blocked=true");
+        eprintln!("ssh: undo_fast_save=true orphan_quick_open_blocked=true");
         s.disconnect_files(cx);
     })
     .unwrap();

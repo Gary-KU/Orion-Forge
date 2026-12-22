@@ -10,10 +10,8 @@ use std::{
         atomic::{AtomicU64, Ordering},
         mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
     },
-    time::Duration,
 };
 
-const IDLE: Duration = Duration::from_secs(60);
 const BUSY: &str = "远程文件请求正在排队，请稍后再试";
 const STOPPED: &str = "远程文件服务已中断，请重新打开目录并核对远端状态";
 
@@ -107,21 +105,21 @@ impl Worker {
         std::thread::Builder::new()
             .name("sftp-browser".into())
             .spawn(move || {
-                while let Ok(job) = rx.recv() {
+                // Wake for the oldest idle host only. New work on one server
+                // must not extend any other server's lifetime.
+                loop {
+                    let job = match session.idle_timeout() {
+                        Some(wait) => match rx.recv_timeout(wait) {
+                            Ok(job) => job,
+                            Err(RecvTimeoutError::Timeout) => continue,
+                            Err(RecvTimeoutError::Disconnected) => break,
+                        },
+                        None => match rx.recv() {
+                            Ok(job) => job,
+                            Err(_) => break,
+                        },
+                    };
                     job(&mut session, &count);
-                    loop {
-                        match rx.recv_timeout(IDLE) {
-                            Ok(next) => next(&mut session, &count),
-                            Err(RecvTimeoutError::Timeout) => {
-                                session.reset();
-                                break;
-                            }
-                            Err(RecvTimeoutError::Disconnected) => {
-                                session.reset();
-                                return;
-                            }
-                        }
-                    }
                 }
             })
             .map_err(|e| e.to_string())?;

@@ -176,6 +176,15 @@ impl Workspace {
     ) -> Div {
         let p = self.theme.palette();
         let tree = &self.saved;
+        let filtering = self.drawer_query().is_some()
+            && !matches!(
+                self.prompt.as_ref().map(|p| &p.mode),
+                Some(Mode::FilterProfiles)
+            );
+        if filtering && tree.matches == 0 {
+            return side;
+        }
+        let folded = tree.folded && !filtering;
         let mut header = div()
             .h(px(41.))
             .pt(px(7.))
@@ -191,14 +200,16 @@ impl Workspace {
                     .flex_1()
                     .items_center()
                     .gap_1()
-                    .h(px(28.))
+                    .h(px(32.))
                     .text_size(px(12.))
                     .text_color(rgb(p.secondary))
-                    .cursor_pointer()
-                    .hover(move |d| d.text_color(rgb(p.primary)))
-                    .child(self.motion.chevron(!tree.folded, 14., p.secondary, |b| {
-                        matches!(b, crate::motion::Branch::Favorites)
-                    }))
+                    .when(!filtering, |d| {
+                        d.cursor_pointer()
+                            .hover(move |d| d.text_color(rgb(p.primary)))
+                            .child(self.motion.chevron(!folded, 16., p.secondary, |b| {
+                                matches!(b, crate::motion::Branch::Favorites)
+                            }))
+                    })
                     .child(if tree.failed {
                         "收藏读取失败"
                     } else {
@@ -210,7 +221,10 @@ impl Workspace {
                             .ml_1()
                             .child(tree.matches.to_string()),
                     )
-                    .on_click(cx.listener(|s, _, _, cx| {
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if filtering {
+                            return;
+                        }
                         if s.saved.failed {
                             s.load_profiles(cx);
                         } else {
@@ -222,17 +236,21 @@ impl Workspace {
                     })),
             );
         for (i, glyph) in ["plus", "search"].into_iter().enumerate() {
+            if filtering && glyph == "search" {
+                continue;
+            }
             header = header.child(
                 div()
                     .id(("favorite-action", i))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(26.))
+                    .size(px(32.))
+                    .flex_none()
                     .rounded(px(5.))
                     .cursor_pointer()
                     .hover(move |d| d.bg(rgb(p.hover)))
-                    .child(icon(glyph, 15., p.secondary))
+                    .child(icon(glyph, 16., p.secondary))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if s.prompt.is_some() || s.picker.is_some() {
                             return;
@@ -260,10 +278,10 @@ impl Workspace {
             ))
             .child(header);
         *top += 41.;
-        if tree.folded {
+        if folded {
             return side;
         }
-        if !tree.query.is_empty() {
+        if !filtering && !tree.query.is_empty() {
             *top += h;
             side = side.child(
                 div()
@@ -359,9 +377,9 @@ impl Workspace {
                                 .items_center()
                                 .gap_1()
                                 .cursor_pointer()
-                                .child(self.motion.chevron(!*closed, 13., p.secondary, |b|
+                                .child(self.motion.chevron(!*closed, 16., p.secondary, |b|
                                     matches!(b, crate::motion::Branch::Group(current) if current == path)))
-                                .child(icon("folder", 14., p.secondary))
+                                .child(icon("folder", 16., p.secondary))
                                 .child(clipped(name.to_owned()))
                                 .child(
                                     div()
@@ -378,14 +396,15 @@ impl Workspace {
                         .child(
                             div()
                                 .id(("saved-new", i))
-                                .size(px(24.))
+                                .size(px(32.))
+                                .flex_none()
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .rounded(px(4.))
                                 .cursor_pointer()
                                 .hover(move |d| d.bg(rgb(p.active)))
-                                .child(icon("plus", 13., p.secondary))
+                                .child(icon("plus", 16., p.secondary))
                                 .on_click(cx.listener(move |s, _, w, cx| {
                                     if s.prompt.is_some() || s.picker.is_some() {
                                         return;
@@ -418,16 +437,21 @@ impl Workspace {
                             div()
                                 .id("favorite-grip")
                                 .flex_none()
-                                .w(px(12.))
+                                .flex_none()
+                                .w(px(32.))
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .cursor_move()
                                 .opacity(0.)
                                 .group_hover("favorite-item", |s| s.opacity(1.))
                                 .on_click(|_, _, cx| cx.stop_propagation())
-                                .child(icon("grip", 12., p.muted)),
+                                .child(icon("grip", 16., p.muted)),
                         )
                         .child(icon(
                             if item.sftp { "transfer" } else { "server" },
-                            14.,
+                            16.,
                             p.secondary,
                         ))
                         .child(clipped(item.name.clone()))

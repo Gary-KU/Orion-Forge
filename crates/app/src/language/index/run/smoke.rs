@@ -23,6 +23,50 @@ impl Workspace {
         self.insert("/opt/bin/ctags");
         self.submit(cx);
         assert_eq!(self.desk().unwrap().index.paths.ctags, "/opt/bin/ctags");
+        let i = self.desk_index().unwrap();
+        let desk = self.tabs[i].desk_mut().unwrap();
+        let physical = desk.bound_project().unwrap().physical().to_owned();
+        let candidate = "prebuilts/clang/host/linux-x86/clang-r42/bin/clangd";
+        let report = Report {
+            arch: "x86_64".into(),
+            tools: Tool::ALL.map(|_| forge_remote::toolchain::Status {
+                found: Err("fixture".into()),
+                managed: vec![],
+            }),
+            hints: serde_json::from_value(serde_json::json!({
+                "clangd":[candidate],"java":[],"compile_commands":false
+            }))
+            .unwrap(),
+        };
+        assert!(report.valid());
+        desk.index.catalog = Some(Catalog {
+            report: Box::new(report),
+            bundles: vec![],
+        });
+        self.style_choice(appearance::Choice::Index(Op::Suggest(Tool::Clangd, 0)), cx);
+        assert_eq!(
+            self.prompt.as_ref().unwrap().value,
+            format!("{physical}/{candidate}")
+        );
+        self.prompt_key("escape", cx);
+        assert!(self.desk().unwrap().index.paths.clangd.is_empty() && self.operation.is_none());
+        let owner = self.desk().unwrap().owner();
+        assert!(!self.desk().unwrap().index.authorized(&owner));
+        self.style_choice(appearance::Choice::Index(Op::Authorize), cx);
+        self.submit(cx);
+        assert!(self.desk().unwrap().index.authorized(&owner));
+        for op in [Op::Definition, Op::Outline, Op::Fuzzy] {
+            let Prompt {
+                mode: Mode::Index(req),
+                value,
+            } = self.index_prompt(op).unwrap()
+            else {
+                panic!()
+            };
+            assert!(req.op.immediate(req.authorized, &value));
+        }
+        self.style_choice(appearance::Choice::Index(Op::Revoke), cx);
+        assert!(!self.desk().unwrap().index.authorized(&owner));
         self.style_choice(appearance::Choice::Index(Op::Build), cx);
         let prompt = self.prompt.as_mut().unwrap();
         assert!(prompt.editable());
@@ -65,6 +109,6 @@ impl Workspace {
             cx,
         );
         assert_eq!(self.picker.as_ref().unwrap().len(), 2);
-        assert!(self.indicators().unwrap().contains("ctags"));
+        assert!(self.indicators(false).unwrap().contains("ctags"));
     }
 }

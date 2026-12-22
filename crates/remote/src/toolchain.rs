@@ -137,6 +137,7 @@ pub struct Status {
 pub struct Report {
     pub arch: String,
     pub tools: [Status; 4],
+    pub hints: Hints,
 }
 impl Report {
     pub fn get(&self, t: Tool) -> &Status {
@@ -144,6 +145,7 @@ impl Report {
     }
     pub fn valid(&self) -> bool {
         matches!(self.arch.as_str(), "x86_64" | "aarch64")
+            && self.hints.valid()
             && self.tools.iter().all(|s| {
                 s.managed.len() <= 32
                     && s.managed.iter().all(|v| crate::bundle::version_ok(v))
@@ -253,16 +255,110 @@ fn inspect(t: Tool, path: &Path) -> Result<String, String> {
     classify(t, status.success(), &text)
 }
 
-fn allowed_project_tool(path: &Path, root: &Path) -> bool {
-    path.strip_prefix(root.join("prebuilts/clang/host/linux-x86"))
-        .is_ok_and(|p| {
-            let mut parts = p.iter();
-            parts
-                .next()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.starts_with("clang-"))
-                && parts.as_path() == Path::new("bin/clangd")
+const CLANG_DIR: &str = "prebuilts/clang/host/linux-x86";
+const JDK_DIR: &str = "prebuilts/jdk";
+const MAX_SUGGESTIONS: usize = 4;
+
+/// Relative paths only. Discovery inspects metadata, never invokes a binary.
+/// The client reconstructs paths using its own verified physical root.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hints {
+    clangd: Vec<String>,
+    java: Vec<String>,
+    pub compile_commands: bool,
+}
+impl Hints {
+    pub fn for_tool(&self, tool: Tool) -> &[String] {
+        match tool {
+            Tool::Clangd => &self.clangd,
+            Tool::Java => &self.java,
+            _ => &[],
+        }
+    }
+    fn valid(&self) -> bool {
+        [Tool::Clangd, Tool::Java].into_iter().all(|t| {
+            let paths = self.for_tool(t);
+            paths.len() <= MAX_SUGGESTIONS
+                && paths.iter().all(|p| standard_path(t, p))
+                && paths.windows(2).all(|w| w[0] > w[1])
         })
+    }
+    fn discover(root: &Path) -> Self {
+        let regular =
+            |path: PathBuf| path.canonicalize().is_ok_and(|p| p == path) && path.is_file();
+        let scan = |tool, parent: &str, suffix: &str| {
+            let dir = root.join(parent);
+            let mut paths = Vec::new();
+            if dir.canonicalize().is_ok_and(|p| p == dir)
+                && let Ok(entries) = fs::read_dir(dir)
+            {
+                for entry in entries.take(128).flatten() {
+                    let Ok(name) = entry.file_name().into_string() else {
+                        continue;
+                    };
+                    let relative = format!("{parent}/{name}/{suffix}");
+                    if !standard_path(tool, &relative) {
+                        continue;
+                    }
+                    let path = root.join(&relative);
+                    let found = match tool {
+                        Tool::Clangd => regular(path),
+                        Tool::Java => {
+                            regular(path.join("bin/java")) && regular(path.join("bin/javac"))
+                        }
+                        _ => false,
+                    };
+                    if found {
+                        paths.push(relative);
+                    }
+                }
+            }
+            paths.sort_unstable_by(|a, b| b.cmp(a));
+            paths.truncate(MAX_SUGGESTIONS);
+            paths
+        };
+        Self {
+            clangd: scan(Tool::Clangd, CLANG_DIR, "bin/clangd"),
+            java: scan(Tool::Java, JDK_DIR, "linux-x86"),
+            compile_commands: regular(root.join("compile_commands.json")),
+        }
+    }
+}
+
+fn standard_path(tool: Tool, relative: &str) -> bool {
+    let (prefix, suffix) = match tool {
+        Tool::Clangd => (CLANG_DIR, "/bin/clangd"),
+        Tool::Java => (JDK_DIR, "/linux-x86"),
+        _ => return false,
+    };
+    let Some(version) = relative
+        .strip_prefix(prefix)
+        .and_then(|s| s.strip_prefix('/'))
+        .and_then(|s| s.strip_suffix(suffix))
+    else {
+        return false;
+    };
+    !version.is_empty()
+        && version.len() <= 96
+        && version.as_bytes()[0].is_ascii_alphanumeric()
+        && version
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_'))
+        && (tool != Tool::Java || version.starts_with("jdk"))
+}
+
+fn allowed_project_tool(tool: Tool, path: &Path, root: &Path) -> bool {
+    let Some(relative) = path.strip_prefix(root).ok().and_then(Path::to_str) else {
+        return false;
+    };
+    match tool {
+        Tool::Java => relative
+            .strip_suffix("/bin/java")
+            .is_some_and(|p| standard_path(tool, p)),
+        Tool::Clangd => standard_path(tool, relative),
+        _ => false,
+    }
 }
 
 fn trusted(candidate: &Path, root: &Path, source: Source, t: Tool) -> Option<PathBuf> {
@@ -273,8 +369,10 @@ fn trusted(candidate: &Path, root: &Path, source: Source, t: Tool) -> Option<Pat
     if source != Source::Path && candidate != path {
         return None;
     }
-    if path.starts_with(root)
-        && !(t == Tool::Clangd && allowed_project_tool(&path, root) && source != Source::Path)
+    // A project executable can only originate in an explicitly set path.
+    // Reject aliases into/out of the project via PATH or environment defaults.
+    if (candidate.starts_with(root) || path.starts_with(root) || source == Source::Project)
+        && !(source == Source::Project && allowed_project_tool(t, &path, root))
     {
         return None;
     }
@@ -317,30 +415,18 @@ fn candidates(
         if tool == Tool::Java {
             p.push("bin/java");
         }
-        list.push((Source::Custom, p));
+        let source = if p.starts_with(root) {
+            Source::Project
+        } else {
+            Source::Custom
+        };
+        list.push((source, p));
     } else if tool == Tool::Clangd
         && let Ok(s) = std::env::var("FORGETERM_CLANGD")
         && Paths::default().set(tool, &s).is_ok()
         && !s.is_empty()
     {
         list.push((Source::Custom, PathBuf::from(s)));
-    }
-    if tool == Tool::Clangd {
-        let dir = root.join("prebuilts/clang/host/linux-x86");
-        if dir.canonicalize().is_ok_and(|p| p == dir)
-            && let Ok(entries) = fs::read_dir(dir)
-        {
-            let mut paths: Vec<_> = entries
-                .take(128)
-                .flatten()
-                .filter_map(|entry| {
-                    let p = entry.path().join("bin/clangd");
-                    allowed_project_tool(&p, root).then_some(p)
-                })
-                .collect();
-            paths.sort();
-            list.extend(paths.into_iter().rev().map(|p| (Source::Project, p)));
-        }
     }
     if let Some(path) = std::env::var_os("PATH") {
         // Equivalent to command -v for an executable, without aliases,
@@ -407,12 +493,89 @@ pub fn probe(home: &Path, root: &Path, paths: &Paths) -> Report {
     Report {
         arch: std::env::consts::ARCH.to_string(),
         tools: Tool::ALL.map(|t| resolve(t, home, root, paths)),
+        hints: Hints::discover(root),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn probe_hints_are_passive_bounded_and_do_not_grant_execution() {
+        let tmp = std::env::temp_dir().join(format!(
+            "ft-aosp-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir(&tmp).unwrap();
+        let root = tmp.canonicalize().unwrap();
+        let file = |relative: &str| {
+            let p = root.join(relative);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, b"fixture").unwrap();
+        };
+        for n in 1..7 {
+            file(&format!("{CLANG_DIR}/clang-r{n}/bin/clangd"));
+        }
+        file("prebuilts/jdk/jdk17/linux-x86/bin/java");
+        let before = Hints::discover(&root);
+        assert_eq!(before.clangd.len(), MAX_SUGGESTIONS);
+        assert_eq!(before.clangd[0], format!("{CLANG_DIR}/clang-r6/bin/clangd"));
+        assert!(before.java.is_empty());
+        assert!(!before.compile_commands);
+        file("prebuilts/jdk/jdk17/linux-x86/bin/javac");
+        file("compile_commands.json");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            root.join("prebuilts/jdk/jdk17"),
+            root.join("prebuilts/jdk/jdk19"),
+        )
+        .unwrap();
+        let mut after = Hints::discover(&root);
+        assert!(after.valid() && after.compile_commands);
+        assert_eq!(after.java, ["prebuilts/jdk/jdk17/linux-x86"]);
+        for tool in [Tool::Java, Tool::Clangd] {
+            let (list, _) = candidates(tool, &root, &root, &Paths::default());
+            assert!(list.iter().all(|(source, _)| *source != Source::Project));
+        }
+        after.java[0] = "prebuilts/jdk/jdk/../../outside/linux-x86".into();
+        assert!(!after.valid());
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn only_explicit_standard_project_paths_are_candidates() {
+        let root = Path::new("/p");
+        let mut paths = Paths::default();
+        for (tool, value) in [
+            (
+                Tool::Clangd,
+                "/p/prebuilts/clang/host/linux-x86/clang-r42/bin/clangd",
+            ),
+            (Tool::Java, "/p/prebuilts/jdk/jdk17/linux-x86"),
+        ] {
+            paths.set(tool, value).unwrap();
+            let (list, _) = candidates(tool, Path::new("/home/fixture"), root, &paths);
+            assert_eq!(list[0].0, Source::Project);
+            let executable = if tool == Tool::Java {
+                format!("{value}/bin/java")
+            } else {
+                value.into()
+            };
+            assert!(allowed_project_tool(tool, Path::new(&executable), root));
+            assert!(!allowed_project_tool(
+                Tool::Ctags,
+                Path::new(&executable),
+                root
+            ));
+        }
+        for invalid in ["../clang", "foo/bar", "./a", "a\\b", "foo\n", "foo\u{202e}"] {
+            assert!(!standard_path(
+                Tool::Clangd,
+                &format!("{CLANG_DIR}/{invalid}/bin/clangd")
+            ));
+        }
+    }
     #[test]
     fn resolution_is_ordered_and_falls_through_invalid_tools() {
         let list = vec![
@@ -437,10 +600,12 @@ mod tests {
             assert_eq!(chosen.source, list[i].0);
         }
         assert!(allowed_project_tool(
+            Tool::Clangd,
             Path::new("/p/prebuilts/clang/host/linux-x86/clang-r42/bin/clangd"),
             Path::new("/p")
         ));
         assert!(!allowed_project_tool(
+            Tool::Clangd,
             Path::new("/p/malicious/bin/clangd"),
             Path::new("/p")
         ));

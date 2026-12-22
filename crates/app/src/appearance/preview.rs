@@ -153,7 +153,10 @@ impl Workspace {
                     return;
                 }
                 match result {
-                    Ok(bg) => s.swap_picture(bg, cx),
+                    Ok(bg) => {
+                        s.swap_picture(bg, cx);
+                        s.save_settings(cx);
+                    }
                     Err(e) => s.appearance.error = e,
                 }
                 cx.notify();

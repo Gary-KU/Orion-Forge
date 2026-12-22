@@ -151,7 +151,7 @@ async fn drag_host(
         .unwrap();
     eprintln!(
         "drag: x={} from={} to={}",
-        (22. * scale).round(),
+        ((view::ICONS + 27.) * scale).round(),
         ((top + 35. * index as f32) * scale).round(),
         (top * scale).round()
     );
@@ -231,6 +231,44 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     .unwrap();
     settle(window, view, cx).await;
     show(window, cx, "hosts").await;
+
+    let escape = KeyDownEvent {
+        keystroke: Keystroke {
+            key: "escape".into(),
+            modifiers: Modifiers::default(),
+            key_char: None,
+        },
+        is_held: false,
+    };
+    view.update(cx, |s, cx| {
+        s.focus_drawer_filter();
+        assert!(s.drawer_focused());
+        s.insert("开发板");
+        assert_eq!(s.drawer_query(), Some("开发板"));
+        assert!(s.drawer_matches(&["开发板 · ARM64"]));
+        assert!(!s.drawer_matches(&["PowerShell"]));
+        // A pasted command must remain outside the editor and PTY.
+        s.paste_text("echo bad\nexit".into());
+        assert_eq!(s.drawer_query(), Some("开发板"));
+        assert!(!s.tabs[0].dirty());
+        cx.notify();
+    })
+    .unwrap();
+    settle(window, view, cx).await;
+    view.update(cx, |s, cx| {
+        s.drawer_key(&escape, cx);
+        assert!(s.drawer_focused() && s.drawer_query().is_none());
+        s.insert("powershell");
+        assert!(s.drawer_matches(&["本机", "PowerShell"]));
+        assert!(!s.drawer_matches(&["SSH 主机"]));
+        s.drawer_key(&escape, cx);
+        s.drawer_key(&escape, cx);
+        assert!(s.sidebar_hidden && !s.drawer_focused());
+        s.toggle_sidebar(cx);
+        assert!(!s.drawer_focused());
+    })
+    .unwrap();
+    settle(window, view, cx).await;
 
     const NAME: &str = "编译节点 07";
     const TARGET: &str = "dev@build.invalid:2222";
@@ -366,8 +404,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     })
     .unwrap();
     show(window, cx, "themes").await;
-    view.update(cx, |s, cx| s.finish_appearance(false, cx))
-        .unwrap();
+    view.update(cx, |s, cx| s.close_settings(cx)).unwrap();
     profiles::run(window, view, cx, &_profile).await;
     eprintln!(
         "hosts: entries=10 edit=true reorder_reload=true hide_restore=true local_create_delete=true side={side:?} stack={stack:?} focus_swap=true theme=graphite"

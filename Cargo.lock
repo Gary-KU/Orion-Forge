@@ -1913,6 +1913,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "image",
+ "libc",
  "raw-window-handle",
  "ring",
  "rustix 1.1.6",

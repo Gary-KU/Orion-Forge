@@ -312,7 +312,7 @@ impl Workspace {
             self.status = "会话已变化或忙，未发送".into();
         }
     }
-    pub(crate) fn indicators(&self) -> Option<String> {
+    pub(crate) fn indicators(&self, separate_index: bool) -> Option<String> {
         let i = self.desk_index()?;
         let Content::Shell(sh) = &self.tabs[i].content else {
             return None;
@@ -333,6 +333,9 @@ impl Workspace {
         } else {
             "修订模式"
         };
+        if separate_index {
+            return Some(format!("SSH · {ft} · {save}"));
+        }
         let label = d
             .index
             .label(d.bound_project())
@@ -350,6 +353,7 @@ impl Workspace {
             let tab = self.tabs.get(i)?;
             let d = match &tab.content {
                 Content::Shell(_) => tab.desk(),
+                Content::Graph(_) => None,
                 Content::Code(e) => e.origin.peer().and_then(|(file, owner)| {
                     self.tabs
                         .iter()
@@ -380,6 +384,7 @@ impl Workspace {
             Section::Remote => 1,
             Section::Project => 2,
             Section::Tools => 3,
+            Section::Git => 2,
         };
         let plan = Plan::capture(
             &panes::keys(&self.tabs, owner, key),
@@ -467,6 +472,13 @@ impl Workspace {
             }
             Saved::Exact(plan) => plan.resolve(&panes::keys(&self.tabs, owner, key))?,
         };
+        self.blur_drawer_filter();
+        if let Some((label, host)) = self.tabs.iter().find_map(|t| {
+            let d = t.desk()?;
+            d.owner().ptr_eq(owner).then_some((&t.name, &d.host))
+        }) {
+            self.hub.expand_for_host(label, host);
+        }
         self.single();
         if matches!(placement.tree, tiles::Tree::Cut { .. }) {
             self.split = Some(placement.tree);

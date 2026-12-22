@@ -106,9 +106,15 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
             );
         }
     }
-    // Test a hidden sidebar so the full viewport width is the strip input.
+    let (lookups, hits) = view.update(cx, |s, _| s.shapes.borrow().stats()).unwrap();
+    assert!(
+        lookups > hits && hits > 0,
+        "expected both first layout and reuse"
+    );
+    eprintln!("motion: shaped spans lookups={lookups} hits={hits}");
+    // Test the collapsed drawer with the persistent activity rail.
     // Settle before each jump and inspect its very first drawn frame.
-    let strip = crate::motion::Strip::new(f32::from(size.width), COUNT);
+    let strip = crate::motion::Strip::new(f32::from(size.width) - view::ICONS, COUNT);
     for (from, to) in [(0, COUNT - 1), (COUNT - 1, 0)] {
         view.update(cx, |s, _| {
             s.sidebar_hidden = true;
@@ -127,6 +133,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
             .update(cx, |s, _| s.motion.indicator() - s.motion.offset() + 12.)
             .unwrap();
         let visible = left >= 0. && left + 24. <= strip.width;
+        assert!(visible, "marker outside strip on first frame {from}->{to}");
         eprintln!(
             "marker: from={from} to={to} left={left} width=24 strip={} visible={visible}",
             strip.width
@@ -168,6 +175,51 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         callbacks.get()
     );
     assert!(!pending);
+    weather_frames(window, view, cx).await;
+}
+
+// Drive the actual GPUI paint + background executor and verify that replaced
+// images lose their last strong reference, even on a hidden smoke window.
+async fn weather_frames(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
+    use crate::weather::Sky;
+    let mut previous: Option<std::sync::Weak<RenderImage>> = None;
+    for sky in [Sky::Aurora, Sky::Cloud] {
+        view.update(cx, |s, _| s.weather.trigger(sky)).unwrap();
+        let started = Instant::now();
+        draw(window, cx);
+        let dispatch_us = started.elapsed().as_micros();
+        assert!(
+            view.update(cx, |s, _| s.weather.texture_probe().is_none())
+                .unwrap()
+        );
+        let image = loop {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "weather did not finish"
+            );
+            Timer::after(Duration::from_millis(8)).await;
+            if let Some((actual, image)) =
+                view.update(cx, |s, _| s.weather.texture_probe()).unwrap()
+            {
+                assert_eq!(actual, sky);
+                break image;
+            }
+        };
+        let ready_ms = started.elapsed().as_millis();
+        draw(window, cx);
+        draw(window, cx);
+        if let Some(old) = previous.replace(image) {
+            assert!(old.upgrade().is_none(), "stale weather texture retained");
+        }
+        eprintln!("weather: sky={sky:?} first_draw_us={dispatch_us} ready_ms={ready_ms}");
+    }
+    view.update(cx, |s, _| s.prefs.reduce_motion = true)
+        .unwrap();
+    for _ in 0..3 {
+        draw(window, cx);
+    }
+    assert!(previous.unwrap().upgrade().is_none());
+    eprintln!("weather: replaced_and_reduced_released=true");
 }
 
 #[cfg(test)]

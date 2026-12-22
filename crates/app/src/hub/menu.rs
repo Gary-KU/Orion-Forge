@@ -51,94 +51,12 @@ impl Workspace {
         self.show_hub(Page::Menu { kind, at }, String::new(), cx);
         self.hub.menu_index = first;
     }
-    pub(crate) fn menubar(&self, room: f32, maxed: bool, cx: &mut Context<Self>) -> Div {
-        let p = self.theme.palette();
-        let mut bar = div()
-            .h(px(32.))
-            .flex()
-            .flex_none()
-            .items_center()
-            .px(px(10.))
-            .gap(px(2.))
-            .bg(rgb(p.surface))
-            .border_b_1()
-            .border_color(rgba(p.hairline))
-            .text_size(px(12.));
-        // Keep the native buttons and a drag target even at minimum width.
-        let narrow = room < 555.;
-        let width = if narrow {
-            ((room - 220.) / 6.).clamp(33., 44.)
-        } else {
-            50.
-        };
-        for (i, label) in HEADINGS.into_iter().enumerate() {
-            let on = self.hub_open()
-                && matches!(&self.hub.page,Page::Menu{kind:Menu::Bar(j),..} if *j==i);
-            let x = self.rail_width() + 10. + i as f32 * (width + 2.);
-            bar = bar.child(
-                div()
-                    .id(("menubar", i))
-                    .h(px(25.))
-                    .w(px(width))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .rounded(px(5.))
-                    .text_color(rgb(if on { p.primary } else { p.secondary }))
-                    .when(on, |d| d.bg(rgb(p.active)))
-                    .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
-                    .child(label)
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        w.focus(&s.focus);
-                        s.open_menu(Menu::Bar(i), point(px(x), px(32.)), cx);
-                    })),
-            );
-        }
-        bar.child(
-            crate::view::native_caption("menubar-drag", WindowControlArea::Drag)
-                .flex_1()
-                .h_full(),
-        )
-        .child(
-            div()
-                .id("manage-ssh")
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .cursor_pointer()
-                .h(px(24.))
-                .px(px(9.))
-                .rounded(px(5.))
-                .text_color(rgb(p.secondary))
-                .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
-                .child(icon("server", 14., p.secondary))
-                .when(!narrow, |d| d.child("SSH 主机"))
-                .on_click(cx.listener(|s, _, w, cx| {
-                    w.focus(&s.focus);
-                    s.hub_action(Op::Directory(false), cx);
-                })),
-        )
-        .when(!narrow, |bar| {
-            bar.child(
-                div()
-                    .flex_none()
-                    .w(px(1.))
-                    .h(px(14.))
-                    .mx(px(6.))
-                    .bg(rgba(p.edge)),
-            )
-        })
-        .child(crate::view::caption_buttons(p, maxed).mr(px(-10.)))
-    }
-
     pub(super) fn menu_items(&self, kind: &Menu) -> Vec<Item> {
         use Item as I;
         let item = |title, glyph, action| I::new(title, glyph, Op::Action(action));
         let tab = self.tabs.get(self.active);
         let code = matches!(tab.map(|t| &t.content), Some(Content::Code(_)));
-        let shell = tab.is_some() && !code;
+        let shell = matches!(tab.map(|t| &t.content), Some(Content::Shell(_)));
         let split = self.split.is_some();
         let many = self.tabs.len() > 1;
         let key = |i| self.keys.label(i);
@@ -155,6 +73,8 @@ impl Workspace {
                         .key("Ctrl+A")
                         .line(),
                     I::new("跳转到行", "arrow", Op::GotoLine).key(self.keys.hint("Ctrl+G")),
+                    item("打开 Git Graph", "git", Action::GitGraph).key("Ctrl+Shift+G"),
+                    item("查看当前文件提交历史", "git", Action::GitHistory).when(code),
                     item("在关联终端中定位", "terminal", Action::SwitchPeer)
                         .key(key(3))
                         .when(self.peer_index().is_some())
@@ -340,7 +260,16 @@ impl Workspace {
             Menu::Bar(_) => vec![
                 I::new("快捷命令", "terminal", Op::Commands).key("Ctrl+Shift+K"),
                 I::new(
-                    if self.right_tools {
+                    if self.shortcut_rail {
+                        "收起快捷键速查"
+                    } else {
+                        "快捷键速查"
+                    },
+                    "bolt",
+                    Op::ShortcutRail,
+                ),
+                I::new(
+                    if self.right_tools || self.shortcut_rail {
                         "收起右栏"
                     } else {
                         "展开右栏"
@@ -348,6 +277,8 @@ impl Workspace {
                     "panel",
                     Op::RightTools,
                 ),
+                item("打开 Git Graph", "git", Action::GitGraph).key("Ctrl+Shift+G"),
+                item("查看当前文件提交历史", "git", Action::GitHistory).when(code),
                 item("Git 状态", "git", Action::Git),
                 item("ADB Shell", "bolt", Action::Adb),
                 item("十六进制发送", "code", Action::Hex).when(shell),
@@ -386,14 +317,53 @@ impl Workspace {
         let p = self.theme.palette();
         let items = self.menu_items(kind);
         let head = matches!(kind, Menu::Host(_));
+        let bar = match kind {
+            Menu::Bar(i) => Some(*i),
+            _ => None,
+        };
         let h = items.len() as f32 * 32.
             + items.iter().filter(|x| x.separator).count() as f32 * 9.
             + 14.
-            + if head { 52. } else { 0. };
+            + if head { 52. } else { 0. }
+            + if bar.is_some() { 44. } else { 0. };
         let mut list = div()
             .id("menu-scroll")
             .overflow_y_scroll()
             .max_h(px(height - 26.));
+        // The application menu: one popup, six headings as a segmented strip.
+        if let Some(current) = bar {
+            let mut strip = div()
+                .flex()
+                .flex_none()
+                .gap(px(2.))
+                .p(px(3.))
+                .mb(px(6.))
+                .rounded(px(crate::view::R_MD))
+                .bg(rgb(p.surface));
+            for (j, label) in HEADINGS.into_iter().enumerate() {
+                let on = j == current;
+                strip = strip.child(
+                    div()
+                        .id(("menu-heading", j))
+                        .flex_1()
+                        .h(px(32.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(crate::view::R_SM + 1.))
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .text_color(rgb(if on { p.primary } else { p.secondary }))
+                        .when(on, |d| d.bg(rgb(p.active)).font_weight(FontWeight::MEDIUM))
+                        .when(!on, |d| d.hover(move |d| d.text_color(rgb(p.primary))))
+                        .child(label)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.open_menu(Menu::Bar(j), at, cx);
+                        })),
+                );
+            }
+            list = list.child(strip);
+        }
         if let Menu::Host(e) = kind {
             list = list.child(
                 div()
@@ -437,7 +407,7 @@ impl Workspace {
                 .flex()
                 .h(px(32.))
                 .items_center()
-                .rounded(px(5.))
+                .rounded(px(crate::view::R_SM + 2.))
                 .px_2()
                 .gap_2()
                 .text_color(rgb(ink))
@@ -475,15 +445,17 @@ impl Workspace {
         div()
             .absolute()
             .top(px(f32::from(at.y).min(height - h - 6.).max(6.)))
-            .left(px(f32::from(at.x).min(width - 268.).max(6.)))
-            .w(px(260.))
+            .left(px(f32::from(at.x)
+                .min(width - if bar.is_some() { 308. } else { 268. })
+                .max(6.)))
+            .w(px(if bar.is_some() { 300. } else { 260. }))
             .p(px(6.))
             .occlude()
-            .rounded(px(10.))
+            .rounded(px(crate::view::R_LG))
             .bg(rgb(p.elevated))
             .border_1()
-            .border_color(rgba(p.edge))
-            .shadow_md()
+            .border_color(rgba(p.hairline))
+            .shadow_lg()
             .child(list)
     }
 }

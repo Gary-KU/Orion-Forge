@@ -4,7 +4,7 @@
 mod log;
 
 use super::{
-    BAD, Channel, Entry, PATH_ERROR, ReadSession, Result, directory, packet, read_retry,
+    Access, BAD, Channel, Entry, PATH_ERROR, ReadSession, Result, directory, packet, read_retry,
     valid_component, validate_hint_file,
 };
 
@@ -234,7 +234,7 @@ impl ReadSession {
         root: &ProjectRoot,
         path: &str,
     ) -> std::result::Result<Vec<Entry>, String> {
-        read_retry(|| self.project_list_once(root, path))
+        read_retry(|| self.project_list_once(root, path, Access::AllowConnect))
     }
 
     /// A background refresh may reuse this host's live channel only. In
@@ -244,15 +244,20 @@ impl ReadSession {
         root: &ProjectRoot,
         path: &str,
     ) -> std::result::Result<Vec<Entry>, String> {
-        self.require_connection(root.host())?;
-        self.project_list_once(root, path).map_err(|e| e.message())
+        self.project_list_once(root, path, Access::ExistingOnly)
+            .map_err(|e| e.message())
     }
 
-    fn project_list_once(&mut self, root: &ProjectRoot, path: &str) -> Result<Vec<Entry>> {
+    fn project_list_once(
+        &mut self,
+        root: &ProjectRoot,
+        path: &str,
+        access: Access,
+    ) -> Result<Vec<Entry>> {
         if !root.contains(path) || path.contains(':') {
             return Err(OUTSIDE.into());
         }
-        self.run(root.host(), |wire| {
+        self.dispatch(root.host(), access, |wire| {
             root.verify(wire)?;
             let mut entries = wire.list(path)?;
             root.verify_target(wire, path)?;

@@ -1,8 +1,10 @@
-//! Live previews are reversible. Persist preferences only on Apply.
+//! Live settings with an opening snapshot and a single background writer.
 use super::*;
 use backdrop::Backdrop;
 use std::sync::Arc;
+mod keyboard;
 mod logs;
+mod persist;
 mod sounds;
 pub(crate) use sounds::Sound;
 mod preview;
@@ -24,8 +26,15 @@ pub(super) struct Settings {
     pub fast_save: Option<(std::rc::Weak<()>, bool)>,
     pub recording: Option<usize>,
     pub backdrop: Backdrop,
-    prefs: Options,
-    keys: bindings::Bindings,
+    pub search: String,
+    pub search_focused: bool,
+    opened: Option<persist::Snapshot>,
+    written: Option<persist::Snapshot>,
+    queued: Option<persist::Snapshot>,
+    initial_fast: Option<(std::rc::Weak<()>, bool)>,
+    pub opened_at: Option<std::time::Instant>,
+    disk_options: Options,
+    cue_on_save: bool,
     original: Option<(theme::Theme, Backdrop)>,
     preview: preview::Queue,
     preview_strength: Option<u8>,
@@ -73,12 +82,16 @@ pub(crate) enum Choice {
     CopyIntegration,
     OpenConfig,
     Defaults,
-    Cancel,
-    Apply,
 }
 impl Settings {
+    pub(crate) fn with_options(disk_options: Options) -> Self {
+        Self {
+            disk_options,
+            ..Self::default()
+        }
+    }
     pub(crate) fn gallery_columns(&self) -> usize {
-        if self.compact_gallery.get() { 5 } else { 7 }
+        if self.compact_gallery.get() { 3 } else { 4 }
     }
     pub(crate) fn can_restore_picture(&self) -> bool {
         self.original.as_ref().is_some_and(|(_, initial)| {
@@ -149,8 +162,10 @@ impl Workspace {
                     None
                 }
             });
-            self.appearance.keys = self.keys.clone();
-            self.appearance.prefs = self.prefs;
+            self.appearance.initial_fast = self.appearance.fast_save.clone();
+            self.appearance.search.clear();
+            self.appearance.search_focused = false;
+            self.appearance.opened_at = (!self.prefs.reduce_motion).then(std::time::Instant::now);
             self.appearance.preview_strength = self
                 .appearance
                 .backdrop
@@ -160,6 +175,9 @@ impl Workspace {
             self.appearance.page = 0;
             self.appearance.recording = None;
             self.appearance.original = Some((self.theme, self.appearance.backdrop.clone()));
+            let snapshot = persist::Snapshot::capture(self);
+            self.appearance.opened = Some(snapshot.clone());
+            self.appearance.written = Some(snapshot);
             self.ask(Mode::Appearance);
         }
         cx.notify();
@@ -230,29 +248,19 @@ impl Workspace {
         .detach();
     }
     pub(crate) fn appearance_key(&mut self, k: &str, cx: &mut Context<Self>) {
-        if self.appearance.page != 0 {
-            if matches!(k, "enter" | "escape") {
-                self.finish_appearance(k == "enter", cx);
+        if matches!(k, "escape" | "enter") {
+            self.close_settings(cx);
+        } else if self.appearance.page == 0 {
+            let themes = theme::Theme::ALL;
+            if let Some(i) = gallery_index(
+                self.theme as usize,
+                k,
+                self.appearance.gallery_columns(),
+                themes.len(),
+            ) {
+                self.style_choice(Choice::Theme(themes[i]), cx);
             }
-            return;
         }
-        let themes = theme::Theme::ALL;
-        let choice = match k {
-            "escape" => Choice::Cancel,
-            "enter" => Choice::Apply,
-            _ => {
-                let Some(index) = gallery_index(
-                    self.theme as usize,
-                    k,
-                    self.appearance.gallery_columns(),
-                    themes.len(),
-                ) else {
-                    return;
-                };
-                Choice::Theme(themes[index])
-            }
-        };
-        self.style_choice(choice, cx);
     }
     pub(crate) fn style_choice(&mut self, choice: Choice, cx: &mut Context<Self>) {
         if !self.appearance_open() {
@@ -262,12 +270,14 @@ impl Workspace {
         self.appearance.notice.clear();
         let previous = self.prefs;
         match choice {
-            Choice::Index(op) => self.ask_index(op),
+            Choice::Index(op) => self.ask_index(op, cx),
             Choice::Sound(op) => self.sound_choice(op),
             Choice::Log(action) => self.log_choice(action, cx),
             Choice::Support(op) => self.support_action(op, cx),
             Choice::Page(page) => {
-                if self.appearance.page == 7 && page != 7 && self.audio.preview.is_some() {
+                self.appearance.search.clear();
+                self.appearance.search_focused = false;
+                if self.audio.preview.is_some() {
                     self.audio.update(self.appearance.audio, None);
                 }
                 self.appearance.log_editor = false;
@@ -363,10 +373,8 @@ impl Workspace {
                     discard(&self.appearance.backdrop, original, cx);
                 }
                 self.appearance.backdrop = Backdrop::default();
-                self.appearance.notice = "已预览默认设置，点击应用后保存".into();
+                self.appearance.notice = "已恢复默认设置 · Ctrl+Z 撤销".into();
             }
-            Choice::Cancel => self.finish_appearance(false, cx),
-            Choice::Apply => self.finish_appearance(true, cx),
             Choice::Theme(theme) => self.paint_theme(theme),
             Choice::Plain => {
                 self.appearance.preview.cancel();
@@ -388,7 +396,33 @@ impl Workspace {
             Choice::Sky(sky) => self.weather.trigger(sky),
             Choice::Picture => self.pick_picture(cx),
             Choice::Scene(index) => self.preview_scene(index, cx),
-            Choice::StopPreview => self.appearance.preview.cancel(),
+            Choice::StopPreview => {
+                self.appearance.preview.cancel();
+                self.appearance.log_picker = None;
+            }
+        }
+        if let Some(start) = self.appearance.focus_change.take() {
+            self.audio.update(self.appearance.audio, Some(start));
+        }
+        if matches!(choice, Choice::FastSave | Choice::Defaults)
+            && let Some((owner, enabled)) = self.appearance.fast_save.clone()
+        {
+            self.apply_fast_save(&owner, enabled);
+        }
+        if self.appearance.error.is_empty()
+            && !matches!(
+                choice,
+                Choice::Page(_)
+                    | Choice::Index(_)
+                    | Choice::OpenConfig
+                    | Choice::CopyIntegration
+                    | Choice::Picture
+                    | Choice::Sky(_)
+                    | Choice::StopPreview
+                    | Choice::Sound(Sound::Solo(_) | Sound::Preview(_))
+            )
+        {
+            self.save_settings(cx);
         }
         if self.prefs != previous {
             self.reveal_layout = true;
@@ -407,127 +441,6 @@ impl Workspace {
             discard(&a.backdrop, initial, cx);
         }
         a.backdrop = next;
-    }
-    pub(crate) fn finish_appearance(&mut self, apply: bool, cx: &mut Context<Self>) {
-        if apply && self.appearance.busy() {
-            return;
-        }
-        let Some((theme, bg)) = self.appearance.original.take() else {
-            return;
-        };
-        self.appearance.log_picker = None;
-        self.appearance.log_editor = false;
-        self.prompt = None;
-        self.marked.clear();
-        self.appearance.recording = None;
-        self.appearance.preview.cancel();
-        let fast_save = self.appearance.fast_save.take();
-        let update_prefs = (self.appearance.updates != self.support.prefs)
-            .then_some((self.appearance.updates, self.support.prefs));
-        if !apply {
-            self.audio.update(self.audio.saved, None);
-            discard(&self.appearance.backdrop, &bg, cx);
-            self.appearance.backdrop = bg;
-            self.keys = self.appearance.keys.clone();
-            self.prefs = self.appearance.prefs;
-            self.reveal_layout = true;
-            self.paint_theme(theme);
-        } else {
-            discard(&bg, &self.appearance.backdrop, cx);
-            let keys = (self.keys != self.appearance.keys).then(|| self.keys.clone());
-            let prefs = (self.appearance.reset_requested || self.prefs != self.appearance.prefs)
-                .then_some(self.prefs);
-            let baseline = (!self.appearance.reset_requested).then_some(self.appearance.prefs.ty);
-            // Shrinking scrollback is irreversible. Defer it until every
-            // selected preference has been committed successfully.
-            let history_changed = self.prefs.history != self.appearance.prefs.history;
-            let chosen = self.theme;
-            let logs = (self.appearance.log_draft != self.logging.prefs).then(|| {
-                (
-                    self.appearance.log_draft.clone(),
-                    self.logging.prefs.clone(),
-                )
-            });
-            let selected = self.appearance.backdrop.clone();
-            self.appearance.saving = true;
-            let next_audio = self.appearance.audio;
-            let prior_audio = self.audio.saved;
-            let focus_change = self.appearance.focus_change.take();
-            self.audio.update(next_audio, None);
-            let play_apply = selected.chime;
-            cx.spawn(async move |this, cx| {
-                let result = cx
-                    .background_executor()
-                    .spawn(async move {
-                        chosen.save()?;
-                        selected.save()?;
-                        if let Some(keys) = keys {
-                            keys.save()?;
-                        }
-                        if let Some(prefs) = prefs {
-                            prefs.save(baseline)?;
-                        }
-                        if let Some((next, old)) = update_prefs {
-                            next.save(old)?;
-                        }
-                        let logs = logs.map(|(next, old)| next.save(&old)).transpose()?;
-                        let sound = if next_audio != prior_audio {
-                            next_audio.save(prior_audio)
-                        } else {
-                            Ok(())
-                        };
-                        Ok::<_, String>((logs, sound))
-                    })
-                    .await;
-                let _ = this.update(cx, |s, cx| {
-                    s.appearance.saving = false;
-                    match result {
-                        Err(e) => {
-                            s.audio.update(prior_audio, None);
-                            if history_changed {
-                                s.prefs.history = s.appearance.prefs.history;
-                            }
-                            s.status = format!("设置已应用，部分偏好未保存。{e}");
-                        }
-                        Ok((logs, sound)) => {
-                            match sound {
-                                Ok(()) => {
-                                    s.audio.saved = next_audio;
-                                    s.audio.update(next_audio, focus_change);
-                                    if play_apply {
-                                        s.audio.cue(true);
-                                    }
-                                }
-                                Err(e) => {
-                                    s.audio.update(prior_audio, None);
-                                    s.status = format!("声音设置未保存 · {e}");
-                                }
-                            }
-                            if let Some(config) = logs {
-                                s.logging = config;
-                                for tab in &s.tabs {
-                                    if let Content::Shell(sh) = &tab.content {
-                                        s.logging.apply(sh);
-                                    }
-                                }
-                            }
-                            if let Some((next, _)) = update_prefs {
-                                s.support.prefs = next;
-                            }
-                            if let Some((owner, enabled)) = fast_save {
-                                s.apply_fast_save(&owner, enabled);
-                            }
-                            if history_changed {
-                                s.apply_history();
-                            }
-                        }
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
-        cx.notify();
     }
 }
 
@@ -785,11 +698,11 @@ mod tests {
     #[test]
     fn navigation_tracks_the_displayed_columns_and_skips_empty_tiles() {
         let settings = Settings::default();
-        for (compact, columns) in [(true, 5), (false, 7)] {
+        for (compact, columns) in [(true, 3), (false, 4)] {
             settings.compact_gallery.set(compact);
             assert_eq!(settings.gallery_columns(), columns);
         }
-        for columns in [4, 5, 6, 7] {
+        for columns in [3, 4, 5, 6, 7] {
             for count in [Theme::ALL.len(), 1, 10, 13, 15] {
                 let step = |i, key| gallery_index(i, key, columns, count).unwrap();
                 for i in 0..count {

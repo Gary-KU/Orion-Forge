@@ -46,7 +46,7 @@ impl Workspace {
                 }
                 if self.audio.focus == Focus::Finished {
                     a.focus_change = Some(false);
-                    a.notice = "应用后恢复常规声景".into();
+                    a.notice = "已恢复常规声景".into();
                 }
             }
             Sound::Volume(which, delta) => {
@@ -73,9 +73,9 @@ impl Workspace {
                 }
                 a.focus_change = Some(start);
                 a.notice = if start {
-                    "应用后开始计时，未选声景时使用林间微风"
+                    "已开始计时，未选声景时使用林间微风"
                 } else {
-                    "应用后返回常规声景"
+                    "已返回常规声景"
                 }
                 .into();
                 return;

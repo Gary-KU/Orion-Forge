@@ -1,7 +1,7 @@
 //! User-selected text logs only. FSTAT binds size to the handle used for
 //! every 64-bit READ. Background follow never connects or retries SSH.
 use super::super::{parent, validate};
-use super::{BAD, Channel, OUTSIDE, ProjectRoot, ReadSession, Result, ordinary, packet};
+use super::{Access, BAD, Channel, OUTSIDE, ProjectRoot, ReadSession, Result, ordinary, packet};
 use std::ops::Range;
 
 const LIMIT: u64 = 68 * 1024;
@@ -31,10 +31,12 @@ impl ReadSession {
                 return Err(OUTSIDE.into());
             }
         }
-        if connected_only {
-            self.require_connection(host)?;
-        }
-        self.run(host, |wire| {
+        let access = if connected_only {
+            Access::ExistingOnly
+        } else {
+            Access::AllowConnect
+        };
+        self.dispatch(host, access, |wire| {
             if let Some(root) = root {
                 root.verify(wire)?;
                 root.verify_target(wire, path)?;

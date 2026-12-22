@@ -1,0 +1,342 @@
+use super::*;
+
+#[derive(Clone)]
+pub(crate) enum Op {
+    Open,
+    Refresh,
+    Branch,
+    Filter(bool),
+    Path(Option<String>),
+    Select(String),
+    Patch(Option<String>, String),
+    Back,
+    Hunk(bool),
+    More,
+    AutoPage,
+    Copy(String),
+    Fill(String),
+}
+
+pub(super) fn reference_command(sha: &str) -> Option<String> {
+    (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| ["git", "show", "--no-ext-diff", "--no-textconv", sha, "--"].join(" "))
+}
+
+impl Workspace {
+    fn git_source(&self) -> Option<Source> {
+        let project = || {
+            let desk = self.desk()?;
+            Some(Source::Remote(
+                desk.bound_project()?.clone(),
+                desk.owner(),
+                desk.index.binding_id(),
+            ))
+        };
+        match self.tabs.get(self.active).map(|t| &t.content) {
+            Some(Content::Graph(g)) => g.check(self).then(|| g.source.clone()),
+            Some(Content::Shell(sh)) if sh.reconnect.is_some() || sh.desk.is_some() => project(),
+            Some(Content::Code(ed)) if !matches!(ed.origin, Origin::Local(_)) => {
+                let source = project()?;
+                source.file(ed)?;
+                Some(source)
+            }
+            _ => Some(Source::Local(self.cwd.clone())),
+        }
+    }
+    pub(crate) fn active_git(&self) -> Option<Rc<Repo>> {
+        match &self.tabs.get(self.active)?.content {
+            Content::Graph(repo) => Some(repo.clone()),
+            _ => None,
+        }
+    }
+    fn git_for(&self, source: &Source) -> Option<Rc<Repo>> {
+        self.git_drawer
+            .iter()
+            .chain(self.tabs.iter().filter_map(|tab| match &tab.content {
+                Content::Graph(repo) => Some(repo),
+                _ => None,
+            }))
+            .find(|r| r.source.same(source) && !r.model.borrow().revoked)
+            .cloned()
+    }
+
+    // Switching projects while the drawer is visible must never start a
+    // remote process on a different host. Require an explicit Git action.
+    pub(crate) fn sync_git(&mut self, _cx: &mut Context<Self>) {
+        for t in &self.tabs {
+            if let Content::Graph(g) = &t.content {
+                g.check(self);
+            }
+        }
+        if self.section != Section::Git || self.sidebar_hidden {
+            self.git_drawer = None;
+            return;
+        }
+        let next = self
+            .git_source()
+            .filter(|src| src.valid(self))
+            .and_then(|src| self.git_for(&src));
+        self.git_drawer = next;
+    }
+    pub(crate) fn show_git_drawer(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.git_source().filter(|src| src.valid(self)) else {
+            self.git_drawer = None;
+            self.status = NO_ROOT.into();
+            return;
+        };
+        let repo = self
+            .git_for(&source)
+            .unwrap_or_else(|| Rc::new(Repo::new(source)));
+        if let Some(Content::Code(e)) = self.tabs.get(self.active).map(|t| &t.content) {
+            repo.model.borrow_mut().file = repo.source.file(e);
+        }
+        if let Some(Content::Shell(sh)) = self.tabs.get(self.active).map(|t| &t.content) {
+            repo.model.borrow_mut().terminal = sh.recall_supported().then(|| Rc::downgrade(&sh.id));
+        } else if let Some(i) = self.desk_index()
+            && let Content::Shell(sh) = &self.tabs[i].content
+        {
+            repo.model.borrow_mut().terminal = Some(Rc::downgrade(&sh.id));
+        }
+        repo.request(Query::Status, cx);
+        self.git_drawer = Some(repo);
+    }
+    fn git_tab(&mut self, g: &Rc<Repo>) {
+        let index = self
+            .tabs
+            .iter()
+            .position(|t| matches!(&t.content,Content::Graph(v) if Rc::ptr_eq(g,v)))
+            .unwrap_or_else(|| {
+                self.tabs.push(Tab {
+                    name: "Git Graph".into(),
+                    content: Content::Graph(g.clone()),
+                });
+                self.tabs.len() - 1
+            });
+        self.select(index);
+        self.reveal_section(Section::Git);
+        self.git_drawer = Some(g.clone());
+    }
+    pub(crate) fn open_git(&mut self, history: bool, cx: &mut Context<Self>) {
+        self.show_git_drawer(cx);
+        let Some(g) = self.git_drawer.clone() else {
+            return;
+        };
+        let file = g.model.borrow().file.clone();
+        if history
+            && (file.is_none()
+                || !matches!(
+                    self.tabs.get(self.active).map(|t| &t.content),
+                    Some(Content::Code(_))
+                ))
+        {
+            self.status = "当前文件不在绑定的项目目录中".into();
+            return;
+        }
+        self.git_tab(&g);
+        {
+            let mut m = g.model.borrow_mut();
+            m.path = if history { file } else { None };
+            m.search.clear();
+        }
+        g.reload(cx);
+        cx.notify();
+    }
+    pub(crate) fn git_filter(&mut self, path: bool, value: String, cx: &mut Context<Self>) {
+        let Some(g) = self.active_git().filter(|r| r.check(self)) else {
+            return;
+        };
+        let value = value.trim().to_owned();
+        let mut m = g.model.borrow_mut();
+        if path {
+            let v = value.trim_end_matches('/');
+            if value.starts_with('/')
+                || value.contains('\\')
+                || (!v.is_empty() && v.split('/').any(|p| matches!(p, "" | "." | "..")))
+            {
+                self.status = "请使用仓库内相对路径".into();
+                self.prompt = Some(Prompt {
+                    mode: Mode::GitFilter(true),
+                    value,
+                });
+                return;
+            }
+            m.path = (!v.is_empty()).then(|| v.to_owned());
+        } else if value.len() > 256 {
+            self.status = "搜索词最多 256 个 UTF-8 字节".into();
+            self.prompt = Some(Prompt {
+                mode: Mode::GitFilter(false),
+                value,
+            });
+            return;
+        } else {
+            m.search = value;
+        }
+        drop(m);
+        g.reload(cx);
+    }
+    pub(crate) fn git_key(&mut self, k: &str, m: Modifiers, cx: &mut Context<Self>) -> bool {
+        let Some(repo) = self.active_git() else {
+            return false;
+        };
+        let op = match (k, m.control, m.shift) {
+            ("f", true, false) => Op::Filter(false),
+            ("f5", false, false) => Op::Refresh,
+            ("f7", false, shift) if repo.model.borrow().patch.is_some() => Op::Hunk(!shift),
+            ("escape", false, false)
+                if repo.model.borrow().patch.is_some()
+                    || repo.model.borrow().jobs[DIFF].0.is_some() =>
+            {
+                Op::Back
+            }
+            ("up" | "down", false, false) if repo.model.borrow().patch.is_none() => {
+                let m = repo.model.borrow();
+                if m.rows.is_empty() {
+                    return true;
+                }
+                let pos = m
+                    .rows
+                    .iter()
+                    .position(|r| Some(&r.0.sha) == m.selected.as_ref())
+                    .unwrap_or_default();
+                let target = if k == "down" {
+                    (pos + 1).min(m.rows.len() - 1)
+                } else {
+                    pos.saturating_sub(1)
+                };
+                m.scroll.scroll_to_item(target, ScrollStrategy::Center);
+                Op::Select(m.rows[target].0.sha.clone())
+            }
+            _ => return false,
+        };
+        self.git_op(&repo, op, cx);
+        true
+    }
+    pub(crate) fn git_op(&mut self, repo: &Rc<Repo>, op: Op, cx: &mut Context<Self>) {
+        if self.prompt.is_some() || self.picker.is_some() || self.welcome.is_some() {
+            return;
+        }
+        if !repo.check(self) || !self.git_source().is_some_and(|src| src.same(&repo.source)) {
+            self.status = REVOKED.into();
+            cx.notify();
+            return;
+        }
+        match op {
+            Op::Open => {
+                self.git_tab(repo);
+                if repo.model.borrow().rows.is_empty() {
+                    repo.reload(cx);
+                }
+            }
+            Op::Refresh => {
+                repo.request(Query::Status, cx);
+                repo.reload(cx);
+            }
+            Op::Path(path) => {
+                repo.model.borrow_mut().path = path;
+                repo.reload(cx);
+            }
+            Op::Branch => {
+                let mut m = repo.model.borrow_mut();
+                m.current_branch = !m.current_branch;
+                drop(m);
+                repo.reload(cx);
+            }
+            Op::Filter(path) => {
+                let m = repo.model.borrow();
+                self.prompt = Some(Prompt {
+                    mode: Mode::GitFilter(path),
+                    value: if path {
+                        m.path.clone().unwrap_or_default()
+                    } else {
+                        m.search.clone()
+                    },
+                });
+            }
+            Op::AutoPage => {
+                if repo.model.borrow().next_on_scroll() {
+                    repo.more(cx)
+                }
+            }
+            Op::More => {
+                let mut m = repo.model.borrow_mut();
+                if m.loading() {
+                    return;
+                }
+                if m.rows.len() >= WINDOW {
+                    m.rows.clear();
+                    m.clear_selection();
+                    m.scroll = Default::default();
+                }
+                m.search_left = 5;
+                m.error = None;
+                drop(m);
+                repo.more(cx)
+            }
+            Op::Select(sha) => repo.select(sha, cx),
+            Op::Fill(sha) => {
+                let target = repo.model.borrow().terminal.clone();
+                let command = reference_command(&sha);
+                let ok = self.tabs.iter().enumerate().find_map(|(i, t)| {
+                    let Content::Shell(sh) = &t.content else {
+                        return None;
+                    };
+                    let same = match &repo.source {
+                        Source::Remote(_, owner, _) => {
+                            sh.desk.as_ref().is_some_and(|d| owner.ptr_eq(&d.owner()))
+                        }
+                        Source::Local(root) => {
+                            sh.desk.is_none() && sh.local_root.as_ref() == Some(root)
+                        }
+                    };
+                    (same
+                        && target
+                            .as_ref()
+                            .is_some_and(|id| id.ptr_eq(&Rc::downgrade(&sh.id)))
+                        && sh.prompt_text().as_deref() == Some(""))
+                    .then_some(i)
+                });
+                if let (Some(i), Some(cmd)) = (ok, command)
+                    && repo.model.borrow().selected.as_ref() == Some(&sha)
+                    && let Content::Shell(sh) = &mut self.tabs[i].content
+                    && sh.term.send(cmd.as_bytes())
+                {
+                    self.select(i);
+                    self.status = "已填入 git show，未发送回车".into();
+                } else {
+                    self.status = "原终端不可用或提示符非空，未发送。点击短 SHA 可复制".into();
+                }
+            }
+            Op::Copy(sha) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(sha));
+                self.status = "已复制完整 SHA".into();
+            }
+            Op::Patch(sha, path) => {
+                self.git_tab(repo);
+                let mut m = repo.model.borrow_mut();
+                let initial = m.skip == 0 && !m.loading();
+                if initial {
+                    m.reset();
+                }
+                m.patch = None;
+                m.error = None;
+                drop(m);
+                repo.request(Query::Diff { sha, path }, cx);
+                if initial {
+                    repo.more(cx);
+                }
+            }
+            Op::Back => {
+                let mut m = repo.model.borrow_mut();
+                m.jobs[DIFF].cancel();
+                m.patch = None;
+                m.error = None;
+            }
+            Op::Hunk(next) => {
+                if let Some(p) = repo.model.borrow_mut().patch.as_mut() {
+                    p.jump(next)
+                }
+            }
+        }
+        cx.notify();
+    }
+}

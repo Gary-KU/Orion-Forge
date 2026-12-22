@@ -7,6 +7,39 @@ use unicode_segmentation::UnicodeSegmentation;
 const LIMIT: usize = 1024;
 const LINE: f32 = fonts::FIELD_LINE;
 
+/// Non-modal session search. It owns a distinct caret so a prompt can safely
+/// cover the drawer without exposing prompt text to the session filter.
+#[derive(Default)]
+pub(super) struct Drawer {
+    pub(super) value: String,
+    terms: Vec<String>,
+    selected: bool,
+    focused: bool,
+    caret: usize,
+}
+
+impl Drawer {
+    pub(super) fn active(&self) -> bool {
+        !self.terms.is_empty()
+    }
+
+    pub(super) fn matches(&self, fields: &[&str]) -> bool {
+        self.terms.iter().all(|term| {
+            fields
+                .iter()
+                .any(|field| field.to_lowercase().contains(term))
+        })
+    }
+
+    pub(super) fn update_terms(&mut self) {
+        self.terms = self
+            .value
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+    }
+}
+
 fn floor(value: &str, offset: usize) -> usize {
     if offset >= value.len() {
         return value.len();
@@ -107,7 +140,118 @@ fn menu_step(
         .find(|&i| enabled(i))
 }
 
+impl Hub {
+    pub(crate) fn active_drawer_query(&self) -> Option<&str> {
+        self.drawer.active().then_some(&self.drawer.value)
+    }
+}
+
 impl Workspace {
+    pub(crate) fn drawer_focused(&self) -> bool {
+        self.hub.drawer.focused
+            && self.section == Section::Sessions
+            && !self.sidebar_hidden
+            && self.prompt.is_none()
+            && self.picker.is_none()
+            && self.welcome.is_none()
+    }
+
+    pub(crate) fn drawer_query(&self) -> Option<&str> {
+        self.hub.active_drawer_query()
+    }
+
+    pub(crate) fn drawer_matches(&self, fields: &[&str]) -> bool {
+        self.hub.drawer.matches(fields)
+    }
+
+    pub(crate) fn focus_drawer_filter(&mut self) {
+        if self.prompt.is_none() && self.picker.is_none() && self.welcome.is_none() {
+            self.marked.clear();
+            self.hub.drawer.focused = true;
+            self.hub.drawer.caret = self.hub.drawer.value.len();
+        }
+    }
+
+    pub(crate) fn blur_drawer_filter(&mut self) {
+        if self.drawer_focused() {
+            self.marked.clear();
+        }
+        self.hub.drawer.focused = false;
+        self.hub.drawer.selected = false;
+    }
+
+    fn update_drawer_query(&mut self) {
+        self.hub.drawer.update_terms();
+        self.hub.refresh_groups(None);
+        self.motion.filter_list(self.hub.drawer.active());
+    }
+
+    fn clear_drawer_query(&mut self) {
+        let d = &mut self.hub.drawer;
+        d.value.clear();
+        d.selected = false;
+        d.caret = 0;
+        self.update_drawer_query();
+    }
+
+    pub(crate) fn drawer_insert(&mut self, text: &str) {
+        let d = &mut self.hub.drawer;
+        if let Err(err) = insert(&mut d.value, &mut d.caret, &mut d.selected, text) {
+            self.status = err.into();
+        } else {
+            self.update_drawer_query();
+        }
+    }
+
+    pub(crate) fn drawer_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if !self.marked.is_empty() {
+            return;
+        }
+        let k = event.keystroke.key.as_str();
+        let m = event.keystroke.modifiers;
+        let accel = (m.control || m.platform) && !m.alt;
+        let d = &mut self.hub.drawer;
+        match k {
+            "escape" if !event.is_held => {
+                if d.value.is_empty() {
+                    self.toggle_sidebar(cx);
+                } else {
+                    self.clear_drawer_query();
+                }
+            }
+            "b" if accel && m.shift && !event.is_held => self.toggle_sidebar(cx),
+            // Never run a command or auto-connect an SSH match on Enter.
+            "enter" => {}
+            "tab" => self.blur_drawer_filter(),
+            "a" if accel => {
+                d.selected = !d.value.is_empty();
+                d.caret = d.value.len();
+            }
+            "c" | "x" if accel => {
+                if d.selected {
+                    cx.write_to_clipboard(ClipboardItem::new_string(d.value.clone()));
+                    if k == "x" {
+                        self.clear_drawer_query();
+                    }
+                }
+            }
+            "v" if accel => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    self.drawer_insert(&text);
+                }
+            }
+            "home" | "end" | "left" | "right" | "backspace" | "delete" => {
+                edit(&mut d.value, &mut d.caret, &mut d.selected, k);
+                if matches!(k, "backspace" | "delete") {
+                    self.update_drawer_query();
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     pub(crate) fn hub_insert(&mut self, text: &str) {
         if matches!(self.hub.page, Page::History(_)) {
             self.hub.menu_index = 0;
@@ -241,13 +385,116 @@ impl Workspace {
     }
 
     pub(super) fn hub_field(&self, hint: &'static str, cx: &Context<Self>) -> Div {
+        self.line_field(hint, false, cx)
+    }
+
+    pub(crate) fn drawer_filter(&self, cx: &Context<Self>) -> Div {
+        let skin = self.theme.palette();
+        let focused = self.drawer_focused();
+        let value = &self.hub.drawer.value;
+        let hint = "筛选会话或主机";
+        let field = if focused {
+            self.line_field(hint, true, cx)
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .font_family(fonts::mono())
+                .text_size(px(fonts::FIELD_SIZE))
+                .text_color(rgb(if value.is_empty() {
+                    skin.secondary
+                } else {
+                    skin.primary
+                }))
+                .child(if value.is_empty() {
+                    hint.into()
+                } else {
+                    value.clone()
+                })
+        };
+        div()
+            .flex_none()
+            .mx(px(8.))
+            .mb(px(4.))
+            .h(px(36.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .pl(px(9.))
+            .rounded(px(crate::view::R_MD))
+            .cursor_text()
+            .bg(rgb(if focused { skin.active } else { skin.canvas }))
+            .child(crate::icons::icon(
+                "search",
+                16.,
+                if focused { skin.accent } else { skin.secondary },
+            ))
+            .child(field)
+            .when(value.is_empty(), |d| d.pr(px(8.)))
+            .when(!value.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("clear-session-filter")
+                        .flex()
+                        .flex_none()
+                        .size(px(32.))
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(crate::view::R_SM))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(skin.hover)))
+                        .child(crate::icons::icon("close", 16., skin.secondary))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, w, cx| {
+                                if s.prompt.is_none() && s.picker.is_none() {
+                                    w.focus(&s.focus);
+                                    s.clear_drawer_query();
+                                    s.focus_drawer_filter();
+                                    cx.notify();
+                                }
+                                cx.stop_propagation();
+                            }),
+                        ),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, w, cx| {
+                    w.focus(&s.focus);
+                    s.focus_drawer_filter();
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .when(focused, |d| {
+                d.on_mouse_down_out(cx.listener(|s, _, _, cx| {
+                    s.blur_drawer_filter();
+                    cx.notify();
+                }))
+            })
+    }
+
+    fn line_field(&self, hint: &'static str, drawer: bool, cx: &Context<Self>) -> Div {
         let skin = self.theme.palette();
         let entity = cx.entity();
         let focus = self.focus.clone();
-        let value = self.prompt.as_ref().map_or("", |p| p.value.as_str());
+        let (value, selected, caret) = if drawer {
+            let d = &self.hub.drawer;
+            (d.value.as_str(), d.selected, d.caret)
+        } else {
+            (
+                self.prompt.as_ref().map_or("", |p| p.value.as_str()),
+                self.hub.selected,
+                self.hub.caret,
+            )
+        };
         let empty = value.is_empty() && self.marked.is_empty();
-        let selected = self.hub.selected && !value.is_empty();
-        let caret = floor(value, self.hub.caret);
+        let selected = selected && !value.is_empty();
+        let caret = floor(value, caret);
         let start = if selected && !self.marked.is_empty() {
             0
         } else {
@@ -321,19 +568,35 @@ impl Workspace {
         div()
             .flex()
             .items_center()
-            .bg(rgb(skin.canvas))
-            .border_1()
-            .border_color(rgb(skin.accent))
-            .rounded(px(6.))
-            .h(px(40.))
-            .px(px(12.))
+            .when(drawer, |d| d.flex_1().min_w_0().h_full())
+            .when(!drawer, |d| {
+                d.bg(rgb(skin.canvas))
+                    .border_1()
+                    .border_color(rgb(skin.accent))
+                    .rounded(px(6.))
+                    .h(px(40.))
+                    .px(px(12.))
+            })
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, w, cx| {
                     w.focus(&s.focus);
                     cx.stop_propagation();
-                    if !s.marked.is_empty() || s.hub.busy {
+                    if !s.marked.is_empty() || (!drawer && s.hub.busy) {
+                        return;
+                    }
+                    if drawer {
+                        if let Some((x, line)) = hit.borrow().as_ref() {
+                            let d = &mut s.hub.drawer;
+                            d.selected = e.click_count > 1 && !d.value.is_empty();
+                            d.caret = if d.selected {
+                                d.value.len()
+                            } else {
+                                floor(&d.value, line.closest_index_for_x(e.position.x - *x))
+                            };
+                            cx.notify();
+                        }
                         return;
                     }
                     let Some(Prompt {

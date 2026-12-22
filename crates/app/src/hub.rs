@@ -13,7 +13,7 @@ pub(crate) use query::SearchAction;
 mod menu;
 mod panel;
 mod rows;
-pub(crate) use rows::HostDrag;
+pub(crate) use rows::{HostDrag, server_of};
 
 #[derive(Default)]
 pub(crate) struct Hub {
@@ -24,6 +24,11 @@ pub(crate) struct Hub {
     pub(crate) entries: Vec<HostEntry>,
     pub(crate) busy: bool,
     collapsed: bool,
+    /// Server groups the user has opened in the host list (session only).
+    pub(crate) expanded: std::collections::BTreeSet<String>,
+    groups_initialized: bool,
+    host_list: rows::HostList,
+    drawer: field::Drawer,
     last_connection_click: Option<(std::time::Instant, Point<Pixels>)>,
     page: Page,
     error: String,
@@ -88,6 +93,7 @@ pub(crate) enum Op {
     Guide,
     Commands,
     RightTools,
+    ShortcutRail,
     EnableFt,
     AutoFt,
     ForgetProjects(String),
@@ -137,6 +143,7 @@ impl Workspace {
     }
     pub(crate) fn set_host_book(&mut self, aliases: Vec<String>, book: HostBook) {
         self.hub.entries = book.entries(&aliases);
+        self.hub.refresh_groups(self.recents.ssh_id());
         self.hub.book = book;
         self.hub.aliases = aliases;
     }
@@ -193,6 +200,7 @@ impl Workspace {
                 match result {
                     Ok(book) => {
                         s.hub.entries = book.entries(&s.hub.aliases);
+                        s.hub.refresh_groups(s.recents.ssh_id());
                         s.hub.book = book;
                         if close {
                             s.close_hub();
@@ -464,8 +472,13 @@ impl Workspace {
             }
             Op::RightTools => {
                 self.close_hub();
-                self.right_tools = !self.right_tools;
+                self.right_tools = !(self.right_tools || self.shortcut_rail);
+                self.shortcut_rail = false;
                 self.reveal_layout = true;
+            }
+            Op::ShortcutRail => {
+                self.close_hub();
+                self.toggle_shortcut_rail(cx);
             }
             Op::HostFt(entry, enable) => {
                 self.close_hub();
@@ -479,6 +492,7 @@ impl Workspace {
                             if let Some(d) = tab.desk_mut()
                                 && d.host == host
                             {
+                                d.index = Default::default();
                                 d.scope = None;
                                 d.folder = None;
                             }

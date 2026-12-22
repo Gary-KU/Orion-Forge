@@ -37,7 +37,7 @@ try {
         $lines = Get-Content -LiteralPath $log
         $jpeg = @($lines -match '^backdrop: JPEG ')
         if ($process.ExitCode -ne 0 -or $peak -le 0 -or $private -le 0 -or
-            !($lines -match '^backdrop: stop_preserves_edits=true close_rollback=true .*invalid_kept=true themes=10 .*cleanup=true$') -or
+            !($lines -match '^backdrop: stop_preserves_edits=true close_cancels_decode=true .*invalid_kept=true themes=14 .*cleanup=true$') -or
             (Test-Path -LiteralPath $env:FORGETERM_CONFIG_DIR) -or $jpeg.Count -ne 1 -or
             $jpeg[0] -notmatch '^backdrop: JPEG 3840x2160 -> 2560x1440 request_to_idle=([0-9.]+) ms ') {
             $lines | Select-Object -Last 12 | Write-Warning

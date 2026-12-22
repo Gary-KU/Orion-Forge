@@ -1,4 +1,97 @@
 use super::*;
+use crate::git::{Query, Reply};
+
+#[test]
+fn git_rpc_pins_read_only_action_and_physical_scope() {
+    let mut req = Request {
+        version: VERSION,
+        id: 1,
+        scope: Scope {
+            root: "/home/user/repo".into(),
+            login: "/home/user".into(),
+            paths: Paths::default(),
+        },
+        action: Action::Git(Query::Status),
+    };
+    let mut binding = None;
+    assert!(req.bind(&mut binding));
+    req.action = Action::Git(Query::Log {
+        reference: None,
+        path: None,
+        skip: 0,
+        limit: 10,
+    });
+    assert!(req.bind(&mut binding));
+    assert!(valid_reply(
+        &req.action,
+        &ResultSet::Git(Reply::Log(vec![]))
+    ));
+    assert!(!valid_reply(
+        &req.action,
+        &ResultSet::Git(Reply::Diff("other".into()))
+    ));
+    assert!(!valid_reply(&req.action, &ResultSet::Built("done".into())));
+    req.scope.root.push_str("/other");
+    assert!(!req.bind(&mut binding));
+    req.scope.root = "/home/user/repo".into();
+    req.scope.login = "/home/other".into();
+    assert!(!req.bind(&mut binding));
+    req.scope.login = "/home/user".into();
+    for action in [Action::Probe, Action::Build("drivers".into())] {
+        req.action = action;
+        assert!(!req.bind(&mut binding));
+    }
+}
+
+#[test]
+fn git_rpc_rejects_options_tools_legacy_version_and_traversal_before_execution() {
+    let mut req = Request {
+        version: VERSION - 1,
+        id: 2,
+        scope: Scope {
+            root: "/home/user/repo".into(),
+            login: "/home/user".into(),
+            paths: Paths::default(),
+        },
+        action: Action::Git(Query::Status),
+    };
+    let reject = |r: &Request| {
+        assert_eq!(
+            Server::default()
+                .run(r, || panic!("should not reach Git"))
+                .unwrap_err(),
+            INVALID
+        );
+    };
+    reject(&req);
+    req.version = VERSION;
+    req.scope.paths.clangd = "/usr/bin/clangd".into();
+    reject(&req);
+    req.scope.paths = Paths::default();
+    for action in [
+        Query::Diff {
+            sha: None,
+            path: "../outside".into(),
+        },
+        Query::Log {
+            reference: Some("--output=out".into()),
+            path: None,
+            skip: 0,
+            limit: 1,
+        },
+        Query::Detail { sha: "HEAD".into() },
+    ] {
+        req.action = Action::Git(action);
+        reject(&req);
+    }
+    for raw in [
+        r#"{"Git":{"Diff":{"path":"a.c","host":"other"}}}"#,
+        r#"{"Git":{"Log":{"limit":1,"skip":0,"args":["--exec"]}}}"#,
+        r#"{"Git":"Clean"}"#,
+    ] {
+        assert!(serde_json::from_str::<Action>(raw).is_err());
+    }
+}
 
 #[test]
 fn language_matrix_gates_process_launch_and_falls_back() {

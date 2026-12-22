@@ -123,6 +123,7 @@ impl Workspace {
     pub(super) fn desk_index(&self) -> Option<usize> {
         match &self.tabs.get(self.active)?.content {
             Content::Shell(s) => s.desk.as_ref().map(|_| self.active),
+            Content::Graph(_) => None,
             Content::Code(editor) => {
                 let (file, owner) = editor.origin.peer()?;
                 self.tabs
@@ -164,6 +165,11 @@ impl Workspace {
             }
             return;
         };
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            if i != shell && let Some(desk) = tab.desk_mut() {
+                desk.index.revoke();
+            }
+        }
         if let Content::Code(editor) = &self.tabs[self.active].content {
             let id = Rc::downgrade(&editor.read_id);
             if let Some(d) = self.tabs[shell].desk_mut() {
@@ -404,6 +410,7 @@ impl Workspace {
                     Ok(folder) => {
                         let count = folder.entries.len();
                         if !within {
+                            d.index = Default::default();
                             d.scope = reported
                                 .filter(|_| folder.path != ".")
                                 .map(|p| follow::Scope::new(p, folder.path.clone()));

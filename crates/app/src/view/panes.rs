@@ -224,6 +224,28 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_drawer_keeps_the_rail_in_mouse_and_ime_coordinates() {
+        use super::{BOTTOM, ICONS};
+        let room = 1065. - ICONS;
+        let height = 720. - TOP - BOTTOM;
+        let layout = Panes::new(room, height, true, false, true);
+        assert_eq!(layout.divider, Some(box_at(506., 0., 1., 652.)));
+        assert_eq!(
+            text_origin(layout.active, ICONS, 0.),
+            point(px(573.), px(52.))
+        );
+        let stack = Panes::new(room, height, true, true, true);
+        assert_eq!(
+            text_origin(stack.active, ICONS, 0.),
+            point(px(66.), px(378.))
+        );
+        assert_eq!(
+            stack.grid(appearance::Typography::default().terminal),
+            (123, 16)
+        );
+    }
+
+    #[test]
     fn minimized_window_cannot_invert_either_pane() {
         for stack in [false, true] {
             let layout = Panes::new(-BAR, 0., true, stack, true);

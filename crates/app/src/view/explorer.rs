@@ -22,7 +22,7 @@ impl Workspace {
                     .px_4()
                     .gap_2()
                     .items_center()
-                    .child(icon("server", 15., p.accent))
+                    .child(icon("server", 16., p.accent))
                     .child(
                         div()
                             .flex_1()
@@ -144,9 +144,14 @@ impl Workspace {
             controls = controls.child(
                 div()
                     .id(label)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .min_w(px(32.))
+                    .h(px(32.))
                     .px_2()
-                    .py_1()
-                    .rounded(px(3.))
+                    .rounded(px(R_SM))
                     .text_size(px(12.))
                     .cursor_pointer()
                     .text_color(rgb(p.secondary))
@@ -218,7 +223,7 @@ impl Workspace {
                                 div()
                                     .id(("remote-entry", idx))
                                     .w_full()
-                                    .h(px(29.))
+                                    .h(px(32.))
                                     .px(px(15.))
                                     .flex()
                                     .items_center()
@@ -228,7 +233,7 @@ impl Workspace {
                                     .hover(move |d| d.bg(rgb(p.hover)))
                                     .child(icon(
                                         if item.is_dir { "folder" } else { "file" },
-                                        15.,
+                                        16.,
                                         if current { p.accent } else { p.secondary },
                                     ))
                                     .child(
@@ -240,7 +245,7 @@ impl Workspace {
                                             .text_ellipsis()
                                             .child(item.name.clone()),
                                     )
-                                    .when(item.is_dir, |d| d.child(icon("right", 12., p.muted)))
+                                    .when(item.is_dir, |d| d.child(icon("right", 16., p.muted)))
                                     .on_click(cx.listener(move |s, _, w, cx| {
                                         w.focus(&s.focus);
                                         s.prompt = None;

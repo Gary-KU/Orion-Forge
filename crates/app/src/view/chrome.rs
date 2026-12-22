@@ -15,7 +15,7 @@ fn session_prefix(
     glyph: &'static str,
     glyph_color: u32,
 ) -> impl IntoElement {
-    const ICON: f32 = 14.;
+    const ICON: f32 = 16.;
     const GAP: f32 = 8.;
     let slot = fonts::ordinal_width(digits).round();
     canvas(
@@ -58,29 +58,14 @@ fn session_prefix(
     .h(px(SESSION_ROW))
 }
 
-fn divider(p: Palette) -> Div {
-    div()
-        .flex_none()
-        .mx_4()
-        .my_2()
-        .h(px(1.))
-        .bg(rgba(p.hairline))
-}
-fn marker(p: Palette) -> Div {
-    div()
-        .absolute()
-        .bottom_0()
-        .w(px(24.))
-        .h(px(1.5))
-        .bg(rgb(p.accent))
-}
-
 impl Workspace {
     pub(crate) fn reveal_section(&mut self, section: Section) {
+        self.blur_drawer_filter();
         self.section = section;
         self.sidebar_hidden = false;
     }
     pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.blur_drawer_filter();
         self.sidebar_hidden = !self.sidebar_hidden;
         self.reveal_layout = true;
         cx.notify();
@@ -188,7 +173,7 @@ impl Workspace {
             Action::Favorites => "star",
             Action::AddSsh | Action::AddSftp => "plus",
             Action::NewWindow => "window",
-            Action::Git => "git",
+            Action::Git | Action::GitGraph | Action::GitHistory => "git",
             Action::Adb => "bolt",
             Action::Reconnect => "link",
             Action::RestoreLayout => "clock",
@@ -210,11 +195,11 @@ impl Workspace {
             .flex()
             .flex_none()
             .h(px(self.command_height()))
-            .mx(px(11.))
+            .mx(px(8.))
             .px(px(10.))
             .gap(px(11.))
             .items_center()
-            .rounded(px(7.))
+            .rounded(px(R_MD))
             .cursor_pointer()
             .hover(move |d| d.bg(rgb(p.hover)))
             .active(move |d| d.bg(rgb(p.active)))
@@ -246,77 +231,9 @@ impl Workspace {
                 s.act(action.clone(), cx);
             }))
     }
-    fn navigation(&self, cx: &mut Context<Self>) -> Div {
-        let p = self.theme.palette();
-        let (w, _) = self.segment_metrics();
-        let mut track = div()
-            .relative()
-            .flex_none()
-            .flex()
-            .items_center()
-            .w(px(self.navigation_width()))
-            .h(px(34.))
-            .rounded(px(9.))
-            .bg(rgb(p.canvas))
-            .px(px(3.))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(3. + self.motion.highlight()))
-                    .top(px(3.))
-                    .w(px(w))
-                    .h(px(28.))
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(rgba(p.hairline))
-                    .bg(rgb(p.active)),
-            );
-        for (i, (section, title)) in [
-            (Section::Sessions, "会话"),
-            (Section::Project, "项目"),
-            (Section::Remote, "远程"),
-            (Section::Tools, "工具"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if section == Section::Remote && self.desk().is_none() {
-                continue;
-            }
-            let active = self.section == section;
-            track = track.child(
-                div()
-                    .id(("section", i))
-                    .w(px(w))
-                    .flex_none()
-                    .h(px(28.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .rounded(px(7.))
-                    .text_size(px(13.))
-                    .text_color(rgb(if active { p.primary } else { p.secondary }))
-                    .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .when(!active, |d| d.hover(move |s| s.text_color(rgb(p.primary))))
-                    .active(|s| s.opacity(0.68))
-                    .child(title)
-                    .on_click(cx.listener(move |s, _, window, cx| {
-                        window.focus(&s.focus);
-                        s.reveal_section(section);
-                        cx.notify();
-                    })),
-            );
-        }
-        div()
-            .flex_none()
-            .flex()
-            .justify_center()
-            .h(px(42.))
-            .child(track)
-    }
-    fn open_rows(&self, mut side: Div, cx: &mut Context<Self>) -> Div {
-        if self.tabs.is_empty() {
+    fn open_rows(&self, mut side: Div, filtered: Option<&[usize]>, cx: &mut Context<Self>) -> Div {
+        let count = filtered.map_or(self.tabs.len(), <[usize]>::len);
+        if count == 0 {
             return side;
         }
         let p = self.theme.palette();
@@ -336,21 +253,23 @@ impl Workspace {
                 .child(
                     div()
                         .font_family(fonts::mono())
-                        .child(self.tab_names.numbers[self.tabs.len() - 1].clone()),
+                        .child(self.tab_names.numbers[count - 1].clone()),
                 ),
         );
-        let rows = self.motion.session_rows(self.tabs.len());
+        let rows = self.motion.session_rows(count);
         let spacer = |n: usize| div().flex_none().h(px(n as f32 * SESSION_ROW));
         if rows.start > 0 {
             side = side.child(spacer(rows.start));
         }
-        let remaining = self.tabs.len() - rows.end;
+        let remaining = count - rows.end;
         let digits = self.tab_names.numbers[self.tabs.len() - 1].len();
-        for i in rows {
+        for pos in rows {
+            let i = filtered.map_or(pos, |indices| indices[pos]);
             let t = &self.tabs[i];
             let active = i == self.active;
             let (kind, exited) = match &t.content {
                 Content::Code(_) => ("file", false),
+                Content::Graph(_) => ("git", false),
                 Content::Shell(s) => (
                     if s.reconnect.is_some() {
                         "server"
@@ -370,23 +289,14 @@ impl Workspace {
                     .flex()
                     .relative()
                     .h(px(SESSION_ROW))
-                    .mx(px(9.))
+                    .mx(px(8.))
                     .px(px(11.))
                     .gap(px(8.))
                     .items_center()
                     .cursor_pointer()
-                    .rounded(px(3.))
+                    .rounded(px(R_MD))
                     .when(!active, |d| d.hover(move |d| d.bg(rgb(p.hover))))
-                    .when(active, |d| {
-                        d.bg(rgba(p.soft)).child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .w(px(1.5))
-                                .h(px(15.))
-                                .bg(rgb(p.accent)),
-                        )
-                    })
+                    .when(active, |d| d.bg(rgb(p.active)))
                     .child(session_prefix(
                         self.tab_names.numbers[i].clone(),
                         digits,
@@ -406,7 +316,7 @@ impl Workspace {
                             .child(title),
                     )
                     .when(i != self.active && self.visible().contains(&Some(i)), |d| {
-                        d.child(icon("split", 14., p.secondary))
+                        d.child(icon("split", 16., p.secondary))
                     })
                     .when(exited || t.dirty(), |d| {
                         d.child(div().size(px(5.)).rounded_full().bg(rgb(if exited {
@@ -424,19 +334,41 @@ impl Workspace {
         side.when(remaining > 0, |d| d.child(spacer(remaining)))
     }
     fn command_height(&self) -> f32 {
-        if self.prefs.dense { 30. } else { 35. }
+        if self.prefs.dense { 32. } else { 35. }
     }
 
     fn session_rows(&self, side: Div, cx: &mut Context<Self>) -> Div {
         let quick = "Ctrl+Shift+T";
         let remote = self.desk().is_some();
-        let mut side = self.open_rows(side, cx);
-        let mut top = if self.tabs.is_empty() {
+        // Keep original tab indices for selection, drag/drop, and keyboard ordinals.
+        let filtered = self.drawer_query().map(|_| {
+            self.tabs
+                .iter()
+                .enumerate()
+                .filter_map(|(i, tab)| {
+                    let (kind, host) = match &tab.content {
+                        Content::Shell(s) => match &s.reconnect {
+                            Some(c) => (
+                                if s.desk.is_some() { "SSH" } else { "远程" },
+                                c.destination.as_str(),
+                            ),
+                            None => ("本机", ""),
+                        },
+                        Content::Code(_) => ("编辑器", ""),
+                        Content::Graph(_) => ("Git Graph", ""),
+                    };
+                    self.drawer_matches(&[&tab.name, kind, host]).then_some(i)
+                })
+                .collect::<Vec<_>>()
+        });
+        let count = filtered.as_ref().map_or(self.tabs.len(), Vec::len);
+        let mut side = self.open_rows(side, filtered.as_deref(), cx);
+        let mut top = if count == 0 {
             0.
         } else {
-            SESSION_HEADER + SESSION_ROW * self.tabs.len() as f32
+            SESSION_HEADER + SESSION_ROW * count as f32
         };
-        if remote {
+        if remote && self.drawer_matches(&["打开远程项目"]) {
             side = side.child(self.button(
                 92,
                 "打开远程项目".into(),
@@ -455,7 +387,19 @@ impl Workspace {
         let mut group =
             |mut list: Div, title: &'static str, items: &[(usize, &str, &'static str, Action)]| {
                 const HEADING: f32 = 45.;
-                let height = HEADING + self.command_height() * items.len() as f32;
+                let items = items.iter().filter(|(_, label, hint, action)| {
+                    let alias = if matches!(action, Action::Cmd) {
+                        "CMD"
+                    } else {
+                        ""
+                    };
+                    self.drawer_matches(&[title, label, hint, alias])
+                });
+                let count = items.clone().count();
+                if count == 0 {
+                    return list;
+                }
+                let height = HEADING + self.command_height() * count as f32;
                 let y = top;
                 top += height;
                 if top <= visible.start || y >= visible.end {
@@ -508,9 +452,12 @@ impl Workspace {
                 (18, "收藏 SFTP", "", Action::AddSftp),
             ],
         );
-        if matches!(self.tabs.get(self.active).map(|t|&t.content), Some(Content::Shell(s)) if s.frame.exited && s.reconnect.is_some())
+        if self.drawer_matches(&["重新连接"])
+            && matches!(self.tabs.get(self.active).map(|t|&t.content), Some(Content::Shell(s)) if s.frame.exited && s.reconnect.is_some())
         {
             side = side.child(self.button(24, "重新连接".into(), "新标签", Action::Reconnect, cx));
+        } else if top == 0. {
+            side = side.child(self.header("没有匹配的会话或主机"));
         }
         side
     }
@@ -540,6 +487,10 @@ impl Workspace {
                     .child(
                         div()
                             .id("clear-hits")
+                            .min_w(px(32.))
+                            .h(px(32.))
+                            .flex()
+                            .items_center()
                             .cursor_pointer()
                             .hover(move |d| d.text_color(rgb(p.primary)))
                             .child("清除")
@@ -676,62 +627,204 @@ impl Workspace {
         side.child(self.button(61, "保存布局".into(), "", Action::SaveLayout, cx))
             .child(self.button(62, "恢复布局".into(), "", Action::RestoreLayout, cx))
     }
-    pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> Div {
+    /// Always-visible activity rail. Each item opens its drawer; clicking the
+    /// open item again tucks the drawer away and returns the width to the panes.
+    fn activity_rail(&self, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
-        let mut side = div()
+        let open = !self.sidebar_hidden;
+        let mut rail = div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(self.rail_width()))
-            .overflow_hidden()
+            .items_center()
+            .w(px(ICONS))
             .h_full()
             .bg(rgb(p.surface))
-            .border_r_1()
-            .border_color(rgba(p.hairline))
+            .child(
+                // The mark doubles as the application menu (会话/文件/编辑…).
+                div()
+                    .id("app-menu")
+                    .flex_none()
+                    .mt(px(4.))
+                    .size(px(36.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(R_MD))
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(rgb(p.hover)))
+                    .active(move |d| d.bg(rgb(p.active)))
+                    .child(icon("logo", 20., p.accent))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        w.focus(&s.focus);
+                        s.open_menu(crate::hub::Menu::Bar(0), point(px(8.), px(TOP)), cx);
+                    })),
+            )
+            .child(div().h(px(10.)).flex_none());
+        for (i, (section, glyph, title)) in [
+            (Section::Sessions, "server", "会话"),
+            (Section::Remote, "cloud", "远程"),
+            (Section::Project, "folder", "项目"),
+            (Section::Tools, "bolt", "工具"),
+            (Section::Git, "git", "Git"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if section == Section::Remote && self.desk().is_none() {
+                continue;
+            }
+            let on = open && self.section == section;
+            rail = rail.child(
+                div()
+                    .id(("activity", i))
+                    .relative()
+                    .flex_none()
+                    .w(px(44.))
+                    .h(px(50.))
+                    .mb(px(2.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(3.))
+                    .rounded(px(R_MD))
+                    .cursor_pointer()
+                    .text_size(px(10.))
+                    .text_color(rgb(if on { p.primary } else { p.secondary }))
+                    .when(on, |d| d.bg(rgb(p.active)))
+                    .when(!on, |d| {
+                        d.hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                    })
+                    .active(|d| d.opacity(0.8))
+                    .when(on, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(px(-4.))
+                                .top(px(15.))
+                                .w(px(3.))
+                                .h(px(20.))
+                                .rounded_full()
+                                .bg(rgb(p.accent)),
+                        )
+                    })
+                    .child(icon(glyph, 20., if on { p.primary } else { p.secondary }))
+                    .child(title)
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        w.focus(&s.focus);
+                        if s.section == section && !s.sidebar_hidden {
+                            s.toggle_sidebar(cx);
+                        } else {
+                            s.reveal_section(section);
+                            if section == Section::Git {
+                                s.show_git_drawer(cx);
+                            }
+                            s.reveal_layout = true;
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        rail.child(
+            native_caption("rail-drag", WindowControlArea::Drag)
+                .flex_1()
+                .w_full(),
+        )
+        .child(
+            div()
+                .id("rail-settings")
+                .flex_none()
+                .mb(px(10.))
+                .w(px(44.))
+                .h(px(50.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(3.))
+                .rounded(px(R_MD))
+                .cursor_pointer()
+                .text_size(px(10.))
+                .text_color(rgb(p.secondary))
+                .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                .child(icon("sliders", 20., p.secondary))
+                .child("设置")
+                .on_click(cx.listener(|s, _, w, cx| {
+                    w.focus(&s.focus);
+                    s.open_appearance(cx);
+                })),
+        )
+    }
+
+    pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.theme.palette();
+        let outer = div()
+            .flex()
+            .flex_none()
+            .w(px(self.rail_width()))
+            .h_full()
+            .overflow_hidden()
+            .bg(rgb(p.surface))
+            .child(self.activity_rail(cx));
+        if self.sidebar_hidden {
+            return outer;
+        }
+        let title = match self.section {
+            Section::Sessions => "会话",
+            Section::Remote => "远程文件",
+            Section::Project => "项目",
+            Section::Tools => "工具",
+            Section::Git => "Git",
+        };
+        let mut side = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .px(px(19.))
-                    .gap(px(10.))
+                    .pl(px(12.))
+                    .pr(px(6.))
                     .h(px(TOP))
                     .child(
-                        native_caption("brand-drag", WindowControlArea::Drag)
+                        native_caption("drawer-drag", WindowControlArea::Drag)
                             .flex_1()
                             .h_full()
                             .flex()
                             .items_center()
-                            .gap(px(10.))
-                            .child(icon("logo", 25., p.accent))
-                            .child(
-                                div()
-                                    .font_family(fonts::UI)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(18.))
-                                    .child("ForgeTerm"),
-                            ),
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
                     )
                     .child(
                         div()
-                            .id("settings")
-                            .size(px(30.))
+                            .id("drawer-close")
+                            .size(px(32.))
                             .flex()
                             .items_center()
                             .justify_center()
+                            .rounded(px(R_SM + 2.))
                             .cursor_pointer()
-                            .rounded(px(7.))
                             .hover(move |d| d.bg(rgb(p.hover)))
-                            .child(icon("sliders", 16., p.secondary))
+                            .child(icon("sidebar", 16., p.secondary))
                             .on_click(cx.listener(|s, _, w, cx| {
                                 w.focus(&s.focus);
-                                s.open_appearance(cx);
+                                s.toggle_sidebar(cx);
                             })),
                     ),
-            )
-            .child(self.navigation(cx));
+            );
+        if self.section == Section::Sessions {
+            side = side.child(self.drawer_filter(cx).id("session-filter"));
+        }
         if self.section == Section::Remote && self.desk().is_some() {
-            return side.child(self.explorer(cx).relative().left(px(self.motion.side())));
+            return outer
+                .child(side.child(self.explorer(cx).relative().left(px(self.motion.side()))));
         } else if self.section == Section::Project
             && self.project.has_tree
             && self.project.show_tree
@@ -749,6 +842,7 @@ impl Workspace {
                 Section::Sessions | Section::Remote => self.session_rows(list, cx),
                 Section::Project => self.project_rows(list, cx),
                 Section::Tools => self.tool_rows(list, cx),
+                Section::Git => self.git_side(list, cx),
             };
             side = side.child(
                 div()
@@ -774,81 +868,7 @@ impl Workspace {
                     ),
             );
         }
-        side.child(divider(p))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .mx(px(10.))
-                    .my(px(6.))
-                    .gap(px(4.))
-                    .h(px(34.))
-                    .child(
-                        div()
-                            .id("theme-cycle")
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .px(px(9.))
-                            .gap(px(9.))
-                            .hover(move |d| d.bg(rgb(p.hover)))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .child(
-                                div()
-                                    .size(px(14.))
-                                    .flex_none()
-                                    .rounded_full()
-                                    .bg(rgb(p.canvas))
-                                    .border_1()
-                                    .border_color(rgb(p.secondary))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(div().size(px(6.)).rounded_full().bg(rgb(p.accent))),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .font_family(fonts::UI)
-                                    .text_size(px(12.))
-                                    .child(self.theme.title()),
-                            )
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                w.focus(&s.focus);
-                                s.open_appearance(cx);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("welcome-settings")
-                            .flex_none()
-                            .h_full()
-                            .px(px(9.))
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.secondary))
-                            .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
-                            .child(icon("sliders", 14., p.secondary))
-                            .child("引导")
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                w.focus(&s.focus);
-                                s.act(Action::Welcome, cx);
-                            })),
-                    ),
-            )
-            .child(div().h(px(6.)).flex_none())
+        outer.child(side)
     }
     fn tool(
         &self,
@@ -865,11 +885,11 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap(px(6.))
-            .h(px(34.))
+            .h(px(32.))
             .min_w(px(32.))
             .px(px(8.))
             .cursor_pointer()
-            .rounded(px(4.))
+            .rounded(px(R_SM + 2.))
             .text_color(rgb(p.secondary))
             .text_size(px(12.))
             .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
@@ -902,8 +922,8 @@ impl Workspace {
             } else {
                 0.
             }
-            - if compact { 0. } else { 15. + gap }
-            - if active_close { 21. + gap } else { 0. };
+            - if compact { 0. } else { 16. + gap }
+            - if active_close { 32. + gap } else { 0. };
         self.tab_names.refresh(
             &self.tabs,
             (label_width / if compact { 6.8 } else { 7.4 })
@@ -930,6 +950,7 @@ impl Workspace {
             let ink = if active { p.primary } else { p.secondary };
             let glyph = match t.content {
                 Content::Code(_) => "file",
+                Content::Graph(_) => "git",
                 Content::Shell(_) => "terminal",
             };
             let tab = div()
@@ -939,10 +960,10 @@ impl Workspace {
                 .flex()
                 .flex_none()
                 .overflow_hidden()
-                .h(px(37.))
+                .h(px(32.))
                 .w(px(g.tab - 4.))
                 .mx(px(2.))
-                .rounded(px(8.))
+                .rounded(px(R_MD))
                 .items_center()
                 .gap(px(gap))
                 .pl(px(9.))
@@ -951,33 +972,18 @@ impl Workspace {
                 .text_color(rgb(ink))
                 .text_size(px(if compact { 12. } else { 13. }))
                 .when(active, |d| {
+                    // The active tab is a lifted card resting on the bar.
                     d.when(!self.appearance.backdrop.minimal_tabs, |d| {
                         if self.motion.rich() {
                             let fade = self.motion.tab_entry();
                             let alpha = (255. - 57. * fade) as u32;
-                            d.rounded(px(13.)).bg(rgba((p.active << 8) | alpha))
+                            d.bg(rgba((p.active << 8) | alpha)).shadow_sm()
                         } else {
-                            d.rounded(px(13.)).bg(rgb(p.active))
+                            d.bg(rgb(p.active)).shadow_sm()
                         }
                     })
                     .font_weight(FontWeight::MEDIUM)
                 })
-                .when(
-                    i > 0
-                        && (!active || self.appearance.backdrop.minimal_tabs)
-                        && (i != self.active + 1 || self.appearance.backdrop.minimal_tabs),
-                    |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top(px(11.))
-                                .h(px(15.))
-                                .w(px(1.))
-                                .bg(rgba(p.edge)),
-                        )
-                    },
-                )
                 .when(!active && !self.motion.rich(), |d| {
                     d.hover(move |d| d.bg(rgb(p.hover)))
                 })
@@ -1000,7 +1006,7 @@ impl Workspace {
                             .child(self.tab_names.numbers[i].clone()),
                     )
                 })
-                .when(!compact, |d| d.child(icon(glyph, 15., ink)))
+                .when(!compact, |d| d.child(icon(glyph, 16., ink)))
                 .when(t.dirty(), |d| {
                     d.child(
                         div()
@@ -1026,14 +1032,14 @@ impl Workspace {
                     d.child(
                         div()
                             .id("close")
-                            .size(px(21.))
+                            .size(px(32.))
                             .flex_none()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(3.))
+                            .rounded(px(R_SM))
                             .hover(move |d| d.bg(rgb(p.active)))
-                            .child(icon("close", 13., p.secondary))
+                            .child(icon("close", 16., p.secondary))
                             .on_click(cx.listener(|s, _, w, cx| {
                                 w.focus(&s.focus);
                                 cx.stop_propagation();
@@ -1068,15 +1074,23 @@ impl Workspace {
                 )
             })
             .child(strip)
-            .when(!self.tabs.is_empty(), |d| {
-                let full = (g.tab - 24.).max(20.);
-                let inset = (full * 0.25 * self.motion.tab_entry()).round();
-                d.child(
-                    marker(p)
-                        .left(px(self.motion.indicator() - offset + 12. + inset))
-                        .w(px((full - 2. * inset).max(12.))),
-                )
-            })
+            .when(
+                !self.tabs.is_empty() && self.appearance.backdrop.minimal_tabs,
+                |d| {
+                    let full = (g.tab - 24.).max(20.);
+                    let inset = (full * 0.25 * self.motion.tab_entry()).round();
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(px(4.))
+                            .h(px(2.))
+                            .rounded_full()
+                            .bg(rgb(p.accent))
+                            .left(px(self.motion.indicator() - offset + 12. + inset))
+                            .w(px((full - 2. * inset).max(12.))),
+                    )
+                },
+            )
             .on_scroll_wheel(cx.listener(move |s, event: &ScrollWheelEvent, _, cx| {
                 if g.limit > 0. {
                     s.motion.wheel(event, g.limit);
@@ -1085,33 +1099,16 @@ impl Workspace {
                 }
             }));
         let split = self.split.is_some();
-        let rail = div()
+        // One 40px row: tabs, a drag gap, three icon tools and the native
+        // window buttons. Menus live behind the rail mark (and Ctrl+K).
+        div()
             .flex()
             .flex_none()
             .items_center()
-            .h(px(TOP - 32.))
-            .gap(px(4.))
-            .px(px(9.))
+            .h(px(TOP))
+            .gap(px(2.))
+            .pl(px(6.))
             .bg(rgb(p.surface))
-            .border_b_1()
-            .border_color(rgba(p.hairline))
-            .child(
-                div()
-                    .id("rail")
-                    .flex()
-                    .flex_none()
-                    .size(px(32.))
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(rgb(p.hover)))
-                    .child(icon("sidebar", 17., p.secondary))
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        w.focus(&s.focus);
-                        s.toggle_sidebar(cx);
-                    })),
-            )
             .child(tabs)
             .when(self.tabs.len() > 1, |d| {
                 d.child(self.tool("down", "", Action::Switch, cx))
@@ -1122,50 +1119,21 @@ impl Workspace {
                     .min_w_0()
                     .h_full(),
             )
-            .child(self.tool(
-                "plus",
-                if compact { "" } else { "新建终端" },
-                self.new_terminal(),
-                cx,
-            ))
+            .child(self.tool("plus", "", self.new_terminal(), cx))
             .when(!self.tabs.is_empty(), |d| {
-                d.child(self.tool(
-                    if split { "merge" } else { "split" },
-                    if compact {
-                        ""
-                    } else if split {
-                        "合并"
-                    } else {
-                        "分屏"
-                    },
-                    Action::Split,
-                    cx,
-                ))
+                d.child(self.tool(if split { "merge" } else { "split" }, "", Action::Split, cx))
             })
-            .child(
-                div()
-                    .flex_none()
-                    .mx(px(4.))
-                    .w(px(1.))
-                    .h(px(15.))
-                    .bg(rgba(p.edge)),
-            )
             .child(self.tool(
                 "search",
-                if compact { "" } else { "搜索" },
+                "",
                 if self.section == Section::Remote {
                     Action::RemoteSearch
                 } else {
                     Action::Search
                 },
                 cx,
-            ));
-        div()
-            .flex()
-            .flex_none()
-            .flex_col()
-            .h(px(TOP))
-            .child(self.menubar(room, maxed, cx))
-            .child(rail)
+            ))
+            .child(div().w(px(6.)).flex_none())
+            .child(crate::view::caption_buttons(p, maxed))
     }
 }

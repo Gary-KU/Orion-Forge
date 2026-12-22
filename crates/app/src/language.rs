@@ -14,9 +14,8 @@ use std::{
     path::Path,
     rc::Weak,
     sync::{
-        Arc,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, RecvTimeoutError, SyncSender},
     },
     time::Duration,
 };
@@ -74,71 +73,141 @@ struct Job {
 }
 
 #[derive(Default)]
+struct Mailbox {
+    pending: Option<Job>,
+    running: Option<Arc<AtomicBool>>,
+    closed: bool,
+}
+
+impl Mailbox {
+    fn cancel(&mut self) -> Option<Job> {
+        if let Some(running) = &self.running {
+            running.store(true, Ordering::Release);
+        }
+        let old = self.pending.take();
+        if let Some(job) = &old {
+            job.cancel.store(true, Ordering::Release);
+        }
+        old
+    }
+}
+
+type Queue = Arc<(Mutex<Mailbox>, Condvar)>;
+
+#[derive(Default)]
 pub struct Worker {
-    queue: Option<SyncSender<Job>>,
-    current: Option<Arc<AtomicBool>>,
+    queue: Option<Queue>,
+}
+
+fn stop(queue: &Queue, close: bool) {
+    let mut slot = queue.0.lock().unwrap();
+    slot.closed |= close;
+    let old = slot.cancel();
+    drop(slot);
+    if close {
+        queue.1.notify_one();
+    }
+    // Drop snapshots and close their reply channels outside the critical section.
+    drop(old);
+}
+
+// Closing on unwind also disconnects the pending reply if a language worker dies.
+struct Consumer(Queue);
+impl Drop for Consumer {
+    fn drop(&mut self) {
+        stop(&self.0, true);
+    }
+}
+
+impl Consumer {
+    fn serve(self, idle: Duration, mut dispatch: impl FnMut(Option<Job>)) {
+        let (lock, ready) = &*self.0;
+        let waiting = |s: &mut Mailbox| !s.closed && s.pending.is_none();
+        let mut warm = false;
+        loop {
+            let mut slot = lock.lock().unwrap();
+            slot.running = None;
+            slot = if warm {
+                ready.wait_timeout_while(slot, idle, waiting).unwrap().0
+            } else {
+                // After reclaiming the servers, sleep indefinitely until new work.
+                ready.wait_while(slot, waiting).unwrap()
+            };
+            if slot.closed {
+                break;
+            }
+            let job = slot.pending.take();
+            slot.running = job.as_ref().map(|j| j.cancel.clone());
+            drop(slot);
+            warm = job.is_some();
+            dispatch(job);
+        }
+        if warm {
+            dispatch(None);
+        }
+    }
 }
 
 impl Worker {
     pub fn cancel(&mut self) {
-        if let Some(job) = self.current.take() {
-            job.store(true, Ordering::Release);
+        if let Some(queue) = &self.queue {
+            stop(queue, false);
         }
     }
 
     fn start(&mut self, query: Query) -> Result<async_channel::Receiver<Reply>, String> {
-        self.cancel();
         if self.queue.is_none() {
-            let (tx, rx) = mpsc::sync_channel::<Job>(1);
+            let queue = Queue::default();
+            let consumer = Consumer(queue.clone());
             std::thread::Builder::new()
                 .name("language-worker".into())
                 .spawn(move || {
                     let mut session = CssSession::default();
                     let mut code = Session::default();
-                    loop {
-                        match rx.recv_timeout(IDLE) {
-                            Ok(job) if !job.cancel.load(Ordering::Acquire) => {
-                                let response = job.query.run(&mut session, &mut code, &job.cancel);
+                    consumer.serve(IDLE, |job| match job {
+                        Some(job) if !job.cancel.load(Ordering::Acquire) => {
+                            let response = job.query.run(&mut session, &mut code, &job.cancel);
+                            if !job.cancel.load(Ordering::Acquire) {
                                 let _ = job.reply.try_send(response);
                             }
-                            Ok(_) => {}
-                            Err(RecvTimeoutError::Timeout) => {
-                                session.reset();
-                                code.reset();
-                            }
-                            Err(RecvTimeoutError::Disconnected) => break,
                         }
-                    }
-                    session.reset();
-                    code.reset();
+                        Some(_) => {}
+                        None => {
+                            session.reset();
+                            code.reset();
+                        }
+                    });
                 })
                 .map_err(|e| e.to_string())?;
-            self.queue = Some(tx);
+            self.queue = Some(queue);
         }
+        let queue = self.queue.as_ref().unwrap();
         let (reply, rx) = async_channel::bounded(1);
-        let cancel = Arc::new(AtomicBool::new(false));
         let job = Job {
             query,
             reply,
-            cancel: cancel.clone(),
+            cancel: Arc::new(AtomicBool::new(false)),
         };
-        match self.queue.as_ref().unwrap().try_send(job) {
-            Ok(()) => {
-                self.current = Some(cancel);
-                Ok(rx)
-            }
-            Err(mpsc::TrySendError::Full(_)) => Err("语言服务忙，请稍后重试".into()),
-            Err(mpsc::TrySendError::Disconnected(_)) => {
-                self.queue = None;
-                Err("语言服务线程已退出，请重试".into())
-            }
+        let mut slot = queue.0.lock().unwrap();
+        if slot.closed {
+            drop(slot);
+            self.queue = None;
+            return Err("语言服务线程已退出，请重试".into());
         }
+        let old = slot.cancel();
+        slot.pending = Some(job);
+        drop(slot);
+        queue.1.notify_one();
+        drop(old);
+        Ok(rx)
     }
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.cancel();
+        if let Some(queue) = &self.queue {
+            stop(queue, true);
+        }
     }
 }
 
@@ -518,6 +587,7 @@ impl Workspace {
                 id: Rc::downgrade(&sh.id),
                 stamp: (0, 0, 0),
             }),
+            Content::Graph(_) => None,
             Content::Code(e) => Some(Place::at(e)),
         }
     }
@@ -554,6 +624,7 @@ impl Workspace {
             }
             let Some(index) = self.tabs.iter().position(|t| match &t.content {
                 Content::Shell(sh) => place.id.ptr_eq(&Rc::downgrade(&sh.id)),
+                Content::Graph(_) => false,
                 Content::Code(e) => place.id.ptr_eq(&Rc::downgrade(&e.read_id)),
             }) else {
                 continue;
@@ -708,6 +779,99 @@ mod tests {
 
     fn fixtures() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/navigation")
+    }
+
+    fn request(id: u64) -> super::Query {
+        let path = fixtures().join("tokens.css");
+        super::Query {
+            input: Document::open(&path).unwrap().syntax_input().unwrap(),
+            path,
+            stamp: (id, 0, 0),
+            feature: None,
+            remote: false,
+            project: None,
+            access: None,
+        }
+    }
+
+    #[test]
+    fn latest_wins_while_running_and_resets_only_after_idle() {
+        use std::{
+            sync::{atomic::Ordering, mpsc},
+            time::Duration,
+        };
+        let queue = super::Queue::default();
+        let mut worker = super::Worker {
+            queue: Some(queue.clone()),
+        };
+        let (send, events) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let timeout = Duration::from_secs(5);
+        let idle = Duration::from_millis(25);
+        let handle = std::thread::spawn(move || {
+            super::Consumer(queue).serve(idle, |job| {
+                let Some(job) = job else {
+                    send.send(0).unwrap();
+                    return;
+                };
+                send.send(job.query.stamp.0).unwrap();
+                if job.query.stamp.0 == 1 {
+                    gate.recv_timeout(timeout).unwrap();
+                    assert!(job.cancel.load(Ordering::Acquire));
+                } else {
+                    let _ = job.reply.try_send(Ok(super::Response::Local(4, 0)));
+                }
+            });
+        });
+        let a = worker.start(request(1)).unwrap();
+        assert_eq!(events.recv_timeout(timeout).unwrap(), 1);
+        let b = worker.start(request(2)).unwrap();
+        let flag = worker
+            .queue
+            .as_ref()
+            .unwrap()
+            .0
+            .lock()
+            .unwrap()
+            .pending
+            .as_ref()
+            .unwrap()
+            .cancel
+            .clone();
+        let c = worker.start(request(3)).unwrap();
+        let d = worker.start(request(4)).unwrap();
+        assert!(flag.load(Ordering::Acquire));
+        assert!(b.is_closed() && c.is_closed());
+        release.send(()).unwrap();
+        assert_eq!(events.recv_timeout(timeout).unwrap(), 4);
+        assert!(a.is_closed());
+        assert_eq!(events.recv_timeout(timeout).unwrap(), 0);
+        assert!(matches!(d.try_recv(), Ok(Ok(super::Response::Local(4, 0)))));
+        assert!(matches!(
+            events.recv_timeout(idle * 2),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        let _next = worker.start(request(5)).unwrap();
+        assert_eq!(events.recv_timeout(timeout).unwrap(), 5);
+        drop(worker);
+        handle.join().unwrap();
+        assert_eq!(events.recv_timeout(timeout).unwrap(), 0);
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn cancel_and_drop_disconnect_pending_replies() {
+        let queue = super::Queue::default();
+        let mut worker = super::Worker {
+            queue: Some(queue.clone()),
+        };
+        let a = worker.start(request(1)).unwrap();
+        worker.cancel();
+        assert!(a.is_closed());
+        let b = worker.start(request(2)).unwrap();
+        drop(worker);
+        assert!(b.is_closed());
+        assert!(queue.0.lock().unwrap().closed);
     }
 
     #[test]

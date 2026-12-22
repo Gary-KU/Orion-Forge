@@ -204,7 +204,10 @@ impl Workspace {
                 s.appearance.log_picker = None;
                 if s.appearance_open() && s.appearance.log_editor {
                     match result {
-                        Ok(Some(path)) => s.appearance.log_draft.folder = Some(path),
+                        Ok(Some(path)) => {
+                            s.appearance.log_draft.folder = Some(path);
+                            s.save_settings(cx);
+                        }
                         Ok(None) => (),
                         Err(e) => s.appearance.error = e,
                     }

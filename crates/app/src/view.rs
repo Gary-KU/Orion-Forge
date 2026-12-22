@@ -15,8 +15,10 @@ pub const H: f32 = fonts::FIELD_LINE;
 use crate::theme::Palette;
 mod chrome;
 mod explorer;
-mod gallery;
+pub(crate) mod gallery;
+mod graph;
 pub(crate) mod labels;
+pub(crate) mod lanes;
 mod panes;
 mod rail;
 use panes::{INSET_X, INSET_Y, Panes, pane_at, text_origin};
@@ -75,11 +77,18 @@ mod home;
 mod hotkeys;
 mod review_panel;
 pub(crate) mod switcher;
-const BAR: f32 = 238.;
-const TOP: f32 = 84.;
-const BOTTOM: f32 = 30.;
-/// Height of the merged menu / caption row.
-pub(crate) const CAPTION: f32 = 32.;
+const BAR: f32 = 300.;
+const TOP: f32 = 40.;
+const BOTTOM: f32 = 28.;
+/// Always-visible activity rail. The drawer opens to its right.
+pub(crate) const ICONS: f32 = 52.;
+/// Shape scale. Five radii only; nested corners use outer − padding.
+pub(crate) const R_SM: f32 = 6.; // small chips, inputs
+pub(crate) const R_MD: f32 = 10.; // buttons, list rows, tabs
+pub(crate) const R_LG: f32 = 14.; // cards, drawers
+pub(crate) const R_XL: f32 = 20.; // dialogs and sheets
+/// The entire title row belongs to native caption buttons at the right edge.
+pub(crate) const CAPTION: f32 = TOP;
 
 mod caption;
 pub(crate) use caption::native_caption;
@@ -110,7 +119,7 @@ pub(crate) fn caption_buttons(p: Palette, maxed: bool) -> Div {
                     d.bg(rgb(p.active))
                 }
             })
-            .child(icons::icon(glyph, 14., p.secondary))
+            .child(icons::icon(glyph, 16., p.secondary))
     };
     div()
         .flex()
@@ -198,43 +207,8 @@ fn grid_runs(text: &str, mut emit: impl FnMut(usize, &str)) {
         emit(start, &text[p..]);
     }
 }
-fn paint_text(text: &str, fg: u32, at: Point<Pixels>, face: Face, w: &mut Window, cx: &mut App) {
-    if text.is_ascii() {
-        paint_span(text, fg, at, face, w, cx);
-        return;
-    }
-    grid_runs(text, |col, segment| {
-        paint_span(
-            segment,
-            fg,
-            point(at.x + px(col as f32 * face.cell()), at.y),
-            face,
-            w,
-            cx,
-        );
-    });
-}
-fn paint_span(text: &str, fg: u32, at: Point<Pixels>, face: Face, w: &mut Window, cx: &mut App) {
-    if text.trim().is_empty() {
-        return;
-    }
-    let run = TextRun {
-        len: text.len(),
-        font: font(face.name()),
-        color: rgb(fg).into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let width = text.is_ascii().then(|| px(face.cell()));
-    let line = w.text_system().shape_line(
-        SharedString::new(text),
-        px(f32::from(face.size)),
-        &[run],
-        width,
-    );
-    let _ = line.paint(at, px(f32::from(face.height)), w, cx);
-}
+mod shapes;
+pub(crate) use shapes::Shapes;
 impl Workspace {
     fn project_panel(&self, cx: &mut Context<Self>) -> Div {
         let skin = self.theme.palette();
@@ -270,6 +244,10 @@ impl Workspace {
                     .child(
                         div()
                             .id("tree-refresh")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(32.))
                             .cursor_pointer()
                             .flex_none()
                             .text_size(px(12.))
@@ -319,12 +297,12 @@ impl Workspace {
                             let current = active == Some(relative.as_path());
                             let tint = if current { skin.accent } else { skin.secondary };
                             let glyph = if s.project.loading(&relative) {
-                                crate::icons::icon("clock", 14., tint)
+                                crate::icons::icon("clock", 16., tint)
                             } else if row.entry.is_dir {
-                                s.motion.chevron(row.expanded, 14., tint, |b|
+                                s.motion.chevron(row.expanded, 16., tint, |b|
                                     matches!(b, crate::motion::Branch::Folder(path) if path == &relative))
                             } else {
-                                crate::icons::icon("file", 14., tint)
+                                crate::icons::icon("file", 16., tint)
                             };
                             items.push(
                                 div()
@@ -334,7 +312,7 @@ impl Workspace {
                                     .gap_1()
                                     .pl(px(14. + 12. * row.depth.min(7) as f32))
                                     .pr_2()
-                                    .h(px(28.))
+                                    .h(px(32.))
                                     .cursor_pointer()
                                     .when(current, |d| {
                                         d.bg(rgba(skin.soft)).text_color(rgb(skin.accent))
@@ -711,7 +689,7 @@ impl Workspace {
             .items_center()
             .bg(rgb(skin.canvas))
             .border_1()
-            .border_color(rgb(if p.ssh_error().is_some() {
+            .border_color(rgb(if p.field_error().is_some() {
                 skin.error
             } else {
                 skin.accent
@@ -799,10 +777,26 @@ impl Workspace {
             Mode::Browse => ("folder", "浏览 SFTP", "user@host:port", "浏览"),
             Mode::Ssh { .. } => ("server", "连接 SSH", "user@host:port", "连接"),
             Mode::Sftp => ("transfer", "连接 SFTP", "user@host:port", "连接"),
+            Mode::GitFilter(true) => (
+                "folder",
+                "提交路径",
+                "相对路径，如 drivers/gpu/drm，留空清除",
+                "筛选",
+            ),
+            Mode::GitFilter(false) => ("search", "搜索提交", "标题、作者或 SHA，留空清除", "搜索"),
             Mode::Search => ("search", "全文搜索", "输入关键词，留空列出文件", "搜索"),
             Mode::Telnet => ("globe", "连接 Telnet", "host:23", "连接"),
             Mode::Hex => ("code", "发送原始字节", "41 42 0D", "发送"),
-            Mode::Serial => ("plug", "连接串口 · 8N1", "COM3 115200", "连接"),
+            Mode::Serial(picker) => (
+                "plug",
+                "连接串口 · 8N1",
+                "COM3 115200",
+                if picker.opening {
+                    "连接中…"
+                } else {
+                    "连接"
+                },
+            ),
             Mode::EnableFt(_) => ("terminal", "仅在可信 Bash 的空提示符下启用", "", "发送命令"),
             Mode::ConfirmFtProject(_) => ("folder", "信任并记住这个远程项目？", "", "授权并打开"),
             Mode::Paste(_) if p.raw_paste() => {
@@ -850,6 +844,9 @@ impl Workspace {
             }
             Mode::FilterProfiles => Some("空格分隔多个条件。Ctrl+U 清空，Esc 取消。"),
             Mode::Telnet => Some("Telnet 使用明文传输，请勿发送敏感信息。"),
+            Mode::Serial(_) => {
+                Some("断线后重连同一 COM 端口。DTR / RTS 默认禁用，开关瞬态取决于驱动。")
+            }
             Mode::Hex => Some("按 Enter 或点击发送将立即发送原始字节。"),
             _ => None,
         };
@@ -1013,7 +1010,8 @@ impl Workspace {
                 )
             })
             .child(input)
-            .when_some(p.ssh_error(), |d, error| {
+            .when_some(self.serial_choices(p, cx), |d, choices| d.child(choices))
+            .when_some(p.field_error(), |d, error| {
                 d.child(
                     div()
                         .text_color(rgb(skin.error))
@@ -1037,6 +1035,7 @@ impl Workspace {
         frame: Rc<Frame>,
         index: usize,
         shift: f32,
+        symbol: Option<input::SymbolMark>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let skin = self.theme.palette();
@@ -1064,9 +1063,10 @@ impl Workspace {
             .selection
             .filter(|_| active)
             .map(|(a, b)| (a.min(b), a.max(b)));
+        let shapes = self.shapes.clone();
         let glide = self.glide_offset(index);
         let marked = self.marked.clone();
-        let prompt = self.prompt.is_some() || self.picker.is_some();
+        let prompt = self.prompt.is_some() || self.picker.is_some() || self.drawer_focused();
         canvas(
             |_, _, _| (),
             move |bounds, _, w, cx| {
@@ -1081,6 +1081,8 @@ impl Workspace {
                         rgb(skin.accent),
                     ));
                 }
+                let mut cache = shapes.borrow_mut();
+                cache.begin(w.scale_factor());
                 for (i, line) in frame.lines.iter().enumerate() {
                     let y = top + height * i as f32;
                     let mut x = left;
@@ -1110,7 +1112,7 @@ impl Workspace {
                                 ));
                             }
                         }
-                        paint_text(
+                        cache.paint_text(
                             run.text.trim_end(),
                             if run.bg == skin.canvas {
                                 skin.contrast(run.fg, active)
@@ -1124,6 +1126,14 @@ impl Workspace {
                         );
                         x += width;
                     }
+                }
+                if let Some(mark) = symbol {
+                    let x = left + mark.start as f32 * cell;
+                    let y = top + (mark.row + 1) as f32 * height - 2.;
+                    w.paint_quad(fill(
+                        box_at(x, y, (mark.end - mark.start) as f32 * cell, 1.),
+                        rgba((skin.accent << 8) | 0xb0),
+                    ));
                 }
                 if let Some(link) = &link {
                     let x = left + link.start as f32 * cell;
@@ -1153,8 +1163,15 @@ impl Workspace {
                             w.paint_quad(fill(box_at(x, y + 2., 2., height - 3.), rgb(skin.accent)))
                         }
                     }
-                    if !marked.is_empty() {
-                        paint_text(&marked, skin.accent, point(px(x + 2.), px(y)), face, w, cx);
+                    if !prompt && !marked.is_empty() {
+                        cache.paint_text(
+                            &marked,
+                            skin.accent,
+                            point(px(x + 2.), px(y)),
+                            face,
+                            w,
+                            cx,
+                        );
                     }
                 }
             },
@@ -1164,6 +1181,7 @@ impl Workspace {
 }
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_git(cx);
         self.sync_drafts(window, cx);
         self.sync_profile_query();
         let viewport = window.viewport_size();
@@ -1180,10 +1198,10 @@ impl Render for Workspace {
         let (rail, room, right) = self.rail.layout(
             f32::from(viewport.width),
             self.sidebar_hidden,
-            self.right_tools,
+            self.right_tools || self.shortcut_rail,
         );
         self.schedule_follow(cx);
-        let (slide, animating) = self.slide_frame(room, window);
+        let (slide, animating) = self.slide_frame(room + right, window);
         let hint = self.history_hint();
         let footer_visible = hint.is_some()
             || self.offer_ft()
@@ -1262,6 +1280,8 @@ impl Render for Workspace {
                 }
                 label = if s.frame.exited {
                     "进程已退出".into()
+                } else if s.term.serial_reconnecting() {
+                    "串口重连中".into()
                 } else {
                     format!("{} × {}     UTF-8", self.grid.0, self.grid.1)
                 };
@@ -1304,6 +1324,10 @@ impl Render for Workspace {
                     self.prefs.wrap,
                 ))
             }
+            Some(Content::Graph(repo)) => {
+                label = format!("Git Graph    ·    {}    ·    只读", repo.title);
+                Rc::new(Frame::default())
+            }
             None => Rc::new(Frame::default()),
         };
         let (col, row) = frame.cursor.unwrap_or_default();
@@ -1317,7 +1341,9 @@ impl Render for Workspace {
                 f32::from(face.height),
             );
         }
-        let screen = self.surface(frame, self.active, slide, cx);
+        let mut symbols = input::Symbols::new(window);
+        let mark = symbols.track(self, self.active, self.origin, self.grid);
+        let screen = self.surface(frame, self.active, slide, mark, cx);
         let active = self.active;
         let second: Vec<_> = mosaic
             .panes
@@ -1325,8 +1351,14 @@ impl Render for Workspace {
             .copied()
             .filter(|(i, _)| *i != active)
             .map(|(index, bounds)| {
+                if let Content::Graph(repo) = &self.tabs[index].content {
+                    return pane_at(bounds)
+                        .child(self.git_preview(repo, index, cx))
+                        .into_any_element();
+                }
                 let peer_grid = Panes::extent(bounds.size, self.face(index));
                 let frame = match &mut self.tabs[index].content {
+                    Content::Graph(_) => unreachable!(),
                     Content::Shell(s) => {
                         s.term.resize(peer_grid.0, peer_grid.1);
                         if s.term.changed() {
@@ -1344,10 +1376,11 @@ impl Render for Workspace {
                 };
                 let mut origin = text_origin(bounds, rail, 0.);
                 origin.y += px(self.glide_offset(index));
+                let mark = symbols.track(self, index, origin, peer_grid);
                 pane_at(bounds)
                     .on_drop(self.upload_drop(index, cx))
-                    .cursor_text()
-                    .child(self.surface(frame, index, 0., cx))
+                    .when_else(mark.is_some(), |d| d.cursor_pointer(), |d| d.cursor_text())
+                    .child(self.surface(frame, index, 0., mark, cx))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, e, w, cx| {
@@ -1385,11 +1418,14 @@ impl Render for Workspace {
                             s.wheel_grid(index, e, cx);
                         }
                     }))
+                    .into_any_element()
             })
             .collect();
         let body = pane_at(active_bounds)
             .on_drop(self.upload_drop(active, cx))
-            .when(!self.tabs.is_empty(), |d| d.cursor_text())
+            .when(!self.tabs.is_empty(), |d| {
+                d.when_else(mark.is_some(), |d| d.cursor_pointer(), |d| d.cursor_text())
+            })
             .child(screen)
             .when(
                 self.tabs.is_empty()
@@ -1405,6 +1441,13 @@ impl Render for Workspace {
             .when(self.picker.is_none() && self.prompt.is_none(), |d| {
                 d.on_scroll_wheel(cx.listener(Self::wheel))
             });
+        let body = if let Some(Content::Graph(repo)) = self.tabs.get(active).map(|t| &t.content) {
+            pane_at(active_bounds)
+                .child(self.git_panel(repo, active_bounds.size, cx))
+                .into_any_element()
+        } else {
+            body.into_any_element()
+        };
         // Draw above both panes and consume clicks before they can move focus.
         let appearance = self.appearance_open();
         let overlay = if appearance || self.hub_open() {
@@ -1438,7 +1481,8 @@ impl Render for Workspace {
             })
         };
         let offer_ft = self.offer_ft() && hint.is_none();
-        if let Some(state) = self.indicators() {
+        let index_chip = self.index_chip(cx);
+        if let Some(state) = self.indicators(index_chip.is_some()) {
             label = state;
         }
         let pending = self.transfers.pending();
@@ -1452,8 +1496,6 @@ impl Render for Workspace {
             .items_center()
             .justify_between()
             .gap_3()
-            .border_t_1()
-            .border_color(rgba(skin.hairline))
             .bg(rgb(skin.surface))
             .text_size(px(12.))
             .px_4()
@@ -1518,31 +1560,53 @@ impl Render for Workspace {
                     .items_center()
                     .gap(px(8.))
                     .text_color(rgb(skin.secondary))
+                    .when_some(index_chip, |d, chip| d.child(chip))
                     .when_some(self.completion_chip(cx), |d, chip| {
                         d.child(chip)
                             .child(div().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
                     })
-                    .when(!self.right_tools && room > 680., |d| {
-                        d.child(
-                            div()
-                                .id("open-quick-commands")
-                                .cursor_pointer()
-                                .rounded(px(4.))
-                                .px_1()
-                                .hover(move |d| d.bg(rgb(skin.hover)))
-                                .child("快捷命令")
-                                .on_click(cx.listener(|s, _, _, cx| s.show_commands(cx))),
-                        )
-                        .child(div().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
+                    .when(right == 0. && !self.shortcut_rail && room > 820., |d| {
+                        d.child(self.shortcut_button(cx))
                     })
+                    .when(
+                        !self.right_tools && !self.shortcut_rail && room > 680.,
+                        |d| {
+                            d.child(
+                                div()
+                                    .id("open-quick-commands")
+                                    .cursor_pointer()
+                                    .rounded(px(4.))
+                                    .px_1()
+                                    .hover(move |d| d.bg(rgb(skin.hover)))
+                                    .child("快捷命令")
+                                    .on_click(cx.listener(|s, _, _, cx| s.show_commands(cx))),
+                            )
+                            .child(div().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
+                        },
+                    )
                     .when(self.can_session_log(), |d| d.child(self.log_indicator(cx)))
                     .when(self.tabs.is_empty() && self.operation.is_none(), |d| {
                         d.child(div().size(px(5.)).rounded_full().bg(rgb(skin.ok)))
                     })
                     .child(label),
             );
-        let tab_bar = self.tab_bar(room, window.is_maximized(), cx);
+        let tab_bar = self.tab_bar(room + right, window.is_maximized(), cx);
         let reduced = self.prefs.motion_level() == appearance::MotionLevel::Reduced;
+        // Animate only the sheet, with no persistent frame timer.
+        let sheet_offset = if appearance
+            && !reduced
+            && let Some(start) = self.appearance.opened_at
+        {
+            let remaining = 1. - start.elapsed().as_secs_f32() / 0.16;
+            if remaining > 0. {
+                window.request_animation_frame();
+                18. * remaining.powi(3)
+            } else {
+                0.
+            }
+        } else {
+            0.
+        };
         let sky = self.weather.layer(skin, reduced, cx);
         if sky.is_some() {
             window.request_animation_frame();
@@ -1557,7 +1621,16 @@ impl Render for Workspace {
             .text_size(px(13.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .when(!self.sidebar_hidden, |d| d.child(self.sidebar(cx)))
+            .map(|d| symbols.bind(d, cx))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(Self::mouse_history),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(Self::mouse_history),
+            )
+            .child(self.sidebar(cx))
             .child(
                 div()
                     .flex_1()
@@ -1570,117 +1643,200 @@ impl Render for Workspace {
                             .flex()
                             .flex_1()
                             .min_h_0()
-                            .relative()
-                            .when_some(self.appearance.backdrop.image(), |d, image| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .inset_0()
-                                        .overflow_hidden()
-                                        .opacity(
-                                            f32::from(if self.tabs.is_empty() {
-                                                self.appearance.backdrop.opacity()
-                                            } else {
-                                                self.appearance.backdrop.work_opacity(self.theme)
-                                            }) / 100.,
-                                        )
-                                        .child(img(image).size_full().object_fit(ObjectFit::Cover)),
-                                )
-                            })
-                            .when_some(sky, |d, layer| d.child(layer))
-                            .child(body)
-                            .children(second)
-                            .children(mosaic.lines.into_iter().map(|(drag, line)| {
-                                let mut hit = line;
-                                let mut strip = line;
-                                strip.origin = point(px(0.), px(0.));
-                                if drag.down {
-                                    hit.origin.y -= px(3.);
-                                    hit.size.height += px(6.);
-                                    strip.origin.y = px(3.);
-                                } else {
-                                    hit.origin.x -= px(3.);
-                                    hit.size.width += px(6.);
-                                    strip.origin.x = px(3.);
-                                }
-                                pane_at(hit)
-                                    .occlude()
-                                    .cursor(if drag.down {
-                                        CursorStyle::ResizeUpDown
-                                    } else {
-                                        CursorStyle::ResizeLeftRight
-                                    })
-                                    .child(pane_at(strip).bg(rgba(skin.hairline)))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |s, _, _, cx| {
-                                            if s.prompt.is_none() && s.picker.is_none() {
-                                                s.divider_drag = Some(drag);
-                                                cx.notify();
-                                            }
-                                            cx.stop_propagation();
-                                        }),
-                                    )
-                            }))
-                            .when_some(self.divider_drag, |d, drag| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .inset_0()
-                                        .occlude()
-                                        .cursor(if drag.down {
-                                            CursorStyle::ResizeUpDown
-                                        } else {
-                                            CursorStyle::ResizeLeftRight
-                                        })
-                                        .on_mouse_move(cx.listener(
-                                            move |s, e: &MouseMoveEvent, _, cx| {
-                                                if e.dragging() {
-                                                    let coord = if drag.down {
-                                                        f32::from(e.position.y) - TOP
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .relative()
+                                            .when_some(
+                                                self.appearance.backdrop.image(),
+                                                |d, image| {
+                                                    d.child(
+                                                        div()
+                                                            .absolute()
+                                                            .inset_0()
+                                                            .overflow_hidden()
+                                                            .opacity(
+                                                                f32::from(
+                                                                    if self.tabs.is_empty() {
+                                                                        self.appearance
+                                                                            .backdrop
+                                                                            .opacity()
+                                                                    } else {
+                                                                        self.appearance
+                                                                            .backdrop
+                                                                            .work_opacity(
+                                                                                self.theme,
+                                                                            )
+                                                                    },
+                                                                ) / 100.,
+                                                            )
+                                                            .child(
+                                                                img(image)
+                                                                    .size_full()
+                                                                    .object_fit(ObjectFit::Cover),
+                                                            ),
+                                                    )
+                                                },
+                                            )
+                                            .when_some(sky, |d, layer| d.child(layer))
+                                            .child(body)
+                                            .children(second)
+                                            .children(mosaic.lines.into_iter().map(
+                                                |(drag, line)| {
+                                                    let mut hit = line;
+                                                    let mut strip = line;
+                                                    strip.origin = point(px(0.), px(0.));
+                                                    if drag.down {
+                                                        hit.origin.y -= px(3.);
+                                                        hit.size.height += px(6.);
+                                                        strip.origin.y = px(3.);
                                                     } else {
-                                                        f32::from(e.position.x) - rail
-                                                    };
-                                                    if let Some(t) = &mut s.split {
-                                                        t.set_ratio(
-                                                            drag.id,
-                                                            ((coord - drag.start) * 100.
-                                                                / drag.span.max(1.))
-                                                            .round()
-                                                                as i16,
-                                                        );
-                                                        s.reveal_layout = true;
+                                                        hit.origin.x -= px(3.);
+                                                        hit.size.width += px(6.);
+                                                        strip.origin.x = px(3.);
                                                     }
-                                                } else {
-                                                    s.divider_drag = None;
-                                                }
-                                                cx.notify();
-                                            },
-                                        ))
-                                        .on_mouse_up(
-                                            MouseButton::Left,
-                                            cx.listener(|s, _, _, cx| {
-                                                s.divider_drag = None;
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .on_mouse_up_out(
-                                            MouseButton::Left,
-                                            cx.listener(|s, _, _, cx| {
-                                                s.divider_drag = None;
-                                                cx.notify();
-                                            }),
-                                        ),
-                                )
-                            })
-                            .children(overlay),
-                    )
-                    .when(footer_visible, |d| d.child(footer)),
+                                                    pane_at(hit)
+                                                        .occlude()
+                                                        .cursor(if drag.down {
+                                                            CursorStyle::ResizeUpDown
+                                                        } else {
+                                                            CursorStyle::ResizeLeftRight
+                                                        })
+                                                        .child(
+                                                            pane_at(strip).bg(rgba(skin.hairline)),
+                                                        )
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            cx.listener(move |s, _, _, cx| {
+                                                                if s.prompt.is_none()
+                                                                    && s.picker.is_none()
+                                                                {
+                                                                    s.divider_drag = Some(drag);
+                                                                    cx.notify();
+                                                                }
+                                                                cx.stop_propagation();
+                                                            }),
+                                                        )
+                                                },
+                                            ))
+                                            .when_some(self.divider_drag, |d, drag| {
+                                                d.child(
+                                                    div()
+                                                        .absolute()
+                                                        .inset_0()
+                                                        .occlude()
+                                                        .cursor(if drag.down {
+                                                            CursorStyle::ResizeUpDown
+                                                        } else {
+                                                            CursorStyle::ResizeLeftRight
+                                                        })
+                                                        .on_mouse_move(cx.listener(
+                                                            move |s, e: &MouseMoveEvent, _, cx| {
+                                                                if e.dragging() {
+                                                                    let coord = if drag.down {
+                                                                        f32::from(e.position.y)
+                                                                            - TOP
+                                                                    } else {
+                                                                        f32::from(e.position.x)
+                                                                            - rail
+                                                                    };
+                                                                    if let Some(t) = &mut s.split {
+                                                                        t.set_ratio(
+                                                                            drag.id,
+                                                                            ((coord - drag.start)
+                                                                                * 100.
+                                                                                / drag.span.max(1.))
+                                                                            .round()
+                                                                                as i16,
+                                                                        );
+                                                                        s.reveal_layout = true;
+                                                                    }
+                                                                } else {
+                                                                    s.divider_drag = None;
+                                                                }
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .on_mouse_up(
+                                                            MouseButton::Left,
+                                                            cx.listener(|s, _, _, cx| {
+                                                                s.divider_drag = None;
+                                                                cx.notify();
+                                                            }),
+                                                        )
+                                                        .on_mouse_up_out(
+                                                            MouseButton::Left,
+                                                            cx.listener(|s, _, _, cx| {
+                                                                s.divider_drag = None;
+                                                                cx.notify();
+                                                            }),
+                                                        ),
+                                                )
+                                            })
+                                            .children(overlay),
+                                    )
+                                    .when(footer_visible, |d| d.child(footer)),
+                            )
+                            .when(right > 0., |d| d.child(self.right_column(right, cx))),
+                    ),
             )
-            .when(right > 0., |d| d.child(self.right_column(right, cx)))
             .when(resizable, |d| d.child(self.rail_grip(cx)))
+            .when(
+                self.shortcut_rail
+                    && right == 0.
+                    && self.prompt.is_none()
+                    && self.picker.is_none()
+                    && !self.hub_open(),
+                |d| {
+                    // Narrow windows keep their original terminal grid dimensions.
+                    let width = (f32::from(viewport.width) - 16.).clamp(0., 272.);
+                    d.child(
+                        div()
+                            .absolute()
+                            .right(px(8.))
+                            .top(px(TOP + 6.))
+                            .bottom(px(8.))
+                            .occlude()
+                            .rounded(px(R_LG))
+                            .overflow_hidden()
+                            .child(self.shortcut_reference(width, cx)),
+                    )
+                },
+            )
             .when(appearance, |d| {
-                d.child(self.gallery(f32::from(viewport.width), f32::from(viewport.height), cx))
+                let (w, h) = (f32::from(viewport.width), f32::from(viewport.height));
+                let inset = if w < 680. || h < 510. { 0. } else { 12. };
+                let sheet = self.gallery((w - 2. * inset).max(0.), (h - 2. * inset).max(0.), cx);
+                // Sibling hitboxes prevent sheet clicks reaching the dismiss target.
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .id("settings-dismiss")
+                                .absolute()
+                                .inset_0()
+                                .bg(rgba(0x00000042))
+                                .on_click(cx.listener(|s, _, _, cx| s.close_settings(cx))),
+                        )
+                        .child(
+                            sheet
+                                .absolute()
+                                .top(px(inset))
+                                .right(px(inset - sheet_offset)),
+                        ),
+                )
             })
             .when(self.hub_open(), |d| {
                 d.child(self.hub_overlay(f32::from(viewport.width), f32::from(viewport.height), cx))
@@ -1691,7 +1847,7 @@ impl Render for Workspace {
 mod layout_tests {
     #[test]
     fn dialog_fits_both_panes_and_stays_compact() {
-        assert_eq!(super::overlay_width(660. - super::BAR), 374.);
+        assert_eq!(super::overlay_width(660. - super::BAR), 312.);
         assert_eq!(super::overlay_width(660.), 540.);
         assert_eq!(super::overlay_width(1920. - super::BAR), 540.);
     }
@@ -1700,10 +1856,28 @@ mod layout_tests {
         let mut starts = vec![];
         super::grid_runs("e\u{301}中🙂X", |i, _| starts.push(i));
         assert_eq!(starts, [0, 1, 3, 5]);
+        let mut mixed = Vec::new();
+        super::grid_runs("ok 中e\u{301}🙂 end", |col, s| {
+            mixed.push((col, s.to_string()))
+        });
+        assert_eq!(
+            mixed.iter().map(|(col, _)| *col).collect::<Vec<_>>(),
+            [0, 3, 5, 6, 8]
+        );
+        assert_eq!(
+            mixed.iter().map(|(_, s)| s.as_str()).collect::<String>(),
+            "ok 中e\u{301}🙂 end"
+        );
     }
     #[test]
     fn ascii_shapes_together() {
         let mut starts = vec![];
+        let mut calls = 0;
+        super::grid_runs("build 97% done", |col, run| {
+            assert_eq!((col, run), (0, "build 97% done"));
+            calls += 1;
+        });
+        assert_eq!(calls, 1);
         super::grid_runs("build 97% 中 done", |i, t| starts.push((i, t.to_owned())));
         assert_eq!(
             starts,

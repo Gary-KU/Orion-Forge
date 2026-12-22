@@ -1,5 +1,6 @@
-//! One sequential SFTP v3 subsystem per browser worker. Authentication and
-//! encryption stay in OpenSSH. Only idempotent requests enter read_retry.
+//! A browser worker owns a small pool of sequential SFTP v3 subsystems.
+//! Authentication and encryption stay in OpenSSH. Only idempotent requests
+//! enter read_retry.
 mod channel;
 mod directory;
 pub(super) mod download;
@@ -29,16 +30,95 @@ use std::{
 
 type Result<T> = std::result::Result<T, Failure>;
 const TIMEOUT: Duration = Duration::from_secs(30);
+const IDLE: Duration = Duration::from_secs(60);
+const MAX_HOSTS: usize = 4;
 const TEXT_LIMIT: usize = 1024 * 1024;
 const BAD: &str = "SFTP 响应格式或请求编号无效";
 const PATH_ERROR: &str = "请选择安全的相对路径，目录名称不可含分隔符、通配符或控制字符";
 
+#[derive(Clone, Copy)]
+enum Access {
+    AllowConnect,
+    ExistingOnly,
+}
+
+struct Live<T> {
+    host: String,
+    wire: T,
+    expires: Instant,
+}
+
+/// Oldest to newest. The vector order also breaks ties on coarse clocks.
+/// Each complete destination (including username and port) is a separate key.
+struct Pool<T> {
+    entries: Vec<Live<T>>,
+    connections: u64,
+}
+
+impl<T> Default for Pool<T> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            connections: 0,
+        }
+    }
+}
+
+impl<T> Pool<T> {
+    fn expire(&mut self, now: Instant) -> Option<Duration> {
+        self.entries.retain(|entry| entry.expires > now);
+        self.entries.first().map(|entry| entry.expires - now)
+    }
+
+    // Check and take in one step. A passive request must never fall through
+    // to a new login, even at the exact idle deadline.
+    fn require_connection(&mut self, host: &str) -> Option<Live<T>> {
+        self.expire(Instant::now());
+        let index = self.entries.iter().position(|entry| entry.host == host)?;
+        Some(self.entries.remove(index))
+    }
+
+    fn run<Spec, R>(
+        &mut self,
+        host: &str,
+        access: Access,
+        prepare: impl FnOnce() -> Result<Spec>,
+        connect: impl FnOnce(Spec) -> Result<T>,
+        op: impl FnOnce(&mut T) -> Result<R>,
+    ) -> Result<R> {
+        let (host, mut wire) = match self.require_connection(host) {
+            Some(entry) => (entry.host, entry.wire),
+            None if matches!(access, Access::ExistingOnly) => {
+                return Err("SFTP 连接已断开，请手动刷新或重新打开远程项目".into());
+            }
+            None => {
+                // Reject invalid destinations/options before evicting. Reap
+                // the LRU child before spawning so even handshakes fit the cap.
+                let spec = prepare()?;
+                if self.entries.len() == MAX_HOSTS {
+                    self.entries.remove(0);
+                }
+                let wire = connect(spec)?;
+                self.connections = self.connections.saturating_add(1);
+                (host.to_owned(), wire)
+            }
+        };
+        // Any failure drops this channel and its pending responses.
+        let result = op(&mut wire)?;
+        self.entries.push(Live {
+            host,
+            wire,
+            expires: Instant::now() + IDLE,
+        });
+        Ok(result)
+    }
+}
+
 /// Blocking API. One caller owns its lifecycle, including idle expiration.
 #[derive(Default)]
 pub struct ReadSession {
-    active: Option<(String, Channel)>,
+    pool: Pool<Channel>,
     fixture: Option<(PathBuf, PathBuf)>,
-    connections: u64,
 }
 
 impl ReadSession {
@@ -69,15 +149,21 @@ impl ReadSession {
     }
 
     pub fn reset(&mut self) {
-        self.active = None;
+        self.pool.entries.clear();
+    }
+
+    /// Reap idle subsystems and tell the owning worker when to wake next.
+    /// An empty pool needs no timer. Requests also check expiry on checkout.
+    pub fn idle_timeout(&mut self) -> Option<Duration> {
+        self.pool.expire(Instant::now())
     }
 
     pub fn connections(&self) -> u64 {
-        self.connections
+        self.pool.connections
     }
 
-    fn open(&self, destination: &str) -> Result<Command> {
-        if let Some((server, root)) = &self.fixture {
+    fn prepare(fixture: Option<&(PathBuf, PathBuf)>, destination: &str) -> Result<Command> {
+        if let Some((server, root)) = fixture {
             if destination != "fixture" {
                 return Err("测试子系统拒绝其他目标".into());
             }
@@ -89,30 +175,26 @@ impl ReadSession {
     }
 
     fn run<T>(&mut self, host: &str, op: impl FnOnce(&mut Channel) -> Result<T>) -> Result<T> {
+        self.dispatch(host, Access::AllowConnect, op)
+    }
+
+    fn dispatch<T>(
+        &mut self,
+        host: &str,
+        access: Access,
+        op: impl FnOnce(&mut Channel) -> Result<T>,
+    ) -> Result<T> {
         let deadline = Instant::now() + TIMEOUT;
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|(current, _)| current != host)
-        {
-            self.reset();
-        }
-        let mut session = match self.active.take() {
-            Some(mut live) => {
-                live.1.deadline = deadline;
-                live
-            }
-            None => {
-                let wire = Channel::connect(self.open(host)?, deadline)?;
-                self.connections = self.connections.saturating_add(1);
-                (host.to_owned(), wire)
-            }
-        };
-        // On error drop the entire channel, including server-side handles.
-        // Never let an unread response satisfy a later request.
-        let result = op(&mut session.1)?;
-        self.active = Some(session);
-        Ok(result)
+        self.pool.run(
+            host,
+            access,
+            || Self::prepare(self.fixture.as_ref(), host),
+            |cmd| Channel::connect(cmd, deadline),
+            |wire| {
+                wire.deadline = deadline;
+                op(wire)
+            },
+        )
     }
 
     pub fn list(&mut self, host: &str, dir: &str) -> std::result::Result<Vec<Entry>, String> {
@@ -128,8 +210,7 @@ impl ReadSession {
         dir: &str,
     ) -> std::result::Result<Vec<Entry>, String> {
         validate(dir, true)?;
-        self.require_connection(host)?;
-        self.run(host, |wire| wire.list(dir))
+        self.dispatch(host, Access::ExistingOnly, |wire| wire.list(dir))
             .map_err(|e| e.message())
     }
 
@@ -140,19 +221,8 @@ impl ReadSession {
         path: &str,
     ) -> std::result::Result<String, String> {
         validate_hint_file(path)?;
-        self.require_connection(host)?;
-        self.run(host, |wire| wire.read_literal(path))
+        self.dispatch(host, Access::ExistingOnly, |wire| wire.read_literal(path))
             .map_err(|e| e.message())
-    }
-    fn require_connection(&self, host: &str) -> std::result::Result<(), String> {
-        if !self
-            .active
-            .as_ref()
-            .is_some_and(|(current, _)| current == host)
-        {
-            return Err("SFTP 连接已断开，请手动刷新或重新打开远程项目".into());
-        }
-        Ok(())
     }
 
     pub fn read_text(&mut self, host: &str, path: &str) -> std::result::Result<String, String> {

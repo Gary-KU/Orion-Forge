@@ -1,4 +1,4 @@
-//! Read v1 through v3 as migration sources. Only write v4 after explicit Apply.
+//! Read v1 through v3 as migration sources. Write v4 only when preferences change.
 //! A damaged newer generation must never fall back to an older file.
 use super::{Face, Options, Typography, layout};
 use crate::ambience;
@@ -263,7 +263,16 @@ impl Options {
     pub fn read() -> Result<Self, String> {
         Self::load_at(&layout::config_directory()?).map(|(value, _)| value)
     }
-    fn save_at(mut self, dir: &Path, baseline: Option<Typography>) -> Result<(), String> {
+    #[cfg(test)]
+    fn save_at(self, dir: &Path, baseline: Option<Typography>) -> Result<Self, String> {
+        self.write_at(dir, baseline, None)
+    }
+    fn write_at(
+        mut self,
+        dir: &Path,
+        baseline: Option<Typography>,
+        expected: Option<Self>,
+    ) -> Result<Self, String> {
         let _guard = layout::lock(dir, true)?;
         let (current, before) = Self::load_at(dir)?;
         // Ctrl+/- changes only the running window. Applying a different
@@ -277,14 +286,18 @@ impl Options {
             }
         }
         if before.is_some() && current == self {
-            return Ok(());
+            return Ok(self);
+        }
+        if expected.is_some_and(|expected| expected != current) {
+            return Err("其他窗口已更改工作区偏好，已保留磁盘设置，请重新打开程序".into());
         }
         let bytes = self.encode();
         Self::decode_record(bytes.as_bytes(), Version::V4)?;
-        layout::commit(dir, FILE, before.as_deref(), bytes.as_bytes())
+        layout::commit(dir, FILE, before.as_deref(), bytes.as_bytes())?;
+        Ok(self)
     }
-    pub(super) fn save(self, baseline: Option<Typography>) -> Result<(), String> {
-        self.save_at(&layout::config_directory()?, baseline)
+    pub(super) fn save(self, baseline: Option<Typography>, expected: Self) -> Result<Self, String> {
+        self.write_at(&layout::config_directory()?, baseline, Some(expected))
     }
 }
 
@@ -295,6 +308,25 @@ mod tests {
         fs,
         hash::{BuildHasher, RandomState},
     };
+
+    #[test]
+    fn autosave_rejects_a_stale_window_without_persisting_temporary_zoom() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let old = Options::default();
+        let mut changed = old;
+        changed.wrap = !changed.wrap;
+        changed.ty.editor.zoom(1);
+        let saved = changed.write_at(&dir, Some(changed.ty), Some(old)).unwrap();
+        assert_eq!(saved.ty.editor, old.ty.editor);
+        assert_eq!(saved.wrap, changed.wrap);
+        let stale = Options {
+            dense: !old.dense,
+            ..old
+        };
+        assert!(stale.write_at(&dir, Some(old.ty), Some(old)).is_err());
+        assert_eq!(Options::load_at(&dir).unwrap().0, saved);
+    }
 
     #[test]
     fn silent_legacy_audio_and_atomic_conflict_protection() {

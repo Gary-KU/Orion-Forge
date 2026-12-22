@@ -199,6 +199,7 @@ impl Workspace {
                 let Some(d) = s.tabs[s.active].desk_mut() else {
                     return;
                 };
+                d.index = Default::default();
                 d.scope = Some(follow::Scope::bound(root));
                 d.folder = Some(Rc::new(folder));
                 s.reveal_section(Section::Remote);

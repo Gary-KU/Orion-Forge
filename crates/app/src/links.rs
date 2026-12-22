@@ -349,6 +349,7 @@ impl Workspace {
         let from = self.active;
         let local = |t: &Tab| matches!(&t.content,Content::Shell(sh) if sh.local_root.as_ref()==Some(&self.cwd)&&!sh.term.exited()&&!sh.frame.exited);
         let index = match &tab.content {
+            Content::Graph(_) => return false,
             Content::Shell(_) => from,
             Content::Code(e) if matches!(e.origin, Origin::Remote { .. }) => {
                 self.desk_index().unwrap_or(from)

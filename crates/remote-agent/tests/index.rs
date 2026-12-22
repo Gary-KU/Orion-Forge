@@ -47,6 +47,58 @@ fn fixture() -> tempfile::TempDir {
 }
 
 #[test]
+fn git_uses_only_bound_project_over_read_only_managed_pipe() {
+    if rustix::process::geteuid().is_root() || !Path::new("/usr/bin/git").is_file() {
+        eprintln!("Non-root Linux and /usr/bin/git required for Git stdio fixture");
+        return;
+    }
+    let temp = fixture();
+    let home = temp.path();
+    let root = home.join("repo");
+    fs::create_dir(&root).unwrap();
+    assert!(
+        Command::new("/usr/bin/git")
+            .current_dir(&root)
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["init", "-q", "-b", "main"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(root.join("main.c"), "int main(void) {}\n").unwrap();
+    let agent = start(home, "--index-stdio");
+    let ask = |id: u64, query: Value| {
+        let paths = forge_remote::toolchain::Paths::default();
+        let value = exchange(
+            &agent,
+            b"",
+            json!({"version":2,"id":id,"scope":{"login":home,"root":root,"paths":paths},"action":{"Git":query}}),
+        );
+        assert_eq!(value["id"], id);
+        value["result"].clone()
+    };
+    let status = ask(1, json!("Status"));
+    let body = &status["Ok"]["Git"]["Status"];
+    assert_eq!(body["branch"], "main", "{status}");
+    assert_eq!(body["files"][0]["path"], "main.c", "{status}");
+    let diff = ask(2, json!({"Diff":{"path":"main.c"}}));
+    assert!(
+        diff["Ok"]["Git"]["Diff"]
+            .as_str()
+            .unwrap()
+            .contains("+int main(void)")
+    );
+    let denied = ask(3, json!({"Diff":{"path":"../main.c"}}));
+    assert!(denied["Err"].is_string());
+    let denied = ask(4, json!({"Log":{"limit":301,"skip":0}}));
+    assert!(denied["Err"].is_string());
+    assert!(!root.join(".git/index.lock").exists());
+}
+
+#[test]
 fn missing_metadata_falls_back_to_private_tags_over_one_pipe() {
     if rustix::process::geteuid().is_root() {
         eprintln!("Non-root Linux user required to exercise index permissions");
@@ -76,7 +128,7 @@ fn missing_metadata_falls_back_to_private_tags_over_one_pipe() {
         let value = exchange(
             &agent,
             b"",
-            json!({"version":1,"id":id,"scope":{"login":home,"root":root,"paths":paths},"action":action}),
+            json!({"version":2,"id":id,"scope":{"login":home,"root":root,"paths":paths},"action":action}),
         );
         assert_eq!(value["id"], id);
         value["result"].clone()

@@ -35,6 +35,7 @@ pub(super) fn keys(tabs: &[Tab], owner: &Weak<()>, project: &str) -> Vec<Option<
     let key = |role: &str, fields: &[&[u8]]| Some(fingerprint(project, role, fields));
     tabs.iter()
         .map(|tab| match &tab.content {
+            Content::Graph(_) => None,
             Content::Shell(sh) if sh.term.exited() => None,
             Content::Shell(sh) => {
                 if let Some(d) = sh.desk.as_ref() {

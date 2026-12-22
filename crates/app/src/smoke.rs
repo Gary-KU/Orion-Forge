@@ -158,7 +158,7 @@ pub fn run(
             if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--smoke-editor")){
                 editor_smoke::run(window,&view,cx).await;
             }
-            if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--smoke-appearance")){
+            if matches!(std::env::args().nth(1).as_deref(), Some("--smoke-appearance" | "--smoke-motion")) {
                 if std::env::args_os().nth(2).as_deref()==Some(std::ffi::OsStr::new("--motion-compare")) {
                     motion_compare::run(window,&view,cx).await;
                 } else {

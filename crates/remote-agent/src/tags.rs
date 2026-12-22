@@ -5,13 +5,14 @@ use forge_remote::toolchain::printable;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Seek},
     path::Path,
     time::{Duration, Instant},
 };
 
 mod cache;
 mod generate;
+mod sorted;
 #[cfg(test)]
 mod tests;
 
@@ -163,6 +164,17 @@ fn parse(line: &str) -> Option<Symbol> {
     })
 }
 
+/// Includes CR/LF in the size limit. Keep a single UTF-8 buffer across probes.
+fn record(input: &mut impl BufRead, line: &mut String) -> Result<u64, String> {
+    line.clear();
+    let n = input.take(MAX_LINE + 1).read_line(line).map_err(|_| BAD)? as u64;
+    if n > MAX_LINE {
+        return Err(BAD.into());
+    }
+    line.truncate(line.trim_end_matches(['\r', '\n']).len());
+    Ok(n)
+}
+
 /// Bound both a complete file and each record, even if a file changes
 /// concurrently after metadata validation.
 fn scan(
@@ -172,29 +184,19 @@ fn scan(
 ) -> Result<(), String> {
     let mut input = BufReader::with_capacity(64 * 1024, input);
     let mut size = 0;
-    let mut line = Vec::new();
+    let mut line = String::new();
     loop {
         budget.check()?;
-        line.clear();
-        let n = (&mut input)
-            .take(MAX_LINE + 1)
-            .read_until(b'\n', &mut line)
-            .map_err(|_| BAD)? as u64;
+        let n = record(&mut input, &mut line)?;
         if n == 0 {
             return Ok(());
-        }
-        if n > MAX_LINE {
-            return Err(BAD.into());
         }
         size += n;
         if size > MAX_INDEX {
             return Err(LIMIT.into());
         }
-        let line = std::str::from_utf8(&line)
-            .map_err(|_| BAD)?
-            .trim_end_matches(['\r', '\n']);
         if !line.is_empty() && !line.starts_with("!_TAG_") {
-            visit(line)?;
+            visit(&line)?;
         }
     }
 }
@@ -203,6 +205,31 @@ fn scan(
 fn fuzzy(needle: &str, name: &str) -> Option<usize> {
     if needle.is_empty() {
         return Some(0);
+    }
+    if name.is_ascii() {
+        // find() already lowercased the query. No remaining non-ASCII byte
+        // can match the lowercase form of an ASCII identifier.
+        if !needle.is_ascii() {
+            return None;
+        }
+        let (name, needle) = (name.as_bytes(), needle.as_bytes());
+        if name.get(..needle.len())?.eq_ignore_ascii_case(needle) {
+            return Some(if needle.len() == name.len() {
+                0
+            } else {
+                1 + name.len()
+            });
+        }
+        let mut matched = 0;
+        for (i, b) in name.iter().enumerate() {
+            if b.eq_ignore_ascii_case(&needle[matched]) {
+                matched += 1;
+                if matched == needle.len() {
+                    return Some(1024 + name.len() + i + 1);
+                }
+            }
+        }
+        return None;
     }
     let lower = name.to_lowercase();
     if lower == needle {
@@ -220,14 +247,18 @@ fn fuzzy(needle: &str, name: &str) -> Option<usize> {
 }
 
 fn find(
-    input: impl Read,
+    input: impl Read + Seek,
     mode: Mode,
     needle: &str,
     budget: &Budget<'_>,
 ) -> Result<Vec<Symbol>, String> {
-    let lower = needle.to_lowercase();
+    let lower = if mode == Mode::Fuzzy {
+        needle.to_lowercase()
+    } else {
+        String::new()
+    };
     let mut best: BTreeSet<(usize, Symbol)> = BTreeSet::new();
-    scan(input, budget, |line| {
+    let visit = |line: &str| {
         let mut first = line.splitn(3, '\t');
         let name = first.next().ok_or(BAD)?;
         let path = first.next().ok_or(BAD)?;
@@ -256,7 +287,12 @@ fn find(
             }
         }
         Ok(())
-    })?;
+    };
+    if mode == Mode::Definition {
+        sorted::definitions(input, needle, budget, visit)?;
+    } else {
+        scan(input, budget, visit)?;
+    }
     Ok(best.into_iter().map(|(_, symbol)| symbol).collect())
 }
 

@@ -1,10 +1,13 @@
-//! Native preferences. The preview is scoped to one window until Apply.
+//! Native preferences sheet. Controls use the same actions in categories and search results.
 use super::*;
 use crate::appearance::{Choice, MotionLevel};
 use crate::icons::icon;
 use crate::theme::Theme;
 use std::ops::Range;
 use std::sync::LazyLock;
+mod catalog;
+pub(crate) use catalog::PAGE_ORDER;
+use catalog::{CATEGORIES, Card};
 mod index;
 mod logs;
 mod preferences;
@@ -77,13 +80,13 @@ fn preview(t: Palette, compact: bool, family: &'static str) -> Div {
 }
 
 fn group(p: Palette) -> Div {
+    // A tonal card: separated from the sheet by surface level, not a rule.
     div()
         .flex()
         .flex_col()
         .flex_none()
-        .rounded(px(10.))
-        .border_1()
-        .border_color(rgba(p.hairline))
+        .rounded(px(R_LG))
+        .overflow_hidden()
         .bg(rgb(p.surface))
 }
 
@@ -99,13 +102,14 @@ impl Workspace {
         let p = self.theme.palette();
         div()
             .id(("setting", id))
-            .h(px(30.))
+            .min_w(px(32.))
+            .h(px(32.))
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
-            .rounded(px(7.))
-            .px(px(11.))
+            .rounded_full()
+            .px(px(10.))
             .text_size(px(13.))
             .cursor_pointer()
             .text_color(rgb(if active { p.primary } else { p.secondary }))
@@ -124,7 +128,7 @@ impl Workspace {
                 }
             }))
     }
-    fn motion_row(&self, compact: bool, h: f32, cx: &mut Context<Self>) -> Div {
+    fn motion_row(&self, h: f32, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
         let current = self.prefs.motion_level();
         let hint = match current {
@@ -138,9 +142,7 @@ impl Workspace {
             .items_center()
             .gap(px(2.))
             .p(px(2.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(rgba(p.hairline))
+            .rounded_full()
             .bg(rgb(p.canvas));
         for (id, label, level) in [
             (37, "减少", MotionLevel::Reduced),
@@ -149,13 +151,8 @@ impl Workspace {
         ] {
             track = track.child(self.chip(id, label, current == level, Choice::Motion(level), cx));
         }
-        preferences::row(p, h, true)
-            .child(
-                div()
-                    .w(px(if compact { 80. } else { 128. }))
-                    .whitespace_nowrap()
-                    .child("动态效果"),
-            )
+        preferences::row(h)
+            .child(div().flex_none().whitespace_nowrap().child("动态效果"))
             .child(
                 div()
                     .flex_1()
@@ -186,7 +183,7 @@ impl Workspace {
                 .child(self.chip(35, "圆角滑轨", !simple, Choice::Minimal(false), cx))
                 .child(self.chip(36, "极简线条", simple, Choice::Minimal(true), cx)),
         );
-        let motion = self.motion_row(compact, h, cx);
+        let motion = self.motion_row(h, cx);
         let toggle = |i: usize, name: &'static str, hint: &'static str| {
             let enabled = flags[i] ^ matches!(i, 0 | 1 | 4);
             self.setting_toggle(h, name, hint, enabled, Choice::Option(i), cx)
@@ -196,7 +193,7 @@ impl Workspace {
             .child(toggle(1, "显示状态栏", "关闭后仍显示重要消息和传输进度"))
             .child(motion)
             .child(toggle(3, "紧凑侧栏", "收窄操作行距，为会话列表留出空间"))
-            .child(toggle(4, "首页插图", "在宽窗口展示仪器分解图"));
+            .child(toggle(4, "首页插图", "纯色背景下，在宽窗口展示峡湾插图"));
         area = area.child(self.setting_toggle(
             h,
             "恢复上次工作区",
@@ -205,14 +202,14 @@ impl Workspace {
             Choice::Restore,
             cx,
         ));
-        preferences::scroll("workbench-options", area)
+        area
     }
     fn theme_options(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
-        let bg = &self.appearance.backdrop;
+
         let gap = px(if compact { 6. } else { 8. });
         let mut tiles = div().flex().flex_none().flex_col().gap(gap);
-        self.appearance.compact_gallery.set(compact);
+
         let columns = self.appearance.gallery_columns();
         for themes in Theme::ALL.chunks(columns) {
             let mut row = div().flex().flex_none().gap(gap);
@@ -226,7 +223,7 @@ impl Workspace {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .rounded(px(9.))
+                        .rounded(px(R_LG))
                         .bg(rgb(p.surface))
                         .overflow_hidden()
                         .border_1()
@@ -255,7 +252,15 @@ impl Workspace {
                                 .when(chosen, |d| {
                                     d.bg(rgba(p.soft)).font_weight(FontWeight::SEMIBOLD)
                                 })
-                                .child(div().flex_1().child(theme.title()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(theme.title()),
+                                )
                                 .when(chosen, |d| {
                                     d.child(
                                         div()
@@ -278,23 +283,20 @@ impl Workspace {
             // Keep the last row aligned if the catalog grows by one theme.
             tiles = tiles.child(row.children((themes.len()..columns).map(|_| div().flex_1())));
         }
-        let setting = |title: &'static str, separator: bool| {
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .px(px(if compact { 10. } else { 14. }))
-                .h(px(if compact { 33. } else { 37. }))
-                .when(separator, |d| d.border_t_1().border_color(rgba(p.hairline)))
-                .child(div().w(px(if compact { 64. } else { 84. })).child(title))
+
+        tiles
+    }
+
+    fn scenery(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.theme.palette();
+        let bg = &self.appearance.backdrop;
+        let setting = |title: &'static str| {
+            preferences::row(42.)
+                .flex_wrap()
+                .child(div().font_weight(FontWeight::MEDIUM).child(title))
         };
-        let mut scenes = setting("背景", false).child(self.chip(
-            10,
-            "纯色",
-            !bg.has_source(),
-            Choice::Plain,
-            cx,
-        ));
+        let mut scenes =
+            setting("背景").child(self.chip(10, "纯色", !bg.has_source(), Choice::Plain, cx));
         for (i, title) in ["北境", "雾林", "峡湾", "沙丘"]
             .into_iter()
             .zip([3, 0, 1, 2])
@@ -308,7 +310,7 @@ impl Workspace {
                 cx,
             ));
         }
-        scenes = scenes.child(div().flex_1());
+
         if self.appearance.can_restore_picture() {
             scenes = scenes.child(self.chip(14, "还原背景", false, Choice::Original, cx));
         }
@@ -319,7 +321,7 @@ impl Workspace {
             Choice::Picture,
             cx,
         ));
-        let mut levels = setting("可见度", true);
+        let mut levels = setting("可见度");
         if bg.image().is_some() {
             for (i, value) in [5, 10, 15, 20, 28, 35, 40].into_iter().enumerate() {
                 levels = levels.child(self.chip(
@@ -332,27 +334,22 @@ impl Workspace {
             }
         } else {
             levels = levels.child(
-                div()
-                    .pl(px(11.))
-                    .text_size(px(12.))
-                    .text_color(rgb(p.secondary))
-                    .child(
-                        bg.warning()
-                            .unwrap_or("选择自然风景或本机 PNG、JPEG 图片")
-                            .to_owned(),
-                    ),
+                div().text_size(px(12.)).text_color(rgb(p.secondary)).child(
+                    bg.warning()
+                        .unwrap_or("选择自然风景或本机 PNG、JPEG 图片")
+                        .to_owned(),
+                ),
             );
         }
-        let options = group(p).child(scenes).child(levels).child(
-            setting("天气反馈", true)
+        group(p).child(scenes).child(levels).child(
+            setting("天气反馈")
                 .child(
                     div()
-                        .pl(px(11.))
+                        .min_w_0()
                         .text_size(px(12.))
                         .text_color(rgb(p.secondary))
-                        .child("长命令结束时：成功飘过极光，失败一片云遮住月亮"),
+                        .child("长命令成功时飘过极光，失败时云层掩月"),
                 )
-                .child(div().flex_1())
                 .child(self.chip(
                     32,
                     "预览极光",
@@ -367,79 +364,324 @@ impl Workspace {
                     Choice::Sky(crate::weather::Sky::Cloud),
                     cx,
                 )),
-        );
-        div().flex().flex_col().flex_1().min_h_0().child(
-            div()
-                .id("appearance-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(if compact { 6. } else { 10. }))
-                        .child(tiles)
-                        .child(options),
-                ),
         )
     }
-    pub(super) fn gallery(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+    fn category_nav(&self, nav: f32, query: &str, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.theme.palette();
-        let compact = height < 556. || width < 780.;
-        let page = self.appearance.page;
-        let mut tabs = div()
+        let mut rail = div()
+            .id("settings-categories")
+            .w(px(nav))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .overflow_y_scroll();
+        for category in CATEGORIES {
+            let i = category.id;
+            let current = query.is_empty() && self.appearance.page == i;
+            let matched =
+                !query.is_empty() && category.cards.iter().any(|&c| category.matches(query, c));
+            rail = rail.child(
+                div()
+                    .id(("setting", i))
+                    .flex()
+                    .flex_none()
+                    .h(px(38.))
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(12.))
+                    .rounded(px(R_MD))
+                    .cursor_pointer()
+                    .text_color(rgb(if current || matched {
+                        p.primary
+                    } else {
+                        p.secondary
+                    }))
+                    .when(current, |d| {
+                        d.bg(rgba(p.soft)).font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!current, |d| d.hover(move |d| d.bg(rgb(p.hover))))
+                    .child(icon(
+                        category.glyph,
+                        16.,
+                        if current || matched {
+                            p.accent
+                        } else {
+                            p.secondary
+                        },
+                    ))
+                    .when(nav > 60., |d| d.child(category.title))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        w.focus(&s.focus);
+                        s.style_choice(Choice::Page(i), cx);
+                    })),
+            );
+        }
+        rail
+    }
+
+    // The nested log/shortcut filter and the global search share the same
+    // workspace focus handle. Register only one IME input/caret at a time.
+    pub(super) fn nested_settings_input(
+        &self,
+        prompt: &Prompt,
+        hint: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        if !self.appearance.search_focused {
+            return self.prompt_input(prompt, hint, cx);
+        }
+        let p = self.theme.palette();
+        div()
             .flex()
             .items_center()
-            .gap(px(2.))
-            .p(px(if compact { 2. } else { 3. }))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(rgba(p.hairline))
-            .bg(rgb(p.surface));
-        for (i, label) in [
-            (0, "外观"),
-            (1, "工作区"),
-            (2, "快捷键"),
-            (3, "终端"),
-            (4, "编辑器"),
-            (
-                5,
-                if width < 740. {
-                    "远程"
+            .bg(rgb(p.canvas))
+            .rounded(px(R_SM))
+            .h(px(40.))
+            .px(px(12.))
+            .cursor_text()
+            .text_color(rgb(p.secondary))
+            .child(
+                div()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(if prompt.value.is_empty() {
+                        hint.to_owned()
+                    } else {
+                        prompt.value.clone()
+                    }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, w, cx| {
+                    w.focus(&s.focus);
+                    s.marked.clear();
+                    s.appearance.search_focused = false;
+                    cx.notify();
+                }),
+            )
+    }
+
+    fn settings_heading(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.theme.palette();
+        let a = &self.appearance;
+        let hint = "搜索设置";
+        let field = if a.search_focused {
+            let prompt = Prompt {
+                mode: Mode::Appearance,
+                value: a.search.clone(),
+            };
+            self.prompt_input(&prompt, hint, cx)
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .bg(rgb(p.canvas))
+                .cursor_text()
+                .text_color(rgb(if a.search.is_empty() {
+                    p.secondary
                 } else {
-                    "远程与集成"
-                },
-            ),
-            (
-                7,
-                if width < 740. {
-                    "声音"
-                } else {
-                    "声音与氛围"
-                },
-            ),
-            (6, "关于"),
-        ] {
-            if i == 7 && !cfg!(windows) {
-                continue;
-            }
-            tabs = tabs.child(self.chip(i, label, i == page, Choice::Page(i), cx));
-        }
-        let head = div()
+                    p.primary
+                }))
+                .child(
+                    div()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(if a.search.is_empty() {
+                            hint.to_owned()
+                        } else {
+                            a.search.clone()
+                        }),
+                )
+        };
+        div()
             .flex()
             .flex_none()
             .items_center()
-            .gap_2()
-            .child(icon("sliders", 18., p.secondary))
+            .gap(px(12.))
             .child(
                 div()
                     .text_size(px(18.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("设置"),
             )
-            .child(div().flex_1())
-            .child(tabs);
+            .child(
+                div()
+                    .id("settings-search")
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .cursor_text()
+                    .child(field.h(px(36.)).pl(px(36.)).pr(px(34.)).rounded(px(R_MD)))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(px(11.))
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .child(icon("search", 16., p.secondary)),
+                    )
+                    .when(!a.search.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id("clear-settings-search")
+                                .absolute()
+                                .top(px(2.))
+                                .right(px(2.))
+                                .size(px(32.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .hover(move |d| d.bg(rgb(p.active)))
+                                .child(icon("close", 16., p.secondary))
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    w.focus(&s.focus);
+                                    s.appearance.search.clear();
+                                    s.marked.clear();
+                                    s.focus_settings_search(cx);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, w, cx| {
+                            w.focus(&s.focus);
+                            s.focus_settings_search(cx);
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("close-settings")
+                    .size(px(36.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(rgb(p.hover)))
+                    .child(icon("close", 16., p.secondary))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        w.focus(&s.focus);
+                        s.close_settings(cx);
+                    })),
+            )
+    }
+
+    fn settings_card(&self, card: Card, compact: bool, cx: &mut Context<Self>) -> Div {
+        use Card::*;
+        let p = self.theme.palette();
+        match card {
+            Themes => self.theme_options(compact, cx),
+            Scenery => self.scenery(cx),
+            Workspace => self.workspace_options(compact, cx),
+            Master | Cues | Beds | Timer => self.sound_card(card, compact, cx),
+            TerminalType | EditorType => self.type_controls(card == EditorType, compact, cx),
+            Terminal => self.terminal_preferences(compact, cx),
+            Editor => self.editor_preferences(compact, cx),
+            Shell | Config => self.remote_preferences(card, compact, cx),
+            Index => self.index_preferences(48., cx),
+            Updates | Contact => self.support_preferences(card, compact, cx),
+            // Each editor has its own keyboard capture and composition field.
+            // Only enter it when requested, never while typing a query.
+            Shortcuts => group(p).child(
+                preferences::row(52.)
+                    .child(preferences::note(p, "查找命令、录制按键或还原默认绑定"))
+                    .child(self.chip(50, "编辑快捷键", false, Choice::Page(2), cx)),
+            ),
+            Logs => group(p).child(
+                preferences::row(52.)
+                    .child(preferences::note(p, "高亮规则、日志目录与串口自动记录"))
+                    .child(self.log_settings_link(cx)),
+            ),
+        }
+    }
+
+    fn settings_body(&self, query: &str, compact: bool, cx: &mut Context<Self>) -> Div {
+        let page = self.appearance.page;
+        let searching = !query.is_empty();
+        if !searching && page == 2 {
+            return self.hotkeys_panel(true, cx);
+        }
+        let p = self.theme.palette();
+        let mut list = div().flex().flex_col().gap(px(14.)).min_w_0();
+        let mut count = 0;
+        if !searching && page == 3 {
+            list = list.child(self.terminal_nav(cx));
+            if self.appearance.log_editor {
+                return preferences::scroll(
+                    "log-settings",
+                    list.child(self.log_preferences(compact, cx)),
+                );
+            }
+        }
+        for category in CATEGORIES {
+            if !searching && page != category.id {
+                continue;
+            }
+            let mut section = div()
+                .id(("settings-section", category.id))
+                .flex()
+                .flex_none()
+                .flex_col()
+                .gap(px(12.));
+            let mut first = true;
+            for &card in category.cards {
+                if (!searching && card == Card::Logs) || !category.matches(query, card) {
+                    continue;
+                }
+                if searching && first {
+                    section = section.child(
+                        div()
+                            .text_color(rgb(p.secondary))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(category.title),
+                    );
+                }
+                section = section.child(self.settings_card(card, compact, cx));
+                count += 1;
+                first = false;
+            }
+            if !first {
+                list = list.child(section);
+            }
+        }
+        if count == 0 {
+            list = list.child(
+                div()
+                    .pt(px(24.))
+                    .text_color(rgb(p.secondary))
+                    .child("没有匹配的设置，试试「字号」或「回滚」"),
+            );
+        }
+        let id = if searching {
+            "settings-results"
+        } else {
+            match page {
+                1 => "workbench-options",
+                3 => "terminal-settings",
+                4 => "editor-settings",
+                5 => "integration-settings",
+                6 => "support-settings",
+                7 => "audio-settings",
+                _ => "appearance-scroll",
+            }
+        };
+        preferences::scroll(id, list)
+    }
+
+    fn settings_footer(&self, searching: bool, cx: &mut Context<Self>) -> Div {
+        let p = self.theme.palette();
+        let page = self.appearance.page;
         let title = if self.appearance.busy() && self.appearance.log_editor {
             "请选择本地日志目录…".to_owned()
         } else if self.appearance.busy() {
@@ -448,7 +690,9 @@ impl Workspace {
             self.appearance.error.clone()
         } else if !self.appearance.notice.is_empty() {
             self.appearance.notice.clone()
-        } else if page == 0 {
+        } else if self.appearance.saving {
+            "正在保存…".into()
+        } else if page == 0 && !searching {
             let bg = &self.appearance.backdrop;
             let actual = bg.work_opacity(self.theme);
             let label = format!("{}   /   {}", self.theme.name(), bg.label());
@@ -462,108 +706,94 @@ impl Workspace {
             }
         } else {
             match page {
-                2 => "点击命令录入快捷键，Esc 取消录制",
-                3 if self.appearance.log_editor => {
+                2 if !searching => "点击命令录入快捷键，Esc 取消录制",
+                3 if self.appearance.log_editor && !searching => {
                     "Ctrl+Alt+L 打开会话日志 · 仅记录输出，可能含敏感信息"
                 }
-                3 => "保存后更新所有终端的回滚上限，默认 Shell 用于新终端",
-                4 => "默认换行符只用于尚无换行的文档",
-                5 => "更改在应用后保存，Esc 放弃本次预览",
-                6 => "应用后保存更新偏好 · 检查与反馈需手动确认",
-                7 => "声景可叠加两种 · 最小化或锁屏时暂停 · Esc 撤销更改",
-                _ => "当前窗口实时预览，应用后保存",
+                7 if !searching => "最多叠加两种声景 · 最小化或锁屏时暂停",
+                _ => "偏好自动保存 · Ctrl+Z 撤销本次修改",
             }
             .into()
         };
-        let body = match page {
-            1 => self.workspace_options(compact, cx),
-            2 => self.hotkeys_panel(compact, cx),
-            3 => self.terminal_preferences(compact, cx),
-            4 => self.editor_preferences(compact, cx),
-            5 => self.remote_preferences(compact, cx),
-            6 => self.support_preferences(compact, cx),
-            7 => self.sound_preferences(compact, cx),
-            _ => self.theme_options(compact, cx),
-        };
-        let footer = div()
+
+        div()
             .flex()
-            .items_center()
             .flex_none()
+            .items_center()
             .gap_2()
-            .pt(px(if compact { 7. } else { 11. }))
-            .border_t_1()
-            .border_color(rgba(p.hairline))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
                     .text_size(px(12.))
+                    .line_height(px(17.))
                     .text_color(rgb(if self.appearance.error.is_empty() {
                         p.secondary
                     } else {
                         p.error
                     }))
-                    .child(title),
+                    .child(title)
+                    .when(
+                        !searching
+                            && page == 0
+                            && self.appearance.error.is_empty()
+                            && self.appearance.notice.is_empty(),
+                        |d| d.child(div().child("偏好自动保存 · Ctrl+Z 撤销本次修改")),
+                    ),
             )
             .when(self.appearance.busy(), |d| {
                 d.child(self.chip(41, "停止加载", false, Choice::StopPreview, cx))
             })
-            .child(self.chip(40, "取消", false, Choice::Cancel, cx))
+            .child(self.chip(40, "恢复默认", false, Choice::Defaults, cx))
+    }
+
+    pub(super) fn gallery(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = self.theme.palette();
+        let width = width.min(680.);
+        let nav = if width >= 612. {
+            152.
+        } else if width >= 544. {
+            122.
+        } else {
+            42.
+        };
+        let pad = if width < 610. || height < 510. {
+            12.
+        } else {
+            16.
+        };
+        let content = width - nav - pad * 3.;
+        let query = self.appearance.search.trim().to_ascii_lowercase();
+        let compact = content < 455.;
+        self.appearance.compact_gallery.set(compact);
+        div()
+            .id("settings-sheet")
+            .w(px(width))
+            .h(px(height))
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(px(pad))
+            .p(px(pad))
+            .rounded(px(R_XL))
+            .shadow_lg()
+            .occlude()
+            .bg(rgb(p.elevated))
+            .text_color(rgb(p.primary))
+            .text_size(px(13.))
+            .child(self.settings_heading(cx))
             .child(
                 div()
-                    .id("apply-settings")
-                    .h(px(if compact { 31. } else { 34. }))
-                    .px(px(22.))
                     .flex()
-                    .items_center()
-                    .rounded(px(8.))
-                    .bg(rgb(p.accent))
-                    .text_color(rgb(p.canvas))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(self.appearance.busy(), |d| d.opacity(0.5))
-                    .child("应用")
-                    .when(!self.appearance.busy(), |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.opacity(0.90))
-                            .active(|s| s.opacity(0.78))
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                w.focus(&s.focus);
-                                s.style_choice(Choice::Apply, cx);
-                            }))
-                    }),
-            );
-        let panel = div()
-            .w(px((width - if compact { 24. } else { 40. }).clamp(0., 836.)))
-            .h(px(
-                (height - 20.).clamp(0., if compact { 400. } else { 576. })
-            ))
-            .flex()
-            .flex_col()
-            .gap(px(if compact { 8. } else { 14. }))
-            .bg(rgb(p.elevated))
-            .p(px(if compact { 12. } else { 20. }))
-            .rounded(px(14.))
-            .border_1()
-            .border_color(rgba(p.edge))
-            .shadow_md()
-            .child(head)
-            .child(body)
-            .child(footer);
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_center()
-            .occlude()
-            .bg(rgba((p.canvas << 8) | 0x78))
-            .child(panel)
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(pad))
+                    .child(self.category_nav(nav, &query, cx))
+                    .child(self.settings_body(&query, compact, cx)),
+            )
+            .child(self.settings_footer(!query.is_empty(), cx))
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::{SOURCE, TOKENS, Theme};

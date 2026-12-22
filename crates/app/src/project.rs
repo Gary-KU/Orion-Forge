@@ -171,6 +171,7 @@ impl Workspace {
                     if result.is_ok() {
                         s.language_worker = Default::default();
                         s.navigation.set_root(root.clone());
+                        s.recents.project(&root);
                         s.cwd = root;
                         s.project = Project::default();
                         s.reveal_section(Section::Project);

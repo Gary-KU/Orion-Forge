@@ -2,8 +2,8 @@
 //! temporarily shrinks a window or hides the sidebar.
 use super::*;
 
-const MIN: f32 = 220.;
-const MAX: f32 = 520.;
+const MIN: f32 = ICONS + 200.;
+const MAX: f32 = ICONS + 480.;
 const MIN_WORK: f32 = 422.;
 
 pub(crate) struct Rail {
@@ -25,9 +25,11 @@ impl Default for Rail {
 }
 
 impl Rail {
+    /// `width` always includes the activity rail; a hidden drawer leaves
+    /// only the rail on screen.
     pub(super) fn layout(&mut self, viewport: f32, hidden: bool, tools: bool) -> (f32, f32, f32) {
         // A left-edge drag must not toggle the right column mid-gesture.
-        let baseline = viewport - if hidden { 0. } else { BAR };
+        let baseline = viewport - if hidden { ICONS } else { BAR };
         let right = if tools && baseline >= 820. {
             (baseline * 0.21).clamp(204., 292.)
         } else {
@@ -35,7 +37,7 @@ impl Rail {
         };
         self.limit = (viewport - right - MIN_WORK).clamp(MIN, MAX);
         self.width = if hidden {
-            0.
+            ICONS
         } else {
             self.preferred.clamp(MIN, self.limit)
         };
@@ -71,10 +73,6 @@ impl Rail {
 impl Workspace {
     pub(crate) fn rail_width(&self) -> f32 {
         self.rail.width
-    }
-
-    pub(crate) fn navigation_width(&self) -> f32 {
-        self.rail_width().max(MIN) - 25.
     }
 
     pub(super) fn rail_grip(&self, cx: &mut Context<Self>) -> Div {
@@ -123,19 +121,19 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{BAR, MAX, MIN, MIN_WORK, Rail};
+    use super::{BAR, ICONS, MAX, MIN, MIN_WORK, Rail};
 
     #[test]
     fn drag_preserves_grab_offset_and_double_click_resets() {
         let mut rail = Rail::default();
-        assert_eq!(rail.layout(1200., false, false), (BAR, 962., 0.));
+        assert_eq!(rail.layout(1200., false, false), (BAR, 1200. - BAR, 0.));
         rail.press(BAR + 3., false);
         assert!(rail.update(363.));
         rail.release();
         assert!(!rail.update(100.));
         assert_eq!(rail.layout(1200., false, false), (360., 840., 0.));
-        assert_eq!(rail.layout(660., false, false), (BAR, MIN_WORK, 0.));
-        assert_eq!(rail.layout(1200., true, false), (0., 1200., 0.));
+        assert_eq!(rail.layout(660., false, false), (MIN, 660. - MIN, 0.));
+        assert_eq!(rail.layout(1200., true, false), (ICONS, 1200. - ICONS, 0.));
         assert_eq!(rail.layout(1200., false, false).0, 360.);
         rail.press(360., true);
         assert_eq!(rail.layout(1200., false, false).0, BAR);
@@ -144,12 +142,15 @@ mod tests {
     #[test]
     fn drag_reserves_terminal_space_and_never_flickers_the_tool_column() {
         let mut rail = Rail::default();
-        let right = rail.layout(1058., false, true).2;
+        let right = rail.layout(1400., false, true).2;
+        assert!(right > 0.);
         rail.press(BAR, false);
         rail.update(2000.);
-        assert_eq!(rail.layout(1058., false, true), (432., MIN_WORK, right));
+        let (width, room, again) = rail.layout(1400., false, true);
+        assert_eq!(again, right);
+        assert!(width <= MAX && room >= MIN_WORK.min(1400. - MAX - right));
         rail.update(-300.);
-        assert_eq!(rail.layout(1058., false, true).0, MIN);
+        assert_eq!(rail.layout(1400., false, true).0, MIN);
         rail.layout(1920., false, false);
         rail.update(1000.);
         assert_eq!(rail.layout(1920., false, false).0, MAX);

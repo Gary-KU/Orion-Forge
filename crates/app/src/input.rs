@@ -3,8 +3,10 @@ use std::ops::Range;
 use unicode_width::UnicodeWidthChar;
 
 mod editor;
+mod symbol;
 pub(crate) use editor::{EditDrag, edit_width, gutter};
 use editor::{Unit, edit_key};
+pub(crate) use symbol::{Mark as SymbolMark, Symbols};
 
 pub(crate) fn cell_width(c: char) -> usize {
     // Terminal frames already contain cells. Document tabs need the current
@@ -50,6 +52,13 @@ fn special(key: &str) -> Option<&'static [u8]> {
     })
 }
 impl Prompt {
+    pub(super) fn field_error(&self) -> Option<&str> {
+        match &self.mode {
+            Mode::Serial(picker) => picker.error.as_deref(),
+            _ => self.ssh_error(),
+        }
+    }
+
     pub(super) fn ssh_error(&self) -> Option<&str> {
         match &self.mode {
             Mode::Ssh { error } => error.as_deref(),
@@ -60,6 +69,7 @@ impl Prompt {
     fn edit_value(&mut self) -> &mut String {
         match &mut self.mode {
             Mode::Ssh { error } => *error = None,
+            Mode::Serial(picker) => picker.error = None,
             Mode::Quick(files) => files.reset(),
             Mode::Switch(index) => *index = 0,
             _ => {}
@@ -75,6 +85,9 @@ impl Prompt {
         matches!(&self.mode,Mode::Index(req) if req.changes_tools())
     }
     pub(super) fn editable(&self) -> bool {
+        if let Mode::Serial(picker) = &self.mode {
+            return !picker.opening;
+        }
         if let Mode::Index(req) = &self.mode {
             return req.editable();
         }
@@ -99,8 +112,8 @@ impl Prompt {
                 | Mode::Mkdir(_)
                 | Mode::Ssh { .. }
                 | Mode::Sftp
+                | Mode::GitFilter(_)
                 | Mode::Search
-                | Mode::Serial
                 | Mode::Telnet
                 | Mode::Hex
         )
@@ -147,6 +160,14 @@ impl Workspace {
         self.insert_text(text, false);
     }
     fn insert_text(&mut self, text: &str, typing: bool) {
+        if self.appearance_open() && self.appearance.search_focused {
+            self.append_settings_search(text);
+            return;
+        }
+        if self.drawer_focused() {
+            self.drawer_insert(text);
+            return;
+        }
         if self.hub_open() {
             self.hub_insert(text);
             return;
@@ -199,6 +220,8 @@ impl Workspace {
     pub(crate) fn paste_text(&mut self, text: String) {
         if text.len() > 1024 * 1024 {
             self.status = "粘贴上限为 1 MiB".into();
+        } else if self.drawer_focused() {
+            self.drawer_insert(&text);
         } else if self.prompt.is_none()
             && self.picker.is_none()
             && self.appearance.recording.is_none()
@@ -259,6 +282,10 @@ impl Workspace {
     }
     pub fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.edit_drag = None;
+        if self.drawer_focused() {
+            self.drawer_key(event, cx);
+            return;
+        }
         let mut k = event.keystroke.key.as_str();
         let mut m = event.keystroke.modifiers;
         let editor = matches!(
@@ -301,49 +328,32 @@ impl Workspace {
             return;
         }
         if self.appearance_open() {
-            if let Some(index) = self.appearance.recording {
-                if k == "escape" {
-                    self.appearance.recording = None;
-                    self.appearance.error.clear();
-                } else if event.is_held || matches!(k, "control" | "alt" | "shift" | "meta") {
-                } else if !m.control || m.platform {
-                    self.appearance.error = "请按 Ctrl 加上新按键".into();
-                } else {
-                    match self.keys.assign(index, k, m.shift, m.alt) {
-                        Ok(()) => {
-                            self.appearance.recording = None;
-                            self.appearance.error.clear();
-                        }
-                        Err(e) => self.appearance.error = e,
-                    }
-                }
-            } else if self.appearance.log_editor
-                && k == "enter"
-                && self.prompt.as_ref().is_some_and(|p| !p.value.is_empty())
-            {
-                self.style_choice(appearance::Choice::Log(appearance::Log::Add), cx);
-            } else if (self.appearance.page == 2 || self.appearance.log_editor) && k == "backspace"
-            {
-                if let Some(p) = &mut self.prompt {
-                    p.value.pop();
-                }
-            } else if (self.appearance.page == 2 || self.appearance.log_editor)
-                && !matches!(k, "enter" | "escape" | "tab")
-            {
-                return;
-            } else if k == "tab" {
-                self.style_choice(
-                    appearance::Choice::Page(
-                        (self.appearance.page + if m.shift { 6 } else { 1 }) % 7,
-                    ),
-                    cx,
-                );
-            } else {
-                self.appearance_key(k, cx);
-            }
-            cx.notify();
-            cx.stop_propagation();
+            self.settings_key(event, cx);
             return;
+        }
+        if self.prompt.is_none()
+            && self.picker.is_none()
+            && self.welcome.is_none()
+            && !m.platform
+            && self.marked.is_empty()
+            && !m.alt
+        {
+            if m.control
+                && m.shift
+                && k == "g"
+                && self.keys.translate_for(k, true, false, editor) == Some(("g", true, false))
+            {
+                if !event.is_held {
+                    self.act(Action::GitGraph, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+            if self.git_key(k, m, cx) {
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
         }
         if self.prompt.is_none() && self.picker.is_none() && !m.platform && self.marked.is_empty() {
             if m.control
@@ -372,6 +382,11 @@ impl Workspace {
             k = key;
             m.shift = shift;
             m.alt = alt;
+            if !alt && !shift && k == "k" && self.welcome.is_none() && self.marked.is_empty() {
+                self.open_menu(hub::Menu::Bar(5), point(px(48.), px(36.)), cx);
+                cx.stop_propagation();
+                return;
+            }
             if !alt && !shift && matches!(k, "=" | "-" | "0") {
                 let face = if editor {
                     &mut self.prefs.ty.editor
@@ -426,11 +441,14 @@ impl Workspace {
                     {
                         if !event.is_held {
                             self.dismiss();
-                            self.ask_index(if k == "o" {
-                                language::index::Op::Outline
-                            } else {
-                                language::index::Op::Fuzzy
-                            });
+                            self.ask_index(
+                                if k == "o" {
+                                    language::index::Op::Outline
+                                } else {
+                                    language::index::Op::Fuzzy
+                                },
+                                cx,
+                            );
                         }
                         true
                     }
@@ -553,7 +571,7 @@ impl Workspace {
             && self.tabs[self.active].remote_file().is_some()
         {
             self.dismiss();
-            self.ask_intel(k == "f12");
+            self.ask_intel(k == "f12", cx);
             cx.notify();
             cx.stop_propagation();
             return;
@@ -722,6 +740,7 @@ impl Workspace {
             }
         } else if let Some(t) = self.tabs.get_mut(self.active) {
             match &mut t.content {
+                Content::Graph(_) => return,
                 Content::Shell(s) => {
                     let ctrl;
                     let data = if m.control && k.len() == 1 && k.as_bytes()[0].is_ascii_alphabetic()
@@ -779,6 +798,11 @@ impl Workspace {
         }
         let (y, x) = self.coordinates(e.position);
         self.terminal_drag = false;
+        if self.click_symbol(e, cx) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if e.modifiers.control
             && let Some(link) = self.link_at(y, x.floor() as usize)
         {
@@ -789,6 +813,7 @@ impl Workspace {
         }
         if let Some(t) = self.tabs.get_mut(self.active) {
             match &mut t.content {
+                Content::Graph(_) => return,
                 Content::Code(ed) => {
                     self.selection = None;
                     let unit = Unit::at(
@@ -897,6 +922,7 @@ impl Workspace {
         }
         if let Some(t) = self.tabs.get_mut(index) {
             match &mut t.content {
+                Content::Graph(_) => (),
                 Content::Shell(s) => {
                     self.link_hover = None;
                     s.term.scroll(lines);
@@ -1064,7 +1090,7 @@ impl EntityInputHandler for Workspace {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let mut bounds = self.ime;
-        if self.prompt.is_none() && !self.marked.is_empty() {
+        if self.prompt.is_none() && !self.drawer_focused() && !self.marked.is_empty() {
             let cell = self.face(self.active).cell();
             let extra = ime_columns(&self.marked, range.start) as f32 * cell;
             bounds.origin.x = (bounds.origin.x + px(extra))

@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod git;
 pub mod index;
 pub mod install;
 pub mod intel;

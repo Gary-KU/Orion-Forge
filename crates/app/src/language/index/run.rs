@@ -81,6 +81,7 @@ fn execute(
         }
         ResultSet::Built(summary) => Ok(Output::Indexed(module, summary)),
         ResultSet::Matches(hits) => Ok(Output::Hits(hits)),
+        ResultSet::Git(_) => Err("索引服务返回了不匹配的响应".into()),
     }
 }
 
@@ -115,12 +116,22 @@ impl Workspace {
         if state.busy.is_some() {
             return Err("请等待当前操作结束".into());
         }
-        if state.project.as_ref() != Some(&key.root) {
-            *state = State::default();
-            state.project = Some(key.root.clone());
+        if state.project.get_or_insert_with(|| key.root.clone()) != &key.root
+            || (req.authorized && req.op.lookup() && !state.authorized(&key.owner))
+        {
+            return Err(STALE.into());
+        }
+        if matches!(req.op, Op::Authorize) {
+            state.grant = Some(key.owner);
+            self.index_status(
+                "已允许本 SSH 项目会话查询代码，切换主机或重绑后失效".into(),
+                false,
+            );
+            return Ok(());
         }
         if let Op::Path(t) = req.op {
             state.paths.set(t, value.trim())?;
+            state.revoke();
             state.catalog = None;
             state.source = None;
             self.index_status(
@@ -128,6 +139,9 @@ impl Workspace {
                 false,
             );
             return Ok(());
+        }
+        if changing {
+            state.revoke();
         }
         let client = state.client.clone();
         let paths = state.paths.clone();
@@ -181,6 +195,10 @@ impl Workspace {
             self.index_status(format!("{label}…"), false);
             None
         } else {
+            // Only after validating the request and its bound document.
+            // Probe/build/deploy confirmations never imply a lookup grant.
+            let state = &mut self.tabs[i].desk_mut().ok_or(STALE)?.index;
+            state.grant = Some(key.owner.clone());
             Some(self.ticket(&format!("{label}…   Esc 取消")))
         };
         let guard = ticket.clone();
@@ -195,30 +213,28 @@ impl Workspace {
             if ticket.is_some_and(|t| t.upgrade().is_none()) {
                 return;
             }
-            let _ = this.update(cx, |s, cx| {
-                if changing {
-                    s.tool_change = false;
-                }
-                if setup {
-                    if let Some(d) = s
-                        .tabs
-                        .iter_mut()
-                        .filter_map(Tab::desk_mut)
-                        .find(|d| d.owner().ptr_eq(&key.owner))
-                    {
-                        d.index.busy = None;
-                        d.index.cancel = None;
-                        if changing {
-                            d.index.catalog = None;
-                            d.index.source = None;
-                        }
+            let _ =
+                this.update(cx, |s, cx| {
+                    if changing {
+                        s.tool_change = false;
                     }
-                } else {
-                    s.operation = None;
-                }
-                s.finish_index(key, result, definition, changing, cx);
-                cx.notify();
-            });
+                    if setup {
+                        if let Some(d) = s.tabs.iter_mut().filter_map(Tab::desk_mut).find(|d| {
+                            d.owner().ptr_eq(&key.owner) && d.index.current(&key.generation)
+                        }) {
+                            d.index.busy = None;
+                            d.index.cancel = None;
+                            if changing {
+                                d.index.catalog = None;
+                                d.index.source = None;
+                            }
+                        }
+                    } else {
+                        s.operation = None;
+                    }
+                    s.finish_index(key, result, definition, changing, cx);
+                    cx.notify();
+                });
         })
         .detach();
         Ok(())

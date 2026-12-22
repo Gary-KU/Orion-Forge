@@ -18,6 +18,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .flex_none()
+            .min_h(px(32.))
             .min_w_0()
             .mx(px(11.))
             .px(px(10.))
@@ -35,7 +36,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(px(7.))
-                    .child(icon("file", 14., p.secondary))
+                    .child(icon("file", 16., p.secondary))
                     .child(div().flex_1().min_w_0().truncate().child(hit.title.clone()))
                     .when_some(hit.excerpt.as_ref(), |d, excerpt| {
                         d.child(

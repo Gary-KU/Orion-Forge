@@ -53,7 +53,11 @@ impl Terminal {
             if self.accepts_brackets(*term.mode()) != expected {
                 return Err("终端粘贴模式已变化，未发送，请重新粘贴");
             }
-            if self.exited() || !self.input.enqueue_packet(packet) {
+            if self.exited()
+                || !self
+                    .screen
+                    .queue_input(|| self.input.enqueue_packet(packet))
+            {
                 return Err("终端忙或已退出，未发送粘贴内容");
             }
         }

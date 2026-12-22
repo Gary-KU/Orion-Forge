@@ -1,6 +1,7 @@
 //! Drive the actual keyboard router, edit a disposable snapshot, never touch the clipboard.
 use super::*;
 use crate::hub::{Op, SearchAction};
+mod graph;
 
 fn press(
     window: AnyWindowHandle,
@@ -87,7 +88,8 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         assert!(s.current_typography().spaces);
         s.style_choice(Choice::AutoIndent, cx);
         assert_eq!(s.current_typography().tab_width, 8);
-        s.style_choice(Choice::Cancel, cx);
+        s.undo_settings(cx);
+        s.close_settings(cx);
         assert!(s.current_typography().auto_indent);
     })
     .unwrap();
@@ -231,6 +233,40 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     .unwrap();
     press(window, view, cx, "escape", false, false);
     eprintln!("ssh port=99999 rejected=true retained=true error_cleared_on_edit=true");
+    // Deterministic picker fixture. Never enumerate or open the user's UARTs.
+    view.update(cx, |s, _| {
+        let mut picker = crate::serial_picker::Picker::default();
+        picker.ports = Some(Ok(Vec::new()));
+        s.ask(Mode::Serial(picker));
+        s.insert("COM2");
+    })
+    .unwrap();
+    draw(window, cx);
+    press(window, view, cx, "enter", false, false);
+    view.update(cx, |s, _| {
+        let p = s.prompt.as_mut().unwrap();
+        assert!(p.field_error().is_some());
+        assert_eq!(p.value, "COM2");
+        let Mode::Serial(picker) = &mut p.mode else {
+            panic!()
+        };
+        picker.ports = Some(Ok(vec!["COM2".into(), "COM10".into()]));
+    })
+    .unwrap();
+    draw(window, cx);
+    view.update(cx, |s, _| {
+        let p = s.prompt.as_mut().unwrap();
+        let Mode::Serial(picker) = &mut p.mode else {
+            panic!()
+        };
+        picker.select(1, &mut p.value);
+        assert_eq!(p.value, "COM10 115200");
+        assert!(p.field_error().is_none());
+    })
+    .unwrap();
+    draw(window, cx);
+    press(window, view, cx, "escape", false, false);
+    eprintln!("serial_picker: simulated=true empty_list=true validation=true selection=true");
     press(window, view, cx, "a", true, false);
     view.update(cx, |s, _| s.insert("A👍🏽B")).unwrap();
     press(window, view, cx, "left", false, false);
@@ -304,6 +340,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     .unwrap();
     eprintln!("disk_conflict=protected reload_cancel=true reload_confirm=true");
     search_jumps(window, view, cx, folder.path()).await;
+    graph::run(window, view, cx, folder.path()).await;
     eprintln!(
         "editor: goto=true shift_unicode=true replace_all=true undo=true select_all=true indent_outdent=true"
     );

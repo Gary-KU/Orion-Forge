@@ -4,6 +4,37 @@ use image::{Rgba, RgbaImage};
 mod north;
 pub(crate) use north::Hour;
 
+// Keep OS calls out of north.rs, which is also included by the standalone
+// artwork compiler. The desktop phase follows local time, including DST.
+impl Hour {
+    pub(crate) fn now() -> Self {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+            let mut t = std::mem::MaybeUninit::uninit();
+            // SAFETY: GetLocalTime fills the entire SYSTEMTIME before returning.
+            let hour = unsafe {
+                GetLocalTime(t.as_mut_ptr());
+                t.assume_init().wHour
+            };
+            Self::at(u32::from(hour))
+        }
+        #[cfg(unix)]
+        {
+            // SAFETY: time accepts a null output pointer; localtime_r writes to
+            // caller-owned memory. Read tm only on success, never a shared tm.
+            let mut local = std::mem::MaybeUninit::uninit();
+            let now = unsafe { libc::time(std::ptr::null_mut()) };
+            if now == -1 || unsafe { libc::localtime_r(&now, local.as_mut_ptr()) }.is_null() {
+                return Self::Day;
+            }
+            Self::at(unsafe { local.assume_init() }.tm_hour as u32)
+        }
+        #[cfg(not(any(windows, unix)))]
+        Self::Day
+    }
+}
+
 const W: u32 = 1920;
 const H: u32 = 1080;
 use north::{Ink, light as shade, noise, tint as mix};
@@ -230,14 +261,22 @@ mod tests {
     fn nordlys_hours_are_distinct_and_night_is_darkest() {
         let mean = |hour| {
             let img = render_at(3, hour, &|| false).unwrap();
-            let sum: u64 = img.pixels().step_by(97).map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum();
+            let sum: u64 = img
+                .pixels()
+                .step_by(97)
+                .map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64)
+                .sum();
             if let Some(dir) = std::env::var_os("FORGETERM_DUMP") {
-                img.save(std::path::Path::new(&dir).join(format!("nordlys-{hour:?}.png"))).unwrap();
+                img.save(std::path::Path::new(&dir).join(format!("nordlys-{hour:?}.png")))
+                    .unwrap();
             }
             sum
         };
         let [dawn, day, dusk, night] = [Hour::Dawn, Hour::Day, Hour::Dusk, Hour::Night].map(mean);
-        assert!(night * 2 < dusk && dusk < day && dawn < day, "{dawn} {day} {dusk} {night}");
+        assert!(
+            night * 2 < dusk && dusk < day && dawn < day,
+            "{dawn} {day} {dusk} {night}"
+        );
         assert_eq!(Hour::at(6), Hour::Dawn);
         assert_eq!(Hour::at(12), Hour::Day);
         assert_eq!(Hour::at(18), Hour::Dusk);

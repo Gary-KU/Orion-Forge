@@ -23,9 +23,9 @@ impl Workspace {
             .flex_none()
             .items_center()
             .gap(px(6.))
-            .h(px(28.))
+            .h(px(32.))
             .px(px(7.))
-            .rounded(px(7.))
+            .rounded_full()
             .cursor_pointer()
             .text_size(px(12.))
             .text_color(rgb(p.primary))
@@ -57,7 +57,7 @@ impl Workspace {
             Some(KeywordColor::Rgb(c)) => format!("#{c:06X}"),
             _ => "跟随主题".to_owned(),
         };
-        let mut picker = row(p, 52., true).bg(rgb(p.canvas)).child(
+        let mut picker = row(46.).flex_wrap().bg(rgb(p.canvas)).child(
             div()
                 .text_color(rgb(p.secondary))
                 .text_size(px(12.))
@@ -72,7 +72,7 @@ impl Workspace {
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .size(px(23.))
+                    .size(px(32.))
                     .rounded_full()
                     .cursor_pointer()
                     .when(current == Some(color), |d| {
@@ -91,50 +91,42 @@ impl Workspace {
                     })),
             );
         }
-        picker
-            .child(self.chip(5001, "默认", false, Choice::Log(Log::Color(fallback)), cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.prompt_input(prompt, "#RRGGBB", cx)),
-            )
-            .child(self.chip(5002, "设色", false, Choice::Log(Log::Add), cx))
-            .child(self.chip(5003, "取消", false, Choice::Log(Log::CancelColor), cx))
+        picker =
+            picker.child(self.chip(5001, "默认", false, Choice::Log(Log::Color(fallback)), cx));
+        div().flex().flex_col().child(picker).child(
+            row(48.)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.nested_settings_input(prompt, "#RRGGBB", cx)),
+                )
+                .child(self.chip(5002, "设色", false, Choice::Log(Log::Add), cx))
+                .child(self.chip(5003, "取消", false, Choice::Log(Log::CancelColor), cx)),
+        )
     }
 
     pub(super) fn log_preferences(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
         let prefs = &self.appearance.log_draft;
         let h = if compact { 36. } else { 40. };
-        let mut scope = row(p, h, false).child(
-            div()
-                .w(px(112.))
-                .font_weight(FontWeight::MEDIUM)
-                .child("关键词高亮"),
+        let mut scope = group(p).child(
+            row(h)
+                .child(div().font_weight(FontWeight::MEDIUM).child("关键词高亮"))
+                .child(preferences::note(p, "保留原有 ANSI 配色")),
         );
-        for (id, title, enabled, action) in [
-            (420, "SSH", prefs.ssh, Log::Ssh),
-            (421, "串口", prefs.serial, Log::Serial),
+        for (title, enabled, action) in [
+            ("SSH 会话", prefs.ssh, Log::Ssh),
+            ("串口会话", prefs.serial, Log::Serial),
+            ("级别 · ERROR / WARN", prefs.levels, Log::Levels),
+            ("IPv4 地址", prefs.addresses, Log::Addresses),
+            ("源码位置 · file.c:123", prefs.sources, Log::Sources),
         ] {
-            scope = scope.child(self.chip(id, title, enabled, Choice::Log(action), cx));
-        }
-        scope = scope.child(div().flex_1()).child(
-            div()
-                .text_size(px(12.))
-                .text_color(rgb(p.secondary))
-                .child("保留原有 ANSI 配色"),
-        );
-        let mut builtin = row(p, h, true).child(div().w(px(112.)).child("内置规则"));
-        for (id, title, enabled, action) in [
-            (422, "ERROR / WARN", prefs.levels, Log::Levels),
-            (423, "IPv4", prefs.addresses, Log::Addresses),
-            (424, "file.c:123", prefs.sources, Log::Sources),
-        ] {
-            builtin = builtin.child(self.chip(id, title, enabled, Choice::Log(action), cx));
+            scope =
+                scope.child(self.setting_toggle(h, title, "", enabled, Choice::Log(action), cx));
         }
         let editor = &self.appearance.rule_editor;
-        let mut colors = row(p, h, true).child(
+        let mut colors = row(h).flex_wrap().child(
             div()
                 .w(px(if compact { 72. } else { 112. }))
                 .child("规则颜色"),
@@ -145,7 +137,7 @@ impl Workspace {
         {
             colors = colors.child(self.rule_color_button(slot, title, cx));
         }
-        let mut rules = group(p).child(scope).child(builtin).child(colors);
+        let mut rules = group(p).child(colors);
         if let Some(prompt) = self.prompt.as_ref() {
             if let Some(slot) = editor.palette {
                 if slot < KeywordColor::BUILTINS.len() {
@@ -158,7 +150,7 @@ impl Workspace {
                 } else {
                     "自定义关键词 · 区分大小写，最多 8 条"
                 };
-                let mut input = row(p, 54., true)
+                let mut input = row(54.)
                     .child(self.chip(
                         5004,
                         "纯文本",
@@ -177,7 +169,7 @@ impl Workspace {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(self.prompt_input(prompt, hint, cx)),
+                            .child(self.nested_settings_input(prompt, hint, cx)),
                     )
                     .child(self.chip(
                         425,
@@ -201,7 +193,7 @@ impl Workspace {
         for (i, term) in prefs.terms.iter().enumerate() {
             let slot = KeywordColor::BUILTINS.len() + i;
             rules = rules.child(
-                row(p, h, true)
+                row(h)
                     .child(
                         div()
                             .text_size(px(12.))
@@ -238,10 +230,10 @@ impl Workspace {
             || "配置目录 / logs".to_owned(),
             |dir| dir.display().to_string(),
         );
-        let folder = row(p, h, false)
+        let folder = row(h)
             .child(
                 div()
-                    .w(px(112.))
+                    .w(px(84.))
                     .font_weight(FontWeight::MEDIUM)
                     .child("日志目录"),
             )
@@ -282,7 +274,8 @@ impl Workspace {
             .flex()
             .flex_col()
             .flex_none()
-            .gap(px(if compact { 8. } else { 14. }))
+            .gap(px(if compact { 12. } else { 14. }))
+            .child(scope)
             .child(rules)
             .child(logging)
     }

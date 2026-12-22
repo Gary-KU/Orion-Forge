@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod css;
+pub mod lanes;
 pub mod tree;
 
 #[derive(Debug, Clone)]

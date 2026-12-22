@@ -1,10 +1,12 @@
 //! One writer per physical project. Commit by rename only after ctags exits
 //! successfully and the combined index is within its limit.
-use super::{BAD, Budget, LIMIT, MAX_INDEX, MISSING, UNSAFE, belongs, parse, scan};
+use super::{BAD, Budget, LIMIT, MAX_INDEX, MISSING, UNSAFE, belongs, parse, record, scan, sorted};
 use sha2::{Digest, Sha256};
 use std::{
+    cmp::Reverse,
+    collections::BinaryHeap,
     fs::{self, File, Metadata, OpenOptions},
-    io::{BufWriter, ErrorKind, Read, Write},
+    io::{BufReader, BufWriter, ErrorKind, Read, Seek, Write},
     path::{Path, PathBuf},
 };
 
@@ -153,6 +155,55 @@ pub(super) fn read(dir: &Path) -> Result<Option<File>, String> {
     Ok(Some(file))
 }
 
+// Raw ctags output is unsorted and older caches concatenate modules. Sort in
+// bounded runs in the same private directory rather than retaining 128 MiB of
+// symbols and their allocations. At most 32 temporary runs can be open.
+const RUN_BYTES: usize = 4 * 1024 * 1024;
+
+fn sort_run(text: &str, out: &mut impl Write) -> Result<(), String> {
+    // parse() rejects control bytes in names. The tab following the name sorts
+    // before every allowed byte, so a prefix always precedes its longer form.
+    let mut rows: Vec<_> = text.split_inclusive('\n').collect();
+    rows.sort_unstable();
+    for row in rows {
+        out.write_all(row.as_bytes()).map_err(|_| DENIED)?;
+    }
+    Ok(())
+}
+
+fn spill(dir: &Path, text: &mut String) -> Result<BufReader<File>, String> {
+    let file = tempfile::tempfile_in(dir).map_err(|_| DENIED)?;
+    let mut writer = BufWriter::new(file);
+    sort_run(text, &mut writer)?;
+    let mut file = writer.into_inner().map_err(|_| DENIED)?;
+    file.rewind().map_err(|_| DENIED)?;
+    text.clear();
+    Ok(BufReader::new(file))
+}
+
+fn merge(
+    runs: &mut [BufReader<File>],
+    out: &mut impl Write,
+    budget: &Budget<'_>,
+) -> Result<(), String> {
+    let mut heap = BinaryHeap::with_capacity(runs.len());
+    for (i, run) in runs.iter_mut().enumerate() {
+        let mut row = String::new();
+        if record(run, &mut row)? == 0 {
+            return Err(BAD.into());
+        }
+        heap.push(Reverse((row, i)));
+    }
+    while let Some(Reverse((mut row, i))) = heap.pop() {
+        budget.check()?;
+        writeln!(out, "{row}").map_err(|_| DENIED)?;
+        if record(&mut runs[i], &mut row)? != 0 {
+            heap.push(Reverse((row, i)));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn publish(
     dir: &Path,
     module: &str,
@@ -161,7 +212,9 @@ pub(super) fn publish(
 ) -> Result<usize, String> {
     let tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| DENIED)?;
     let mut out = BufWriter::new(tmp.as_file());
-    let mut bytes = 0;
+    let mut bytes = sorted::HEADER.len() as u64;
+    let mut block = String::new();
+    let mut runs = Vec::new();
     let mut count = 0;
     let mut append = |line: &str, new: bool| {
         let Some(hit) = parse(line) else {
@@ -180,7 +233,10 @@ pub(super) fn publish(
         if bytes > MAX_INDEX {
             return Err(LIMIT.to_owned());
         }
-        out.write_all(record.as_bytes()).map_err(|_| DENIED)?;
+        block.push_str(&record);
+        if block.len() >= RUN_BYTES {
+            runs.push(spill(dir, &mut block)?);
+        }
         count += usize::from(new);
         Ok(())
     };
@@ -192,6 +248,16 @@ pub(super) fn publish(
         return Err(
             "未找到可索引的符号，请检查模块和 Universal Ctags 的语言支持，旧索引已保留".into(),
         );
+    }
+    out.write_all(sorted::HEADER.as_bytes())
+        .map_err(|_| DENIED)?;
+    if runs.is_empty() {
+        sort_run(&block, &mut out)?;
+    } else {
+        if !block.is_empty() {
+            runs.push(spill(dir, &mut block)?);
+        }
+        merge(&mut runs, &mut out, budget)?;
     }
     out.flush().map_err(|_| DENIED)?;
     drop(out);

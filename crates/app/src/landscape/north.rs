@@ -21,25 +21,6 @@ impl Hour {
         }
     }
 
-    /// Local wall-clock phase. Only the hour is read; nothing is stored.
-    pub(crate) fn now() -> Self {
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-            // SAFETY: GetLocalTime fills a caller-owned SYSTEMTIME.
-            let mut t = unsafe { std::mem::zeroed() };
-            unsafe { GetLocalTime(&mut t) };
-            Self::at(u32::from(t.wHour))
-        }
-        #[cfg(not(windows))]
-        {
-            let secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
-            Self::at((secs / 3600 % 24) as u32)
-        }
-    }
-
     /// Colour grade applied after the daylight plate is painted. `v` is the
     /// vertical position (0 top, 1 bottom) so skies tint more than water.
     fn grade(self, c: Ink, v: f32) -> Ink {
@@ -84,7 +65,27 @@ fn profile(x: f32, points: &[f32]) -> f32 {
     points[i] + (points[i + 1] - points[i]) * (p - i as f32)
 }
 
+/// One bit per sky pixel. Only active while foreground objects are painted.
+#[derive(Default)]
+struct SkyMask(Vec<u8>);
+impl SkyMask {
+    fn new(pixels: usize) -> Self {
+        Self(vec![0xff; pixels.div_ceil(8)])
+    }
+    fn cover(&mut self, pixel: usize) {
+        if let Some(bits) = self.0.get_mut(pixel / 8) {
+            *bits &= !(1 << (pixel % 8));
+        }
+    }
+    fn open(&self, pixel: usize) -> bool {
+        self.0
+            .get(pixel / 8)
+            .is_some_and(|bits| bits & (1 << (pixel % 8)) != 0)
+    }
+}
+
 struct Paper<'a> {
+    sky: SkyMask,
     w: i32,
     h: i32,
     buf: &'a mut [u8],
@@ -99,6 +100,7 @@ impl Paper<'_> {
             return;
         }
         let pos = ((y * self.w + x) * 4) as usize;
+        self.sky.cover(pos / 4);
         self.buf[pos..pos + 4].copy_from_slice(&[c[0] as u8, c[1] as u8, c[2] as u8, 255]);
     }
 
@@ -168,7 +170,12 @@ pub(super) fn paint(
     cancelled: &impl Fn() -> bool,
 ) -> Option<()> {
     let (w, h) = (width as i32, height as i32);
-    let mut p = Paper { w, h, buf };
+    let mut p = Paper {
+        w,
+        h,
+        buf,
+        sky: SkyMask::default(),
+    };
     let fw = w as f32;
     let fh = h as f32;
     let sky = if mist {
@@ -200,9 +207,9 @@ pub(super) fn paint(
             p.dot(x, y, tint(light(c, fog), [253., 242., 211.], disk));
         }
     }
-    // Remember the bare sky so night stars only appear where no ridge,
-    // tree or bird was painted on top of it.
-    let bare_sky = (hour == Hour::Night).then(|| p.buf[..(shore * w * 4) as usize].to_vec());
+    if hour == Hour::Night {
+        p.sky = SkyMask::new((shore * w) as usize);
+    }
 
     for (x, y, r) in [
         (0.29, 0.185, 0.012),
@@ -395,6 +402,7 @@ pub(super) fn paint(
             );
         }
     }
+    let bare_sky = std::mem::take(&mut p.sky);
     for y in 0..h {
         if y % 32 == 0 && cancelled() {
             return None;
@@ -402,24 +410,26 @@ pub(super) fn paint(
         let v = y as f32 / fh;
         for x in 0..w {
             let mut c = hour.grade(light(p.get(x, y), hash(x, y) * 4.3), v);
-            if let Some(sky) = &bare_sky
-                && y < shore
-            {
-                let pos = ((y * w + x) * 4) as usize;
-                let open = p.buf[pos..pos + 3] == sky[pos..pos + 3];
-                if open {
-                    // Moon in place of the sun, with a cool halo.
-                    let u = x as f32 / fw;
-                    let r = (((u - sun) * fw).powi(2) + ((v - 0.222) * fh).powi(2)).sqrt();
-                    let halo = 0.30 / (1. + (r / (lens * 2.4)).powi(2));
-                    c = tint(c, [150., 170., 205.], halo);
-                    c = tint(c, [228., 234., 242.], ((lens * 0.82 - r) * 1.4).clamp(0., 1.));
-                    // Sparse stars, denser and brighter towards the zenith.
-                    let s = hash(x * 7 + 3, y * 5 + 11);
-                    let fade = (1. - v / 0.5).clamp(0., 1.);
-                    if s > 0.9972 - 0.0012 * fade {
-                        c = tint(c, [236., 240., 250.], (0.35 + 0.65 * fade) * ((s - 0.996) * 260.).min(1.));
-                    }
+            if y < shore && bare_sky.open((y * w + x) as usize) {
+                // Moon in place of the sun, with a cool halo.
+                let u = x as f32 / fw;
+                let r = (((u - sun) * fw).powi(2) + ((v - 0.222) * fh).powi(2)).sqrt();
+                let halo = 0.30 / (1. + (r / (lens * 2.4)).powi(2));
+                c = tint(c, [150., 170., 205.], halo);
+                c = tint(
+                    c,
+                    [228., 234., 242.],
+                    ((lens * 0.82 - r) * 1.4).clamp(0., 1.),
+                );
+                // Sparse stars, denser and brighter towards the zenith.
+                let s = hash(x * 7 + 3, y * 5 + 11);
+                let fade = (1. - v / 0.5).clamp(0., 1.);
+                if s > 0.9972 - 0.0012 * fade {
+                    c = tint(
+                        c,
+                        [236., 240., 250.],
+                        (0.35 + 0.65 * fade) * ((s - 0.996) * 260.).min(1.),
+                    );
                 }
             }
             p.dot(x, y, c);
@@ -460,4 +470,30 @@ pub(super) fn paint(
         }
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Paper, SkyMask};
+
+    #[test]
+    fn exact_sky_coverage_even_when_ink_matches_sky_and_rows_are_unaligned() {
+        let mut buf = [0u8; 9 * 3 * 4];
+        let mut p = Paper {
+            w: 9,
+            h: 3,
+            buf: &mut buf,
+            sky: SkyMask::new(18),
+        };
+        p.dot(8, 0, [0.; 3]);
+        p.dot(8, 1, [0.; 3]);
+        p.dot(1, 2, [0.; 3]);
+        p.dot(-1, 1, [0.; 3]);
+        for i in 0..18 {
+            assert_eq!(p.sky.open(i), !matches!(i, 8 | 17));
+        }
+        assert_eq!(p.sky.0.len(), 3);
+        assert_eq!(SkyMask::new(1920 * 697).0.len(), 167280);
+        assert!(SkyMask::default().0.is_empty());
+    }
 }

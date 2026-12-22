@@ -8,7 +8,7 @@ use gpui::{ScrollWheelEvent, Window, px};
 use std::{ops::Range, time::Instant};
 
 pub(crate) const SESSION_HEADER: f32 = 42.;
-pub(crate) const SESSION_ROW: f32 = 29.;
+pub(crate) const SESSION_ROW: f32 = 32.;
 
 /// Preserve two extra rows above and below the viewport for fractional scrolling.
 fn open_range(count: usize, offset: f32, height: f32) -> Range<usize> {
@@ -92,8 +92,9 @@ pub(crate) struct Strip {
 impl Strip {
     pub fn new(room: f32, count: usize) -> Self {
         let compact = room < 695. || count >= 5;
-        // Fixed control area prevents the strip from jumping with label widths.
-        let controls = if compact { 124. } else { 236. } + if count > 1 { 40. } else { 0. };
+        // Fixed control area prevents the strip from jumping with label widths:
+        // three icon tools plus the native window buttons share the tab row.
+        let controls = 246. + if count > 1 { 40. } else { 0. };
         let width = (room - 60. - controls).max(110.);
         let slots = (width / 96.).floor() as usize;
         let tab = (width / count.clamp(1, slots) as f32).min(178.);
@@ -122,7 +123,7 @@ pub(crate) struct Motion {
     pane: Spring,
     pub(crate) enter_right: bool,
     pub(crate) sliding_split: bool,
-    segment: Spring,
+    list_filtered: bool,
     focus: Spring,
     home: [Spring; 4],
     pub(crate) home_index: Option<usize>,
@@ -144,6 +145,11 @@ impl Motion {
     pub(crate) fn paint_count(&self) -> u64 {
         self.paints.unwrap_or_default()
     }
+    pub(crate) fn filter_list(&mut self, filtered: bool) {
+        self.list_filtered = filtered;
+        self.list = Spring::default();
+        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+    }
     pub(crate) fn session_viewport(&self) -> Range<f32> {
         let top = self.list.value.round();
         let height = if self.last_list_height > 0. {
@@ -159,9 +165,6 @@ impl Motion {
         open_range(count, visible.start, visible.end - visible.start)
     }
 
-    pub(crate) fn highlight(&self) -> f32 {
-        self.segment.value.round()
-    }
     pub(crate) fn indicator(&self) -> f32 {
         self.focus.value.round()
     }
@@ -265,11 +268,12 @@ impl Motion {
         // Fixed rows guarantee this much content even before the new layout.
         let mut max = f32::from(self.scroll.max_offset().height).max(0.);
         let h = f32::from(self.scroll.bounds().size.height);
-        if section == Section::Sessions && count > 0 && h > SESSION_ROW {
+        if !self.list_filtered && section == Section::Sessions && count > 0 && h > SESSION_ROW {
             max = max.max(SESSION_HEADER + SESSION_ROW * count as f32 - h);
         }
         let resized = std::mem::replace(&mut self.last_list_height, h) != h;
-        if section == Section::Sessions
+        if !self.list_filtered
+            && section == Section::Sessions
             && count > 0
             && h > 40.
             && (resized || old != self.last_view)
@@ -300,7 +304,6 @@ impl Motion {
         let fine = self.rich();
         let running = home
             | self.focus.tick(dt, if fine { 72. } else { 47. })
-            | self.segment.tick(dt, if fine { 72. } else { 42. })
             | self.list.tick(dt, 38.)
             | self.pane.tick(dt, if fine { 62. } else { 43. })
             | self.section.tick(dt, if fine { 59. } else { 36. })
@@ -314,23 +317,6 @@ impl Motion {
 }
 
 impl Workspace {
-    pub(crate) fn segment_metrics(&self) -> (f32, f32) {
-        let remote = self.desk().is_some();
-        let width = (self.navigation_width() - 6.) / if remote { 4. } else { 3. };
-        let index = match self.section {
-            Section::Sessions => 0,
-            Section::Project => 1,
-            Section::Remote => 2,
-            Section::Tools => {
-                if remote {
-                    3
-                } else {
-                    2
-                }
-            }
-        };
-        (width, width * index as f32)
-    }
     pub(crate) fn slide_frame(&mut self, room: f32, window: &Window) -> (f32, bool) {
         let count = self.tabs.len();
         let now = Instant::now();
@@ -360,19 +346,10 @@ impl Workspace {
         } else if self.motion.rich() {
             self.motion.details = Details::default();
         }
-        let (_, target) = self.segment_metrics();
-        self.motion.segment.point_to(target);
-        if self.motion.last_view.is_none() {
-            self.motion.segment.value = target;
-        }
         let height = f32::from(window.viewport_size().height);
         let resized = std::mem::replace(&mut self.motion.viewport_height, height) != height;
         if self.sidebar_hidden {
-            for spring in [
-                &mut self.motion.section,
-                &mut self.motion.list,
-                &mut self.motion.segment,
-            ] {
+            for spring in [&mut self.motion.section, &mut self.motion.list] {
                 spring.value = spring.target;
                 spring.velocity = 0.;
             }
@@ -391,7 +368,6 @@ impl Workspace {
                 &mut m.list,
                 &mut m.strip,
                 &mut m.section,
-                &mut m.segment,
                 &mut m.focus,
             ]
             .into_iter()
@@ -478,7 +454,9 @@ mod tests {
     #[test]
     fn adjacent_tabs_follow_while_distant_switches_only_slide_a_few_pixels() {
         let mut m = Motion::default();
-        let g = Strip::new(433., 100);
+        // Adjacent indicators can interpolate only when both tabs fit.
+        let g = Strip::new(60. + 246. + 40. + 2. * 110., 100);
+        assert_eq!(g.width, 2. * g.tab);
         let start = Instant::now();
         for (ms, active) in [
             (0, 0),
@@ -603,10 +581,12 @@ mod tests {
                 }
             }
         }
+        assert!(Strip::new(921., 6).limit > 0.);
+        assert_eq!(Strip::new(922., 6).limit, 0.);
         assert_eq!(Strip::new(952., 6).limit, 0.);
         let small = Strip::new(433., 11);
-        assert_eq!(small.width, small.tab * 2.);
-        assert_eq!(small.reveal(10, 0.), small.tab * 9.);
+        assert_eq!(small.width, small.tab);
+        assert_eq!(small.reveal(10, 0.), small.tab * 10.);
     }
     #[test]
     fn monotone_settling_at_different_refresh_rates() {

@@ -252,7 +252,15 @@ fn tool_stage_is_exclusive_and_bound_to_the_sftp_login() {
     assert!(!payload.exists());
     send(&login, token, &bytes).unwrap();
     assert!(send(&login, token, b"replacement").is_err());
-    assert_eq!(fs::read(payload).unwrap(), bytes);
+    assert_eq!(fs::read(&payload).unwrap(), bytes);
+    session.reset();
+    fs::remove_file(payload).unwrap();
+    // Fixture drops the test home itself. Remove just the now-empty stage
+    // and its generated parents, without any recursive deletion.
+    for path in stage.ancestors().take_while(|path| *path != home) {
+        assert!(path.starts_with(&home));
+        fs::remove_dir(path).unwrap();
+    }
 }
 
 #[test]
@@ -297,7 +305,7 @@ fn project_roots_reconnect_and_revalidate_realpath_in_local_fixture() {
     );
     let file = format!("{physical}/io.c");
     assert_eq!(session.connections(), 1);
-    session.active.as_mut().unwrap().1.interrupt_fixture();
+    session.pool.entries[0].wire.interrupt_fixture();
     assert_eq!(session.project_read(&external, &file).unwrap(), "outside");
     assert_eq!(session.connections(), 2);
     session.reset();

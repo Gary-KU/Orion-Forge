@@ -38,6 +38,32 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     })
     .unwrap();
     show(window, cx, "gallery").await;
+    wait_settings(view, cx).await;
+    assert_eq!(theme::Theme::read(), theme::Theme::Pine);
+    assert_eq!(backdrop::Backdrop::read().unwrap().opacity(), 20);
+    for query in [
+        "字号",
+        "Tab",
+        "极光",
+        "提示音",
+        "木琴",
+        "clangd",
+        "回滚",
+        "快捷键",
+    ] {
+        view.update(cx, |s, cx| {
+            s.focus_settings_search(cx);
+            s.appearance.search.clear();
+            s.insert(query);
+            assert_eq!(s.appearance.search, query);
+            assert_eq!(s.appearance.page, 0);
+        })
+        .unwrap();
+        draw(window, cx);
+    }
+    view.update(cx, |s, cx| s.style_choice(Choice::Page(0), cx))
+        .unwrap();
+    eprintln!("sheet: search_queries=8 autosave_while_open=true");
     view.update(cx, |s, cx| {
         let columns = s.appearance.gallery_columns();
         s.style_choice(Choice::Theme(theme::Theme::ModernDark), cx);
@@ -99,12 +125,16 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         s.prompt.as_mut().unwrap().value.clear();
         assert!(s.keys.assign(4, "t", true, false).is_err());
         s.keys.assign(4, "k", true, false).unwrap();
+        s.save_settings(cx);
     })
     .unwrap();
     show(window, cx, "keys").await;
+    wait_settings(view, cx).await;
+    assert!(bindings::Bindings::read().unwrap() != bindings::Bindings::default());
     view.update(cx, |s, cx| {
         let scene = s.appearance.backdrop.clone();
-        s.finish_appearance(false, cx);
+        s.undo_settings(cx);
+        s.close_settings(cx);
         assert!(!s.prefs.dense && !s.appearance.backdrop.minimal_tabs);
         assert!(s.keys == bindings::Bindings::default());
         assert_eq!(s.appearance.backdrop.preset(), None);
@@ -112,9 +142,16 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         s.paint_theme(theme::Theme::Pine);
         s.appearance.backdrop = scene;
         s.status.clear();
+        s.recents.project(&s.cwd);
         s.home_key("down", false, cx);
+        assert_eq!(s.motion.home_index, Some(0));
+        s.home_key("right", false, cx);
+        assert_eq!(s.motion.home_index, Some(1));
     })
     .unwrap();
+    wait_settings(view, cx).await;
+    assert!(bindings::Bindings::read().unwrap() == bindings::Bindings::default());
+    assert_eq!(backdrop::Backdrop::read().unwrap().preset(), None);
     show(window, cx, "home").await;
     let previous = view
         .update(cx, |s, cx| {
@@ -221,7 +258,9 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     );
     if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--density")) {
         density(window, view, cx);
-    } else if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--motion")) {
+    } else if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--motion"))
+        || std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-motion"))
+    {
         super::motion_smoke::run(window, view, cx).await;
     }
 }
@@ -378,19 +417,18 @@ pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, 
     .unwrap();
     show(window, cx, "log-colors").await;
     view.update(cx, |s, cx| {
-        s.style_choice(Choice::Cancel, cx);
-        s.open_appearance(cx);
+        s.undo_settings(cx);
         assert_eq!(s.appearance.audio, ambience::Preferences::default());
         s.style_choice(Choice::Page(7), cx);
         s.style_choice(Choice::Sound(Sound::Success), cx);
         s.style_choice(Choice::Sound(Sound::Minutes(50)), cx);
-        s.style_choice(Choice::Apply, cx);
+        s.close_settings(cx);
     })
     .unwrap();
     wait_settings(view, cx).await;
     let audio = ambience::Preferences::read().unwrap();
     assert!(audio.success && audio.minutes == 50 && !audio.failure);
-    eprintln!("audio: cancel=true limit=2 prefs_reload=true output=disabled");
+    eprintln!("audio: undo=true limit=2 prefs_reload=true output=disabled");
     let original = view
         .update(cx, |s, cx| {
             let before = s.prefs;
@@ -411,7 +449,12 @@ pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, 
         })
         .unwrap();
     show(window, cx, "workspace-motion").await;
-    assert_eq!(appearance::Options::read().unwrap(), original);
+    wait_settings(view, cx).await;
+    assert_eq!(
+        appearance::Options::read().unwrap().motion_level(),
+        MotionLevel::Rich
+    );
+    assert!(view.update(cx, |s, _| s.appearance_open()).unwrap());
     view.update(cx, |s, cx| {
         for choice in [
             Choice::Page(3),
@@ -461,13 +504,32 @@ pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, 
     })
     .unwrap();
     draw(window, cx);
+    wait_settings(view, cx).await;
+    assert!(crate::support::Preferences::load().unwrap().auto);
+    view.update(cx, |s, cx| {
+        s.settings_key(
+            &KeyDownEvent {
+                keystroke: Keystroke {
+                    key: "z".into(),
+                    key_char: None,
+                    modifiers: Modifiers {
+                        control: true,
+                        ..Default::default()
+                    },
+                },
+                is_held: false,
+            },
+            cx,
+        );
+        assert_eq!(s.prefs, original);
+        assert!(s.appearance_open());
+    })
+    .unwrap();
+    wait_settings(view, cx).await;
+    assert!(!crate::support::Preferences::load().unwrap().auto);
+    assert_eq!(appearance::Options::read().unwrap(), original);
     let expected = view
         .update(cx, |s, cx| {
-            s.appearance_key("escape", cx);
-            assert!(!s.support.prefs.auto);
-            assert_eq!(s.prefs, original);
-            assert!(!s.appearance_open());
-            s.open_appearance(cx);
             for choice in [
                 Choice::Motion(MotionLevel::Rich),
                 Choice::Support(crate::support::Command::Automatic),
@@ -486,10 +548,11 @@ pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, 
                     },
                 ),
                 Choice::History(2_000),
-                Choice::Apply,
             ] {
                 s.style_choice(choice, cx)
             }
+            s.appearance_key("escape", cx);
+            assert!(!s.appearance_open());
             s.prefs
         })
         .unwrap();
@@ -507,7 +570,7 @@ pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, 
     );
     assert!(crate::support::Preferences::load().unwrap().auto);
     eprintln!(
-        "updates: opt_in=true cancel_kept_off=true apply_reload=true network_requested=false"
+        "updates: opt_in=true undo_restored_off=true autosave_reload=true network_requested=false"
     );
     assert!(!expected.ty.auto_indent);
     assert_eq!(expected.ty.tab_width, 2);
@@ -516,19 +579,19 @@ pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, 
         s.style_choice(Choice::Defaults, cx);
         assert_eq!(s.prefs, original);
         assert_eq!(s.prefs.ty.terminal, appearance::Face::TERMINAL);
-        s.style_choice(Choice::Cancel, cx);
+        s.undo_settings(cx);
         assert_eq!(s.prefs, expected);
         s.save_resume().unwrap();
         assert!(layout::load_resume().unwrap().unwrap().files.is_empty());
     })
     .unwrap();
-    // A later Apply must still commit the independent theme and typography
+    // Later edits must still persist independent theme and typography
     // preferences without resetting the motion level saved in the first pass.
     view.update(cx, |s, cx| {
         s.open_appearance(cx);
         s.style_choice(Choice::Theme(theme::Theme::Pine), cx);
         s.style_choice(Choice::Face(false, appearance::Face::TERMINAL), cx);
-        s.style_choice(Choice::Apply, cx);
+        s.close_settings(cx);
     })
     .unwrap();
     wait_settings(view, cx).await;
@@ -537,11 +600,34 @@ pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, 
     assert_eq!(appearance::Options::read().unwrap(), updated);
     assert_eq!(ambience::Preferences::read().unwrap(), audio);
     assert_eq!(theme::Theme::read(), theme::Theme::Pine);
+    // Simulate a different window committing a valid file while this one is open.
+    view.update(cx, |s, cx| s.open_appearance(cx)).unwrap();
+    let external = crate::support::Preferences::load().unwrap();
+    let mut newer = external;
+    newer.cli = !newer.cli;
+    newer.save(external).unwrap();
+    view.update(cx, |s, cx| {
+        s.style_choice(Choice::Support(crate::support::Command::Automatic), cx)
+    })
+    .unwrap();
+    wait_settings(view, cx).await;
+    view.update(cx, |s, cx| {
+        assert!(
+            s.appearance.error.contains("其他窗口"),
+            "{}",
+            s.appearance.error
+        );
+        assert_eq!(s.appearance.updates.auto, external.auto);
+        s.close_settings(cx);
+    })
+    .unwrap();
+    assert!(crate::support::Preferences::load().unwrap() == newer);
+    eprintln!("sheet: concurrent_update_preserved=true failed_toggle_rolled_back=true");
     eprintln!(
-        "settings-motion: preview=rich/reduced/standard esc_rollback=true apply_reload=rich second_apply=theme+font"
+        "settings-motion: preview=rich/reduced/standard ctrl_z_rollback=true esc_keeps=true autosave_reload=rich second_save=theme+font"
     );
     eprintln!(
-        "settings: preview=true esc_rollback=true apply_reload=true defaults_cancel=true history=2000 resume_local_only=true"
+        "settings: preview=true ctrl_z_rollback=true esc_keeps=true autosave_reload=true defaults_undo=true history=2000 resume_local_only=true"
     );
 }
 
@@ -668,7 +754,7 @@ pub(super) async fn backdrop(window: AnyWindowHandle, view: &Entity<Workspace>, 
     }
     view.update(cx, |s, cx| {
         s.style_choice(Choice::Theme(theme::Theme::Pine), cx);
-        s.style_choice(Choice::Apply, cx);
+        s.close_settings(cx);
     })
     .unwrap();
     backdrop_idle(view, cx).await;
@@ -710,7 +796,7 @@ pub(super) async fn backdrop(window: AnyWindowHandle, view: &Entity<Workspace>, 
     );
     show(window, cx, "backdrop-jpeg").await;
     view.update(cx, |s, cx| {
-        s.style_choice(Choice::Cancel, cx);
+        s.undo_settings(cx);
         assert!(Arc::ptr_eq(
             &original,
             &s.appearance.backdrop.image().unwrap()
@@ -732,7 +818,9 @@ pub(super) async fn backdrop(window: AnyWindowHandle, view: &Entity<Workspace>, 
             &original,
             &s.appearance.backdrop.image().unwrap()
         ));
-        // A window close intercepted by a dirty editor rolls back all changes.
+        // Undo restores the opening snapshot. An intercepted close must
+        // cancel the pending decoder without discarding the dirty editor.
+        s.undo_settings(cx);
         s.preview_local_path(jpeg.0.clone(), cx);
         let tab = Tab::from_remote(
             RemoteFile {
@@ -754,12 +842,15 @@ pub(super) async fn backdrop(window: AnyWindowHandle, view: &Entity<Workspace>, 
         assert_eq!(s.appearance.backdrop.opacity(), 35);
         s.tabs.pop();
         s.active = 0;
+    })
+    .unwrap();
+    backdrop_idle(view, cx).await;
+    view.update(cx, |s, cx| {
         // Cancel another request before the first callback, then reopen.
-
         s.open_appearance(cx);
         s.preview_local_path(jpeg.0.clone(), cx);
         assert!(s.appearance.busy());
-        s.style_choice(Choice::Cancel, cx);
+        s.close_settings(cx);
         assert!(!s.appearance.busy() && !s.appearance_open());
         assert!(Arc::ptr_eq(
             &original,
@@ -789,13 +880,14 @@ pub(super) async fn backdrop(window: AnyWindowHandle, view: &Entity<Workspace>, 
             &replacement,
             &s.appearance.backdrop.image().unwrap()
         ));
-        s.style_choice(Choice::Cancel, cx);
+        s.undo_settings(cx);
         assert!(Arc::ptr_eq(
             &original,
             &s.appearance.backdrop.image().unwrap()
         ));
     })
     .unwrap();
+    backdrop_idle(view, cx).await;
     check_png();
 
     // A single dispatch turn deliberately gives the first worker no chance
@@ -830,7 +922,8 @@ pub(super) async fn backdrop(window: AnyWindowHandle, view: &Entity<Workspace>, 
         s.style_choice(Choice::Theme(theme::Theme::Paper), cx);
         s.style_choice(Choice::Plain, cx);
         assert!(s.appearance.backdrop.image().is_none());
-        s.style_choice(Choice::Cancel, cx);
+        s.undo_settings(cx);
+        s.close_settings(cx);
         assert!(!s.appearance_open());
         assert_eq!(s.theme, theme::Theme::Pine);
         assert!(!s.appearance.backdrop.minimal_tabs);
@@ -842,6 +935,7 @@ pub(super) async fn backdrop(window: AnyWindowHandle, view: &Entity<Workspace>, 
     })
     .unwrap();
     draw(window, cx);
+    backdrop_idle(view, cx).await;
     check_png();
 
     view.update(cx, |s, cx| {
@@ -855,7 +949,7 @@ pub(super) async fn backdrop(window: AnyWindowHandle, view: &Entity<Workspace>, 
             assert_eq!(s.appearance.backdrop.preset(), Some(2));
             s.style_choice(Choice::Strength(20), cx);
             s.style_choice(Choice::Theme(theme::Theme::Paper), cx);
-            s.style_choice(Choice::Apply, cx);
+            s.close_settings(cx);
             s.appearance.backdrop.image().unwrap()
         })
         .unwrap();
@@ -886,15 +980,17 @@ pub(super) async fn backdrop(window: AnyWindowHandle, view: &Entity<Workspace>, 
         assert!(!s.appearance.busy());
         assert_eq!(s.appearance.backdrop.preset(), Some(2));
         assert!(Arc::ptr_eq(&saved, &s.appearance.backdrop.image().unwrap()));
-        s.style_choice(Choice::Cancel, cx);
+        s.undo_settings(cx);
     })
     .unwrap();
     draw(window, cx);
+    backdrop_idle(view, cx).await;
+    view.update(cx, |s, cx| s.close_settings(cx)).unwrap();
     drop(fixtures);
     drop(profile);
     assert!(!dir.exists(), "temporary backdrop profile was not removed");
     eprintln!(
-        "backdrop: stop_preserves_edits=true close_rollback=true png=true async_files=true cancel_inflight=true reselect=true invalid_kept=true themes={} same_arc=true strength=35 burst=0,1,2 latest=2 repeat_reused=true original_restored=true cancel_rollback=true apply_reload=true saved_preset_reused=true cleanup=true",
+        "backdrop: stop_preserves_edits=true close_cancels_decode=true png=true async_files=true cancel_inflight=true reselect=true invalid_kept=true themes={} same_arc=true strength=35 burst=0,1,2 latest=2 repeat_reused=true original_restored=true undo_rollback=true autosave_reload=true saved_preset_reused=true cleanup=true",
         theme::Theme::ALL.len()
     );
 }

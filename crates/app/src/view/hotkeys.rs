@@ -1,5 +1,5 @@
 //! Shortcut editing shares the settings draft. Capturing and persistence are
-//! handled by the workspace's keyboard and Apply handlers.
+//! handled by the workspace keyboard and preference handlers.
 use super::*;
 use crate::{bindings::COMMANDS, icons::icon};
 
@@ -81,7 +81,8 @@ impl Workspace {
             .flex_none()
             .gap_2()
             .h(px(field_height));
-        let can_clear = !prompt.value.is_empty() || !self.marked.is_empty();
+        let can_clear = !prompt.value.is_empty()
+            || (!self.appearance.search_focused && !self.marked.is_empty());
         if let Some(&(name, _)) = current.and_then(|i| COMMANDS.get(i)) {
             toolbar
                 .child(
@@ -149,7 +150,7 @@ impl Workspace {
                         .flex_1()
                         .min_w_0()
                         .child(
-                            self.prompt_input(prompt, "搜索命令或快捷键", cx)
+                            self.nested_settings_input(prompt, "搜索命令或快捷键", cx)
                                 .h(px(field_height))
                                 .pl(px(35.))
                                 .pr(px(34.))
@@ -173,7 +174,7 @@ impl Workspace {
                                     .top_0()
                                     .right(px(3.))
                                     .h_full()
-                                    .w(px(30.))
+                                    .w(px(32.))
                                     .cursor_pointer()
                                     .flex()
                                     .justify_center()
@@ -211,9 +212,10 @@ impl Workspace {
                             d.cursor_pointer()
                                 .hover(move |s| s.bg(rgb(p.hover)))
                                 .on_click(cx.listener(|s, _, window, cx| {
-                                    if s.appearance_open() && !s.appearance.saving {
+                                    if s.appearance_open() {
                                         window.focus(&s.focus);
                                         s.keys = Default::default();
+                                        s.save_settings(cx);
                                         s.appearance.error.clear();
                                         cx.notify();
                                     }
@@ -295,7 +297,7 @@ impl Workspace {
                     d.child(
                         div()
                             .id(("reset-key", i))
-                            .h(px(26.))
+                            .h(px(32.))
                             .flex()
                             .items_center()
                             .px_2()
@@ -305,10 +307,13 @@ impl Workspace {
                             .child("还原")
                             .hover(move |h| h.bg(rgb(p.active)).text_color(rgb(p.primary)))
                             .on_click(cx.listener(move |s, _, window, cx| {
-                                if s.appearance_open() && !s.appearance.saving {
+                                if s.appearance_open() {
                                     window.focus(&s.focus);
                                     s.appearance.recording = None;
                                     s.appearance.error = s.keys.reset(i).err().unwrap_or_default();
+                                    if s.appearance.error.is_empty() {
+                                        s.save_settings(cx);
+                                    }
                                     cx.notify();
                                 }
                                 cx.stop_propagation();
@@ -317,10 +322,11 @@ impl Workspace {
                 },
             ))
             .on_click(cx.listener(move |s, _, window, cx| {
-                if s.appearance_open() && !s.appearance.saving {
+                if s.appearance_open() {
                     window.focus(&s.focus);
                     s.marked.clear();
                     s.appearance.error.clear();
+                    s.appearance.search_focused = false;
                     s.appearance.recording = (s.appearance.recording != Some(i)).then_some(i);
                     cx.notify();
                 }

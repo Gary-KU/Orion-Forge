@@ -53,7 +53,7 @@ impl Workspace {
         Some(sh.desk.as_deref()?.owner())
     }
 
-    pub(crate) fn ask_intel(&mut self, definition: bool) {
+    pub(crate) fn ask_intel(&mut self, definition: bool, cx: &mut Context<Self>) {
         let Some(Content::Code(e)) = self.tabs.get(self.active).map(|t| &t.content) else {
             return;
         };
@@ -64,7 +64,7 @@ impl Workspace {
             && !css_path(&e.origin.language_path())
             && (self.project_for(file).is_some() || !intel::supported(&file.path))
         {
-            self.ask_index(index::Op::Definition);
+            self.ask_index(index::Op::Definition, cx);
             return;
         }
         if !intel::supported(&file.path) {

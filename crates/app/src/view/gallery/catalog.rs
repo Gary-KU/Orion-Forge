@@ -1,0 +1,149 @@
+//! Search and navigation use the very same cards as a category, so changing a
+//! search result needs neither a second draft nor a duplicate event handler.
+use super::Theme;
+use crate::appearance::Face;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Card {
+    Themes,
+    Scenery,
+    Master,
+    Cues,
+    Beds,
+    Timer,
+    Workspace,
+    TerminalType,
+    Terminal,
+    Logs,
+    EditorType,
+    Editor,
+    Shortcuts,
+    Shell,
+    Index,
+    Config,
+    Updates,
+    Contact,
+}
+
+use Card::*;
+
+pub(super) struct Category {
+    pub id: usize,
+    pub glyph: &'static str,
+    pub title: &'static str,
+    pub cards: &'static [Card],
+}
+
+// IDs are stable: page 2 and the log editor have their own text input mode.
+macro_rules! categories {
+    ($( $(#[$attr:meta])* $id:literal, $glyph:literal, $title:literal, [$($item:ident),+]; )+) => {
+        pub(crate) const PAGE_ORDER: &[usize] = &[$($(#[$attr])* $id),+];
+        pub(super) const CATEGORIES: &[Category] = &[
+            $($(#[$attr])* Category { id: $id, glyph: $glyph, title: $title, cards: &[$($item),+] }),+
+        ];
+    }
+}
+
+categories! {
+    0, "sliders", "外观", [Themes, Scenery];
+    #[cfg(windows)] 7, "play", "声音", [Master, Cues, Beds, Timer];
+    1, "layout", "工作区", [Workspace];
+    3, "terminal", "终端", [TerminalType, Terminal, Logs];
+    4, "code", "编辑器", [EditorType, Editor];
+    2, "bolt", "快捷键", [Shortcuts];
+    5, "cloud", "远程", [Shell, Index, Config];
+    6, "logo", "关于", [Updates, Contact];
+}
+
+impl Category {
+    pub fn matches(&self, query: &str, card: Card) -> bool {
+        query.split_whitespace().all(|word| {
+            self.title.contains(word)
+                || card.tags().contains(word)
+                || match card {
+                    Themes => Theme::ALL.iter().any(|t| {
+                        t.title().contains(word) || t.name().to_ascii_lowercase().contains(word)
+                    }),
+                    TerminalType | EditorType => Face::FAMILIES
+                        .iter()
+                        .any(|s| s.to_ascii_lowercase().contains(word)),
+                    _ => false,
+                }
+        })
+    }
+}
+
+impl Card {
+    fn tags(self) -> &'static str {
+        match self {
+            Themes => "主题 色彩 配色 颜色 深色 浅色 theme",
+            Scenery => "背景 图片 纯色 北境 雾林 峡湾 沙丘 天气反馈 预览极光 遮云 透明度 可见度",
+            Master => "音量 总音量 一键静音",
+            Cues => "提示音 音色 木琴 毛毡木琴 松木溪石 长命令 成功 失败 试听 保存设置 chime",
+            Beds => "音量 氛围 声景 白噪音 林间微风 小雨 溪流 壁炉 峡湾夜 试听",
+            Timer => "计时器 25 分钟 50 专注 远鸟",
+            Workspace => {
+                "标签栏样式 圆角滑轨 极简线条 标签编号 显示状态栏 动画 动态效果 减少 标准 细腻 紧凑侧栏 首页插图 恢复上次工作区 分屏"
+            }
+            TerminalType | EditorType => "字体 字号 行高 还原 紧凑 缩放 font",
+            Terminal => {
+                "默认 shell cmd powershell git bash wsl 光标 竖线 方块 下划线 回滚行数 历史 选中自动复制 右键粘贴"
+            }
+            Logs => "高亮与日志 关键词 颜色 规则 正则 串口自动记录 行时间戳 ssh error warn ipv4",
+            Editor => "tab 宽度 空格 制表符 文件类型缩进 行号 换行符 自动换行 crlf",
+            Shortcuts => "按键 绑定 搜索命令 键盘 快捷方式 hotkeys ctrl",
+            Shell => "集成 bash ssh ft 启用命令 打开方式 并排 标签 快速原位保存 开发模式 备份",
+            Index => "代码索引 远端工具 部署 探测 clangd ctags jdtls jdk java forge-remote-agent",
+            Config => "版本 配置目录",
+            Updates => "版本 自动检查更新 发布页 下载 安装 私有发布 github cli forgeterm",
+            Contact => "问题反馈 邮件反馈 邮箱 地址 github issues",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CATEGORIES, Card, PAGE_ORDER};
+
+    fn results(query: &str) -> Vec<Card> {
+        let query = query.to_ascii_lowercase();
+        let query = query.as_str();
+        CATEGORIES
+            .iter()
+            .flat_map(|c| {
+                c.cards
+                    .iter()
+                    .copied()
+                    .filter(move |&card| c.matches(query, card))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn search_uses_matching_cards_and_respects_category_qualifiers() {
+        assert_eq!(results("字号"), [Card::TerminalType, Card::EditorType]);
+        assert_eq!(results("字号 终端"), [Card::TerminalType]);
+        assert_eq!(results("Tab"), [Card::Editor]);
+        assert_eq!(results("极光"), [Card::Scenery]);
+        assert_eq!(results("clangD"), [Card::Index]);
+        assert_eq!(results("回滚"), [Card::Terminal]);
+        assert_eq!(results("快捷键"), [Card::Shortcuts]);
+        #[cfg(windows)]
+        {
+            assert_eq!(results("提示音"), [Card::Cues]);
+            assert_eq!(results("木琴"), [Card::Cues]);
+        }
+        assert_eq!(results("modern dark"), [Card::Themes]);
+        assert!(results("无此设置").is_empty());
+        assert_eq!(
+            results(" ").len(),
+            CATEGORIES.iter().map(|s| s.cards.len()).sum::<usize>()
+        );
+        assert!(
+            CATEGORIES
+                .iter()
+                .map(|s| s.id)
+                .eq(PAGE_ORDER.iter().copied())
+        );
+    }
+}

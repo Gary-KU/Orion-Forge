@@ -15,9 +15,10 @@ fn serial_tap_leaves_terminal_ansi_colours_and_cells_untouched() {
     let (notify, _changes) = async_channel::bounded(1);
     let screen = Screen::new(crate::Size(20, 3), &input, notify);
     assert!(screen.serial.get().is_none());
-    let tap = screen
+    let tap = &screen
         .serial
-        .get_or_init(|| SerialLog::new(Arc::downgrade(&screen)));
+        .get_or_init(|| crate::serial::Link::new(&screen, "COM1".into()))
+        .log;
     screen.read(&b"\x1b[31mERROR\x1b[0m\r\nready"[..], false);
     let frame = crate::Frame::capture(&screen.term.lock().unwrap(), true);
     assert_eq!(frame.lines[0][0].fg, 0xc8645b);
