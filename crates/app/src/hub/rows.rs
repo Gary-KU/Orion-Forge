@@ -247,8 +247,13 @@ impl Workspace {
                         matches!(b, crate::motion::Branch::Hosts)
                     }))
             })
-            .child("SSH 主机")
-            .child(div().ml_1().font_family(fonts::mono()).child(n.to_string()))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.primary))
+                    .child("SSH 主机"),
+            )
+            .child(div().font_family(fonts::mono()).child(format!("({n:02})")))
             .on_click(cx.listener(move |s, _, _, cx| {
                 if searching {
                     return;
@@ -349,7 +354,7 @@ impl Workspace {
                             .pl(px(8.))
                             .pr(px(12.))
                             .gap(px(8.))
-                            .rounded(px(crate::view::R_MD))
+                            .rounded(px(crate::view::R_SM))
                             .when(!searching, |d| {
                                 d.cursor_pointer()
                                     .hover(move |d| d.bg(rgb(p.hover)))
@@ -432,7 +437,7 @@ impl Workspace {
                 .mx(px(8.))
                 .px(px(3.))
                 .when(short.is_some(), |d| d.pl(px(14.)))
-                .rounded(px(crate::view::R_MD))
+                .rounded(px(crate::view::R_SM))
                 .hover(move |d| d.bg(rgb(p.hover)))
                 .drag_over::<HostDrag>(move |d, info, _, _| {
                     if info.index == i {

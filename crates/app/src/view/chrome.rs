@@ -303,7 +303,7 @@ impl Workspace {
                     .gap(px(8.))
                     .items_center()
                     .cursor_pointer()
-                    .rounded(px(R_MD))
+                    .rounded(px(R_SM))
                     .when(!active, |d| d.hover(move |d| d.bg(rgb(p.hover))))
                     .when(active, |d| d.bg(rgb(p.active)))
                     .child(session_prefix(
@@ -665,7 +665,7 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(move |d| d.bg(rgb(p.hover)))
                     .active(move |d| d.bg(rgb(p.active)))
-                    .child(icon("logo", 20., p.accent))
+                    .child(icon("terminal", 18., p.primary))
                     .on_click(cx.listener(|s, _, w, cx| {
                         w.focus(&s.focus);
                         s.open_menu(crate::hub::Menu::Bar(0), point(px(8.), px(TOP)), cx);
@@ -691,7 +691,7 @@ impl Workspace {
                     .id(("activity", i))
                     .relative()
                     .flex_none()
-                    .w(px(44.))
+                    .w(px(40.))
                     .h(px(50.))
                     .mb(px(2.))
                     .flex()
@@ -699,7 +699,7 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .gap(px(3.))
-                    .rounded(px(R_MD))
+                    .rounded(px(R_SM))
                     .cursor_pointer()
                     .text_size(px(10.))
                     .text_color(rgb(if on { p.primary } else { p.secondary }))
@@ -708,19 +708,7 @@ impl Workspace {
                         d.hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
                     })
                     .active(|d| d.opacity(0.8))
-                    .when(on, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left(px(-4.))
-                                .top(px(15.))
-                                .w(px(3.))
-                                .h(px(20.))
-                                .rounded_full()
-                                .bg(rgb(p.accent)),
-                        )
-                    })
-                    .child(icon(glyph, 20., if on { p.primary } else { p.secondary }))
+                    .child(icon(glyph, 18., if on { p.primary } else { p.secondary }))
                     .child(title)
                     .on_click(cx.listener(move |s, _, w, cx| {
                         w.focus(&s.focus);
@@ -754,12 +742,12 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .gap(px(3.))
-                .rounded(px(R_MD))
+                .rounded(px(R_SM))
                 .cursor_pointer()
                 .text_size(px(10.))
                 .text_color(rgb(p.secondary))
                 .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
-                .child(icon("sliders", 20., p.secondary))
+                .child(icon("sliders", 18., p.secondary))
                 .child("设置")
                 .on_click(cx.listener(|s, _, w, cx| {
                     w.focus(&s.focus);
@@ -900,7 +888,7 @@ impl Workspace {
             .min_w(px(32.))
             .px(px(8.))
             .cursor_pointer()
-            .rounded(px(R_SM + 2.))
+            .rounded(px(R_SM))
             .text_color(rgb(p.secondary))
             .text_size(px(12.))
             .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
@@ -971,10 +959,10 @@ impl Workspace {
                 .flex()
                 .flex_none()
                 .overflow_hidden()
-                .h(px(32.))
+                .h(px(36.))
                 .w(px(g.tab - 4.))
                 .mx(px(2.))
-                .rounded(px(R_MD))
+                .rounded(px(R_SM))
                 .items_center()
                 .gap(px(gap))
                 .pl(px(9.))
@@ -983,14 +971,16 @@ impl Workspace {
                 .text_color(rgb(ink))
                 .text_size(px(if compact { 12. } else { 13. }))
                 .when(active, |d| {
-                    // The active tab is a lifted card resting on the bar.
+                    // Keep the 32px close target centered. The top edge replaces
+                    // the shadow without adding another element per tab.
                     d.when(!self.appearance.backdrop.minimal_tabs, |d| {
+                        let d = d.border_t_2().border_color(rgb(p.accent)).pb(px(2.));
                         if self.motion.rich() {
                             let fade = self.motion.tab_entry();
                             let alpha = (255. - 57. * fade) as u32;
-                            d.bg(rgba((p.active << 8) | alpha)).shadow_sm()
+                            d.bg(rgba((p.active << 8) | alpha))
                         } else {
-                            d.bg(rgb(p.active)).shadow_sm()
+                            d.bg(rgb(p.active))
                         }
                     })
                     .font_weight(FontWeight::MEDIUM)
@@ -1049,8 +1039,8 @@ impl Workspace {
                             .items_center()
                             .justify_center()
                             .rounded(px(R_SM))
-                            .hover(move |d| d.bg(rgb(p.active)))
-                            .child(icon("close", 16., p.secondary))
+                            .hover(move |d| d.bg(rgb(p.hover)))
+                            .child(icon("close", 14., p.secondary))
                             .on_click(cx.listener(|s, _, w, cx| {
                                 w.focus(&s.focus);
                                 cx.stop_propagation();

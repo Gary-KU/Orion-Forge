@@ -390,12 +390,18 @@ fn connect_verified(
     cwd: &str,
     project_login: Option<&str>,
 ) -> Result<SaveWire, String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    let child = ToolProcess::spawn(&mut command).map_err(|_| CONNECTION)?;
+    let child =
+        match forge_remote::native_ssh::try_mux_ssh_command(&command, Duration::from_secs(8)) {
+            Some(Ok(proc)) => proc,
+            _ => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    command.creation_flags(0x08000000);
+                }
+                ToolProcess::spawn(&mut command).map_err(|_| CONNECTION)?
+            }
+        };
     let start = Instant::now();
     let timeout = Duration::from_secs(20);
     if let Some(login) = project_login {

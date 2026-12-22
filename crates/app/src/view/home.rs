@@ -231,36 +231,29 @@ impl Workspace {
         let scene = self.appearance.backdrop.has_source() || self.appearance.busy();
         let plan = HomeLayout::new(width, height, scene, self.prefs.hide_figure);
         let compact = plan.compact;
-        let moment = match crate::landscape::Hour::now() {
-            crate::landscape::Hour::Dawn => "清晨",
-            crate::landscape::Hour::Day => "日间",
-            crate::landscape::Hour::Dusk => "傍晚",
-            crate::landscape::Hour::Night => "夜间",
-        };
-        let mut content = div()
-            .flex()
-            .flex_none()
-            .flex_col()
-            .w(px(plan.cards))
-            .child(
-                div()
-                    .h(px(20.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .text_size(px(13.))
-                    .text_color(rgb(p.secondary))
-                    .child(div().size(px(6.)).rounded_full().bg(rgb(p.accent)))
-                    .child(moment),
-            )
-            .child(
-                div()
-                    .text_size(px(if compact { 22. } else { 31. }))
-                    .line_height(px(if compact { 28. } else { 42. }))
-                    .mb(px(if compact { 8. } else { 16. }))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("开始工作"),
-            );
+        let mut content = div().flex().flex_none().flex_col().w(px(plan.cards)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .h(px(if compact { 32. } else { 40. }))
+                .mb(px(if compact { 8. } else { 16. }))
+                .child(icon("terminal", 20., p.secondary))
+                .child(
+                    div()
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("ForgeTerm"),
+                )
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_family(fonts::mono())
+                        .text_color(rgb(p.secondary))
+                        .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+                ),
+        );
         let gap = if compact { 8. } else { 12. };
         let mut grid = div().flex().flex_col().gap(px(gap));
         for (row, pair) in self.home_items().chunks_exact(2).enumerate() {
@@ -285,11 +278,12 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .justify_between()
-                    .rounded(px(R_LG))
+                    .rounded(px(R_MD))
                     .px(px(14.))
                     .py(px(if compact { 6. } else { 12. }))
                     .bg(rgba((surface << 8) | if scene { 0xd8 } else { 0xff }))
-                    .when(focused, |d| d.shadow_sm())
+                    .border_1()
+                    .border_color(rgba(if focused { p.edge } else { p.hairline }))
                     .child(
                         div()
                             .flex()

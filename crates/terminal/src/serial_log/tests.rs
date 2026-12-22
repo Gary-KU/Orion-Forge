@@ -146,6 +146,7 @@ fn pty_can_start_after_login_and_finish_once_without_becoming_a_serial_port() {
     let terminal = Terminal {
         screen: screen.clone(),
         master: Arc::default(),
+        remote: Arc::default(),
         killer: None,
         input,
         wakeups,

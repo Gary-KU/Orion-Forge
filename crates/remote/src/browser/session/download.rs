@@ -7,11 +7,12 @@ use super::{
     packet::Attrs,
     parent, read_retry, subsystem, validate,
 };
+#[cfg(test)]
+use std::process::Command;
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Seek, Write},
     path::Path,
-    process::Command,
     time::{Duration, Instant},
 };
 
@@ -39,7 +40,12 @@ pub fn download_with_report(
     remote: &str,
     local: &Path,
 ) -> std::result::Result<DownloadReport, String> {
-    fetch(|| subsystem(destination), remote, local, |_, _| {})
+    fetch_with(
+        |deadline| Channel::connect_destination(destination, || subsystem(destination), deadline),
+        remote,
+        local,
+        |_, _| {},
+    )
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -94,8 +100,23 @@ fn check_parent(local: &Path) -> std::result::Result<&Path, String> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn fetch(
     mut connect: impl FnMut() -> Result<Command>,
+    path: &str,
+    local: &Path,
+    checkpoint: impl FnMut(&mut Channel, u64),
+) -> std::result::Result<DownloadReport, String> {
+    fetch_with(
+        |deadline| Channel::connect(connect()?, deadline),
+        path,
+        local,
+        checkpoint,
+    )
+}
+
+fn fetch_with(
+    mut open_channel: impl FnMut(Instant) -> Result<Channel>,
     path: &str,
     local: &Path,
     mut checkpoint: impl FnMut(&mut Channel, u64),
@@ -115,7 +136,7 @@ pub(super) fn fetch(
     let report = read_retry(|| {
         let reconnected = std::mem::replace(&mut attempted, true);
         let deadline = Instant::now() + Duration::from_secs(300);
-        let mut wire = Channel::connect(connect()?, deadline)?;
+        let mut wire = open_channel(deadline)?;
         wire.check_directories(parent(path))?;
         let expected = version(wire.lstat(path)?)?;
         if initial.get_or_insert(expected) != &expected {

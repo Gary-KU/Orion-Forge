@@ -337,11 +337,9 @@ impl Guide {
         let compact = w < 900. || h < 590.;
         let width = (w - if compact { 40. } else { 96. }).clamp(0., 976.);
         let art = width >= 588. && h >= 360.;
-        let gap = if art { (width * 0.064).min(70.) } else { 0. };
+        let gap = if art { (width * 0.052).min(48.) } else { 0. };
         let art_width = if art {
-            (width * 0.416)
-                .min(width - gap - 362.)
-                .min((h - 72.) * 0.85)
+            (width * 0.33).min(width - gap - 362.).min((h - 72.) * 0.85)
         } else {
             0.
         };
@@ -388,8 +386,8 @@ impl Guide {
             .gap(px(if compact { 5. } else { 9. }))
             .child(
                 div()
-                    .text_size(px(if compact { 25. } else { 34. }))
-                    .line_height(px(if compact { 34. } else { 45. }))
+                    .text_size(px(if compact { 22. } else { 28. }))
+                    .line_height(px(if compact { 30. } else { 38. }))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )

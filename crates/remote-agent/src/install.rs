@@ -127,6 +127,13 @@ pub fn available(config_dir: &Path, name: &str, arch: &str) -> Result<Option<Bun
 
 fn connect(host: &str) -> Result<ToolProcess, String> {
     let spec = agent_command(host, AgentOperation::Install)?;
+    if let Some(Ok(proc)) = forge_remote::native_ssh::open_exec_tool(
+        host,
+        "./.local/bin/forge-remote-agent --install-stdio",
+        Duration::from_secs(8),
+    ) {
+        return Ok(proc);
+    }
     let mut command = Command::new(spec.program);
     command.args(spec.args);
     #[cfg(windows)]

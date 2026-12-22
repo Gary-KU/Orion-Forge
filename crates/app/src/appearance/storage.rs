@@ -515,6 +515,28 @@ mod tests {
     }
 
     #[test]
+    fn fresh_workbench_is_plain_and_saved_illustration_choices_are_absolute() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        assert!(Options::load_at(&dir).unwrap().0.hide_figure);
+        assert!(!dir.join(FILE).exists());
+        for hide_figure in [false, true] {
+            let prefs = Options {
+                hide_figure,
+                ..Options::default()
+            };
+            for (file, version) in [(V2, Version::V2), (V3, Version::V3), (FILE, Version::V4)] {
+                let path = dir.join(file);
+                let raw = prefs.encode_version(version);
+                fs::write(&path, &raw).unwrap();
+                assert_eq!(Options::load_at(&dir).unwrap().0.hide_figure, hide_figure);
+                assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+                fs::remove_file(path).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn legacy_is_retained_and_neither_corrupt_file_is_replaced() {
         let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "ft-opts-{}-{:016x}",
@@ -532,7 +554,7 @@ mod tests {
         assert_eq!(fs::read(&old).unwrap(), b"01x00");
         fs::write(&old, b"10010").unwrap();
         prefs = Options::load_at(&dir).unwrap().0;
-        assert!(prefs.hide_numbers && prefs.dense && !prefs.ft_tab);
+        assert!(prefs.hide_numbers && prefs.dense && !prefs.ft_tab && !prefs.hide_figure);
         assert_eq!(prefs.history, 10_000);
         prefs.ft_tab = true;
         prefs.ty.editor.size = 18;

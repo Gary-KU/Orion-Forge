@@ -295,6 +295,7 @@ pub(super) fn open(
     let terminal = Terminal {
         screen: screen.clone(),
         master: Arc::new(Mutex::new(None)),
+        remote: Arc::new(Mutex::new(None)),
         killer: None,
         input,
         wakeups,

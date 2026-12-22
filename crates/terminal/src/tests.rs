@@ -247,6 +247,7 @@ fn memory_terminal() -> (Terminal, std::sync::mpsc::Receiver<Vec<u8>>) {
         wakeups,
         killer: None,
         master: Arc::new(Mutex::new(None)),
+        remote: Arc::new(Mutex::new(None)),
     };
     (terminal, rx)
 }

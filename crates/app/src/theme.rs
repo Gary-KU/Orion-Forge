@@ -42,6 +42,7 @@ theme_catalog! {
     ModernLight => ("Modern Light", "云雾白"),
     NordNight => ("Nordlys Night", "北境·极夜"),
     NordFrost => ("Nordlys Frost", "北境·霜晨"),
+    Carbon => ("Carbon", "炭黑"),
 }
 
 #[derive(Clone, Copy)]
@@ -273,6 +274,25 @@ impl Theme {
                 error: 0x9c403e,
                 info: 0x476480,
             },
+            Self::Carbon => Palette {
+                theme: self,
+                canvas: 0x101318,
+                surface: 0x14181e,
+                elevated: 0x1b2028,
+                hover: 0x202630,
+                active: 0x272e38,
+                hairline: 0xe1e7ef18,
+                edge: 0xe1e7ef2a,
+                primary: 0xe4e8ef,
+                secondary: 0xa6afbc,
+                muted: 0x798493,
+                accent: 0x57b99f,
+                soft: 0x57b99f24,
+                ok: 0x70c4a0,
+                warn: 0xdcb87e,
+                error: 0xde8989,
+                info: 0x83b6db,
+            },
             Self::ModernDark => Palette {
                 theme: self,
                 canvas: 0x181818,
@@ -468,6 +488,10 @@ impl Palette {
                 0x98848a, self.error, self.ok, self.warn, self.info, 0x7b5077, 0x38696b, 0x271d20,
                 0x7c666c, 0x84312d, 0x2b553e, 0x6d431a, 0x344e69, 0x613b5e, 0x235156, 0x1b1316,
             ],
+            Theme::Carbon => [
+                0x636d79, self.error, self.ok, self.warn, self.info, 0xc297ce, 0x68bec5, 0xecf0f5,
+                0x8b97a5, 0xf5acab, 0x97dabb, 0xf0ce9c, 0xa7d3f3, 0xdcb5e6, 0x97d9de, 0xf8fafd,
+            ],
             Theme::ModernDark => [
                 0x666a70, self.error, self.ok, self.warn, self.info, 0xc392c1, 0x63bdb5, 0xe8ebf0,
                 0x89939f, 0xf1a79f, 0xacccae, 0xf1cf91, 0x9ccaff, 0xdcaed9, 0x8bd6ca, 0xf7f8fa,
@@ -518,6 +542,7 @@ impl Palette {
             Theme::Walnut => [0xa89282, 0xdb9d9d, 0x80bbb8, 0xe3c282, 0xb4c18d, 0xa2b7de],
             Theme::Aubergine => [0xa38eaa, 0xcc9fc4, 0x80c5b3, 0x9fb9e2, 0xe0c48e, 0xdc9a8f],
             Theme::Graphite => [0x879e91, 0x89b8e8, 0x79c5b2, 0xe4cf98, 0xdf9f85, 0xb5cb93],
+            Theme::Carbon => [0x84978f, 0xc9a1d4, 0x87bddd, 0xdfe6ed, 0xdcb87e, 0x88c8bd],
             Theme::ModernDark => [0x7c8b75, 0xc586c0, 0x4ec9b0, 0xdcdcaa, 0xce9178, 0xb5cea8],
             Theme::ModernLight => [0x008000, 0x871094, 0x24778f, 0x795e26, 0xa31515, 0x087e53],
             // Lichen strings, heather keywords, glacier functions, cabin-lamp numbers.
@@ -588,6 +613,9 @@ mod tests {
         assert_eq!(Theme::ModernDark.next(), Theme::ModernLight);
         assert_eq!(Theme::ModernLight.next(), Theme::NordNight);
         assert_eq!(Theme::NordNight.next(), Theme::NordFrost);
+        assert_eq!(Theme::NordFrost.next(), Theme::Carbon);
+        assert_eq!(Theme::Carbon.names(), ("Carbon", "炭黑"));
+        assert_eq!(Theme::Carbon.next(), Theme::Obsidian);
         assert_eq!(Theme::NordNight.names(), ("Nordlys Night", "北境·极夜"));
         assert_eq!(Theme::ModernDark.names(), ("Modern Dark", "现代暗"));
         assert_eq!(Theme::ModernLight.names(), ("Modern Light", "云雾白"));
@@ -600,6 +628,10 @@ mod tests {
             r#"static u32 gpio(17, "on"); // panel"#,
         );
         let expected = [
+            (
+                Theme::Carbon,
+                [0x84978f, 0xc9a1d4, 0x87bddd, 0xdfe6ed, 0xdcb87e, 0x88c8bd],
+            ),
             (
                 Theme::ModernDark,
                 [0x7c8b75, 0xc586c0, 0x4ec9b0, 0xdcdcaa, 0xce9178, 0xb5cea8],

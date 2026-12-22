@@ -571,6 +571,7 @@ fn open(config: SerialConfig, size: Size) -> Result<Terminal, String> {
     Ok(Terminal {
         screen,
         master: Arc::new(Mutex::new(None)),
+        remote: Arc::new(Mutex::new(None)),
         killer: None,
         input,
         wakeups,

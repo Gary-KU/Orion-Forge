@@ -363,10 +363,183 @@ impl Screen {
 pub struct Terminal {
     screen: Arc<Screen>,
     master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
+    remote: Arc<Mutex<Option<Box<dyn RemoteControl>>>>,
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
     input: Input,
     wakeups: async_channel::Receiver<()>,
     size: Size,
+}
+
+/// Lifecycle and window-size hooks for an in-process remote transport (e.g.
+/// native SSH2) that feeds decrypted VT bytes directly into [`Screen`] without
+/// spawning a local ConPTY or external `ssh` process.
+pub trait RemoteControl: Send {
+    fn resize(&self, cols: u16, rows: u16) -> Result<(), String>;
+    fn close(&self);
+}
+
+pub struct RemoteOutput {
+    screen: Arc<Screen>,
+    remote: Arc<Mutex<Option<Box<dyn RemoteControl>>>>,
+    wake_writer: SyncSender<Vec<u8>>,
+    parser: Processor<alacritty_terminal::vte::ansi::StdSyncHandler>,
+    observer: cwd::Observer,
+    attached: bool,
+    finished: bool,
+}
+
+impl RemoteOutput {
+    pub fn exited(&self) -> bool {
+        self.screen.exited.load(Ordering::Acquire)
+    }
+
+    pub fn install_control(&self, control: Box<dyn RemoteControl>) {
+        if self.exited() {
+            control.close();
+        } else {
+            *self.remote.lock().unwrap() = Some(control);
+        }
+    }
+
+    /// Feed raw VT bytes directly into the terminal grid without logging them
+    /// as remote wire traffic (used for local host-key / auth prompts).
+    pub fn feed_local(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() || self.finished {
+            return;
+        }
+        #[cfg(windows)]
+        let received = self.screen.timing.enabled().then(std::time::Instant::now);
+        {
+            let mut term = self.screen.term.lock().unwrap();
+            #[cfg(windows)]
+            if let Some(at) = received {
+                self.screen.timing.received(at);
+            }
+            self.parser.advance(&mut *term, bytes);
+        }
+        self.screen.mark_output(false);
+    }
+
+    /// Feed decrypted remote PTY bytes straight into the directory observer,
+    /// optional session log, and Alacritty VT parser under a single grid lock.
+    pub fn feed_remote(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() || self.finished {
+            return;
+        }
+        #[cfg(windows)]
+        let received = self.screen.timing.enabled().then(std::time::Instant::now);
+        if let Some(log) = self.screen.log() {
+            let stamp = serial_log::now_millis();
+            if !self.attached {
+                let prefix = self.observer.control_prefix();
+                if !prefix.is_empty() {
+                    log.receive(prefix);
+                }
+                self.attached = true;
+            }
+            log.receive_at(bytes, stamp);
+        }
+        let signal = self.screen.observe(&mut self.observer, bytes);
+        {
+            let mut term = self.screen.term.lock().unwrap();
+            #[cfg(windows)]
+            if let Some(at) = received {
+                self.screen.timing.received(at);
+            }
+            self.parser.advance(&mut *term, bytes);
+        }
+        self.screen.mark_output(signal);
+    }
+
+    pub fn mark_read_failed(&mut self) {
+        if !self.exited() {
+            self.screen.errors.fetch_or(READ_FAILED, Ordering::Release);
+        }
+    }
+
+    pub fn finish(mut self) {
+        self.finish_inner();
+    }
+
+    fn finish_inner(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        self.parser
+            .stop_sync(&mut *self.screen.term.lock().unwrap());
+        let control = self.remote.lock().unwrap().take();
+        drop(control);
+        self.screen.finish();
+        let _ = self.wake_writer.try_send(Vec::new());
+    }
+}
+
+impl Drop for RemoteOutput {
+    fn drop(&mut self) {
+        self.finish_inner();
+    }
+}
+
+pub struct RemoteInput {
+    rx: std::sync::mpsc::Receiver<Vec<u8>>,
+    pending: Arc<AtomicUsize>,
+    screen: std::sync::Weak<Screen>,
+}
+
+impl RemoteInput {
+    pub fn exited(&self) -> bool {
+        self.screen
+            .upgrade()
+            .is_none_or(|s| s.exited.load(Ordering::Acquire))
+    }
+
+    pub fn recv_timeout(&self, timeout: std::time::Duration) -> Option<Vec<u8>> {
+        loop {
+            if self.exited() {
+                return None;
+            }
+            match self.rx.recv_timeout(timeout) {
+                Ok(data) => {
+                    self.pending.fetch_sub(data.len(), Ordering::Relaxed);
+                    if data.is_empty() && self.exited() {
+                        return None;
+                    }
+                    if !data.is_empty() {
+                        return Some(data);
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Some(Vec::new()),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+    }
+
+    pub fn recv(&self) -> Option<Vec<u8>> {
+        loop {
+            if self.exited() {
+                return None;
+            }
+            match self.rx.recv() {
+                Ok(data) => {
+                    self.pending.fetch_sub(data.len(), Ordering::Relaxed);
+                    if data.is_empty() && self.exited() {
+                        return None;
+                    }
+                    if !data.is_empty() {
+                        return Some(data);
+                    }
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    pub fn mark_write_failed(&self) {
+        if let Some(screen) = self.screen.upgrade() {
+            screen.write_failed();
+        }
+    }
 }
 
 impl Terminal {
@@ -589,11 +762,64 @@ impl Terminal {
         Ok(Self {
             screen,
             master,
+            remote: Arc::new(Mutex::new(None)),
             killer: Some(killer),
             input,
             size,
             wakeups,
         })
+    }
+
+    /// Create an in-process terminal attached directly to a remote transport
+    /// without allocating a local ConPTY or spawning an external binary.
+    pub fn open_remote(
+        grid: (u16, u16),
+        term: &str,
+        track: bool,
+    ) -> Result<(Self, RemoteOutput, RemoteInput), String> {
+        if !Self::TERM_NAMES.contains(&term) {
+            return Err("不支持的 TERM 类型".into());
+        }
+        let size = Size::bounded(grid.0, grid.1);
+        let (sender, rx) = sync_channel::<Vec<u8>>(128);
+        let pending = Arc::new(AtomicUsize::new(0));
+        let input = Input {
+            sender,
+            pending: pending.clone(),
+        };
+        let (notify, wakeups) = async_channel::bounded(1);
+        let screen = Screen::new(size, &input, notify);
+        if track {
+            screen.shell.get_or_init(Default::default);
+        }
+        let remote = Arc::new(Mutex::new(None));
+        let output = RemoteOutput {
+            screen: screen.clone(),
+            remote: remote.clone(),
+            wake_writer: input.sender.clone(),
+            parser: Processor::new(),
+            observer: cwd::Observer::default(),
+            attached: false,
+            finished: false,
+        };
+        let remote_input = RemoteInput {
+            rx,
+            pending,
+            screen: Arc::downgrade(&screen),
+        };
+        Ok((
+            Self {
+                screen,
+                master: Arc::new(Mutex::new(None)),
+                remote,
+                killer: None,
+                input,
+                wakeups,
+                size,
+            },
+            output,
+            remote_input,
+        ))
     }
 
     /// Observe future reports only, without writing any bytes to the terminal.
@@ -677,12 +903,23 @@ impl Terminal {
         if self.size == size {
             return;
         }
-        let lock = self.master.lock().unwrap();
-        if lock
-            .as_ref()
-            .is_some_and(|master| master.resize(size.pty()).is_err())
         {
-            return;
+            let lock = self.master.lock().unwrap();
+            if lock
+                .as_ref()
+                .is_some_and(|master| master.resize(size.pty()).is_err())
+            {
+                return;
+            }
+        }
+        {
+            let lock = self.remote.lock().unwrap();
+            if lock
+                .as_ref()
+                .is_some_and(|remote| remote.resize(size.0, size.1).is_err())
+            {
+                return;
+            }
         }
         self.screen.term.lock().unwrap().resize(size);
         self.size = size;
@@ -702,7 +939,7 @@ impl Terminal {
     /// Local viewport operation only. Retain scrollback and refuse to erase
     /// the alternate screen owned by a full-screen application.
     pub fn clear_view(&self) -> bool {
-        let pty = self.master.lock().unwrap().is_some();
+        let pty = self.master.lock().unwrap().is_some() || self.remote.lock().unwrap().is_some();
         self.clear_display(pty)
     }
 
@@ -870,6 +1107,10 @@ impl Drop for Terminal {
         if let Some(socket) = &self.screen.socket {
             let _ = socket.shutdown(std::net::Shutdown::Both);
         }
+        if let Some(remote) = self.remote.lock().unwrap().take() {
+            remote.close();
+        }
+        let _ = self.input.sender.try_send(Vec::new());
         if self.master.lock().unwrap().is_some()
             && let Some(killer) = self.killer.as_mut()
         {

@@ -53,6 +53,7 @@ fn test_session_size(size: Size) -> (Terminal, Receiver<Vec<u8>>) {
         Terminal {
             screen,
             master: Arc::default(),
+            remote: Arc::default(),
             killer: None,
             input,
             wakeups,

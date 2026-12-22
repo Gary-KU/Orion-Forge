@@ -498,7 +498,7 @@ impl Default for Options {
             reduce_motion: false,
             rich_motion: false,
             dense: false,
-            hide_figure: false,
+            hide_figure: true,
             ft_tab: false,
             ty: Typography::default(),
             wrap: false,
@@ -677,13 +677,15 @@ impl Options {
         if raw.len() != 5 || raw.iter().any(|v| !matches!(v, b'0' | b'1')) {
             return Err("工作区偏好无效，已保留原文件".into());
         }
-        let mut opts = Self::default();
-        for (i, b) in raw.iter().enumerate() {
-            if *b == b'1' {
-                opts.toggle(i);
-            }
-        }
-        Ok(opts)
+        // All workbench versions store absolute bits, independent of new-install defaults.
+        Ok(Self {
+            hide_numbers: raw[0] == b'1',
+            hide_status: raw[1] == b'1',
+            reduce_motion: raw[2] == b'1',
+            dense: raw[3] == b'1',
+            hide_figure: raw[4] == b'1',
+            ..Self::default()
+        })
     }
 }
 #[cfg(test)]
@@ -712,7 +714,7 @@ mod tests {
         prefs.toggle(2);
         assert_eq!(prefs.motion_level(), MotionLevel::Reduced);
         assert!(!prefs.rich_motion);
-        assert_eq!(prefs.flags(), [false, false, true, true, false]);
+        assert_eq!(prefs.flags(), [false, false, true, true, true]);
     }
 
     #[test]

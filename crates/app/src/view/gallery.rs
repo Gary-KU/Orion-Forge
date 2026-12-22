@@ -108,7 +108,7 @@ impl Workspace {
             .flex_none()
             .items_center()
             .justify_center()
-            .rounded_full()
+            .rounded(px(R_SM))
             .px(px(10.))
             .text_size(px(13.))
             .cursor_pointer()
@@ -295,13 +295,17 @@ impl Workspace {
                 .flex_wrap()
                 .child(div().font_weight(FontWeight::MEDIUM).child(title))
         };
-        let mut scenes =
-            setting("背景").child(self.chip(10, "纯色", !bg.has_source(), Choice::Plain, cx));
-        for (i, title) in ["北境", "雾林", "峡湾", "沙丘"]
-            .into_iter()
-            .zip([3, 0, 1, 2])
-            .map(|(t, i)| (i, t))
-        {
+        let mut scenes = setting("背景")
+            .child(self.chip(10, "纯色", !bg.has_source(), Choice::Plain, cx))
+            .child(self.chip(
+                15,
+                "自定义图片…",
+                bg.has_source() && bg.preset().is_none(),
+                Choice::Picture,
+                cx,
+            ));
+        // Display presets in their stored order; keep the original control IDs.
+        for (i, title) in crate::backdrop::LANDSCAPES.into_iter().enumerate() {
             scenes = scenes.child(self.chip(
                 if i == 3 { 16 } else { 11 + i },
                 title,
@@ -314,13 +318,6 @@ impl Workspace {
         if self.appearance.can_restore_picture() {
             scenes = scenes.child(self.chip(14, "还原背景", false, Choice::Original, cx));
         }
-        scenes = scenes.child(self.chip(
-            15,
-            "本地图片…",
-            bg.has_source() && bg.preset().is_none(),
-            Choice::Picture,
-            cx,
-        ));
         let mut levels = setting("可见度");
         if bg.image().is_some() {
             for (i, value) in [5, 10, 15, 20, 28, 35, 40].into_iter().enumerate() {
@@ -336,7 +333,7 @@ impl Workspace {
             levels = levels.child(
                 div().text_size(px(12.)).text_color(rgb(p.secondary)).child(
                     bg.warning()
-                        .unwrap_or("选择背景或本地 PNG、JPEG")
+                        .unwrap_or("自定义图片支持本地 PNG、JPEG")
                         .to_owned(),
                 ),
             );

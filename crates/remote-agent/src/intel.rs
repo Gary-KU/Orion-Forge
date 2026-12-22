@@ -356,13 +356,19 @@ pub fn query_checked(
         return Err("请检查光标位置和文档内容，远程语言服务仅支持 1 MiB 以内的文本".into());
     }
     let raw = serde_json::to_vec(&request).map_err(|_| INVALID)?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
     let deadline = Instant::now() + Duration::from_secs(30);
-    let child = ToolProcess::spawn(&mut command).map_err(|_| CONNECTION)?;
+    let child =
+        match forge_remote::native_ssh::try_mux_ssh_command(&command, Duration::from_secs(8)) {
+            Some(Ok(proc)) => proc,
+            _ => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    command.creation_flags(0x08000000);
+                }
+                ToolProcess::spawn(&mut command).map_err(|_| CONNECTION)?
+            }
+        };
     if cancelled() {
         return Err(CANCELLED.into());
     }

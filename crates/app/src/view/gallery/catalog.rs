@@ -77,7 +77,9 @@ impl Card {
     fn tags(self) -> &'static str {
         match self {
             Themes => "主题 色彩 配色 颜色 深色 浅色 经典黑 theme",
-            Scenery => "背景 图片 纯色 北境 雾林 峡湾 沙丘 天气反馈 预览极光 遮云 透明度 可见度",
+            Scenery => {
+                "自定义背景 自定义图片 本地图片 壁纸 png jpeg 纯色 北境 雾林 峡湾 沙丘 天气反馈 预览极光 遮云 透明度 可见度"
+            }
             Master => "音量 总音量 一键静音",
             Cues => "提示音 音色 木琴 毛毡木琴 松木溪石 长命令 成功 失败 试听 保存设置 chime",
             Beds => "音量 氛围 声景 白噪音 林间微风 小雨 溪流 壁炉 峡湾夜 试听",
@@ -125,6 +127,9 @@ mod tests {
         assert_eq!(results("字号 终端"), [Card::TerminalType]);
         assert_eq!(results("Tab"), [Card::Editor]);
         assert_eq!(results("极光"), [Card::Scenery]);
+        assert_eq!(results("自定义背景"), [Card::Scenery]);
+        assert_eq!(results("壁纸"), [Card::Scenery]);
+        assert_eq!(results("炭黑"), [Card::Themes]);
         assert_eq!(results("clangD"), [Card::Index]);
         assert_eq!(results("回滚"), [Card::Terminal]);
         assert_eq!(results("快捷键"), [Card::Shortcuts]);

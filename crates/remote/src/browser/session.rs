@@ -185,11 +185,18 @@ impl ReadSession {
         op: impl FnOnce(&mut Channel) -> Result<T>,
     ) -> Result<T> {
         let deadline = Instant::now() + TIMEOUT;
+        let is_fixture = self.fixture.is_some();
         self.pool.run(
             host,
             access,
             || Self::prepare(self.fixture.as_ref(), host),
-            |cmd| Channel::connect(cmd, deadline),
+            |cmd| {
+                if is_fixture {
+                    Channel::connect(cmd, deadline)
+                } else {
+                    Channel::connect_destination(host, || Ok(cmd), deadline)
+                }
+            },
             |wire| {
                 wire.deadline = deadline;
                 op(wire)

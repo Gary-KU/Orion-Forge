@@ -12,8 +12,13 @@ use std::{
 
 const MAX_PACKET: usize = 256 * 1024;
 
+enum Backend {
+    Child(Child),
+    Mux(Option<Box<dyn FnOnce() + Send>>),
+}
+
 pub(super) struct Channel {
-    child: Child,
+    backend: Backend,
     tx: SyncSender<(Vec<u8>, usize)>,
     rx: Receiver<io::Result<Vec<u8>>>,
     errors: Receiver<io::Result<Vec<u8>>>,
@@ -25,8 +30,17 @@ pub(super) struct Channel {
 
 impl Drop for Channel {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        match &mut self.backend {
+            Backend::Child(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            Backend::Mux(closer) => {
+                if let Some(close) = closer.take() {
+                    close();
+                }
+            }
+        }
     }
 }
 
@@ -45,8 +59,47 @@ fn response(input: &mut impl Read, mut data: Vec<u8>) -> io::Result<Vec<u8>> {
 impl Channel {
     #[cfg(test)]
     pub(super) fn interrupt_fixture(&mut self) {
-        self.child.kill().unwrap();
-        self.child.wait().unwrap();
+        match &mut self.backend {
+            Backend::Child(child) => {
+                child.kill().unwrap();
+                child.wait().unwrap();
+            }
+            Backend::Mux(closer) => {
+                if let Some(close) = closer.take() {
+                    close();
+                }
+            }
+        }
+    }
+
+    pub fn connect_destination(
+        destination: &str,
+        fallback: impl FnOnce() -> Result<Command>,
+        deadline: Instant,
+    ) -> Result<Self> {
+        let mux_budget = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(8));
+        if !mux_budget.is_zero()
+            && let Some(Ok(streams)) = crate::native_ssh::open_sftp_streams(destination, mux_budget)
+            && let Ok(ch) = Self::connect_streams(streams, deadline)
+        {
+            return Ok(ch);
+        }
+        Self::connect(fallback()?, deadline)
+    }
+
+    pub fn connect_streams(
+        streams: crate::native_ssh::MuxStreams,
+        deadline: Instant,
+    ) -> Result<Self> {
+        Self::start_worker(
+            Backend::Mux(Some(streams.closer)),
+            streams.input,
+            streams.output,
+            streams.errors,
+            deadline,
+        )
     }
 
     pub fn connect(mut cmd: Command, deadline: Instant) -> Result<Self> {
@@ -62,8 +115,8 @@ impl Channel {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|_| "无法启动 SSH 文件子系统")?;
-        let mut input = child.stdin.take().unwrap();
-        let mut output = child.stdout.take().unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = child.stdout.take().unwrap();
         let errors = match collect(child.stderr.take().unwrap(), DIAGNOSTIC_LIMIT) {
             Ok(rx) => rx,
             Err(e) => {
@@ -72,10 +125,20 @@ impl Channel {
                 return Err(e);
             }
         };
+        Self::start_worker(Backend::Child(child), input, output, errors, deadline)
+    }
+
+    fn start_worker<W: Write + Send + 'static, R: Read + Send + 'static>(
+        backend: Backend,
+        mut input: W,
+        mut output: R,
+        errors: Receiver<io::Result<Vec<u8>>>,
+        deadline: Instant,
+    ) -> Result<Self> {
         let (tx, commands) = mpsc::sync_channel::<(Vec<u8>, usize)>(1);
         let (replies, rx) = mpsc::sync_channel(1);
         let mut this = Self {
-            child,
+            backend,
             tx,
             rx,
             errors,
@@ -88,7 +151,7 @@ impl Channel {
             .name("sftp-subsystem".into())
             .spawn(move || {
                 for (mut request, count) in commands {
-                    if let Err(e) = input.write_all(&request) {
+                    if let Err(e) = input.write_all(&request).and_then(|_| input.flush()) {
                         let _ = replies.send(Err(e));
                         return;
                     }

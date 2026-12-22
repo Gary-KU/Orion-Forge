@@ -1,6 +1,6 @@
 # Windows x64 第三方许可清单
 
-工作区共 7 个成员。按目标平台解析后，清单列出 **501 个第三方包版本**，收集 841 份顶层文件。**27 项需要补查**，详见下表。文件已收集也不代表已完成法律审查。
+工作区共 7 个成员。按目标平台解析后，清单列出 **591 个第三方包版本**，收集 1005 份顶层文件。**32 项需要补查**，详见下表。文件已收集也不代表已完成法律审查。
 
 - [包清单](packages.csv)保留原始许可表达式、版本、来源、包校验值、直接依赖标识和复核标记。
 - [文件索引](files.csv)记录每个归档条目的路径、原始字节数及 SHA-256。
@@ -20,6 +20,7 @@
 | [blade-macros 0.3.0](https://docs.rs/crate/blade-macros/0.3.0/source/) | MIT | missing |
 | [blade-util 0.3.0](https://docs.rs/crate/blade-util/0.3.0/source/) | MIT | missing |
 | [convert_case 0.4.0](https://docs.rs/crate/convert_case/0.4.0/source/) | MIT | missing |
+| [delegate 0.13.5](https://docs.rs/crate/delegate/0.13.5/source/) | MIT OR Apache-2.0 | missing |
 | [dtor 0.0.6](https://docs.rs/crate/dtor/0.0.6/source/) | Apache-2.0 OR MIT | missing |
 | [dtor-proc-macro 0.0.5](https://docs.rs/crate/dtor-proc-macro/0.0.5/source/) | Apache-2.0 OR MIT | missing |
 | [gpu-alloc 0.6.2](https://docs.rs/crate/gpu-alloc/0.6.2/source/) | MIT OR Apache-2.0 | missing |
@@ -33,8 +34,12 @@
 | [lyon_tessellation 1.0.23](https://docs.rs/crate/lyon_tessellation/1.0.23/source/) | MIT OR Apache-2.0 | missing |
 | [mac 0.1.1](https://docs.rs/crate/mac/0.1.1/source/) | MIT/Apache-2.0 | missing |
 | [naga 25.0.1](https://docs.rs/crate/naga/25.0.1/source/) | MIT OR Apache-2.0 | missing |
+| [pageant 0.2.5](https://docs.rs/crate/pageant/0.2.5/source/) | Apache-2.0 | missing |
 | [profiling 1.0.18](https://docs.rs/crate/profiling/1.0.18/source/) | MIT OR Apache-2.0 | missing |
 | [profiling-procmacros 1.0.18](https://docs.rs/crate/profiling-procmacros/1.0.18/source/) | MIT OR Apache-2.0 | missing |
+| [russh 0.66.2](https://docs.rs/crate/russh/0.66.2/source/) | Apache-2.0 | missing |
+| [russh-cryptovec 0.66.2](https://docs.rs/crate/russh-cryptovec/0.66.2/source/) | Apache-2.0 | missing |
+| [russh-util 0.66.0](https://docs.rs/crate/russh-util/0.66.0/source/) | Apache-2.0 | missing |
 | [seahash 4.1.0](https://docs.rs/crate/seahash/4.1.0/source/) | MIT | missing |
 | [spirv 0.3.0+sdk-1.3.268.0](https://docs.rs/crate/spirv/0.3.0+sdk-1.3.268.0/source/) | Apache-2.0 | missing |
 | [stacksafe 0.1.4](https://docs.rs/crate/stacksafe/0.1.4/source/) | Apache-2.0 | missing |
@@ -75,5 +80,5 @@
 
 脚本调用 `cargo metadata --locked --filter-platform x86_64-pc-windows-msvc --format-version 1 --offline`，使用默认功能，排除工作区成员，纳入依赖图中的构建、开发和传递依赖。按包名、版本和来源去重，不保证所有清单项都进入最终 EXE。只匹配 crate 顶层普通文件 LICENSE*、COPYING* 和 NOTICE*，忽略大小写。未递归扫描内嵌第三方源码、资源、字体、工具链和外部程序。若随包分发这些内容，应另做清点。
 
-- Cargo.lock SHA-256 为 `c7669f51d019c97f5a423bf0b43aba348e1409e49c3308aaf35e19d83e28fb01`。
-- notices.zip SHA-256 为 `44f41e42834b72665836ba7bf3873688588f635990133864b9d1db60be348d8a`。
+- Cargo.lock SHA-256 为 `d9f0747e56df9efd4818735659f6a7a249a3d143f8a8f547c0a2d28adf5e33c9`。
+- notices.zip SHA-256 为 `140677e834f36b3c3735d269399852a74edd04ae3d3a22c1543c2fcd2a12ee4c`。

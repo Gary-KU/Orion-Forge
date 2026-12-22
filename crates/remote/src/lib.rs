@@ -370,4 +370,5 @@ mod tests {
     }
 }
 pub mod browser;
+pub mod native_ssh;
 pub mod profiles;

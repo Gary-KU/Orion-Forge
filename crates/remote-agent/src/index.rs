@@ -348,6 +348,13 @@ impl Client {
             paths: paths.clone(),
         };
         self.request_scoped(project.host(), scope, action, cancel, || {
+            if let Some(Ok(proc)) = forge_remote::native_ssh::open_exec_tool(
+                project.host(),
+                "./.local/bin/forge-remote-agent --index-stdio",
+                Duration::from_secs(8),
+            ) {
+                return Ok(Wire::from_process(proc));
+            }
             let mut command = Command::new(&spec.program);
             command.args(&spec.args);
             #[cfg(windows)]

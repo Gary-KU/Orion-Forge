@@ -1,0 +1,14 @@
+//! Pure-Rust in-process SSH2 client (`russh`) with direct VT streaming into
+//! `forge_terminal::Terminal` (zero ConPTY / zero external `ssh.exe` on the
+//! hot path) and single-TCP SSH2 channel multiplexing for SFTP and remote agents.
+
+mod config;
+mod known_hosts;
+mod mux;
+mod session;
+#[cfg(test)]
+mod tests;
+
+pub use config::{LaunchPlan, NativeConfig, StrictHostKey, plan_interactive};
+pub use mux::{MuxStreams, has_live_mux, open_exec_tool, open_sftp_streams, try_mux_ssh_command};
+pub use session::connect_terminal;

@@ -93,6 +93,7 @@ mod tests {
         let mut term = Terminal {
             screen,
             master: Arc::new(Mutex::new(None)),
+            remote: Arc::new(Mutex::new(None)),
             killer: None,
             input,
             wakeups,

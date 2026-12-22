@@ -46,7 +46,7 @@ pub(crate) fn cover(forest: bool) -> Arc<gpui::Image> {
         FJORD.clone()
     }
 }
-const LANDSCAPES: [&str; 4] = ["雾林", "峡湾", "沙丘", "北境"];
+pub(crate) const LANDSCAPES: [&str; 4] = ["雾林", "峡湾", "沙丘", "北境"];
 
 #[derive(Clone)]
 enum Source {

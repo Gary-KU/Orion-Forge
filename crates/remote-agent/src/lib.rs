@@ -111,13 +111,19 @@ pub fn search(
         query: query.into(),
     };
     let body = serde_json::to_vec(&request).map_err(|_| INVALID)?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
     let deadline = Instant::now() + Duration::from_secs(30);
-    let child = ToolProcess::spawn(&mut command).map_err(|_| CONNECTION)?;
+    let child =
+        match forge_remote::native_ssh::try_mux_ssh_command(&command, Duration::from_secs(8)) {
+            Some(Ok(proc)) => proc,
+            _ => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    command.creation_flags(0x08000000);
+                }
+                ToolProcess::spawn(&mut command).map_err(|_| CONNECTION)?
+            }
+        };
     child.send(body).map_err(|_| CONNECTION)?;
     loop {
         if cancelled() {

@@ -64,11 +64,18 @@ pub fn write_frame(writer: &mut impl Write, body: &[u8]) -> io::Result<()> {
     writer.flush()
 }
 
+enum Backend {
+    Child(Child),
+    Streams {
+        closer: Option<Box<dyn FnOnce() + Send>>,
+    },
+}
+
 pub struct ToolProcess {
-    child: Child,
+    backend: Backend,
     #[cfg(target_os = "linux")]
     private_group: bool,
-    tx: SyncSender<Vec<u8>>,
+    tx: Option<SyncSender<Vec<u8>>>,
     rx: Receiver<io::Result<Vec<u8>>>,
     #[cfg(windows)]
     job: Option<std::os::windows::io::OwnedHandle>,
@@ -103,15 +110,44 @@ impl ToolProcess {
                 Stdio::inherit()
             })
             .spawn()?;
-        let mut input = child.stdin.take().expect("piped stdin");
-        let mut output = BufReader::new(child.stdout.take().expect("piped stdout"));
+        let input = child.stdin.take().expect("piped stdin");
+        let output = child.stdout.take().expect("piped stdout");
+        Self::start_workers(Backend::Child(child), private_group, input, output)
+    }
+
+    /// Attach Content-Length framing directly to an in-process stream pair
+    /// (such as a multiplexed SSH2 exec channel) without spawning a child process.
+    pub fn from_streams(
+        input: Box<dyn Write + Send>,
+        output: Box<dyn Read + Send>,
+        closer: Box<dyn FnOnce() + Send>,
+    ) -> io::Result<Self> {
+        Self::start_workers(
+            Backend::Streams {
+                closer: Some(closer),
+            },
+            false,
+            input,
+            output,
+        )
+    }
+
+    fn start_workers<W: Write + Send + 'static, R: Read + Send + 'static>(
+        backend: Backend,
+        private_group: bool,
+        mut input: W,
+        output: R,
+    ) -> io::Result<Self> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = private_group;
+        let mut output = BufReader::new(output);
         let (tx, outgoing) = mpsc::sync_channel::<Vec<u8>>(QUEUE_DEPTH);
         let (incoming, rx) = mpsc::sync_channel(QUEUE_DEPTH);
         let proc = Self {
-            child,
+            backend,
             #[cfg(target_os = "linux")]
             private_group,
-            tx,
+            tx: Some(tx),
             rx,
             #[cfg(windows)]
             job: None,
@@ -149,10 +185,11 @@ impl ToolProcess {
         #[cfg(windows)]
         {
             let mut process = process;
-            process.job =
-                Some(project_job(&process.child).map_err(|e| {
+            if let Backend::Child(ref child) = process.backend {
+                process.job = Some(project_job(child).map_err(|e| {
                     io::Error::other(format!("Windows Job Object 进程绑定失败 ({e})"))
                 })?);
+            }
             Ok(process)
         }
         #[cfg(not(windows))]
@@ -163,7 +200,10 @@ impl ToolProcess {
         if !(1..=MAX_FRAME).contains(&payload.len()) {
             return Err(invalid("frame size out of range"));
         }
-        self.tx.try_send(payload).map_err(|err| match err {
+        let Some(tx) = &self.tx else {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        };
+        tx.try_send(payload).map_err(|err| match err {
             mpsc::TrySendError::Full(_) => io::ErrorKind::WouldBlock.into(),
             mpsc::TrySendError::Disconnected(_) => io::ErrorKind::BrokenPipe.into(),
         })
@@ -178,9 +218,15 @@ impl ToolProcess {
 
     /// Give an enqueued exit notification time to reach the child before reaping.
     pub fn wait_for_exit(&mut self, timeout: Duration) -> io::Result<std::process::ExitStatus> {
+        let Backend::Child(ref mut child) = self.backend else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "stream transport has no OS child exit status",
+            ));
+        };
         let start = std::time::Instant::now();
         loop {
-            if let Some(status) = self.child.try_wait()? {
+            if let Some(status) = child.try_wait()? {
                 #[cfg(target_os = "linux")]
                 {
                     self.private_group = false;
@@ -195,18 +241,28 @@ impl ToolProcess {
     }
 
     pub fn close(&mut self) -> io::Result<()> {
-        // Reap only after signalling. While the direct child is still owned
-        // (including a zombie), its PID cannot be reused as another PGID.
-        #[cfg(target_os = "linux")]
-        if std::mem::take(&mut self.private_group)
-            && self.child.id() > 1
-            && let Some(pid) = rustix::process::Pid::from_raw(self.child.id() as i32)
-        {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
-        if self.child.try_wait()?.is_none() {
-            self.child.kill()?;
-            self.child.wait()?;
+        self.tx.take();
+        match &mut self.backend {
+            Backend::Child(child) => {
+                // Reap only after signalling. While the direct child is still owned
+                // (including a zombie), its PID cannot be reused as another PGID.
+                #[cfg(target_os = "linux")]
+                if std::mem::take(&mut self.private_group)
+                    && child.id() > 1
+                    && let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32)
+                {
+                    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+                }
+                if child.try_wait()?.is_none() {
+                    child.kill()?;
+                    child.wait()?;
+                }
+            }
+            Backend::Streams { closer } => {
+                if let Some(close) = closer.take() {
+                    close();
+                }
+            }
         }
         Ok(())
     }

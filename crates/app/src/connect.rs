@@ -185,7 +185,18 @@ impl Workspace {
         } else {
             spec
         };
+        let bridge_fixture = std::env::args_os().nth(1).as_deref()
+            == Some(std::ffi::OsStr::new("--smoke-bridge"))
+            && !smoke::live_ssh_enabled();
         let result = spec.and_then(|cmd| {
+            if ssh
+                && !bridge_fixture
+                && let Some(conn) = &reconnect
+                && let remote::native_ssh::LaunchPlan::Native(cfg) =
+                    remote::native_ssh::plan_interactive(&conn.destination, &cmd, term)?
+            {
+                return remote::native_ssh::connect_terminal(*cfg, self.grid);
+            }
             let cwd = self.cwd.as_path();
             // Native CreateProcessW needs a valid local start directory even
             // for SSH/SFTP. Preserve remote reconnect after a local project

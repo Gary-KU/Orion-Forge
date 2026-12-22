@@ -424,9 +424,15 @@ impl Workspace {
             .items_center()
             .gap(px(6.))
             .pl(px(9.))
-            .rounded(px(crate::view::R_MD))
+            .rounded(px(crate::view::R_SM))
+            .border_1()
+            .border_color(if focused {
+                rgb(skin.accent)
+            } else {
+                rgba(skin.edge)
+            })
             .cursor_text()
-            .bg(rgb(if focused { skin.active } else { skin.canvas }))
+            .bg(rgb(if focused { skin.active } else { skin.elevated }))
             .child(crate::icons::icon(
                 "search",
                 16.,
