@@ -50,7 +50,7 @@ pub(super) fn enter(
     Ok(())
 }
 
-fn address<'a>(root: &'a str, file: &str) -> Option<(&'a str, String)> {
+pub(super) fn address<'a>(root: &'a str, file: &str) -> Option<(&'a str, String)> {
     if !valid_project_directory(root)
         || !valid_project_target(file)
         || root.split('/').any(|s| s.starts_with('.'))

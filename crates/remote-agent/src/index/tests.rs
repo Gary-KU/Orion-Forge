@@ -257,3 +257,128 @@ fn git_at_keeps_rpc_bound_to_cwd_ancestor_and_expected_repository() {
     assert!(!at("a/../b", None).valid());
     assert!(!at("kernel2", Some("kernel")).valid());
 }
+
+#[test]
+fn alternating_git_and_index_queries_preserve_both_warm_pipes() {
+    use std::io::BufRead;
+    let mut client = Client::default();
+    let scope = Scope {
+        login: "/home/user".into(),
+        root: "/home/user/repo".into(),
+        paths: Paths::default(),
+    };
+    let spawns = std::cell::Cell::new(0usize);
+    let make_child = || {
+        spawns.set(spawns.get() + 1);
+        let (mut client_read, mut server_write) = io::pipe().unwrap();
+        let (mut server_read, mut client_write) = io::pipe().unwrap();
+        let (tx, outgoing) = mpsc::sync_channel::<Vec<u8>>(8);
+        let (incoming, rx) = mpsc::sync_channel::<io::Result<Vec<u8>>>(8);
+        std::thread::spawn(move || {
+            for frame in outgoing {
+                if write_frame(&mut client_write, &frame).is_err() {
+                    break;
+                }
+            }
+        });
+        std::thread::spawn(move || {
+            loop {
+                let res = read_frame(&mut client_read);
+                let done = res.is_err();
+                if incoming.send(res).is_err() || done {
+                    break;
+                }
+            }
+        });
+        std::thread::spawn(move || {
+            let mut input = io::BufReader::new(&mut server_read);
+            let mut binding = None;
+            while input.fill_buf().is_ok_and(|b| !b.is_empty()) {
+                let raw = read_frame(&mut input).unwrap();
+                let req: Request = serde_json::from_slice(&raw).unwrap();
+                assert!(req.bind(&mut binding));
+                let result = match req.action {
+                    Action::Git(Query::Log { .. }) => Ok(ResultSet::Git(Reply::Log(vec![]))),
+                    Action::Fuzzy(_) => Ok(ResultSet::Matches(Matches {
+                        source: Provider::Ctags,
+                        note: String::new(),
+                        items: vec![],
+                    })),
+                    _ => Err("unexpected helper action".into()),
+                };
+                let resp = Response {
+                    version: VERSION,
+                    id: req.id,
+                    result,
+                };
+                if write_frame(&mut server_write, &serde_json::to_vec(&resp).unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Wire {
+            inner: TestWire::Pipe(tx, rx),
+        })
+    };
+    for _ in 0..4 {
+        let res = client
+            .request_scoped(
+                "dev@113",
+                scope.clone(),
+                Action::Fuzzy("drm".into()),
+                || false,
+                make_child,
+            )
+            .unwrap();
+        assert!(matches!(res, ResultSet::Matches(_)));
+
+        let git_res = client
+            .request_scoped(
+                "dev@113",
+                scope.clone(),
+                Action::Git(Query::Log {
+                    reference: None,
+                    path: None,
+                    skip: 0,
+                    limit: 20,
+                }),
+                || false,
+                make_child,
+            )
+            .unwrap();
+        assert!(matches!(git_res, ResultSet::Git(Reply::Log(_))));
+    }
+    // 4 index queries + 4 Git queries must spawn only 1 index pipe + 1 Git pipe.
+    assert_eq!(spawns.get(), 2);
+
+    // Changing root on the index slot resets only that slot.
+    let mut other_scope = scope.clone();
+    other_scope.root = "/home/user/repo2".into();
+    client
+        .request_scoped(
+            "dev@113",
+            other_scope,
+            Action::Fuzzy("vop".into()),
+            || false,
+            make_child,
+        )
+        .unwrap();
+    assert_eq!(spawns.get(), 3);
+
+    // The Git pipe for the original repo is still warm and unharmed!
+    client
+        .request_scoped(
+            "dev@113",
+            scope,
+            Action::Git(Query::Log {
+                reference: None,
+                path: None,
+                skip: 0,
+                limit: 10,
+            }),
+            || false,
+            make_child,
+        )
+        .unwrap();
+    assert_eq!(spawns.get(), 3);
+}

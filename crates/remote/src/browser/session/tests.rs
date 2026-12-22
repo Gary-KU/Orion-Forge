@@ -162,6 +162,7 @@ fn strict_ssh_arguments_and_no_shell_command() {
         "RemoteCommand=none",
         "PasswordAuthentication=no",
         "KbdInteractiveAuthentication=no",
+        "IPQoS=throughput",
     ] {
         assert!(args.windows(2).any(|pair| pair == ["-o", key]));
     }

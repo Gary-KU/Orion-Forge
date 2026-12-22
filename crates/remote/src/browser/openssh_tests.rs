@@ -83,12 +83,21 @@ fn effective_options_and_private_host_file() {
                 "connecttimeout 8",
                 "serveraliveinterval 5",
                 "serveralivecountmax 2",
+                "ipqos throughput throughput",
             ],
-            _ => &[
+            Protocol::Sftp => &[
                 "stricthostkeychecking ask",
                 "connecttimeout 10",
                 "serveraliveinterval 15",
                 "serveralivecountmax 3",
+                "ipqos throughput throughput",
+            ],
+            Protocol::Ssh => &[
+                "stricthostkeychecking ask",
+                "connecttimeout 10",
+                "serveraliveinterval 15",
+                "serveralivecountmax 3",
+                "ipqos lowdelay lowdelay",
             ],
         };
         for &entry in expected.iter().chain(&[

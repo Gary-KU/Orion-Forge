@@ -14,7 +14,7 @@ use std::{
 };
 use url::Url;
 
-const IDLE: Duration = Duration::from_secs(90);
+const IDLE: Duration = Duration::from_secs(930);
 const MAX_COMMANDS: usize = 32;
 const DB_GUIDE: &str = "缺少可用的 compile_commands.json，内核运行 ./scripts/clang-tools/gen_compile_commands.py，AOSP 设置 SOONG_GEN_COMPDB=1 后生成编译库";
 const JAVA_GUIDE: &str = "jdtls 需要 pom.xml、build.gradle 或 .classpath，只有 Android.bp 的 AOSP 模块请生成 .classpath 或使用 ctags";

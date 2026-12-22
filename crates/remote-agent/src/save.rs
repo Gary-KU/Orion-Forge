@@ -12,7 +12,7 @@ use std::{
     hash::{BuildHasher, RandomState},
     io,
     process::Command,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[cfg(target_os = "linux")]
@@ -21,6 +21,10 @@ mod project;
 pub use project::{eligible_project, project_command, save_project};
 
 const HELLO: &[u8; 4] = b"FTS1";
+const PING: &[u8; 5] = b"FTS2?";
+const PONG: &[u8; 5] = b"FTS2!";
+const SAVE_IDLE: Duration = Duration::from_secs(600);
+const MAX_SAVE_LINKS: usize = 4;
 const LIMIT: usize = 1024 * 1024;
 const HEADER: usize = 4 + 16 + 2 + 4;
 const CONNECTION: &str =
@@ -173,29 +177,228 @@ pub fn save(
     dispatch(command, login, path, expected, replacement, None)
 }
 
-fn dispatch(
-    mut command: Command,
-    cwd: &str,
-    path: &str,
-    expected: &str,
-    replacement: &str,
-    project_login: Option<&str>,
-) -> Result<String, String> {
-    if !valid_login(cwd) {
-        return Err(ROOT_ERROR.into());
+struct SaveWire {
+    #[cfg(not(test))]
+    inner: ToolProcess,
+    #[cfg(test)]
+    inner: SaveWireKind,
+}
+
+#[cfg(test)]
+enum SaveWireKind {
+    Process(ToolProcess),
+    Pipe(
+        std::sync::mpsc::SyncSender<Vec<u8>>,
+        std::sync::mpsc::Receiver<io::Result<Vec<u8>>>,
+    ),
+}
+
+impl SaveWire {
+    fn from_process(proc: ToolProcess) -> Self {
+        Self {
+            #[cfg(not(test))]
+            inner: proc,
+            #[cfg(test)]
+            inner: SaveWireKind::Process(proc),
+        }
     }
+    fn send(&self, bytes: Vec<u8>) -> io::Result<()> {
+        #[cfg(not(test))]
+        {
+            self.inner.send(bytes)
+        }
+        #[cfg(test)]
+        match &self.inner {
+            SaveWireKind::Process(p) => p.send(bytes),
+            SaveWireKind::Pipe(tx, _) => tx
+                .send(bytes)
+                .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "closed")),
+        }
+    }
+    fn recv(&self, timeout: Duration) -> io::Result<Vec<u8>> {
+        #[cfg(not(test))]
+        {
+            self.inner.recv(timeout)
+        }
+        #[cfg(test)]
+        match &self.inner {
+            SaveWireKind::Process(p) => p.recv(timeout),
+            SaveWireKind::Pipe(_, rx) => match rx.recv_timeout(timeout) {
+                Ok(res) => res,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    Err(io::ErrorKind::TimedOut.into())
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    Err(io::ErrorKind::UnexpectedEof.into())
+                }
+            },
+        }
+    }
+}
+
+struct LiveSave {
+    host: String,
+    cwd: String,
+    project_login: Option<String>,
+    process: SaveWire,
+    expires: Instant,
+}
+
+/// Bounded LRU pool of verified `--save-stdio` channels. Before reusing a warm
+/// channel, a lightweight `FTS2? -> FTS2!` probe confirms both liveness and
+/// multi-frame support before any document bytes leave the client. Older
+/// one-shot agents cleanly close after their first reply and fall back to a
+/// fresh spawn with zero risk of duplicate or uncertain writes.
+#[derive(Default)]
+pub struct SavePool {
+    entries: Vec<LiveSave>,
+    spawns: u64,
+}
+
+impl SavePool {
+    pub fn reset(&mut self) {
+        self.entries.clear();
+    }
+
+    pub fn spawns(&self) -> u64 {
+        self.spawns
+    }
+
+    pub fn save(
+        &mut self,
+        host: &str,
+        spawn_cmd: impl FnOnce() -> Result<Command, String>,
+        login: &str,
+        path: &str,
+        expected: &str,
+        replacement: &str,
+    ) -> Result<String, String> {
+        self.dispatch_pooled(
+            host,
+            || connect_verified(spawn_cmd()?, login, None),
+            login,
+            path,
+            expected,
+            replacement,
+            None,
+        )
+    }
+
+    pub fn save_project(
+        &mut self,
+        host: &str,
+        spawn_cmd: impl FnOnce() -> Result<Command, String>,
+        roots: (&str, &str),
+        absolute_file: &str,
+        expected: &str,
+        replacement: &str,
+    ) -> Result<String, String> {
+        let (login, root) = roots;
+        if !valid_login(login)
+            || !forge_remote::browser::valid_project_binding(root, login)
+        {
+            return Err(ROOT_ERROR.into());
+        }
+        let (cwd, path) = project::address(root, absolute_file).ok_or(INVALID)?;
+        self.dispatch_pooled(
+            host,
+            || connect_verified(spawn_cmd()?, cwd, Some(login)),
+            cwd,
+            &path,
+            expected,
+            replacement,
+            Some(login),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_pooled(
+        &mut self,
+        host: &str,
+        connect: impl FnOnce() -> Result<SaveWire, String>,
+        cwd: &str,
+        path: &str,
+        expected: &str,
+        replacement: &str,
+        project_login: Option<&str>,
+    ) -> Result<String, String> {
+        if !valid_login(cwd) {
+            return Err(ROOT_ERROR.into());
+        }
+        let nonce = next_nonce();
+        let request = Save::checked(nonce, path, expected, replacement).map_err(|_| INVALID)?;
+        let now = Instant::now();
+        self.entries.retain(|entry| entry.expires > now);
+
+        let reused = self
+            .entries
+            .iter()
+            .position(|e| {
+                e.host == host && e.cwd == cwd && e.project_login.as_deref() == project_login
+            })
+            .map(|idx| self.entries.remove(idx))
+            .and_then(|entry| {
+                let alive = entry.process.send(PING.to_vec()).is_ok()
+                    && entry
+                        .process
+                        .recv(Duration::from_secs(2))
+                        .is_ok_and(|raw| raw.as_slice() == PONG);
+                alive.then_some(entry.process)
+            });
+
+        let child = match reused {
+            Some(child) => child,
+            None => {
+                if self.entries.len() == MAX_SAVE_LINKS {
+                    self.entries.remove(0);
+                }
+                let child = connect()?;
+                self.spawns = self.spawns.saturating_add(1);
+                child
+            }
+        };
+
+        if child.send(request.encode()).is_err() {
+            return Err(CONNECTION.into());
+        }
+        let reply = child.recv(Duration::from_secs(45)).ok();
+        let valid_reply = reply
+            .as_deref()
+            .filter(|bytes| bytes.len() <= 1024)
+            .and_then(|bytes| serde_json::from_slice::<Reply>(bytes).ok())
+            .is_some_and(|r| r.nonce == request.nonce);
+        if valid_reply {
+            self.entries.push(LiveSave {
+                host: host.to_owned(),
+                cwd: cwd.to_owned(),
+                project_login: project_login.map(str::to_owned),
+                process: child,
+                expires: Instant::now() + SAVE_IDLE,
+            });
+        }
+        finish_save(&request, cwd, project_login, reply.as_deref())
+    }
+}
+
+fn next_nonce() -> [u8; 16] {
     // Uniqueness only. O_EXCL, not randomness, protects existing names.
     let random = RandomState::new();
     let nonce = (u128::from(random.hash_one(0u8)) << 64) | u128::from(random.hash_one(1u8));
-    let request =
-        Save::checked(nonce.to_be_bytes(), path, expected, replacement).map_err(|_| INVALID)?;
+    nonce.to_be_bytes()
+}
+
+fn connect_verified(
+    mut command: Command,
+    cwd: &str,
+    project_login: Option<&str>,
+) -> Result<SaveWire, String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
     let child = ToolProcess::spawn(&mut command).map_err(|_| CONNECTION)?;
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let timeout = Duration::from_secs(20);
     if let Some(login) = project_login {
         project::enter(&child, login, cwd, timeout)?;
@@ -210,24 +413,51 @@ fn dispatch(
         }
         return Err(ROOT_ERROR.into());
     }
-    child.send(request.encode()).map_err(|_| CONNECTION)?;
-    let reply = child.recv(Duration::from_secs(45)).ok();
+    Ok(SaveWire::from_process(child))
+}
+
+fn finish_save(
+    request: &Save<'_>,
+    cwd: &str,
+    project_login: Option<&str>,
+    reply: Option<&[u8]>,
+) -> Result<String, String> {
     if project_login.is_some() {
         let backup = request.backup();
-        request.result_with_backup(reply.as_deref(), format!("{cwd}/{}", &backup[2..]))
+        request.result_with_backup(reply, format!("{cwd}/{}", &backup[2..]))
     } else {
-        request.result(reply.as_deref())
+        request.result(reply)
     }
+}
+
+fn dispatch(
+    command: Command,
+    cwd: &str,
+    path: &str,
+    expected: &str,
+    replacement: &str,
+    project_login: Option<&str>,
+) -> Result<String, String> {
+    if !valid_login(cwd) {
+        return Err(ROOT_ERROR.into());
+    }
+    let request = Save::checked(next_nonce(), path, expected, replacement).map_err(|_| INVALID)?;
+    let child = connect_verified(command, cwd, project_login)?;
+    child.send(request.encode()).map_err(|_| CONNECTION)?;
+    let reply = child.recv(Duration::from_secs(45)).ok();
+    finish_save(&request, cwd, project_login, reply.as_deref())
 }
 
 /// Invoked only under --save-stdio. The working directory must be a trusted,
 /// user-owned directory whose physical path the client can verify via SFTP.
+/// Keeps serving framed replacements on the same verified pipe until stdin EOF.
 #[cfg(target_os = "linux")]
 pub fn serve() -> io::Result<()> {
     use forge_tools::transport::{read_frame, write_frame};
-    use std::io::Read;
+    use std::io::{BufRead, Read};
 
     let mut out = io::stdout().lock();
+    let mut input = io::stdin().lock();
     let root = std::env::current_dir()?;
     let cwd = root
         .to_str()
@@ -235,19 +465,26 @@ pub fn serve() -> io::Result<()> {
         .ok_or_else(|| io::Error::other("invalid login directory"))?;
     write_frame(&mut out, &[HELLO.as_slice(), cwd.as_bytes()].concat())?;
     let max_bytes = (8192 + HEADER + 1024 + LIMIT * 2) as u64;
-    let raw = read_frame(&mut io::stdin().lock().take(max_bytes))?;
-    let request = Save::decode(&raw).map_err(|_| io::Error::other("invalid save frame"))?;
-    let reply = Reply {
-        nonce: request.nonce,
-        status: if std::env::current_dir()
-            .is_ok_and(|actual| actual.as_os_str() == root.as_os_str())
-        {
-            linux::replace(&request)
-        } else {
-            Err(Failure::Changed)
-        },
-    };
-    write_frame(&mut out, &serde_json::to_vec(&reply)?)
+    while !input.fill_buf()?.is_empty() {
+        let raw = read_frame(&mut input.by_ref().take(max_bytes))?;
+        if raw.as_slice() == PING {
+            write_frame(&mut out, PONG)?;
+            continue;
+        }
+        let request = Save::decode(&raw).map_err(|_| io::Error::other("invalid save frame"))?;
+        let reply = Reply {
+            nonce: request.nonce,
+            status: if std::env::current_dir()
+                .is_ok_and(|actual| actual.as_os_str() == root.as_os_str())
+            {
+                linux::replace(&request)
+            } else {
+                Err(Failure::Changed)
+            },
+        };
+        write_frame(&mut out, &serde_json::to_vec(&reply)?)?;
+    }
+    Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]

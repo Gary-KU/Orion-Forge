@@ -96,3 +96,122 @@ fn agent_greeting_requires_exact_absolute_sftp_root_bytes() {
     }
     assert!(!matches_login("/home/é", "FTS1/home/e\u{301}".as_bytes()));
 }
+
+#[test]
+fn save_pool_reuses_fts2_pipe_falls_back_on_legacy_and_evicts_broken() {
+    use forge_tools::transport::{read_frame, write_frame};
+    use std::{io::BufRead, sync::mpsc};
+
+    let spawn_fake = |mode: &'static str, login: &'static str| -> Result<SaveWire, String> {
+        let (mut client_read, mut server_write) = io::pipe().unwrap();
+        let (mut server_read, mut client_write) = io::pipe().unwrap();
+        let (tx, outgoing) = mpsc::sync_channel::<Vec<u8>>(8);
+        let (incoming, rx) = mpsc::sync_channel::<io::Result<Vec<u8>>>(8);
+        std::thread::spawn(move || {
+            for frame in outgoing {
+                if write_frame(&mut client_write, &frame).is_err() {
+                    break;
+                }
+            }
+        });
+        std::thread::spawn(move || {
+            loop {
+                let res = read_frame(&mut client_read);
+                let done = res.is_err();
+                if incoming.send(res).is_err() || done {
+                    break;
+                }
+            }
+        });
+        std::thread::spawn(move || {
+            let mut input = io::BufReader::new(&mut server_read);
+            let _ = write_frame(&mut server_write, format!("FTS1{login}").as_bytes());
+            while input.fill_buf().is_ok_and(|b| !b.is_empty()) {
+                let Ok(raw) = read_frame(&mut input) else {
+                    break;
+                };
+                if raw.as_slice() == PING {
+                    if mode == "legacy" {
+                        break;
+                    }
+                    let _ = write_frame(&mut server_write, PONG);
+                    continue;
+                }
+                let req = Save::decode(&raw).unwrap();
+                if mode == "broken" {
+                    break;
+                }
+                let reply = Reply {
+                    nonce: req.nonce,
+                    status: Ok(()),
+                };
+                if write_frame(&mut server_write, &serde_json::to_vec(&reply).unwrap()).is_err() {
+                    break;
+                }
+                if mode == "legacy" {
+                    break;
+                }
+            }
+        });
+        let wire = SaveWire {
+            inner: SaveWireKind::Pipe(tx, rx),
+        };
+        let greeting = wire.recv(Duration::from_secs(2)).unwrap();
+        assert!(matches_login(login, &greeting));
+        Ok(wire)
+    };
+
+    let mut pool = SavePool::default();
+    for (a, b) in [("v0", "v1"), ("v1", "v2"), ("v2", "v3")] {
+        let backup = pool
+            .dispatch_pooled(
+                "dev@113",
+                || spawn_fake("fts2", "/home/dev"),
+                "/home/dev",
+                "./src/main.c",
+                a,
+                b,
+                None,
+            )
+            .unwrap();
+        assert!(backup.starts_with("./src/.ft-backup-"));
+    }
+    assert_eq!(
+        pool.spawns(),
+        1,
+        "all 3 saves must reuse one persistent SSH pipe"
+    );
+
+    // Legacy 1-shot remote agent exits after its first reply; SavePool must
+    // detect EOF on FTS2? pre-ping and spawn a fresh process cleanly.
+    pool.reset();
+    for (a, b) in [("v0", "v1"), ("v1", "v2")] {
+        pool.dispatch_pooled(
+            "dev@113",
+            || spawn_fake("legacy", "/home/dev"),
+            "/home/dev",
+            "./src/main.c",
+            a,
+            b,
+            None,
+        )
+        .unwrap();
+    }
+    assert_eq!(pool.spawns(), 3);
+
+    // Lost acknowledgement must report Uncertain and evict the pipe immediately.
+    pool.reset();
+    let err = pool
+        .dispatch_pooled(
+            "dev@113",
+            || spawn_fake("broken", "/home/dev"),
+            "/home/dev",
+            "./src/main.c",
+            "v0",
+            "v1",
+            None,
+        )
+        .unwrap_err();
+    assert!(err.contains("勿直接重试"));
+    assert!(pool.entries.is_empty());
+}

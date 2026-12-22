@@ -129,7 +129,7 @@ impl Job {
             },
         })
     }
-    fn execute(self) -> Result<Completed, String> {
+    fn execute(self, sessions: &std::sync::Mutex<TransferSessions>) -> Result<Completed, String> {
         let RemoteFile { host, path } = self.file;
         match self.kind {
             TaskKind::Download(local) => {
@@ -140,7 +140,8 @@ impl Job {
                     if proposal.root().host() != host || proposal.target() != path {
                         return Err("上传目标与单次授权不符，已停止".into());
                     }
-                    browser::ReadSession::default().upload_project(*proposal, source.snapshot)?;
+                    let mut guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.sftp.upload_project(*proposal, source.snapshot)?;
                 } else {
                     source.snapshot.upload(&host, &path)?;
                 }
@@ -160,11 +161,11 @@ impl Job {
                 {
                     return Err("本地桥接测试已阻止 SSH 写入".into());
                 }
+                let mut guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(root) = project.as_deref() {
                     if root.host() != host
                         || !root.contains(&path)
-                        || browser::ReadSession::default().project_read(root, &path)?
-                            != original.as_ref()
+                        || guard.sftp.project_read(root, &path)? != original.as_ref()
                     {
                         return Err("挂载项目已变更，未提交".into());
                     }
@@ -172,29 +173,45 @@ impl Job {
                     return Err("未确认的挂载目录，未提交".into());
                 }
                 let (path, backup) = if let Some(login) = replace {
-                    let mut spec = remote::agent_command(&host, remote::AgentOperation::Save)?;
-                    let mut command = std::process::Command::new(spec.program);
                     let backup = if let Some(root) = project {
                         if root.login() != login {
                             return Err("SFTP 登录目录已变化".into());
                         }
-                        *spec.args.last_mut().ok_or("缺少保存代理参数")? =
-                            forge_remote_agent::save::project_command().to_owned();
-                        command.args(spec.args);
-                        forge_remote_agent::save::save_project(
-                            command,
-                            &login,
-                            root.physical(),
+                        guard.save.save_project(
+                            &host,
+                            || {
+                                let mut spec =
+                                    remote::agent_command(&host, remote::AgentOperation::Save)?;
+                                *spec.args.last_mut().ok_or("缺少保存代理参数")? =
+                                    forge_remote_agent::save::project_command().to_owned();
+                                let mut command = std::process::Command::new(spec.program);
+                                command.args(spec.args);
+                                Ok(command)
+                            },
+                            (&login, root.physical()),
                             &path,
                             &original,
                             &edited,
                         )?
                     } else {
-                        command.args(spec.args);
-                        forge_remote_agent::save::save(command, &login, &path, &original, &edited)?
+                        guard.save.save(
+                            &host,
+                            || {
+                                let spec =
+                                    remote::agent_command(&host, remote::AgentOperation::Save)?;
+                                let mut command = std::process::Command::new(spec.program);
+                                command.args(spec.args);
+                                Ok(command)
+                            },
+                            &login,
+                            &path,
+                            &original,
+                            &edited,
+                        )?
                     };
                     (path, Some(backup))
                 } else {
+                    drop(guard);
                     (browser::publish(&host, &path, &original, &edited)?, None)
                 };
                 Ok(Completed::Publish(Published {
@@ -220,11 +237,18 @@ struct Record {
     directory: Option<bridge::Publication>,
 }
 #[derive(Default)]
+struct TransferSessions {
+    sftp: browser::ReadSession,
+    save: forge_remote_agent::save::SavePool,
+}
+
+#[derive(Default)]
 pub struct Transfers {
     next: u64,
     active: Option<Record>,
     waiting: VecDeque<(Record, Job)>,
     history: VecDeque<Row>,
+    sessions: Arc<std::sync::Mutex<TransferSessions>>,
 }
 impl Transfers {
     pub fn pending(&self) -> usize {
@@ -474,10 +498,11 @@ impl Workspace {
         let job = self.transfers.start();
         self.refresh_transfers();
         let Some(job) = job else { return };
+        let sessions = self.transfers.sessions.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { job.execute() })
+                .spawn(async move { job.execute(&sessions) })
                 .await;
             let _ = this.update(cx, |s, cx| {
                 s.finish_transfer(result, fast, cx);

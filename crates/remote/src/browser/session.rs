@@ -30,7 +30,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Failure>;
 const TIMEOUT: Duration = Duration::from_secs(30);
-const IDLE: Duration = Duration::from_secs(60);
+const IDLE: Duration = Duration::from_secs(900);
 const MAX_HOSTS: usize = 4;
 const TEXT_LIMIT: usize = 1024 * 1024;
 const BAD: &str = "SFTP 响应格式或请求编号无效";

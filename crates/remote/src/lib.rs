@@ -87,17 +87,26 @@ fn connection(protocol: Protocol, destination: &str) -> Result<CommandSpec, Stri
     };
     // OpenSSH uses the first value for each option. Build each policy once.
     let policy: &[&str] = match protocol {
-        Protocol::Ssh | Protocol::Sftp => &[
+        Protocol::Ssh => &[
             "StrictHostKeyChecking=ask",
             "ConnectTimeout=10",
             "ServerAliveInterval=15",
             "ServerAliveCountMax=3",
+            "IPQoS=lowdelay",
+        ],
+        Protocol::Sftp => &[
+            "StrictHostKeyChecking=ask",
+            "ConnectTimeout=10",
+            "ServerAliveInterval=15",
+            "ServerAliveCountMax=3",
+            "IPQoS=throughput",
         ],
         Protocol::BatchSftp => &[
             "StrictHostKeyChecking=yes",
             "ConnectTimeout=8",
             "ServerAliveInterval=5",
             "ServerAliveCountMax=2",
+            "IPQoS=throughput",
             "BatchMode=yes",
             "PreferredAuthentications=publickey",
             "PasswordAuthentication=no",
@@ -253,9 +262,9 @@ mod tests {
 
     #[test]
     fn port_flags_and_host_verification() {
-        for (command, flag) in [
-            (ssh("dev@build:2222"), "-p"),
-            (sftp("dev@build:2222"), "-P"),
+        for (command, flag, qos) in [
+            (ssh("dev@build:2222"), "-p", "IPQoS=lowdelay"),
+            (sftp("dev@build:2222"), "-P", "IPQoS=throughput"),
         ] {
             let args = command.unwrap().args;
             for option in [
@@ -265,6 +274,7 @@ mod tests {
                 "ConnectTimeout=10",
                 "ServerAliveInterval=15",
                 "ServerAliveCountMax=3",
+                qos,
             ] {
                 assert!(args.windows(2).any(|pair| pair == ["-o", option]));
             }

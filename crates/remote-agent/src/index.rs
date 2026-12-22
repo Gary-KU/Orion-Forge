@@ -255,21 +255,83 @@ struct Response {
     result: Result<ResultSet, String>,
 }
 
+const CLIENT_IDLE: Duration = Duration::from_secs(900);
+
+struct Wire {
+    #[cfg(not(test))]
+    inner: ToolProcess,
+    #[cfg(test)]
+    inner: TestWire,
+}
+
+#[cfg(test)]
+enum TestWire {
+    Process(ToolProcess),
+    Pipe(
+        mpsc::SyncSender<Vec<u8>>,
+        mpsc::Receiver<io::Result<Vec<u8>>>,
+    ),
+}
+
+impl Wire {
+    fn from_process(proc: ToolProcess) -> Self {
+        Self {
+            #[cfg(not(test))]
+            inner: proc,
+            #[cfg(test)]
+            inner: TestWire::Process(proc),
+        }
+    }
+    fn send(&self, bytes: Vec<u8>) -> io::Result<()> {
+        #[cfg(not(test))]
+        {
+            self.inner.send(bytes)
+        }
+        #[cfg(test)]
+        match &self.inner {
+            TestWire::Process(p) => p.send(bytes),
+            TestWire::Pipe(tx, _) => tx
+                .send(bytes)
+                .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "closed")),
+        }
+    }
+    fn recv(&self, timeout: Duration) -> io::Result<Vec<u8>> {
+        #[cfg(not(test))]
+        {
+            self.inner.recv(timeout)
+        }
+        #[cfg(test)]
+        match &self.inner {
+            TestWire::Process(p) => p.recv(timeout),
+            TestWire::Pipe(_, rx) => match rx.recv_timeout(timeout) {
+                Ok(res) => res,
+                Err(mpsc::RecvTimeoutError::Timeout) => Err(io::ErrorKind::TimedOut.into()),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Err(io::ErrorKind::UnexpectedEof.into())
+                }
+            },
+        }
+    }
+}
+
 struct Link {
-    process: ToolProcess,
-    project: ProjectRoot,
-    paths: Paths,
-    git_only: bool,
+    process: Wire,
+    host: String,
+    scope: Scope,
     last: Instant,
 }
+/// Separate read-only Git and semantic/index pipes so Git Graph or CWD follow
+/// never evicts a warm `clangd` / `jdtls` language pool on the remote host.
 #[derive(Default)]
 pub struct Client {
-    link: Option<Link>,
+    index_link: Option<Link>,
+    git_link: Option<Link>,
     id: u64,
 }
 impl Client {
     pub fn reset(&mut self) {
-        self.link = None;
+        self.index_link = None;
+        self.git_link = None;
     }
     pub fn request(
         &mut self,
@@ -280,51 +342,76 @@ impl Client {
     ) -> Result<ResultSet, String> {
         let spec =
             forge_remote::agent_command(project.host(), forge_remote::AgentOperation::Index)?;
-        let mut command = Command::new(spec.program);
-        command.args(spec.args);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        if !action.valid() || !action.accepts_paths(paths) {
+        let scope = Scope {
+            login: project.login().into(),
+            root: project.physical().into(),
+            paths: paths.clone(),
+        };
+        self.request_scoped(
+            project.host(),
+            scope,
+            action,
+            cancel,
+            || {
+                let mut command = Command::new(&spec.program);
+                command.args(&spec.args);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    command.creation_flags(0x08000000);
+                }
+                ToolProcess::spawn(&mut command)
+                    .map(Wire::from_process)
+                    .map_err(|_| OFFLINE.to_owned())
+            },
+        )
+    }
+
+    fn request_scoped(
+        &mut self,
+        host: &str,
+        scope: Scope,
+        action: Action,
+        cancel: impl Fn() -> bool,
+        spawn: impl FnOnce() -> Result<Wire, String>,
+    ) -> Result<ResultSet, String> {
+        if !action.valid() || !action.accepts_paths(&scope.paths) {
             return Err(INVALID.into());
         }
         if cancel() {
             return Err("已取消".into());
         }
         let git_only = action.git_only();
-        if self.link.as_ref().is_some_and(|l| {
-            &l.project != project
-                || &l.paths != paths
-                || l.git_only != git_only
-                || l.last.elapsed() >= Duration::from_secs(85)
+        let slot = if git_only {
+            &mut self.git_link
+        } else {
+            &mut self.index_link
+        };
+        if slot.as_ref().is_some_and(|l| {
+            l.host != host
+                || l.scope != scope
+                || l.last.elapsed() >= CLIENT_IDLE
         }) {
-            self.reset();
+            *slot = None;
         }
         let deadline = Instant::now() + Duration::from_secs(action.seconds());
         self.id = self.id.wrapping_add(1);
         let req = Request {
             version: VERSION,
             id: self.id,
-            scope: Scope {
-                login: project.login().into(),
-                root: project.physical().into(),
-                paths: paths.clone(),
-            },
+            scope: scope.clone(),
             action,
         };
         let bytes = serde_json::to_vec(&req).map_err(|_| INVALID)?;
         if bytes.len() > forge_tools::transport::MAX_FRAME {
             return Err("当前快照超出传输上限，未发送".into());
         }
-        let mut link = match self.link.take() {
+        let mut link = match slot.take() {
             Some(l) => l,
             None => Link {
-                process: ToolProcess::spawn(&mut command).map_err(|_| OFFLINE)?,
-                project: project.clone(),
-                paths: paths.clone(),
-                git_only,
+                process: spawn()?,
+                host: host.to_owned(),
+                scope,
                 last: Instant::now(),
             },
         };
@@ -356,7 +443,11 @@ impl Client {
             return Err(INVALID.into());
         }
         link.last = Instant::now();
-        self.link = Some(link);
+        if git_only {
+            self.git_link = Some(link);
+        } else {
+            self.index_link = Some(link);
+        }
         reply.result
     }
 }
@@ -465,7 +556,9 @@ impl Server {
                 return crate::git::local(root, query, cancel).map(ResultSet::Git);
             }
             Action::Probe => {
-                *self = Self::default();
+                // Refresh discovered tool locations without tearing down a warm
+                // clangd/jdtls session whose binary and compile database match.
+                self.resolved.clear();
                 return Ok(ResultSet::Probe(Box::new(toolchain::probe(
                     Path::new(&s.login),
                     root,
