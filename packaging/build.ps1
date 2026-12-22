@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][string] $ChineseFile,
     [Parameter(Mandatory)][string] $OutputDir,
     [string] $ClangdBundleDir,
-    [string] $CtagsBundleDir
+    [string] $CtagsBundleDir,
+    [string] $ConPtyDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,6 +28,12 @@ $installer = Join-Path $OutputDir "ForgeTerm-Setup-$version-x64.exe"
 
 $payloadHash = (Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash
 $bundleArgs = @()
+if ($ConPtyDir) {
+    . "$PSScriptRoot/conpty.ps1"
+    $ConPtyDir = Get-ForgeConPtyDirectory $ConPtyDir
+    Assert-ForgeConPtyDirectory $ConPtyDir
+    $bundleArgs += "/DConPtyDir=$ConPtyDir"
+}
 if ($ClangdBundleDir -or $CtagsBundleDir) {
     . "$PSScriptRoot/bundle.ps1"
     $bundleArgs += '/DWithTools=1'

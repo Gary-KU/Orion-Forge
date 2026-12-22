@@ -12,6 +12,8 @@ mod telnet;
 mod timing;
 #[cfg(windows)]
 mod win_pipe;
+#[cfg(windows)]
+mod win_pty;
 pub use cwd::CommandResult;
 pub use keywords::{KeywordColor, KeywordRule, Keywords};
 pub use open::{OpenKind, OpenTarget};
@@ -33,7 +35,9 @@ use alacritty_terminal::{
     term::{Config, Osc52, TermMode},
     vte::ansi::{ClearMode, Handler, Processor, Rgb},
 };
-use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{ChildKiller, MasterPty, PtySize};
+#[cfg(not(windows))]
+use portable_pty::{CommandBuilder, native_pty_system};
 use std::{
     io::{ErrorKind, Read, Write},
     path::Path,
@@ -475,11 +479,17 @@ impl Terminal {
             return Err("不支持的 TERM 类型".into());
         }
         let size = Size::bounded(grid.0, grid.1);
-        let pair = native_pty_system()
-            .openpty(size.pty())
-            .map_err(|e| e.to_string())?;
-        let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-        let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        let master = win_pty::Master::open(size.pty()).map_err(|e| e.to_string())?;
+        #[cfg(not(windows))]
+        let (master, slave) = {
+            let pair = native_pty_system()
+                .openpty(size.pty())
+                .map_err(|e| e.to_string())?;
+            (pair.master, pair.slave)
+        };
+        let reader = master.try_clone_reader().map_err(|e| e.to_string())?;
+        let mut writer = master.take_writer().map_err(|e| e.to_string())?;
         let (sender, rx) = sync_channel::<Vec<u8>>(128);
         let pending = Arc::new(AtomicUsize::new(0));
         let input = Input {
@@ -493,11 +503,19 @@ impl Terminal {
         }
         let outgoing = Arc::downgrade(&screen);
         let stream = screen.clone();
+        #[cfg(windows)]
+        let wake_writer = input.sender.clone();
         thread::Builder::new()
             .name("pty-read".into())
             .spawn(move || {
                 #[cfg(windows)]
-                stream.read_pty(reader);
+                {
+                    stream.read_pty(reader);
+                    // Keeping an exited tab preserves its Input sender. Release
+                    // the sleeping writer on EOF anyway. A full queue already
+                    // guarantees the receiver will observe the exit flag.
+                    let _ = wake_writer.try_send(Vec::new());
+                }
                 #[cfg(not(windows))]
                 stream.read(reader, true);
             })
@@ -507,6 +525,13 @@ impl Terminal {
             .spawn(move || {
                 for data in rx {
                     pending.fetch_sub(data.len(), Ordering::Relaxed);
+                    #[cfg(windows)]
+                    if outgoing
+                        .upgrade()
+                        .is_none_or(|s| s.exited.load(Ordering::Acquire))
+                    {
+                        break;
+                    }
                     if writer
                         .write_all(&data)
                         .and_then(|_| writer.flush())
@@ -521,23 +546,32 @@ impl Terminal {
             })
             .map_err(|e| e.to_string())?;
 
-        let mut cmd = CommandBuilder::new(program);
-        cmd.args(args);
-        cmd.cwd(cwd);
-        cmd.env("TERM", term);
-        if term == Self::DEFAULT_TERM {
-            cmd.env("COLORTERM", "truecolor");
-        } else {
-            // Do not advertise true color to programs in compatibility modes.
-            cmd.env_remove("COLORTERM");
-        }
-        let mut child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| format!("{program}: {e:#}"))?;
-        drop(pair.slave);
+        #[cfg(windows)]
+        let mut child = master
+            .spawn(program, args, cwd, term)
+            .map_err(|e| format!("{program}: {e}"))?;
+        #[cfg(windows)]
+        let master: Box<dyn MasterPty + Send> = Box::new(master);
+        #[cfg(not(windows))]
+        let mut child = {
+            let mut cmd = CommandBuilder::new(program);
+            cmd.args(args);
+            cmd.cwd(cwd);
+            cmd.env("TERM", term);
+            if term == Self::DEFAULT_TERM {
+                cmd.env("COLORTERM", "truecolor");
+            } else {
+                // Do not advertise true color to programs in compatibility modes.
+                cmd.env_remove("COLORTERM");
+            }
+            let child = slave
+                .spawn_command(cmd)
+                .map_err(|e| format!("{program}: {e:#}"))?;
+            drop(slave);
+            child
+        };
         let mut killer = child.clone_killer();
-        let master = Arc::new(Mutex::new(Some(pair.master)));
+        let master = Arc::new(Mutex::new(Some(master)));
         let handle = master.clone();
         // ConPTY can wait for the output pipe to drain on close. Close it in
         // the reaper while the reader is still alive, never on the UI thread.

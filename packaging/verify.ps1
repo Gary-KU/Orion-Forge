@@ -4,12 +4,18 @@ param(
     [Parameter(Mandatory)][string] $Setup,
     [Parameter(Mandatory)][string] $Executable,
     [Parameter(Mandatory)][string] $WorkDir,
-    [switch] $SmokeTest
+    [switch] $SmokeTest,
+    [string] $ConPtyDir
 )
 
 $ErrorActionPreference = 'Stop'
 $Setup = (Get-Item -LiteralPath $Setup).FullName
 $Executable = (Get-Item -LiteralPath $Executable).FullName
+if ($ConPtyDir) {
+    . "$PSScriptRoot/conpty.ps1"
+    $ConPtyDir = Get-ForgeConPtyDirectory $ConPtyDir
+    Assert-ForgeConPtyDirectory $ConPtyDir
+}
 $allowedRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp\eda_work'
 function Get-VerificationDirectory([string] $Path) {
     $dir = Get-Item -LiteralPath $Path -Force
@@ -82,6 +88,13 @@ try {
         $expected["docs/licenses/$file"] = "$PSScriptRoot/../docs/licenses/$file"
     }
     Assert-VerificationTree (Get-Item -LiteralPath (Get-VerificationDirectory $destination))
+    if ($ConPtyDir) {
+        Assert-ForgeConPtyDirectory $destination
+        foreach ($file in (Get-ForgeConPtyHashes).Keys) {
+            $expected[$file] = Join-Path $ConPtyDir $file
+        }
+        Write-Output 'verified_conpty=1.24.261001001 arch=x64 licenses=2'
+    }
     $actual = @(Get-ChildItem -LiteralPath $destination -Recurse -File -Force)
     if ($actual.Count -ne $expected.Count) { throw "Unexpected file count $($actual.Count)" }
     foreach ($file in $expected.Keys) {

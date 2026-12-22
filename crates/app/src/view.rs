@@ -638,6 +638,8 @@ impl Workspace {
 }
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(windows)]
+        self.output_paint.begin_frame();
         self.grid_batches.borrow_mut().begin(
             window.scale_factor(),
             self.visible().iter().flatten().count(),

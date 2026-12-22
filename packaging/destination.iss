@@ -246,6 +246,13 @@ begin
     Ordinary(Root + 'docs\licenses\packages.csv', False) and
     Ordinary(Root + 'docs\licenses\files.csv', False) and
     Ordinary(Root + 'docs\licenses\README.md', False);
+#ifdef ConPtyDir
+  Result := Result and Ordinary(Root + 'conpty.dll', False) and
+    Ordinary(Root + 'OpenConsole.exe', False) and
+    Ordinary(Root + 'docs\licenses\conpty', True) and
+    Ordinary(Root + 'docs\licenses\conpty\LICENSE.txt', False) and
+    Ordinary(Root + 'docs\licenses\conpty\ThirdPartyNotices.md', False);
+#endif
 end;
 
 function EmptyDirectory(const Dir: String): Boolean;

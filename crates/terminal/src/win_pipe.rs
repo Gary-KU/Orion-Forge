@@ -1,217 +1,73 @@
-//! ConPTY exposes a blocking Read, not a pipe handle that can be polled.
-//! Keep ordinary echoes on the reader. During a burst, overlap reads with
-//! parsing using four recycled buffers. Never wait for more input under Term.
+//! One blocking ConPTY reader owns the reusable bytes, observer and parser.
+//! Never hold the grid lock across a pipe read, a log write or a UI wake.
 use super::{Processor, READ_FAILED, Screen, cwd, serial_log};
 use std::{
-    io::{self, ErrorKind, Read},
-    sync::{atomic::Ordering, mpsc::sync_channel},
-    thread,
-    time::{Duration, Instant},
+    io::{ErrorKind, Read},
+    sync::atomic::Ordering,
+    time::Instant,
 };
 
-type Parser = Processor<alacritty_terminal::vte::ansi::StdSyncHandler>;
-const BLOCK: usize = 64 * 1024;
-const SLOTS: usize = 4;
-const BURST: usize = 16 * 1024;
-const BURST_WINDOW: Duration = Duration::from_micros(500);
-const LOCK_BUDGET: Duration = Duration::from_micros(750);
-const IDLE: Duration = Duration::from_secs(1);
-
-#[derive(Default)]
-struct Packet {
-    bytes: Vec<u8>,
-    count: usize,
-    signal: bool,
-    received: Option<Instant>,
-}
-
-// A hidden tab can remain dirty for hours. Count only closely spaced reads.
-// Do not pay for another worker when the console host is the slower producer.
-#[derive(Default)]
-struct BurstWindow {
-    start: Option<Instant>,
-    bytes: usize,
-}
-
-impl BurstWindow {
-    fn observe(&mut self, busy: bool, now: Instant, n: usize) -> bool {
-        if !busy
-            || self
-                .start
-                .is_none_or(|t| now.duration_since(t) > BURST_WINDOW)
-        {
-            self.start = Some(now);
-            self.bytes = 0;
-        }
-        self.bytes += n;
-        busy && self.bytes >= BURST
-    }
-}
-
-#[derive(Default)]
-struct Reader {
-    observer: cwd::Observer,
-    attached: bool,
-}
-
-impl Reader {
-    fn next(
-        &mut self,
-        screen: &Screen,
-        source: &mut impl Read,
-        packet: &mut Packet,
-    ) -> io::Result<bool> {
-        packet.bytes.resize(BLOCK, 0);
-        packet.count = loop {
-            match source.read(&mut packet.bytes) {
-                Ok(0) => return Ok(false),
-                Ok(n) => break n,
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(e) if e.kind() == ErrorKind::BrokenPipe => return Ok(false),
-                Err(e) => return Err(e),
-            }
-        };
-        packet.received = screen.timing.enabled().then(Instant::now);
-        let bytes = &packet.bytes[..packet.count];
-        // Tap each read at receipt, never replay queued pre-recording data.
-        // Only restore the framing of a control string already in progress.
-        if let Some(log) = screen.log() {
-            let stamp = serial_log::now_millis();
-            if !self.attached {
-                let prefix = self.observer.control_prefix();
-                if !prefix.is_empty() {
-                    log.receive(prefix);
-                }
-                self.attached = true;
-            }
-            log.receive_at(bytes, stamp);
-        }
-        packet.signal = screen.observe(&mut self.observer, bytes);
-        Ok(true)
-    }
-}
+const BLOCK: usize = 128 * 1024;
 
 impl Screen {
     pub(super) fn read_pty(&self, mut source: impl Read + Send) {
-        let mut parser = Parser::new();
-        let result = self.pump(&mut source, &mut parser);
+        let mut buf = vec![0; BLOCK];
+        let mut parser = Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
+        let mut observer = cwd::Observer::default();
+        let mut attached = false;
+        let failed = loop {
+            let count = match source.read(&mut buf) {
+                Ok(0) => break false,
+                Ok(n) => n,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                // ConPTY closes its output pipe on a normal child exit.
+                Err(e) if e.kind() == ErrorKind::BrokenPipe => break false,
+                Err(_) => break true,
+            };
+            let received = self.timing.enabled().then(Instant::now);
+            let bytes = &buf[..count];
+            if let Some(log) = self.log() {
+                let stamp = serial_log::now_millis();
+                // A recording can start halfway through a control string.
+                // Transfer its framing only, never its previous payload.
+                if !attached {
+                    let prefix = observer.control_prefix();
+                    if !prefix.is_empty() {
+                        log.receive(prefix);
+                    }
+                    attached = true;
+                }
+                log.receive_at(bytes, stamp);
+            }
+            let signal = self.observe(&mut observer, bytes);
+            {
+                let mut term = self.term.lock().unwrap();
+                if let Some(at) = received {
+                    self.timing.received(at);
+                }
+                parser.advance(&mut *term, bytes);
+            }
+            self.mark_output(signal);
+        };
         parser.stop_sync(&mut *self.term.lock().unwrap());
-        if result.is_err() && !self.exited.load(Ordering::Acquire) {
+        if failed && !self.exited.load(Ordering::Acquire) {
             self.errors.fetch_or(READ_FAILED, Ordering::Release);
         }
         self.finish();
     }
-
-    fn pump(&self, source: &mut impl Read, parser: &mut Parser) -> io::Result<()> {
-        let mut reader = Reader::default();
-        let mut packet = Packet::default();
-        let mut pending = BurstWindow::default();
-        let mut parallel = true;
-        while reader.next(self, source, &mut packet)? {
-            let busy = self.dirty.load(Ordering::Acquire);
-            let hot = parallel && pending.observe(busy, Instant::now(), packet.count);
-            let _ = self.parse_batch(parser, &packet, || None);
-            if hot {
-                match self.burst(source, parser, &mut reader, &mut packet)? {
-                    BurstEnd::Eof => break,
-                    BurstEnd::Idle => pending = BurstWindow::default(),
-                    BurstEnd::NoWorker => parallel = false,
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn parse_batch<'a>(
-        &self,
-        parser: &mut Parser,
-        first: &Packet,
-        mut next: impl FnMut() -> Option<&'a mut Packet>,
-    ) -> [Option<&'a mut Packet>; SLOTS - 1] {
-        let mut consumed = [const { None }; SLOTS - 1];
-        let mut term = self.term.lock().unwrap();
-        if let Some(at) = first.received {
-            self.timing.received(at);
-        }
-        let mut signal = first.signal;
-        let start = Instant::now();
-        parser.advance(&mut *term, &first.bytes[..first.count]);
-        for slot in &mut consumed {
-            if signal || !self.dirty.load(Ordering::Acquire) || start.elapsed() >= LOCK_BUDGET {
-                break;
-            }
-            let Some(packet) = next() else { break };
-            parser.advance(&mut *term, &packet.bytes[..packet.count]);
-            signal |= packet.signal;
-            *slot = Some(packet);
-        }
-        drop(term);
-        self.mark_output(signal);
-        consumed
-    }
-
-    fn burst(
-        &self,
-        source: &mut impl Read,
-        parser: &mut Parser,
-        reader: &mut Reader,
-        first: &mut Packet,
-    ) -> io::Result<BurstEnd> {
-        let mut extra: [Packet; SLOTS - 1] = std::array::from_fn(|_| Packet::default());
-        thread::scope(|scope| {
-            let (send, ready) = sync_channel::<&mut Packet>(SLOTS);
-            let (recycle, free) = sync_channel(SLOTS);
-            for slot in std::iter::once(first).chain(&mut extra) {
-                recycle.send(slot).unwrap();
-            }
-            let worker =
-                thread::Builder::new()
-                    .name("pty-vt".into())
-                    .spawn_scoped(scope, move || {
-                        while let Ok(packet) = ready.recv() {
-                            let batch = self.parse_batch(parser, packet, || ready.try_recv().ok());
-                            // The reader can exit with packets still outstanding.
-                            // Continue draining even if the free list has closed.
-                            let _ = recycle.send(packet);
-                            for packet in batch.into_iter().flatten() {
-                                let _ = recycle.send(packet);
-                            }
-                        }
-                    });
-            if worker.is_err() {
-                return Ok(BurstEnd::NoWorker);
-            }
-            // Exiting this scope closes send, drains ready and joins the VT
-            // worker before the parser is used again, including after errors.
-            while let Ok(packet) = free.recv() {
-                let start = Instant::now();
-                if !reader.next(self, source, packet)? {
-                    return Ok(BurstEnd::Eof);
-                }
-                let idle = start.elapsed() >= IDLE;
-                if send.send(packet).is_err() {
-                    break;
-                }
-                if idle {
-                    return Ok(BurstEnd::Idle);
-                }
-            }
-            Err(io::Error::other("PTY parser disconnected"))
-        })
-    }
-}
-
-enum BurstEnd {
-    Eof,
-    Idle,
-    NoWorker,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Frame, Input, SerialLog, Size};
-    use std::sync::{Arc, mpsc::Receiver};
+    use std::{
+        io,
+        sync::{
+            Arc,
+            mpsc::{Receiver, sync_channel},
+        },
+    };
 
     fn setup() -> (Arc<Screen>, Receiver<Vec<u8>>, async_channel::Receiver<()>) {
         let (sender, replies) = sync_channel(8);
@@ -226,18 +82,42 @@ mod tests {
     }
 
     #[test]
-    fn sparse_hidden_output_does_not_trigger_parallel_read_ahead() {
-        let mut window = BurstWindow::default();
-        let mut now = Instant::now();
-        for _ in 0..256 {
-            now += Duration::from_millis(1);
-            assert!(!window.observe(true, now, BURST / 2));
+    fn hidden_output_reuses_one_buffer_and_leaves_grid_unlocked_during_read() {
+        struct Probe {
+            screen: Arc<Screen>,
+            address: Option<usize>,
+            reads: usize,
         }
-        assert!(!window.observe(false, now, BURST / 4));
-        assert!(!window.observe(true, now, BURST / 4));
-        assert!(window.observe(true, now + BURST_WINDOW, BURST / 2));
-        assert!(!window.observe(true, now + BURST_WINDOW * 3, 1));
-        assert!(window.observe(true, now + BURST_WINDOW * 4, BLOCK));
+        impl Read for Probe {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                assert!(self.screen.term.try_lock().is_ok());
+                assert_eq!(buf.len(), 128 * 1024);
+                let address = buf.as_ptr() as usize;
+                assert_eq!(*self.address.get_or_insert(address), address);
+                self.reads += 1;
+                match self.reads {
+                    1 => {
+                        buf.fill(0);
+                        Ok(buf.len())
+                    }
+                    2..=257 => {
+                        buf[0] = b'a';
+                        Ok(1)
+                    }
+                    _ => Ok(0),
+                }
+            }
+        }
+        let (screen, _replies, wake) = setup();
+        screen.read_pty(Probe {
+            screen: screen.clone(),
+            address: None,
+            reads: 0,
+        });
+        assert!(screen.dirty.load(Ordering::Acquire));
+        assert!(wake.is_empty());
+        let frame = Frame::capture(&screen.term.lock().unwrap(), true);
+        assert_eq!(frame.selected_text((0, 0), (3, 16)), "a".repeat(256));
     }
 
     #[test]
@@ -275,9 +155,9 @@ mod tests {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
                 if self.1 > 0 {
                     self.1 -= 1;
-                    // A whole burst forces the parallel path even in debug.
-                    buf[..BURST].fill(0);
-                    return Ok(BURST);
+                    // Alternate full reads with single-byte control fragments.
+                    buf.fill(0);
+                    return Ok(buf.len());
                 }
                 if let Some((&first, tail)) = self.0.split_first() {
                     self.0 = tail;

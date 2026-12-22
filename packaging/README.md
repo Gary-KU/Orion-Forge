@@ -50,14 +50,39 @@ $exe = "$project\ForgeTerm.exe"
 $release = "$work\release"
 New-Item -ItemType Directory -Path $release
 & "$project\packaging\build.ps1" -Executable $exe -Iscc "$work\iscc\tools\ISCC.exe" -ChineseFile "$work\ChineseSimplified.isl" -OutputDir $release
-& "$project\packaging\verify.ps1" -Setup "$release\ForgeTerm-Setup-0.13.1-x64.exe" -Executable $exe -WorkDir $work -SmokeTest
+$setup = Get-ChildItem -LiteralPath $release -Filter 'ForgeTerm-Setup-*-x64.exe' -File
+& "$project\packaging\verify.ps1" -Setup $setup.FullName -Executable $exe -WorkDir $work -SmokeTest
 ~~~
 
 安装器使用仓库内的 `ForgeTerm.ico`、`ForgeTerm.png` 和 `wizard.png`。如需重新生成图标和插图，请用 `rustc --edition=2024 -O` 编译 [icon.rs](icon.rs)，将目标目录传给生成的程序。浅色与深色模式使用同一套安装向导图片。
 
+## 可选的 Windows x64 ConPTY
+
+单独运行 `ForgeTerm.exe` 时使用系统 ConPTY。需要随包宿主时，先从 [NuGet.org](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.24.261001001) 取得微软的 x64 组件。准备脚本仅读取本地包，按白名单提取两个文件，验证四份材料的哈希，拒绝覆盖不匹配的已有文件。只需下载一次，随后的构建和验证可离线完成。
+
+~~~powershell
+$package = "$work\microsoft.windows.console.conpty.1.24.261001001.nupkg"
+Invoke-WebRequest -Uri 'https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/1.24.261001001/microsoft.windows.console.conpty.1.24.261001001.nupkg' -OutFile $package
+$conpty = "$work\conpty-x64"
+& "$project\packaging\prepare-conpty.ps1" -Package $package -OutputDir $conpty
+& "$project\packaging\build.ps1" -Executable $exe -Iscc "$work\iscc\tools\ISCC.exe" -ChineseFile "$work\ChineseSimplified.isl" -OutputDir $release -ConPtyDir $conpty
+$setup = Get-ChildItem -LiteralPath $release -Filter 'ForgeTerm-Setup-*-x64.exe' -File
+& "$project\packaging\verify.ps1" -Setup $setup.FullName -Executable $exe -WorkDir $work -SmokeTest -ConPtyDir $conpty
+~~~
+
+| 来源 / 随包路径 | SHA-256 |
+| --- | --- |
+| NuGet.org 1.24.261001001 包 | `4D6AADDC1D2385C9F5897DF28F33879F699F8F2783315D5204CF3D8C3616AC5F` |
+| `runtimes/win-x64/native/conpty.dll` → `conpty.dll` | `5AFEA6C9480E2C7DFD195376DD10996B0AE25CDC6F014E6247FD8AEDC8C34852` |
+| `build/native/runtimes/x64/OpenConsole.exe` → `OpenConsole.exe` | `6F8E68DEC4E8E5E15A54ECC8AFA127B0E62139EDC004FFBB4892125FF01D5737` |
+
+许可取自微软[同次发布](https://github.com/microsoft/terminal/releases/tag/v1.24.12741.0)的 [MIT LICENSE](https://github.com/microsoft/terminal/blob/7ff11ee107c984e236960ec948b450ccbc10187b/LICENSE) 和 [NOTICE.md](https://github.com/microsoft/terminal/blob/7ff11ee107c984e236960ec948b450ccbc10187b/NOTICE.md)，换行统一为 LF，在 `docs/licenses/conpty` 下分发。四个文件的校验值见 [conpty.ps1](conpty.ps1)。随包版验证通过时输出 `verified_files=11`。省略 `-ConPtyDir` 时只打包基础文件，不会清理已有安装目录中的辅助程序。
+
+开发时可把 `-OutputDir` 指向 EXE 所在目录。比较系统和随包宿主时，请分别使用独立的干净目录。[基准脚本](../benchmarks/terminal-compare.ps1) 仅读取待测 EXE 同级的双文件，缺一个或哈希不符都会停止，并检查实际启动的宿主路径。
+
 ## 选择附带的 Linux 工具
 
-不传工具参数时，安装器只包含上面的七个文件。传入 `-ClangdBundleDir` 或 `-CtagsBundleDir` 后，只有对应的工具进入安装包。安装向导默认不勾选任何工具，勾选仅将文件放进本机 `{app}\tools`。安装器不发起 SSH 连接。已存在同名非空目录时，请取消该组件或先移走旧包。
+传入 `-ClangdBundleDir` 或 `-CtagsBundleDir` 后，只有对应的工具进入安装包。安装向导默认不勾选任何工具，勾选仅将文件放进本机 `{app}\tools`。安装器不发起 SSH 连接。已存在同名非空目录时，请取消该组件或先移走旧包。
 
 也可以直接放置便携目录。按远端架构选择 `x86_64` 或 `aarch64`，与 Windows 本机架构无关。ForgeTerm 先找配置目录下的 `tools`，再找 EXE 同级的 `tools`。同名覆盖包损坏时会提示错误，避免静默换包。
 
@@ -98,7 +123,7 @@ $build = @{
 
 远端须为非 root Linux 账号，具备匹配的 `forge-remote-agent --install-stdio`、SFTP、`/proc`、`openat2` 和禁止覆盖的原子改名能力。登录目录须与 SSH、SFTP 的物理登录路径及 HOME 一致。确认后本地重新校验并固定文件快照，上传到 `~/.local/share/forgeterm/tools/.staging-…`。请为暂存与发布预留约两倍包大小的磁盘空间。远端逐文件复核，入口权限为 0700，原子发布到 `<工具>/<版本>` 后执行限时自检。仅自检成功才写入托管记录。普通失败会清理暂存，异常断电或网络中断导致结果未知时先重新检查。卸载限于清单和内容均未变化的托管版本，不移除系统工具或工程文件。
 
-可用上文的解包模式验证选择行为。在独立空目录中省略 `/COMPONENTS` 应只有七个文件。加入 `/COMPONENTS=main,clangd,ctags` 解包后，用 `Read-ForgeToolManifest -Directory <工具目录> -Name clangd` 或 `-Name ctags` 校验各自内容。
+可用上文的解包模式验证选择行为。在独立空目录中省略 `/COMPONENTS` 时，基础版应有七个文件，附带 ConPTY 时为十一个。加入 `/COMPONENTS=main,clangd,ctags` 解包后，用 `Read-ForgeToolManifest -Directory <工具目录> -Name clangd` 或 `-Name ctags` 校验各自内容。
 
 ## 验证边界
 

@@ -1,9 +1,8 @@
 //! GPUI on Windows invalidates each window from its VSync thread. A quiet
 //! terminal can otherwise wait an entire refresh before the first WM_PAINT.
-//! Invalidate asynchronously on the leading edge only. GPUI still decides
-//! whether to draw, owns presentation and coalesces the whole window.
+//! Issue at most one asynchronous invalidation per workspace render. GPUI
+//! still decides whether to draw and owns presentation.
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::time::{Duration, Instant};
 use windows_sys::Win32::{
     Foundation::HWND,
     Graphics::Gdi::InvalidateRect,
@@ -12,7 +11,7 @@ use windows_sys::Win32::{
 
 pub(crate) struct OutputPaint {
     hwnd: isize,
-    last: Option<Instant>,
+    pending: bool,
 }
 
 impl OutputPaint {
@@ -21,31 +20,36 @@ impl OutputPaint {
             Ok(RawWindowHandle::Win32(w)) => w.hwnd.get(),
             _ => 0,
         };
-        Self { hwnd, last: None }
+        Self {
+            hwnd,
+            pending: false,
+        }
     }
 
-    fn leading(&mut self, now: Instant) -> bool {
-        // Restart the quiet period on *every* wake, including suppressed ones.
-        self.last
-            .replace(now)
-            .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(20))
+    pub(crate) fn begin_frame(&mut self) {
+        self.pending = false;
     }
 
     pub(crate) fn wake(&mut self) {
-        if self.hwnd == 0 || !self.leading(Instant::now()) {
-            return;
-        }
-        let window = self.hwnd as HWND;
-        let mut owner = 0;
-        // SAFETY: window is the borrowed top-level HWND of this workspace.
-        // User32 validates it. Never pass a null HWND (all windows), draw
-        // synchronously, erase the background, or wake a hidden window.
-        unsafe {
-            GetWindowThreadProcessId(window, &mut owner);
-            if owner == std::process::id() && IsWindowVisible(window) != 0 && IsIconic(window) == 0
-            {
-                InvalidateRect(window, std::ptr::null(), 0);
+        self.request(|window| {
+            let mut owner = 0;
+            // SAFETY: request rejects the null HWND (all windows). User32
+            // checks the borrowed workspace handle. Do not draw synchronously,
+            // erase the background or wake an invisible/minimized window.
+            unsafe {
+                GetWindowThreadProcessId(window, &mut owner);
+                owner == std::process::id()
+                    && IsWindowVisible(window) != 0
+                    && IsIconic(window) == 0
+                    && InvalidateRect(window, std::ptr::null(), 0) != 0
             }
+        });
+    }
+
+    fn request(&mut self, invalidate: impl FnOnce(HWND) -> bool) {
+        if !self.pending && self.hwnd != 0 {
+            // Hidden windows and failed requests must not consume the slot.
+            self.pending = invalidate(self.hwnd as HWND);
         }
     }
 }
@@ -55,17 +59,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn continuous_output_never_requests_extra_frames_after_the_first() {
+    fn split_panes_share_one_request_until_render() {
+        let mut gate = OutputPaint {
+            hwnd: 1,
+            pending: false,
+        };
+        let mut calls = 0;
+        for frame in 1..=1000 {
+            for _pane in 0..4 {
+                gate.request(|_| {
+                    calls += 1;
+                    true
+                });
+            }
+            assert_eq!(calls, frame);
+            gate.begin_frame();
+            assert!(!gate.pending);
+        }
+    }
+
+    #[test]
+    fn output_after_snapshot_can_wake_again_without_a_quiet_period() {
+        let mut gate = OutputPaint {
+            hwnd: 1,
+            pending: false,
+        };
+        gate.request(|_| true);
+        gate.request(|_| panic!("duplicate before drawing"));
+        gate.begin_frame();
+        // A dirty edge raised after pull_frame is delivered on the next
+        // foreground turn, even if packets were only microseconds apart.
+        gate.request(|_| true);
+        assert!(gate.pending);
+        gate.request(|_| panic!("duplicate after drawing"));
+        gate.begin_frame();
+        gate.begin_frame();
+        assert!(!gate.pending);
+    }
+
+    #[test]
+    fn hidden_or_failed_request_can_retry_and_null_never_invalidates() {
         let mut gate = OutputPaint {
             hwnd: 0,
-            last: None,
+            pending: false,
         };
-        let mut now = Instant::now();
-        assert!(gate.leading(now));
-        for _ in 0..1000 {
-            now += Duration::from_millis(16);
-            assert!(!gate.leading(now));
-        }
-        assert!(gate.leading(now + Duration::from_millis(25)));
+        gate.request(|_| panic!("null HWND would invalidate all windows"));
+        gate.hwnd = 1;
+        gate.request(|_| false);
+        assert!(!gate.pending);
+        gate.request(|_| true);
+        assert!(gate.pending);
     }
 }

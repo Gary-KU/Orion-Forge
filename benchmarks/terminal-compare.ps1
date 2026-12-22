@@ -51,10 +51,50 @@ function Expand-ProbePackage($Zip,$Expected,$Subfolder,$Filename) {
     return $entries[0].FullName
 }
 
+function Copy-ProbeForgeTerm([string]$Executable) {
+    # Stage only this EXE and its exact adjacent pair. In particular, never
+    # recurse into the extracted Windows Terminal or WezTerm directories.
+    $exe = Get-Item -LiteralPath $Executable
+    $source = Get-ForgeConPtyDirectory $exe.DirectoryName
+    $files = Get-ForgeConPtyHashes -BinariesOnly
+    $present = @($files.Keys | Where-Object { Test-Path -LiteralPath (Join-Path $source $_) })
+    if ($present.Count) { Assert-ForgeConPtyDirectory $source -BinariesOnly }
+    $dir = (New-Item -ItemType Directory -Path (Join-Path $root 'ft')).FullName
+    $target = Join-Path $dir 'ForgeTerm.exe'
+    [IO.File]::Copy($exe.FullName, $target)
+    foreach ($file in $present) {
+        [IO.File]::Copy((Join-Path $source $file), (Join-Path $dir $file))
+    }
+    if ($present.Count) { Assert-ForgeConPtyDirectory $dir -BinariesOnly }
+    return $target
+}
+
+function Assert-ProbeForgeHost($Process) {
+    # A successful LoadLibrary alone does not prove CreatePseudoConsole used
+    # this host. A policy failure can legitimately fall back to system ConPTY.
+    $dir = Split-Path -LiteralPath $Process.Path
+    $dll = Join-Path $dir 'conpty.dll'
+    $hostExe = Join-Path $dir 'OpenConsole.exe'
+    $modules = @($Process.Modules | Where-Object ModuleName -EQ 'conpty.dll')
+    $hosts = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($Process.Id) AND Name='OpenConsole.exe'")
+    if (Test-Path -LiteralPath $dll) {
+        if ($modules.Count -ne 1 -or $modules[0].FileName -ne $dll -or
+            $hosts.Count -ne 1 -or $hosts[0].ExecutablePath -ne $hostExe) {
+            throw 'Bundled ConPTY is not running from the private ForgeTerm folder'
+        }
+        Write-Host "ForgeTerm ConPTY=1.24.261001001 host=$hostExe"
+    } else {
+        if ($hosts.Count -or @($modules | Where-Object FileName -NE "$env:SystemRoot\System32\conpty.dll").Count) {
+            throw 'Unexpected private ConPTY in system run'
+        }
+        Write-Host 'ForgeTerm ConPTY=system'
+    }
+}
+
 function Start-ProbeWindow([string]$Name,[string]$Exe,[string[]]$Arguments) {
     $launch = @{FilePath=$Exe; WorkingDirectory=$root; PassThru=$true}
     if ($Arguments) { $launch.ArgumentList = $Arguments }
-    if ($Name -eq 'wind') { $launch.WorkingDirectory = Split-Path $Exe }
+    if ($Name -in 'wind','ft') { $launch.WorkingDirectory = Split-Path $Exe }
     if ($Name -eq 'ft' -and $env:FORGETERM_FRAME_TIMING -eq '1') {
         # Separate diagnostic run only. Never intermix it with the latency samples.
         $launch.RedirectStandardError = Join-Path $root 'ft-frame-us.log'
@@ -69,6 +109,7 @@ function Start-ProbeWindow([string]$Name,[string]$Exe,[string[]]$Arguments) {
     }
     Start-Sleep -Milliseconds 900
     if ($proc.Path -ne $Exe -or !$proc.MainWindowHandle) { throw "Unexpected process for $Name" }
+    if ($Name -eq 'ft') { Assert-ProbeForgeHost $proc }
     if ($Name -eq 'wind') {
         if ($ExpandStockWindDock) {
             # Only for unmodified 2.7.0, 100% display scaling. Target this new HWND only.
@@ -149,7 +190,11 @@ try {
     $env:APPDATA=Join-Path $root 'AppData'
     $env:LOCALAPPDATA=Join-Path $root 'Local'
     [void](New-Item -ItemType Directory -Path $env:APPDATA,$env:LOCALAPPDATA,$env:FORGETERM_CONFIG_DIR,(Join-Path $root 'wind-profile'))
-    if ($ForgeTerm) { $windows.Add((Start-ProbeWindow 'ft' (Resolve-Path -LiteralPath $ForgeTerm).Path @('--bench-cmd'))) }
+    if ($ForgeTerm) {
+        . "$PSScriptRoot/../packaging/conpty.ps1"
+        $ft = Copy-ProbeForgeTerm $ForgeTerm
+        $windows.Add((Start-ProbeWindow 'ft' $ft @('--bench-cmd')))
+    }
     if ($WindowsTerminalZip) { $windows.Add((Start-ProbeWindow 'wt' $wt @('-w','new','new-tab','cmd.exe','/D'))) }
     if ($WezTermZip) { $windows.Add((Start-ProbeWindow 'wez' $wez @('--skip-config','start','--always-new-process','--','cmd.exe','/D'))) }
     if ($WindTermZip) { $windows.Add((Start-ProbeWindow 'wind' $wind @())) }

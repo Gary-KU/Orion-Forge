@@ -186,7 +186,18 @@ impl Workspace {
             spec
         };
         let result = spec.and_then(|cmd| {
-            Terminal::spawn_with_term(&cmd.program, &cmd.args, &self.cwd, self.grid, term, ssh)
+            let cwd = self.cwd.as_path();
+            // Native CreateProcessW needs a valid local start directory even
+            // for SSH/SFTP. Preserve remote reconnect after a local project
+            // disappears. launch_local_at still rejects stale local roots.
+            #[cfg(windows)]
+            let fallback = (reconnect.is_some() && !cwd.is_dir())
+                .then(|| std::env::var_os("USERPROFILE").map(std::path::PathBuf::from))
+                .flatten()
+                .filter(|p| p.is_absolute() && p.is_dir());
+            #[cfg(windows)]
+            let cwd = fallback.as_deref().unwrap_or(cwd);
+            Terminal::spawn_with_term(&cmd.program, &cmd.args, cwd, self.grid, term, ssh)
         });
         let before = self.tabs.len();
         self.attach(name, result, cx);
@@ -290,10 +301,7 @@ impl Workspace {
                                         // Windows leaves dirty set until GPUI renders. More
                                         // output before then needs no further wake or snapshot.
                                         #[cfg(windows)]
-                                        {
-                                            sess.term.record_wakeup();
-                                            s.output_paint.wake();
-                                        }
+                                        sess.term.record_wakeup();
                                         #[cfg(not(windows))]
                                         if sess.term.changed() {
                                             if i == s.active {
@@ -308,6 +316,11 @@ impl Workspace {
                                             s.status = error;
                                         }
                                         cx.notify();
+                                        // A dirty edge raised after pull_frame runs here
+                                        // on the foreground executor after WM_PAINT's
+                                        // ValidateRect. Never invalidate inside render.
+                                        #[cfg(windows)]
+                                        s.output_paint.wake();
                                         break;
                                     }
                                 }

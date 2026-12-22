@@ -125,6 +125,12 @@ Source: "..\docs\licenses\notices.zip"; DestDir: "{app}\docs\licenses"; Flags: i
 Source: "..\docs\licenses\packages.csv"; DestDir: "{app}\docs\licenses"; Flags: ignoreversion
 Source: "..\docs\licenses\files.csv"; DestDir: "{app}\docs\licenses"; Flags: ignoreversion
 Source: "..\docs\licenses\README.md"; DestDir: "{app}\docs\licenses"; Flags: ignoreversion
+#ifdef ConPtyDir
+Source: "{#ConPtyDir}\conpty.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ConPtyDir}\OpenConsole.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ConPtyDir}\docs\licenses\conpty\LICENSE.txt"; DestDir: "{app}\docs\licenses\conpty"; Flags: ignoreversion
+Source: "{#ConPtyDir}\docs\licenses\conpty\ThirdPartyNotices.md"; DestDir: "{app}\docs\licenses\conpty"; Flags: ignoreversion
+#endif
 #ifdef ClangdBundle
 Source: "{#ClangdBundle}\*"; DestDir: "{app}\tools\clangd-linux-{#ClangdArch}"; Components: clangd; Flags: ignoreversion recursesubdirs
 #endif
