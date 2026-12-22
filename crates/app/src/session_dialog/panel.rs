@@ -299,10 +299,7 @@ impl Sheet<'_> {
             )
             .child(self.timeout_selector(self.f.telnet_timeout, cx))
             .child(self.term_selector(cx))
-            .child(
-                caption("Telnet 使用明文传输，请勿发送密码或敏感信息。", self.p)
-                    .text_color(rgb(self.p.warn)),
-            )
+            .child(caption("明文传输，勿发送密码等敏感信息", self.p).text_color(rgb(self.p.warn)))
     }
     fn heading(&self, cx: &Context<Workspace>) -> Div {
         let f = self.f;
@@ -375,7 +372,7 @@ impl Sheet<'_> {
                     )
                     .child(div().flex_1())
                     .when(!self.small && !editing, |d| {
-                        d.child(caption("Ctrl+Tab  切换类型", p))
+                        d.child(caption("Ctrl+Tab 切换", p))
                     }),
             )
             .child(tabs)
@@ -427,7 +424,7 @@ impl Sheet<'_> {
                 .child(strip().child(self.field(
                     Field::Description,
                     "描述 · 可选",
-                    "单行备注，请勿填写密码或密钥",
+                    "勿填密码或密钥",
                     cx,
                 )));
         }

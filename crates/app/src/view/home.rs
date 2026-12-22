@@ -232,10 +232,10 @@ impl Workspace {
         let plan = HomeLayout::new(width, height, scene, self.prefs.hide_figure);
         let compact = plan.compact;
         let moment = match crate::landscape::Hour::now() {
-            crate::landscape::Hour::Dawn => "晨光微亮",
-            crate::landscape::Hour::Day => "北境工作台",
-            crate::landscape::Hour::Dusk => "暮色渐沉",
-            crate::landscape::Hour::Night => "极夜时刻",
+            crate::landscape::Hour::Dawn => "清晨",
+            crate::landscape::Hour::Day => "日间",
+            crate::landscape::Hour::Dusk => "傍晚",
+            crate::landscape::Hour::Night => "夜间",
         };
         let mut content = div()
             .flex()

@@ -143,28 +143,21 @@ impl Request {
     }
     pub fn labels(&self) -> (&'static str, &'static str, &'static str, &'static str) {
         match self.op {
-            Op::Build => (
-                "folder",
-                "构建或重建此模块的索引？",
-                "相对目录，例如 drivers/gpu/drm",
-                "开始索引",
-            ),
+            Op::Build => ("folder", "构建模块索引？", "如 drivers/gpu/drm", "开始索引"),
             Op::Probe => ("code", "检查远端开发工具？", "", "探测"),
-            Op::Path(t) => ("code", t.label(), "远程绝对路径，留空自动查找", "设置路径"),
+            Op::Path(t) => ("code", t.label(), "远端绝对路径，留空自动查找", "设置路径"),
             Op::Deploy(_) => ("code", "部署此离线包到当前账号？", "", "确认部署"),
             Op::Remove(..) => ("code", "移除此托管版本？", "", "确认卸载"),
-            Op::Authorize => ("code", "允许本次 SSH 项目会话查询代码？", "", "允许查询"),
-            Op::Definition => ("code", "允许本会话查询并跳转定义？", "", "允许并跳转"),
-            Op::Fuzzy if self.authorized => {
-                ("code", "搜索当前项目的符号", "键入部分符号名", "查找")
-            }
+            Op::Authorize => ("code", "允许当前 SSH 项目会话查询代码？", "", "允许查询"),
+            Op::Definition => ("code", "允许本次项目会话查询定义？", "", "允许并跳转"),
+            Op::Fuzzy if self.authorized => ("code", "搜索项目符号", "输入部分符号名", "查找"),
             Op::Fuzzy => (
                 "code",
-                "允许本会话查询并搜索符号？",
-                "键入部分符号名",
+                "允许本次项目会话查询符号？",
+                "输入部分符号名",
                 "允许并查找",
             ),
-            Op::Outline => ("code", "允许本会话查询并打开大纲？", "", "允许并读取"),
+            Op::Outline => ("code", "允许本次项目会话查询大纲？", "", "允许并查看"),
             Op::LocalDefinition | Op::Cancel | Op::Revoke | Op::Suggest(..) => unreachable!(),
         }
     }
@@ -177,23 +170,15 @@ impl Request {
     }
     pub fn note(&self) -> &'static str {
         match self.op {
-            Op::Build => {
-                "仅索引所填子目录。读取可见源码，使用远端私有快照，替换该模块旧索引。Ctrl+U 清空。"
-            }
-            Op::Path(_) => {
-                "仅填写可信路径。后续探测或查询可执行此工具。仅本 SSH 项目会话有效，Ctrl+U 清空。"
-            }
-            Op::Probe => {
-                "检查系统、托管及已确认路径的版本。仅列出未确认的 AOSP 候选，不执行。本机只检查随身包。"
-            }
-            Op::Deploy(_) => {
-                "核验 SHA-256 后通过 SFTP 上传并执行版本自检。请确认来源可信并点击部署。"
-            }
-            Op::Remove(..) => "仅删除下方受管版本。系统与工程自带工具不受影响。",
+            Op::Build => "读取子目录源码并替换该模块旧索引",
+            Op::Path(_) => "本次会话可执行该工具，请核实路径",
+            Op::Probe => "检查版本，未确认的候选工具不运行",
+            Op::Deploy(_) => "校验后上传并运行工具，请核实来源",
+            Op::Remove(..) => "仅删除下方托管版本",
             Op::Authorize | Op::Definition | Op::Outline | Op::Fuzzy if !self.authorized => {
-                "仅限可信项目。允许本 SSH 会话查询定义、大纲与符号。定义查询可发送当前全文（含未保存修改）并运行远端语言服务。切换主机或重绑后失效。"
+                "可发送全文至远端，含未保存修改"
             }
-            _ => "只查询远端现有 ctags 索引，最多 100 项。无索引时请到「远程与集成」选择模块。",
+            _ => "查询远端索引，最多 100 项",
         }
     }
 }
@@ -363,7 +348,7 @@ impl Workspace {
                 && let Some(d) = self.tabs[i].desk_mut()
             {
                 d.index.revoke();
-                self.index_status("已撤销本会话的索引查询授权".into(), false);
+                self.index_status("已撤销本次索引授权".into(), false);
             }
             return;
         }

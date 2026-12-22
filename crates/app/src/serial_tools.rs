@@ -363,19 +363,53 @@ impl Workspace {
             .serial_session()
             .and_then(Controls::from_session)
             .filter(|c| owner.ptr_eq(&c.owner));
-        let panel = div().rounded(px(R_XL)).bg(rgb(p.elevated)).p_3()
-            .child(div().id("uart-scroll").max_h(px((height - 60.).max(64.))).overflow_y_scroll()
-                .flex().flex_col().gap_3().text_size(px(13.))
-                .child(div().text_color(rgb(p.primary)).font_weight(FontWeight::SEMIBOLD).child("串口控制"))
-                .when_some(controls, |d,c| {
-                    let ending = match c.cfg.line_ending { LineEnding::Cr => "CR", LineEnding::Lf => "LF", LineEnding::CrLf => "CRLF" };
-                    let state = match c.state { SerialState::Connected => "已连接", SerialState::Waiting => "等待重连", SerialState::Disconnected => "已断开" };
-                    d.child(div().text_color(rgb(p.secondary)).child(format!("{state}    ·    回车 {ending}    ·    HEX 原样发送")))
-                    .child(c.actions(true,room,p,cx))
-                    .child(div().bg(rgb(p.surface)).rounded(px(R_MD)).p_2().text_color(rgb(p.secondary))
-                        .child("切换 DTR 或 RTS 可能让开发板复位。启用硬件流控时，RTS 由驱动控制。"))
+        let panel = div().rounded(px(R_XL)).bg(rgb(p.elevated)).p_3().child(
+            div()
+                .id("uart-scroll")
+                .max_h(px((height - 60.).max(64.)))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .text_size(px(13.))
+                .child(
+                    div()
+                        .text_color(rgb(p.primary))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("串口控制"),
+                )
+                .when_some(controls, |d, c| {
+                    let ending = match c.cfg.line_ending {
+                        LineEnding::Cr => "CR",
+                        LineEnding::Lf => "LF",
+                        LineEnding::CrLf => "CRLF",
+                    };
+                    let state = match c.state {
+                        SerialState::Connected => "已连接",
+                        SerialState::Waiting => "等待重连",
+                        SerialState::Disconnected => "已断开",
+                    };
+                    d.child(div().text_color(rgb(p.secondary)).child(format!(
+                        "{state}    ·    回车 {ending}    ·    HEX 原样发送"
+                    )))
+                    .child(c.actions(true, room, p, cx))
+                    .child(
+                        div()
+                            .bg(rgb(p.surface))
+                            .rounded(px(R_MD))
+                            .p_2()
+                            .text_color(rgb(p.secondary))
+                            .child("切换控制线可能复位开发板"),
+                    )
                 })
-                .when(!self.status.is_empty(), |d| d.child(div().text_color(rgb(p.secondary)).child(self.status.clone()))));
+                .when(!self.status.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_color(rgb(p.secondary))
+                            .child(self.status.clone()),
+                    )
+                }),
+        );
         self.overlay(room, 12., panel)
     }
 }

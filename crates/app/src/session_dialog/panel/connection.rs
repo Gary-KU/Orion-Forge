@@ -140,13 +140,13 @@ impl Sheet<'_> {
         let mut body = stack().gap(px(7.)).child(strip().child(self.field(
             Field::Address,
             "主机或 SSH 别名",
-            "输入名称筛选，或粘贴 user@host:port",
+            "别名或 user@host:port",
             cx,
         )));
         if !matches.is_empty() {
             body = body
                 .child(caption(
-                    format!("已有主机 · {} 个，点选替换地址、用户和端口", matches.len()),
+                    format!("{} 台主机 · 点选填入连接信息", matches.len()),
                     p,
                 ))
                 .child(
@@ -156,7 +156,7 @@ impl Sheet<'_> {
                     }),
                 );
         } else if !address.is_empty() && self.ws.hub.entries.iter().any(|host| !host.hidden) {
-            body = body.child(caption("未匹配已有主机，可直接输入新地址。", p));
+            body = body.child(caption("无匹配主机，可输入地址", p));
         }
         let settings = &self.f.ssh;
         let timeout = self.timeout_selector(settings.timeout, cx);
@@ -177,7 +177,7 @@ impl Sheet<'_> {
         )
         .child(self.pair(timeout, keepalive))
         .child(self.term_selector(cx))
-        .child(caption("密钥和登录凭据由 OpenSSH 管理。", p))
+        .child(caption("密钥和凭据由 OpenSSH 管理", p))
     }
 
     pub(super) fn shell(&self, cx: &Context<Workspace>) -> Div {
@@ -210,7 +210,7 @@ impl Sheet<'_> {
             .child(
                 strip()
                     .items_end()
-                    .child(self.field(Field::Directory, "启动目录", "留空使用当前工作区", cx))
+                    .child(self.field(Field::Directory, "启动目录", "默认当前工作区", cx))
                     .child(self.action(browse, "choose-directory", Intent::ChooseDirectory, cx)),
             )
             .when(workspace, |d| {

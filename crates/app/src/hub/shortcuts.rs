@@ -354,7 +354,7 @@ impl Workspace {
                 .child(div().text_color(rgb(p.warn)).child(if delete {
                     "从快捷命令移除此项？"
                 } else if c.fill && serial {
-                    "将立即发送到串口，不追加换行。请核对目标及内容"
+                    "立即发送到串口，不追加换行"
                 } else if c.fill {
                     "核对目标与命令 · 仅填入，不回车"
                 } else {
@@ -428,9 +428,10 @@ impl Workspace {
             }
             card = card
                 .child(
-                    div().text_size(px(12.)).text_color(rgb(p.secondary)).child(
-                        "Tab 切换字段 · Shift+Enter 换行 · 高风险操作强制确认 · 请勿填写凭证",
-                    ),
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.secondary))
+                        .child("勿填凭证，高风险命令须确认"),
                 )
                 .child(
                     div()

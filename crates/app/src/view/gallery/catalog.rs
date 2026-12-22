@@ -76,7 +76,7 @@ impl Category {
 impl Card {
     fn tags(self) -> &'static str {
         match self {
-            Themes => "主题 色彩 配色 颜色 深色 浅色 theme",
+            Themes => "主题 色彩 配色 颜色 深色 浅色 经典黑 theme",
             Scenery => "背景 图片 纯色 北境 雾林 峡湾 沙丘 天气反馈 预览极光 遮云 透明度 可见度",
             Master => "音量 总音量 一键静音",
             Cues => "提示音 音色 木琴 毛毡木琴 松木溪石 长命令 成功 失败 试听 保存设置 chime",
@@ -133,7 +133,10 @@ mod tests {
             assert_eq!(results("提示音"), [Card::Cues]);
             assert_eq!(results("木琴"), [Card::Cues]);
         }
+        assert_eq!(results("现代暗"), [Card::Themes]);
         assert_eq!(results("modern dark"), [Card::Themes]);
+        assert_eq!(results("经典黑"), [Card::Themes]);
+        assert_eq!(results("石墨"), [Card::Themes]);
         assert!(results("无此设置").is_empty());
         assert_eq!(
             results(" ").len(),

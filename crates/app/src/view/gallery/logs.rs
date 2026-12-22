@@ -146,9 +146,9 @@ impl Workspace {
             } else {
                 let editing = editor.editing.is_some();
                 let hint = if editor.regex {
-                    "正则 · 例如 ttyUSB[0-9]+"
+                    "正则，如 ttyUSB[0-9]+"
                 } else {
-                    "自定义关键词 · 区分大小写，最多 8 条"
+                    "区分大小写，最多 8 条"
                 };
                 let mut input = row(54.)
                     .child(self.chip(
@@ -257,7 +257,7 @@ impl Workspace {
             .child(self.setting_toggle(
                 h,
                 "串口自动记录",
-                "对新建串口生效，SSH 需要手动开启",
+                "仅新串口自动记录，SSH 手动开启",
                 prefs.automatic,
                 Choice::Log(Log::Automatic),
                 cx,
@@ -265,7 +265,7 @@ impl Workspace {
             .child(self.setting_toggle(
                 h,
                 "行时间戳",
-                "以 UTC 标记接收时间，精确到毫秒",
+                "UTC 接收时间，精确到毫秒",
                 prefs.timestamps,
                 Choice::Log(Log::Time),
                 cx,

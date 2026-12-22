@@ -282,9 +282,7 @@ impl Workspace {
             root.bg(rgba((p.canvas << 8) | 0x74))
         };
         let (title, note, ok, w, h) = match &self.hub.page {
-            Page::Hosts | Page::Hidden => {
-                ("SSH 主机管理", "更改仅保存在 ForgeTerm 中", "", 630., 530.)
-            }
+            Page::Hosts | Page::Hidden => ("SSH 主机管理", "仅保存到本机", "", 630., 530.),
             Page::Edit { original, .. } => (
                 if original.is_some() {
                     "编辑 SSH 主机"
@@ -292,9 +290,9 @@ impl Workspace {
                     "新建 SSH 主机"
                 },
                 if original.as_ref().is_some_and(|h| h.imported) {
-                    "仅在 ForgeTerm 内生效，系统 SSH 配置保持原样。"
+                    "仅本机生效，保留 SSH 配置"
                 } else {
-                    "可填写 SSH 别名或 user@host:port，请勿填写密码。"
+                    "填别名或地址，勿填密码"
                 },
                 "保存",
                 520.,
@@ -304,7 +302,7 @@ impl Workspace {
                 if h.imported {
                     (
                         "从主机列表移除？",
-                        "系统 SSH 配置保持原样。可在「已移除」中恢复。",
+                        "保留 SSH 配置，可从已移除恢复",
                         "移除",
                         485.,
                         255.,
@@ -312,7 +310,7 @@ impl Workspace {
                 } else {
                     (
                         "删除本地主机？",
-                        "将删除这条本地记录。已打开的终端会继续运行。",
+                        "仅删记录，已打开的终端继续运行",
                         "删除",
                         485.,
                         255.,
@@ -326,7 +324,7 @@ impl Workspace {
                 } else {
                     "查找"
                 },
-                "Enter 下一个    Shift+Enter 上一个",
+                "↵ 下一个 · Shift+↵ 上一个",
                 "",
                 485.,
                 if *replace { 313. } else { 225. },

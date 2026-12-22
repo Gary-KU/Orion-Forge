@@ -393,7 +393,7 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .text_color(rgb(p.secondary))
-                    .child("没有匹配的命令，试试 Ctrl 或命令名称"),
+                    .child("无匹配命令，试试键名"),
             );
         }
         panel.child(

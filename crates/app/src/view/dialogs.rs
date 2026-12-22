@@ -198,11 +198,11 @@ impl Workspace {
                 .text_color(rgb(skin.secondary))
                 .text_size(px(11.))
                 .child(if trust {
-                    "滚轮查看路径    ↑ ↓ 选择    Enter 确认    Esc 取消"
+                    "滚轮查看路径 · Enter 确认"
                 } else if files {
-                    "↑ ↓ 选择    Enter 下载或进入目录    E 编辑    L 日志"
+                    "↵ 进入或下载 · E 编辑 · L 日志"
                 } else {
-                    "↑ ↓ 选择    PgUp / PgDn 翻页    Enter 确认"
+                    "↑ ↓ 选择 · Enter 确认"
                 }),
         )
     }
@@ -311,7 +311,7 @@ impl Workspace {
                 "输入大写 SAVE 后确认",
                 "保存原文件",
             ),
-            Mode::Intel(_) => ("code", "发送当前文档给远程语言服务？", "", "本次允许"),
+            Mode::Intel(_) => ("code", "发送当前全文、路径和光标到远端？", "", "本次允许"),
             Mode::Index(req) => req.labels(),
             Mode::Upload(..) => ("upload", "上传到私有目录？若目标存在将停止", "", "上传"),
             Mode::DropUpload(offer) if offer.authorizing() => {
@@ -358,12 +358,7 @@ impl Workspace {
             Mode::Browse => ("folder", "浏览 SFTP", "user@host:port", "浏览"),
             Mode::Connect(_) => unreachable!("handled by session_dialog"),
             Mode::Sftp => ("transfer", "连接 SFTP", "user@host:port", "连接"),
-            Mode::GitFilter(true) => (
-                "folder",
-                "提交路径",
-                "相对路径，如 drivers/gpu/drm，留空清除",
-                "筛选",
-            ),
+            Mode::GitFilter(true) => ("folder", "提交路径", "项目内相对路径，留空清除", "筛选"),
             Mode::GitFilter(false) => ("search", "搜索提交", "标题、作者或 SHA，留空清除", "搜索"),
             Mode::Search => ("search", "全文搜索", "输入关键词，留空列出文件", "搜索"),
             Mode::Hex { .. } => ("code", "发送原始字节", "41 42 0D", "发送"),
@@ -377,41 +372,25 @@ impl Workspace {
             Mode::ReloadLocal(_) => ("file", "从磁盘重新加载？", "", "放弃修改并重载"),
         };
         let note = match &p.mode {
-            Mode::ReloadLocal(_) => Some(
-                "重新加载将丢弃未保存的修改和撤销记录。按 Esc 取消并保留当前内容，可先另存副本。",
-            ),
+            Mode::ReloadLocal(_) => Some("将丢弃未保存的修改和撤销记录"),
             Mode::DropUpload(offer) => Some(offer.note()),
-            Mode::ConfirmFtProject(_) => Some(
-                "仅记住此 SSH 主机和实际项目目录的读取权限。更换主机或目录需重新授权。Esc 取消。",
-            ),
-            Mode::EnableFt(_) => {
-                Some("先完成 SSH 登录，确认没有正在运行的程序。仅本次会话生效，不修改启动文件。")
-            }
-            Mode::Paste(_) if p.raw_paste() => Some(
-                "未检测到括号粘贴。按原文发送会保留所有换行，可能逐行执行。仅在确认执行时按 Ctrl+Enter。",
-            ),
-            Mode::Paste(_) => {
-                Some("终端已启用括号粘贴。换行统一为 LF，不追加回车。目标程序仍可能执行命令。")
-            }
-            Mode::Replace(_) => Some(
-                "Linux 上的 forge-remote-agent 将再次比对原文，原子交换并保留隐藏备份。仅用于可信私有项目。",
-            ),
+            Mode::ConfirmFtProject(_) => Some("仅读取此主机上的指定项目目录"),
+            Mode::EnableFt(_) => Some("仅本次会话生效，不改启动文件"),
+            Mode::Paste(_) if p.raw_paste() => Some("未启用括号粘贴，原文可能逐行执行"),
+            Mode::Paste(_) => Some("换行转为 LF，程序仍可能执行命令"),
+            Mode::Replace(_) => Some("仅限可信私有项目，复核后原子替换"),
             Mode::Intel(req) => Some(req.consent()),
             Mode::Index(req) => Some(req.note()),
-            Mode::AgentSearch(_) => Some("将通过 SSH 启动 ~/.local/bin/forge-remote-agent"),
-            Mode::ConfirmFollow => Some(
-                "仅在当前终端和远程侧栏可见时，使用现有 SFTP 连接读取下方目录及子目录列表。离开范围后停止。",
-            ),
+            Mode::AgentSearch(_) => Some("通过 SSH 启动远端代理"),
+            Mode::ConfirmFollow => Some("仅跟随下方目录及子目录，越界停止"),
             Mode::RemoteDirectory { reported: true, .. } => {
-                Some("确认后记住此主机和项目的读取权限。登录根目录仅供浏览。Ctrl+U 清空")
+                Some("记住项目读取权限，登录目录仅浏览")
             }
-            Mode::RemoteDirectory { .. } => {
-                Some("可输入绝对路径或 ~/项目。软链接将先核对真实目录。Ctrl+U 清空")
-            }
+            Mode::RemoteDirectory { .. } => Some("支持绝对路径，先核对软链接目标"),
             Mode::Browse => Some("需要已知主机与公钥"),
-            Mode::AddSftp => Some("可选择已有分组，或在地址后加 | RK3566/开发板。最多三级。"),
-            Mode::FilterProfiles => Some("空格分隔多个条件。Ctrl+U 清空，Esc 取消。"),
-            Mode::Hex { .. } => Some("按 Enter 或点击发送将直接发送原始字节，不转换换行。"),
+            Mode::AddSftp => Some("分组最多三级，用 / 分隔"),
+            Mode::FilterProfiles => Some("空格分隔条件 · Ctrl+U 清空"),
+            Mode::Hex { .. } => Some("发送原始字节，不转换换行"),
             _ => None,
         };
         let target = match &p.mode {

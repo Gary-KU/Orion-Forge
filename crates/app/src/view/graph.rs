@@ -119,7 +119,7 @@ impl Workspace {
                     div()
                         .p_2()
                         .text_color(rgb(p.secondary))
-                        .child("从活动标签读取仓库。远程项目需要先绑定 SSH 目录。"),
+                        .child("远端仓库需先绑定 SSH 目录"),
                 )
                 .child(
                     div()

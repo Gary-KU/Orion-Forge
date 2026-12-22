@@ -51,10 +51,7 @@ impl Workspace {
                                 cx,
                             )),
                     )
-                    .child(row(h).child(note(
-                        p,
-                        "从当前文件查询。首次启用外部语言服务时仍需确认项目与程序路径。",
-                    )));
+                    .child(row(h).child(note(p, "首次启用需确认项目和程序路径")));
             }
             return group(p).child(
                 row(h).child(label("远端代码索引")).child(
@@ -62,9 +59,7 @@ impl Workspace {
                         .flex_1()
                         .text_size(px(12.))
                         .text_color(rgb(p.secondary))
-                        .child(
-                            "在 SSH 标签按 Ctrl+Shift+E 确认项目后，探测 clangd、ctags 和 jdtls",
-                        ),
+                        .child("Ctrl+Shift+E 确认项目"),
                 ),
             );
         };
@@ -84,13 +79,8 @@ impl Workspace {
         if desk.index.building() {
             first = first.child(self.chip(6100, "取消索引", false, Choice::Index(Op::Cancel), cx));
         } else if desk.index.busy.is_none() {
-            first = first.child(self.chip(
-                6101,
-                "构建 / 重建模块",
-                false,
-                Choice::Index(Op::Build),
-                cx,
-            ));
+            first =
+                first.child(self.chip(6101, "构建模块索引", false, Choice::Index(Op::Build), cx));
         }
         let mut agent = row(h)
             .child(label("forge-remote-agent"))
@@ -102,9 +92,9 @@ impl Workspace {
         let mut access = row(h).child(label("会话授权")).child(note(
             p,
             if granted {
-                "已允许查询 · 切换主机或重新绑定后失效"
+                "已授权，切换主机或重绑后失效"
             } else {
-                "首次查询需确认，仅当前 SSH 项目会话有效"
+                "首次确认后仅本次项目会话有效"
             },
         ));
         if desk.index.busy.is_none() {
@@ -124,10 +114,11 @@ impl Workspace {
         if let Some(c) = catalog
             && !c.report.hints.compile_commands
         {
-            group = group.child(row(h).child(label("clangd · 缺配置")).child(note(
-                p,
-                "请在项目根生成 compile_commands.json，或先建模块索引使用 ctags。",
-            )));
+            group = group.child(
+                row(h)
+                    .child(label("clangd · 缺配置"))
+                    .child(note(p, "项目根目录缺少 compile_commands.json")),
+            );
         }
         for tool in Tool::ALL {
             let id = 6200 + tool as usize * 100;
@@ -137,10 +128,8 @@ impl Workspace {
                 Some(Ok(f)) => format!("{} · {} · {}", f.source.label(), f.version, f.path),
                 Some(Err(e)) => e.clone(),
                 None if !custom.is_empty() => custom.to_owned(),
-                None if matches!(tool, Tool::Jdtls | Tool::Java) => {
-                    "外置 · 仅在服务器上使用".to_owned()
-                }
-                None => "自动查找 · 未探测".to_owned(),
+                None if matches!(tool, Tool::Jdtls | Tool::Java) => "仅远端可用".to_owned(),
+                None => "未探测".to_owned(),
             };
             let mut line = row(h).child(label(tool.label())).child(note(p, detail));
             if desk.index.busy.is_none() {
@@ -154,7 +143,7 @@ impl Workspace {
                 if catalog.and_then(|c| c.bundle(tool)).is_some() {
                     line = line.child(self.chip(
                         id + 1,
-                        "一键部署",
+                        "部署",
                         true,
                         Choice::Index(Op::Deploy(tool)),
                         cx,
@@ -206,7 +195,7 @@ impl Workspace {
                     .flex_1()
                     .text_size(px(12.))
                     .text_color(rgb(p.secondary))
-                    .child("仅当前项目会话 · 确认后立即执行，关闭设置不撤销部署与索引操作"),
+                    .child("关闭设置不会撤销部署或索引操作"),
             ),
         )
     }

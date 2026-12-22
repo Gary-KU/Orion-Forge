@@ -59,10 +59,10 @@ fn destination(cwd: Option<String>, folder: Option<&str>, name: &str) -> (String
     } else if let Some(path) = folder {
         (path, "已打开的远程目录")
     } else {
-        (".", "无目录报告，./ 表示 SFTP 登录目录")
+        (".", "./ 为登录目录")
     };
     let path = format!("{}/{name}", base.trim_end_matches('/'));
-    let note = format!("{hint}。请核对或修改完整路径，Ctrl+U 清空，重名不覆盖。");
+    let note = format!("{hint}，重名不覆盖");
     (path, note)
 }
 
@@ -303,13 +303,8 @@ impl Workspace {
                         }
                         offer.upload.project = Some(proposal);
                         s.status.clear();
-                        s.prompt = Some(
-                            offer.reopen(
-                                path,
-                                "请核对下方实际路径。仅允许新建这个文件，不覆盖、不记住写入权限。"
-                                    .into(),
-                            ),
-                        );
+                        s.prompt =
+                            Some(offer.reopen(path, "仅本次新建此文件，不覆盖同名文件".into()));
                     }
                     Ok((path, None)) => {
                         // The local PTY fixture is allowed to probe its SFTP

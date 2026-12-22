@@ -76,11 +76,11 @@ impl Sheet<'_> {
         head = head.child(self.choice("refresh-ports", "刷新", false, Intent::Discover, cx));
         let mut body = stack().gap(px(7.)).child(head);
         body = match &f.ports {
-            None => body.child(caption("正在检测本机串口…", p)),
+            None => body.child(caption("正在检测串口…", p)),
             Some(Err(e)) => body.child(caption(e.clone(), p)),
             Some(Ok(ports)) => {
                 if !ports.first().is_some_and(|port| port.present) {
-                    body = body.child(caption("未检测到在线串口，插入设备后自动刷新。", p))
+                    body = body.child(caption("无在线串口，接入后自动刷新", p))
                 }
                 body.when(!ports.is_empty(), |d| {
                     d.child(
@@ -100,7 +100,7 @@ impl Sheet<'_> {
                     if cfg!(windows) && self.small {
                         "选择或输入"
                     } else if cfg!(windows) {
-                        "点选上方串口或手动输入"
+                        "点选或输入端口"
                     } else {
                         "/dev/ttyUSB0"
                     },
@@ -271,10 +271,7 @@ impl Sheet<'_> {
                     .flex_none(),
                 )
                 .child(lines)
-                .child(caption(
-                    "DTR 与 RTS 默认关闭。切换电平可能复位开发板，打开时的瞬态取决于驱动。",
-                    p,
-                )),
+                .child(caption("驱动或控制线电平变化可能复位开发板", p)),
         );
         box_
     }

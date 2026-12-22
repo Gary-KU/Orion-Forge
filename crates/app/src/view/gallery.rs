@@ -132,9 +132,9 @@ impl Workspace {
         let p = self.theme.palette();
         let current = self.prefs.motion_level();
         let hint = match current {
-            MotionLevel::Reduced => "标签、滚动和侧栏立即切换",
-            MotionLevel::Standard => "标签和侧栏切换时保留轻微缓动",
-            MotionLevel::Rich => "标签、侧栏、列表展开与搜索面板的轻过渡",
+            MotionLevel::Reduced => "立即切换",
+            MotionLevel::Standard => "标签和侧栏轻微缓动",
+            MotionLevel::Rich => "列表和搜索面板也使用缓动",
         };
         let mut track = div()
             .flex()
@@ -189,15 +189,15 @@ impl Workspace {
             self.setting_toggle(h, name, hint, enabled, Choice::Option(i), cx)
         };
         area = area
-            .child(toggle(0, "显示标签编号", "与侧栏序号一致，方便直接切换"))
-            .child(toggle(1, "显示状态栏", "关闭后仍显示重要消息和传输进度"))
+            .child(toggle(0, "显示标签编号", "与侧栏序号一致"))
+            .child(toggle(1, "显示状态栏", "隐藏后仍显示重要消息和传输进度"))
             .child(motion)
-            .child(toggle(3, "紧凑侧栏", "收窄操作行距，为会话列表留出空间"))
-            .child(toggle(4, "首页插图", "纯色背景下，在宽窗口展示峡湾插图"));
+            .child(toggle(3, "紧凑侧栏", "减小行距"))
+            .child(toggle(4, "首页插图", "纯色背景下，宽窗口显示峡湾插图"));
         area = area.child(self.setting_toggle(
             h,
             "恢复上次工作区",
-            "启动时恢复本地文件、活动位置、分屏和项目目录",
+            "恢复本地文件、位置、分屏和项目目录",
             self.prefs.restore,
             Choice::Restore,
             cx,
@@ -336,7 +336,7 @@ impl Workspace {
             levels = levels.child(
                 div().text_size(px(12.)).text_color(rgb(p.secondary)).child(
                     bg.warning()
-                        .unwrap_or("选择自然风景或本机 PNG、JPEG 图片")
+                        .unwrap_or("选择背景或本地 PNG、JPEG")
                         .to_owned(),
                 ),
             );
@@ -348,7 +348,7 @@ impl Workspace {
                         .min_w_0()
                         .text_size(px(12.))
                         .text_color(rgb(p.secondary))
-                        .child("长命令成功时飘过极光，失败时云层掩月"),
+                        .child("长命令成功显示极光，失败显示云层"),
                 )
                 .child(self.chip(
                     32,
@@ -596,12 +596,12 @@ impl Workspace {
             // Only enter it when requested, never while typing a query.
             Shortcuts => group(p).child(
                 preferences::row(52.)
-                    .child(preferences::note(p, "查找命令、录制按键或还原默认绑定"))
+                    .child(preferences::note(p, "查找、录制或重置快捷键"))
                     .child(self.chip(50, "编辑快捷键", false, Choice::Page(2), cx)),
             ),
             Logs => group(p).child(
                 preferences::row(52.)
-                    .child(preferences::note(p, "高亮规则、日志目录与串口自动记录"))
+                    .child(preferences::note(p, "高亮规则、日志目录和自动记录"))
                     .child(self.log_settings_link(cx)),
             ),
         }
@@ -662,7 +662,7 @@ impl Workspace {
                 div()
                     .pt(px(24.))
                     .text_color(rgb(p.secondary))
-                    .child("没有匹配的设置，试试「字号」或「回滚」"),
+                    .child("没有匹配的设置"),
             );
         }
         let id = if searching {
@@ -704,23 +704,18 @@ impl Workspace {
         } else if page == 0 && !searching {
             let bg = &self.appearance.backdrop;
             let actual = bg.work_opacity(self.theme);
-            let label = format!("{}   /   {}", self.theme.name(), bg.label());
+            let label = format!("{}   /   {}", self.theme.title(), bg.label());
             if bg.image().is_some() && actual < bg.opacity() {
-                format!(
-                    "{label}   ·   阅读保护   首页 {}%   正文 {actual}%",
-                    bg.opacity()
-                )
+                format!("{label} · 首页 {}% · 正文 {actual}%", bg.opacity())
             } else {
                 label
             }
         } else {
             match page {
-                2 if !searching => "点击命令录入快捷键，Esc 取消录制",
-                3 if self.appearance.log_editor && !searching => {
-                    "Ctrl+Alt+L 打开会话日志 · 仅记录输出，可能含敏感信息"
-                }
-                7 if !searching => "最多叠加两种声景 · 最小化或锁屏时暂停",
-                _ => "偏好自动保存 · Ctrl+Z 撤销本次修改",
+                2 if !searching => "点击录制，Esc 取消",
+                3 if self.appearance.log_editor && !searching => "日志仅记录输出，可能包含敏感信息",
+                7 if !searching => "最多两种声景，最小化或锁屏时暂停",
+                _ => "自动保存，Ctrl+Z 撤销",
             }
             .into()
         };
@@ -747,7 +742,7 @@ impl Workspace {
                             && page == 0
                             && self.appearance.error.is_empty()
                             && self.appearance.notice.is_empty(),
-                        |d| d.child(div().child("偏好自动保存 · Ctrl+Z 撤销本次修改")),
+                        |d| d.child(div().child("自动保存，Ctrl+Z 撤销")),
                     ),
             )
             .when(self.appearance.busy(), |d| {

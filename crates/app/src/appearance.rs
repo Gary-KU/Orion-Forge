@@ -349,8 +349,7 @@ impl Workspace {
                 cx.write_to_clipboard(ClipboardItem::new_string(
                     ft_bootstrap::session_command().into(),
                 ));
-                self.appearance.notice =
-                    "已复制内置脚本命令。仅在可信远端 Bash 的空提示符下粘贴".into();
+                self.appearance.notice = "已复制，仅粘贴到可信 Bash 空行".into();
             }
             Choice::OpenConfig => match storage::directory() {
                 Ok(dir) => cx.open_with_system(&dir),

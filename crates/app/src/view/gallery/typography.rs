@@ -188,7 +188,7 @@ impl Workspace {
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .child(if !has_family(face, cx) {
-                        "本机缺少该字体，使用系统替代"
+                        "字体缺失，已用系统字体"
                     } else if editor {
                         "编辑器预览"
                     } else {

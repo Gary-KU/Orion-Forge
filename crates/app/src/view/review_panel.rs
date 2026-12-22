@@ -28,14 +28,11 @@ impl Workspace {
             .map(|p| p.value.clone())
             .filter(|s| !s.is_empty());
         let note = if restricted {
-            format!(
-                "草稿已保留。按 Esc 返回，再按 {} 可另存本地副本。",
-                self.keys.hint("Ctrl+Shift+S")
-            )
+            format!("Esc 返回 · {} 另存副本", self.keys.hint("Ctrl+Shift+S"))
         } else if compact {
-            "发布新修订时，SFTP 复核后另建文件，原文件不变。".into()
+            "复核后另存，保留原文件".into()
         } else {
-            "发布新修订会通过 SFTP 复核并另建文件，原文件不变。当前标签将切换到新修订。".into()
+            "另存并切换到新修订，保留原文件".into()
         };
         let mut actions = div()
             .flex()

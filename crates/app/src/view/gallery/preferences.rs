@@ -183,7 +183,7 @@ impl Workspace {
             .child(self.setting_toggle(
                 h,
                 "选中自动复制",
-                "松开鼠标时复制终端选区",
+                "松开鼠标时复制",
                 prefs.auto_copy,
                 Choice::AutoCopy,
                 cx,
@@ -191,7 +191,7 @@ impl Workspace {
             .child(self.setting_toggle(
                 h,
                 "右键粘贴",
-                "右键直接粘贴剪贴板中的文本",
+                "直接粘贴，跳过菜单",
                 prefs.right_paste,
                 Choice::RightPaste,
                 cx,
@@ -222,7 +222,7 @@ impl Workspace {
             .child(self.setting_toggle(
                 h,
                 "按文件类型缩进",
-                "内核与设备树用 Tab 8，脚本与配置用空格。手动调整后统一生效",
+                "内核和设备树用 8 列制表符",
                 ty.auto_indent,
                 Choice::AutoIndent,
                 cx,
@@ -230,7 +230,7 @@ impl Workspace {
             .child(self.setting_toggle(
                 h,
                 "使用空格缩进",
-                "按 Tab 时插入空格，关闭后插入制表符",
+                "关闭后按 Tab 插入制表符",
                 ty.spaces,
                 Choice::Spaces,
                 cx,
@@ -238,7 +238,7 @@ impl Workspace {
             .child(self.setting_toggle(
                 h,
                 "显示行号",
-                "在代码左侧显示行号",
+                "显示在代码左侧",
                 ty.numbers,
                 Choice::Numbers,
                 cx,
@@ -246,7 +246,7 @@ impl Workspace {
             .child(self.setting_toggle(
                 h,
                 "自动换行",
-                "长行在窗口边缘折行，保留文件原文",
+                "仅改变显示，不插入换行",
                 self.prefs.wrap,
                 Choice::Wrap,
                 cx,
@@ -299,15 +299,13 @@ impl Workspace {
                         .text_size(px(12.))
                         .line_height(px(19.))
                         .text_color(rgb(p.secondary))
-                        .child("在 SSH 的 Bash 提示符下启用 ft，操作见「工具 → 远程编辑指南」。")
-                        .child(div().child(
-                            "进入项目后按 Ctrl+Shift+E 核对目录，输入 ft main.c:120 打开文件。",
-                        )),
+                        .child("Ctrl+Shift+E 核对目录")
+                        .child(div().child("ft main.c:120 跳行")),
                 )
                 .child(
                     row(h)
                         .child(label("ft 打开方式"))
-                        .child(note(p, "Ctrl+Shift+J 切换终端与代码"))
+                        .child(note(p, "Ctrl+Shift+J 切换窗格"))
                         .child(self.chip(94, "并排", !ft_tab, Choice::FtTab, cx))
                         .child(self.chip(95, "标签", ft_tab, Choice::FtTab, cx)),
                 )
@@ -318,10 +316,7 @@ impl Workspace {
                         self.setting_toggle(
                             h,
                             "快速原位保存",
-                            format!(
-                                "开发模式 · 仅本次 {} · 核对并备份，免输 SAVE，冲突退回审核",
-                                d.host
-                            ),
+                            format!("{} · 本次免确认，先备份，冲突时审核", d.host),
                             *enabled,
                             Choice::FastSave,
                             cx,
@@ -330,7 +325,7 @@ impl Workspace {
                     } else {
                         row(h)
                             .child(label("快速原位保存"))
-                            .child(note(p, "开发模式仅在已连接的 SSH 会话中可用"))
+                            .child(note(p, "需先连接 SSH"))
                             .into_any_element()
                     },
                 );
@@ -423,7 +418,7 @@ impl Workspace {
                 panel = panel.child(self.setting_toggle(
                     h,
                     "自动检查更新",
-                    "启动后检查稳定版，下载和安装由你确认",
+                    "启动时检查，下载和安装需确认",
                     prefs.auto,
                     Choice::Support(Automatic),
                     cx,
@@ -432,7 +427,7 @@ impl Workspace {
                     panel = panel.child(self.setting_toggle(
                         h,
                         "访问私有发布",
-                        "使用本机已登录的 GitHub CLI 访问 Orion-Forge",
+                        "使用本机 GitHub CLI 账号",
                         prefs.cli,
                         Choice::Support(Cli),
                         cx,
@@ -447,7 +442,7 @@ impl Workspace {
                     .gap_2()
                     .child(icon("globe", 15., p.secondary))
                     .child("问题反馈")
-                    .child(note(p, "GitHub Issues · 需要仓库访问权限"))
+                    .child(note(p, "GitHub Issues"))
                     .child(button("提交问题", Issue, false)),
             )
             .child(
@@ -463,7 +458,7 @@ impl Workspace {
                 row(40.)
                     .text_size(px(12.))
                     .text_color(rgb(p.secondary))
-                    .child("反馈仅打开草稿，不会附加主机、路径、日志或代码。"),
+                    .child("仅打开草稿，不附带会话或代码"),
             )
     }
 }

@@ -231,7 +231,7 @@ impl Guide {
             system
         };
         let system_caption = if cfg!(windows) {
-            "命令提示符与批处理"
+            "命令提示符"
         } else {
             "系统默认命令行"
         };
@@ -241,9 +241,9 @@ impl Guide {
         ];
         let actions = [
             ("terminal", "本地终端", shell),
-            ("server", "连接 SSH", "输入主机地址"),
+            ("server", "连接 SSH", "主机或别名"),
             ("folder", "打开项目", "选择本地目录"),
-            ("file", "打开文件", "编辑文本或代码"),
+            ("file", "打开文件", "文本或代码"),
         ];
         let (columns, options) = match self.draft.page {
             Page::Shell => (1, terminals.as_slice()),
@@ -346,12 +346,9 @@ impl Guide {
         };
         let first = self.draft.page == Page::Shell;
         let (title, detail) = if first {
-            (
-                "终端与布局",
-                "方向键选择默认终端，按 2 或 3 切换工作区布局。",
-            )
+            ("终端与布局", "方向键选终端，按 2 或 3 切换布局")
         } else {
-            ("从哪里开始？", "按 F1 查看远程编辑指南 · ft main.c:120")
+            ("启动方式", "F1 查看远程编辑指南")
         };
         let (secondary, back) = match (first, self.draft.reopened) {
             (false, _) => ("上一步", Intent::Back),
@@ -413,7 +410,7 @@ impl Guide {
                     div()
                         .text_size(px(12.))
                         .text_color(rgb(p.secondary))
-                        .child("方向键选择 · Enter 确认"),
+                        .child("方向键选择，Enter 确认"),
                 )
             })
             .child(div().flex_1())

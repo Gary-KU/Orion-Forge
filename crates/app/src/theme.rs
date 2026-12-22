@@ -37,9 +37,9 @@ theme_catalog! {
     Porcelain => ("Porcelain", "青瓷白"),
     Linen => ("Oat Linen", "燕麦亚麻"),
     Rose => ("Pale Rose", "浅粉石"),
+    #[default]
     ModernDark => ("Modern Dark", "现代暗"),
     ModernLight => ("Modern Light", "云雾白"),
-    #[default]
     NordNight => ("Nordlys Night", "北境·极夜"),
     NordFrost => ("Nordlys Frost", "北境·霜晨"),
 }
@@ -636,7 +636,8 @@ mod tests {
 
     #[test]
     fn ordered_catalog_preserves_saved_names_and_contrast() {
-        assert_eq!(Theme::default(), Theme::NordNight);
+        assert_eq!(Theme::default(), Theme::ModernDark);
+        assert_eq!(Theme::default().palette().canvas, 0x181818);
         assert_eq!(Theme::Obsidian.name(), "Matte Obsidian");
         assert_eq!(Theme::Pine.name(), "Pine Ink");
         assert_eq!(Theme::Paper.name(), "Archival Paper");

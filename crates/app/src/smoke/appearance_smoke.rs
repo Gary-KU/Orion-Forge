@@ -581,6 +581,7 @@ pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, 
     view.update(cx, |s, cx| {
         s.open_appearance(cx);
         s.style_choice(Choice::Defaults, cx);
+        assert_eq!(s.theme, theme::Theme::ModernDark);
         assert_eq!(s.prefs, original);
         assert_eq!(s.prefs.ty.terminal, appearance::Face::TERMINAL);
         s.undo_settings(cx);

@@ -473,7 +473,7 @@ impl Backdrop {
                 .and_then(|s| s.to_str())
                 .unwrap_or("本地图片"),
             Some(Source::Landscape(index)) => LANDSCAPES[*index],
-            None => "未设置",
+            None => "纯色",
         }
         .to_owned()
     }

@@ -10,14 +10,30 @@ impl Workspace {
         let peer = hint("Ctrl+Shift+J");
         let save = hint("Ctrl+S");
         let steps = [
-            ("01", "连接 SSH", "工具  →  ft · 连接时自动加载".to_string(),
-                "新版默认在新连接加载 Bash 集成。旧版设置沿用原选择。按主机开关，不改远端启动文件。".to_string()),
-            ("02", "打开项目", "cd kernel-6.1/     →     ft .".to_string(),
-                "首次核对主机和实际目录，按 Ctrl+Enter 记住读取权限。支持 /mnt 挂载项目，需要 SFTP 公钥访问。".to_string()),
-            ("03", "跳到源码", "ft init/main.c:120:5".to_string(),
-                format!("在右侧定位到第 120 行、第 5 列。再开同一文件会保留编辑进度。按 {peer} 在代码与原终端之间切换。")),
-            ("04", "保存与编译", format!("{save}     →     {peer}     →     F8"),
-                "先核对保存结果，再运行项目的编译命令。F8 / Shift+F8 在报错之间跳转，也可按住 Ctrl 点击终端里的文件路径。".to_string()),
+            (
+                "01",
+                "连接 SSH",
+                "工具 → ft · 连接时自动加载".to_string(),
+                "按主机启用，重连生效，不改启动文件".to_string(),
+            ),
+            (
+                "02",
+                "打开项目",
+                "cd kernel-6.1/     →     ft .".to_string(),
+                "核对后按 Ctrl+Enter 授权".to_string(),
+            ),
+            (
+                "03",
+                "跳到源码",
+                "ft init/main.c:120:5".to_string(),
+                format!("{peer} 切换源码和终端"),
+            ),
+            (
+                "04",
+                "保存与编译",
+                format!("{save}     →     {peer}     →     F8"),
+                "F8 定位报错，Shift+F8 反向".to_string(),
+            ),
         ];
         let mut body = div().flex().flex_col();
         for (n, label, example, detail) in steps {
@@ -108,7 +124,7 @@ impl Workspace {
                             .flex_1()
                             .text_size(px(19.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("从 SSH 终端到源码"),
+                            .child("远程编辑"),
                     )
                     .child(
                         div()
@@ -149,7 +165,7 @@ impl Workspace {
                             .text_size(px(12.))
                             .text_color(rgb(p.secondary))
                             .whitespace_normal()
-                            .child("仅影响后续连接 · 需要 Linux、Bash、base64 和 gzip"),
+                            .child("需 Bash、base64、gzip"),
                     )
                     .child(
                         div()

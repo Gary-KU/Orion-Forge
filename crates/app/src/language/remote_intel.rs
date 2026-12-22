@@ -14,9 +14,9 @@ pub(crate) struct RemoteRequest {
 impl RemoteRequest {
     pub(crate) fn consent(&self) -> &'static str {
         if intel::is_clang(&self.file.path) {
-            "本次通过 SSH 发送路径、未保存全文和光标。远端 clangd 将读取可信工程的编译库和头文件。"
+            "含未保存修改，clangd 将读取工程"
         } else {
-            "仅本次通过 SSH 将当前文档全文（含未保存内容）及光标位置发送给该主机上的 CSS 服务。"
+            "含未保存修改，仅发至远端 CSS 服务"
         }
     }
 }

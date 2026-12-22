@@ -47,7 +47,7 @@ impl Workspace {
                         if sound.muted {
                             "取消静音"
                         } else {
-                            "一键静音"
+                            "静音"
                         },
                         sound.muted,
                         Choice::Sound(Sound::Mute),
@@ -97,7 +97,7 @@ impl Workspace {
             notifications = notifications.child(self.setting_toggle(
                 h,
                 "保存设置时提示",
-                "按所选音色播放一次",
+                "播放所选音色",
                 a.backdrop.chime,
                 Choice::Chime,
                 cx,
@@ -119,13 +119,7 @@ impl Workspace {
                             if compact {
                                 ""
                             } else {
-                                [
-                                    "树梢与远鸟",
-                                    "檐下雨滴",
-                                    "浅滩流水",
-                                    "松木细响",
-                                    "潮声与夜风",
-                                ][i]
+                                ["风声与鸟鸣", "细雨声", "流水声", "木柴声", "风声和潮声"][i]
                             },
                             sound.enabled[i],
                             Choice::Sound(Sound::Scene(i)),
@@ -177,9 +171,9 @@ impl Workspace {
                     .text_size(px(12.))
                     .text_color(rgb(p.secondary))
                     .child(if self.audio.focus == Focus::Finished {
-                        "专注已结束 · 环境声已暂停"
+                        "计时结束，声景已暂停"
                     } else {
-                        "最后 5 秒淡出，以一声远鸟鸣结束"
+                        "最后 5 秒淡出，结束时播放鸟鸣"
                     }),
             )
     }
