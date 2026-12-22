@@ -35,7 +35,13 @@ fn key(value: &str) -> String {
 // Never strip or ignore additional options supplied by a caller.
 fn matches_interactive_ssh(host: &str, cmd: &CommandSpec) -> Result<bool, String> {
     let mut settings = remote::profiles::SshSettings::default();
-    for pair in cmd.args.chunks_exact(2).take_while(|p| p[0] == "-o") {
+    for pair in cmd
+        .args
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .take_while(|p| p[0] == "-o")
+    {
         if let Some(seconds) = pair[1].strip_prefix("ConnectTimeout=") {
             settings.timeout = seconds.parse().unwrap_or(u8::MAX);
         }

@@ -65,7 +65,9 @@ impl SshSettings {
         ] {
             let pair = spec
                 .args
-                .chunks_exact_mut(2)
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
                 .take_while(|pair| pair[0] == "-o")
                 .find(|pair| pair[1] == default)
                 .ok_or("SSH 默认连接参数已变化，请检查客户端配置")?;
