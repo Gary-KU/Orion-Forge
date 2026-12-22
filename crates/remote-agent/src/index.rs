@@ -347,24 +347,18 @@ impl Client {
             root: project.physical().into(),
             paths: paths.clone(),
         };
-        self.request_scoped(
-            project.host(),
-            scope,
-            action,
-            cancel,
-            || {
-                let mut command = Command::new(&spec.program);
-                command.args(&spec.args);
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    command.creation_flags(0x08000000);
-                }
-                ToolProcess::spawn(&mut command)
-                    .map(Wire::from_process)
-                    .map_err(|_| OFFLINE.to_owned())
-            },
-        )
+        self.request_scoped(project.host(), scope, action, cancel, || {
+            let mut command = Command::new(&spec.program);
+            command.args(&spec.args);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x08000000);
+            }
+            ToolProcess::spawn(&mut command)
+                .map(Wire::from_process)
+                .map_err(|_| OFFLINE.to_owned())
+        })
     }
 
     fn request_scoped(
@@ -387,11 +381,10 @@ impl Client {
         } else {
             &mut self.index_link
         };
-        if slot.as_ref().is_some_and(|l| {
-            l.host != host
-                || l.scope != scope
-                || l.last.elapsed() >= CLIENT_IDLE
-        }) {
+        if slot
+            .as_ref()
+            .is_some_and(|l| l.host != host || l.scope != scope || l.last.elapsed() >= CLIENT_IDLE)
+        {
             *slot = None;
         }
         let deadline = Instant::now() + Duration::from_secs(action.seconds());

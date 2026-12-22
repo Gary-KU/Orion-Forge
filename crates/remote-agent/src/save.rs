@@ -294,9 +294,7 @@ impl SavePool {
         replacement: &str,
     ) -> Result<String, String> {
         let (login, root) = roots;
-        if !valid_login(login)
-            || !forge_remote::browser::valid_project_binding(root, login)
-        {
+        if !valid_login(login) || !forge_remote::browser::valid_project_binding(root, login) {
             return Err(ROOT_ERROR.into());
         }
         let (cwd, path) = project::address(root, absolute_file).ok_or(INVALID)?;
