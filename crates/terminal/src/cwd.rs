@@ -69,6 +69,7 @@ fn bundled(payload: &[u8]) -> Option<(CommandResult, String)> {
 
 #[derive(Default)]
 pub(super) struct Observer {
+    #[cfg(any(not(windows), test))]
     pub(super) completion: Option<CommandResult>,
     state: State,
     body: Vec<u8>,
@@ -90,15 +91,57 @@ impl Observer {
         }
     }
 
+    #[cfg(any(not(windows), test))]
+    pub(super) fn advance(&mut self, bytes: &[u8]) -> Option<Option<String>> {
+        let mut last = self.completion;
+        let update = self.scan::<{ cfg!(windows) }>(bytes, |c| last = Some(c));
+        self.completion = last;
+        update
+    }
+
+    // One ConPTY read can carry several independent command completions.
+    // Deliver each one in order, but coalesce directory updates as before.
+    #[cfg(windows)]
+    pub(super) fn advance_with_results(
+        &mut self,
+        bytes: &[u8],
+        completed: impl FnMut(CommandResult),
+    ) -> Option<Option<String>> {
+        self.scan::<true>(bytes, completed)
+    }
+
     // None means no new report. Some(None) revokes the previous hint, including
     // as soon as a new report starts, even if it is malformed or never ends.
-    pub(super) fn advance(&mut self, bytes: &[u8]) -> Option<Option<String>> {
+    fn scan<const FAST: bool>(
+        &mut self,
+        mut bytes: &[u8],
+        mut completed: impl FnMut(CommandResult),
+    ) -> Option<Option<String>> {
         use State::*;
-        if self.state == Ground && !bytes.contains(&ESC) {
+        if !FAST && self.state == Ground && !bytes.contains(&ESC) {
             return None;
         }
         let mut update = None;
-        for &byte in bytes {
+        while let Some((&byte, rest)) = bytes.split_first() {
+            #[cfg(windows)]
+            if FAST && self.state == Ground {
+                // Only ESC leaves Ground. CAN/SUB are no-ops here, but must
+                // still cancel a partial control string in the scalar path.
+                let Some(i) = memchr::memchr(ESC, bytes) else {
+                    break;
+                };
+                bytes = &bytes[i + 1..];
+                if let Some(tail) = bytes.strip_prefix(b"[") {
+                    // CSI has no payload for this observer. Resume searching
+                    // immediately, even if the CSI was malformed or incomplete.
+                    bytes = tail;
+                } else {
+                    // Also preserves a final ESC for the next read.
+                    self.state = Escape;
+                }
+                continue;
+            }
+            bytes = rest;
             self.state = match (self.state, byte) {
                 (_, 0x18 | 0x1a) => Ground, // CAN/SUB
                 (Ground, ESC) => Escape,
@@ -116,7 +159,7 @@ impl Observer {
                         if let Some((uri, title)) = report(&self.body) {
                             if title && uri.starts_with(b"v2;") {
                                 update = Some(bundled(uri).map(|(c, path)| {
-                                    self.completion = Some(c);
+                                    completed(c);
                                     path
                                 }));
                             } else {
@@ -126,7 +169,7 @@ impl Observer {
                             self.body.strip_prefix(b"777;ForgeTerm-Result;v1;")
                         {
                             if let Some(c) = result(data) {
-                                self.completion = Some(c);
+                                completed(c);
                             }
                         } else if let Some((target, cwd)) = open::parse(&self.body) {
                             if let Some(path) = cwd {
@@ -259,6 +302,9 @@ pub(super) fn decode_path(path: &[u8], allow_uri_punctuation: bool) -> Option<St
     }
     Some(path)
 }
+
+#[cfg(all(windows, test))]
+mod windows_tests;
 
 #[cfg(test)]
 mod tests {

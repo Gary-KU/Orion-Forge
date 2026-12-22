@@ -99,6 +99,7 @@ async fn wait_path(view: &Entity<Workspace>, cx: &mut AsyncApp, ending: &str) ->
 }
 
 async fn command(
+    _window: AnyWindowHandle,
     view: &Entity<Workspace>,
     cx: &mut AsyncApp,
     cmd: &str,
@@ -112,6 +113,8 @@ async fn command(
     .unwrap();
     for _ in 0..200 {
         Timer::after(Duration::from_millis(20)).await;
+        #[cfg(windows)]
+        pull_smoke::draw_pending(_window, view, cx);
         if view
             .update(cx, |s, _| s.operation.is_none() && ready(s))
             .unwrap()
@@ -310,7 +313,7 @@ async fn first_ft(
     path: &str,
     local: PathBuf,
 ) {
-    command(view, cx, "ft timer.rs:3:5", ft_pending).await;
+    command(window, view, cx, "ft timer.rs:3:5", ft_pending).await;
     draw(window, cx);
     ft_enter(window, view, cx, false);
     view.update(cx, |s, cx| {
@@ -331,7 +334,10 @@ async fn first_ft(
         assert_eq!(s.file_worker.connections(), 0);
     })
     .unwrap();
-    command(view, cx, "ft ..", |s| s.status.contains("Ctrl+Shift+E")).await;
+    command(window, view, cx, "ft ..", |s| {
+        s.status.contains("Ctrl+Shift+E")
+    })
+    .await;
     view.update(cx, |s, _| {
         assert!(s.prompt.is_none() && s.desk().unwrap().scope.is_none());
         assert_eq!(s.file_worker.connections(), 0);
@@ -340,7 +346,7 @@ async fn first_ft(
     // The existing upload fixture needs a disconnected worker and leaves a
     // connected one. A connection alone must never stand in for consent.
     drop_offer(window, view, cx, local, path).await;
-    command(view, cx, "ft drivers", ft_pending).await;
+    command(window, view, cx, "ft drivers", ft_pending).await;
     ft_enter(window, view, cx, true);
     settle(window, view, cx).await;
     view.update(cx, |s, _| {
@@ -356,7 +362,7 @@ async fn first_ft(
     })
     .unwrap();
     crate::project_grants::forget("fixture").unwrap();
-    command(view, cx, "ft timer.rs:3:5", ft_pending).await;
+    command(window, view, cx, "ft timer.rs:3:5", ft_pending).await;
     ft_enter(window, view, cx, true);
     settle(window, view, cx).await;
     view.update(cx, |s, _| {
@@ -380,7 +386,10 @@ async fn first_ft(
     // Commit the restored terminal geometry before dispatching the next
     // user command, including the pending ConPTY resize after closing code.
     draw(window, cx);
-    command(view, cx, "ft ..", |s| s.status.contains("Ctrl+Shift+E")).await;
+    command(window, view, cx, "ft ..", |s| {
+        s.status.contains("Ctrl+Shift+E")
+    })
+    .await;
     view.update(cx, |s, _| {
         assert!(s.prompt.is_none());
         assert_eq!(s.desk().unwrap().scope.as_ref().unwrap().root(), "./kernel");
@@ -392,7 +401,7 @@ async fn first_ft(
 }
 
 async fn open_targets(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
-    command(view, cx, "ft drivers", |s| {
+    command(window, view, cx, "ft drivers", |s| {
         s.desk().is_some_and(|d| {
             d.folder
                 .as_ref()
@@ -400,12 +409,12 @@ async fn open_targets(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mu
         })
     })
     .await;
-    command(view, cx, "ft", |s| {
+    command(window, view, cx, "ft", |s| {
         s.desk()
             .is_some_and(|d| d.folder.as_ref().is_some_and(|f| f.path == "./kernel"))
     })
     .await;
-    command(view, cx, "ft timer.rs:3:5", |s| s.active == 2).await;
+    command(window, view, cx, "ft timer.rs:3:5", |s| s.active == 2).await;
     view.update(cx, |s, _| {
         assert!(s.visible_all()[1] == Some(s.active) && !s.stack() && s.other() == Some(1));
         let Content::Code(ed) = &s.tabs[2].content else {
@@ -416,7 +425,7 @@ async fn open_targets(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mu
     })
     .unwrap();
     shortcut(window, view, cx, "j");
-    command(view, cx, "ft timer.rs:8", |s| s.active == 2).await;
+    command(window, view, cx, "ft timer.rs:8", |s| s.active == 2).await;
     view.update(cx, |s, _| {
         assert_eq!(s.tabs.len(), 3);
         let Content::Code(ed) = &s.tabs[2].content else {
@@ -428,17 +437,23 @@ async fn open_targets(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mu
     .unwrap();
     shortcut(window, view, cx, "j");
     draw(window, cx);
-    command(view, cx, "printf 'timer.rs:3:9: error: test\\n'", |s| {
-        let Content::Shell(sh) = &s.tabs[1].content else {
-            return false;
-        };
-        sh.frame.lines.iter().any(|line| {
-            line.iter()
-                .map(|r| r.text.as_str())
-                .collect::<String>()
-                .starts_with("timer.rs:3:9: error: test")
-        })
-    })
+    command(
+        window,
+        view,
+        cx,
+        "printf 'timer.rs:3:9: error: test\\n'",
+        |s| {
+            let Content::Shell(sh) = &s.tabs[1].content else {
+                return false;
+            };
+            sh.frame.lines.iter().any(|line| {
+                line.iter()
+                    .map(|r| r.text.as_str())
+                    .collect::<String>()
+                    .starts_with("timer.rs:3:9: error: test")
+            })
+        },
+    )
     .await;
     cx.update_window(window, |_, w, cx| {
         view.update(cx, |s, cx| {
@@ -508,7 +523,7 @@ async fn open_targets(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mu
     })
     .unwrap();
     shortcut(window, view, cx, "j");
-    command(view, cx, "ft", |s| s.active == 2).await;
+    command(window, view, cx, "ft", |s| s.active == 2).await;
     escape(window, view, cx);
     view.update(cx, |s, _| assert_eq!((s.active, s.other()), (1, None)))
         .unwrap();

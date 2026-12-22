@@ -11,6 +11,10 @@ use unicode_width::UnicodeWidthChar;
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Frame {
+    #[cfg(windows)]
+    pub line_hashes: Vec<u64>,
+    #[cfg(windows)]
+    pub timing: Option<crate::FrameTiming>,
     pub lines: Vec<Vec<Run>>,
     /// Optional UART gutter metadata in UTC epoch milliseconds. Never part of
     /// terminal text, grid columns, selection or clipboard contents.
@@ -26,6 +30,19 @@ pub struct Run {
     pub text: String,
     pub fg: u32,
     pub bg: u32,
+}
+
+/// Only a cache hint. Consumers also compare the full row on every hit.
+#[cfg(windows)]
+pub fn line_fingerprint(runs: &[Run], stamp: Option<u64>) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    stamp.hash(&mut h);
+    for r in runs {
+        h.write_u64((u64::from(r.fg) << 32) | u64::from(r.bg));
+        r.text.hash(&mut h);
+    }
+    h.finish()
 }
 
 /// The active default colors; OSC overrides and explicit RGB are resolved first.
@@ -194,11 +211,17 @@ impl Frame {
         self.exited = exited;
         self.lines.resize_with(term.screen_lines(), Vec::new);
         self.wrap_columns.resize(term.screen_lines(), 0);
+        #[cfg(windows)]
+        self.line_hashes.resize(term.screen_lines(), 0);
         for (visible, line) in self.lines.iter_mut().enumerate() {
             let y = visible + cut;
             if y >= term.screen_lines() {
                 line.clear();
                 self.wrap_columns[visible] = 0;
+                #[cfg(windows)]
+                {
+                    self.line_hashes[visible] = line_fingerprint(&[], None);
+                }
                 continue;
             }
             if changed.is_some_and(|rows| !rows[y]) {
@@ -267,6 +290,10 @@ impl Frame {
                 rules.decorate(line, &mut used, palette);
             }
             line.truncate(used);
+            #[cfg(windows)]
+            {
+                self.line_hashes[visible] = line_fingerprint(line, None);
+            }
         }
     }
 }

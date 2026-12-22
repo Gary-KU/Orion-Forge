@@ -45,6 +45,10 @@ pub fn run(
         let started=metrics.start;
         let event_loop_us=started.elapsed().as_micros();
         for _ in 0..100 {
+            #[cfg(windows)]
+            if !measure {
+                pull_smoke::draw_pending(window, &view, cx);
+            }
             let ready = view
                 .update(cx, |s, _| {
                     let Some(Tab {
@@ -79,6 +83,10 @@ pub fn run(
         }
         for _ in 0..500 {
             Timer::after(Duration::from_millis(5)).await;
+            #[cfg(windows)]
+            if !measure {
+                pull_smoke::draw_pending(window, &view, cx);
+            }
             let ready = view
                 .update(cx, |s, _| {
                     let Some(Tab {
@@ -172,6 +180,8 @@ pub fn run(
                 std::process::exit(25)
             }
             if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--smoke-grid")){
+                #[cfg(windows)]
+                pull_smoke::run(window,&view,cx).await;
                 grid_smoke::run(window,&view,cx).await;
                 let _ = cx.update(|cx| cx.quit());
                 return;
@@ -601,6 +611,8 @@ mod appearance_smoke;
 mod bridge_smoke;
 mod grid_smoke;
 mod live_ssh;
+#[cfg(windows)]
+mod pull_smoke;
 pub(crate) fn live_ssh_enabled() -> bool {
     std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-bridge"))
         && std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--live-read-only"))

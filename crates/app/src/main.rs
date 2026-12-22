@@ -46,11 +46,15 @@ mod support;
 mod syntax;
 mod theme;
 mod tiles;
+#[cfg(windows)]
+mod timing;
 mod transfer;
 mod updates;
 mod view;
 mod weather;
 mod welcome;
+#[cfg(windows)]
+mod win_paint;
 mod wrapped;
 use forge_editor::Document;
 use forge_remote::{self as remote, CommandSpec};
@@ -163,6 +167,8 @@ enum Section {
 }
 struct Workspace {
     client_caption: bool,
+    #[cfg(windows)]
+    output_paint: win_paint::OutputPaint,
     git_drawer: Option<Rc<git::Repo>>,
     audio: ambience::Audio,
     support: support::Center,
@@ -1010,6 +1016,8 @@ fn main() {
                             .cloned();
                         let mut s = Workspace {
                             client_caption,
+                            #[cfg(windows)]
+                            output_paint: win_paint::OutputPaint::new(window),
                             audio: Default::default(),
                             support: Default::default(),
                             weather: Default::default(),

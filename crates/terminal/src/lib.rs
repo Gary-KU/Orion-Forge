@@ -8,15 +8,23 @@ mod render;
 mod serial;
 mod serial_log;
 mod telnet;
+#[cfg(windows)]
+mod timing;
+#[cfg(windows)]
+mod win_pipe;
 pub use cwd::CommandResult;
 pub use keywords::{KeywordColor, KeywordRule, Keywords};
 pub use open::{OpenKind, OpenTarget};
+#[cfg(windows)]
+pub use render::line_fingerprint;
 pub use render::{Frame, Palette, Run};
 pub use serial::{
     FlowControl, LineEnding, Parity, SerialConfig, SerialControl, SerialState, StopBits,
 };
 pub use serial_log::serial_timestamp;
 pub use serial_log::{SerialLine, SerialLog, SerialPage};
+#[cfg(windows)]
+pub use timing::FrameTiming;
 
 use alacritty_terminal::{
     Term,
@@ -113,6 +121,10 @@ impl Input {
 const READ_FAILED: u8 = 1;
 const WRITE_FAILED: u8 = 2;
 const REPLY_FAILED: u8 = 4;
+// One outstanding error notification per unread batch, even for a hidden
+// session. Cleared together with the error bits by take_io_error.
+#[cfg(windows)]
+const ERROR_NOTIFIED: u8 = 1 << 7;
 
 struct Replies(Input, Arc<AtomicU8>, Arc<Mutex<Palette>>);
 impl EventListener for Replies {
@@ -156,6 +168,8 @@ struct Screen {
     palette: Arc<Mutex<Palette>>,
     repaint: AtomicBool,
     dirty: AtomicBool,
+    #[cfg(windows)]
+    timing: timing::Trace,
     errors: Arc<AtomicU8>,
     exited: AtomicBool,
     notify: async_channel::Sender<()>,
@@ -180,6 +194,8 @@ impl Screen {
             term: Mutex::new(Term::new(config, &size, replies)),
             errors,
             dirty: AtomicBool::new(false),
+            #[cfg(windows)]
+            timing: timing::Trace::new(),
             notify,
             exited: AtomicBool::new(false),
         });
@@ -219,6 +235,14 @@ impl Screen {
     fn mark_output(&self, open: bool) {
         // A navigation request matters even when a pending frame is dirty and
         // its notification has already been consumed. The channel holds one.
+        #[cfg(windows)]
+        let open = self
+            .errors
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |flags| {
+                (flags != 0 && flags & ERROR_NOTIFIED == 0).then_some(flags | ERROR_NOTIFIED)
+            })
+            .is_ok()
+            || open;
         if !self.dirty.swap(true, Ordering::AcqRel) || open {
             let _ = self.notify.try_send(());
         }
@@ -235,7 +259,19 @@ impl Screen {
         let Some(shell) = self.shell.get() else {
             return false;
         };
+        #[cfg(windows)]
+        let (directory, completed) = {
+            let mut completed = false;
+            let directory = observer.advance_with_results(bytes, |event| {
+                if let Some(tx) = self.completions.get() {
+                    completed |= tx.force_send(event).is_ok();
+                }
+            });
+            (directory, completed)
+        };
+        #[cfg(not(windows))]
         let directory = observer.advance(bytes);
+        #[cfg(not(windows))]
         let completed =
             if let (Some(c), Some(tx)) = (observer.completion.take(), self.completions.get()) {
                 tx.force_send(c).is_ok()
@@ -277,7 +313,10 @@ impl Screen {
         let mut parser = Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
         let mut observer = cwd::Observer::default();
         let mut attached = false;
+        #[cfg(not(windows))]
         let mut buf = [0; 16384];
+        #[cfg(windows)]
+        let mut buf = vec![0; if pty { 64 * 1024 } else { 16384 }];
         let result = loop {
             match output.read(&mut buf) {
                 Ok(0) => break Ok(()),
@@ -456,7 +495,12 @@ impl Terminal {
         let stream = screen.clone();
         thread::Builder::new()
             .name("pty-read".into())
-            .spawn(move || stream.read(reader, true))
+            .spawn(move || {
+                #[cfg(windows)]
+                stream.read_pty(reader);
+                #[cfg(not(windows))]
+                stream.read(reader, true);
+            })
             .map_err(|e| e.to_string())?;
         thread::Builder::new()
             .name("pty-write".into())
@@ -721,6 +765,12 @@ impl Terminal {
         self.screen.exited.load(Ordering::Acquire)
     }
 
+    /// Record UI dispatch only when the optional Windows probe is active.
+    #[cfg(windows)]
+    pub fn record_wakeup(&self) {
+        self.screen.timing.wake();
+    }
+
     pub fn changed(&self) -> bool {
         self.screen.dirty.swap(false, Ordering::AcqRel)
     }
@@ -734,6 +784,8 @@ impl Terminal {
     /// Reuse this terminal's previous frame, or start with Frame::default().
     /// This consumes the damage log. Independent readers should use snapshot().
     pub fn update_frame(&self, frame: &mut Frame) {
+        #[cfg(windows)]
+        let mut timing = self.screen.timing.pull();
         let mut term = self.screen.term.lock().unwrap();
         let cut = self.screen.cut(&term);
         let moved = self.screen.last_cut.swap(cut, Ordering::Relaxed) != cut;
@@ -749,6 +801,14 @@ impl Terminal {
             self.screen.keywords.lock().unwrap().as_deref(),
         );
         self.serial_overlay(&term, frame, cut);
+        #[cfg(windows)]
+        {
+            drop(term);
+            if let Some(t) = &mut timing {
+                t.ready = std::time::Instant::now();
+            }
+            frame.timing = timing;
+        }
     }
 
     pub fn snapshot(&self) -> Frame {

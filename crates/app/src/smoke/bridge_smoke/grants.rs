@@ -178,7 +178,7 @@ async fn msm(
     let folder = format!("{cwd}/msm");
     cd(view, cx, &format!("../../mnt/{DRM}"), &cwd).await;
     eprintln!("ft_msm: first ft msm from {DRM}");
-    command(view, cx, "ft msm", ft_pending).await;
+    command(window, view, cx, "ft msm", ft_pending).await;
     view.update(cx, |s, _| {
         let p = s.prompt.as_ref().unwrap();
         assert!(p.value.contains(&format!("{cwd}\n")) && p.value.contains(&folder));
@@ -211,7 +211,7 @@ async fn msm(
     // No intervening PTY input. Only a new SFTP listing can contain this row.
     fs::write(disk.join("msm_drv.c"), CODE).unwrap();
     eprintln!("ft_msm: repeating ft msm after changing fixture");
-    command(view, cx, "ft msm", |s| {
+    command(window, view, cx, "ft msm", |s| {
         s.desk()
             .and_then(|d| d.folder.as_ref())
             .is_some_and(|list| {
@@ -230,6 +230,8 @@ async fn msm(
     })
     .unwrap();
     for _ in 0..200 {
+        #[cfg(windows)]
+        pull_smoke::draw_pending(window, view, cx);
         if view
             .update(cx, |s, _| shell_line(s, |line| line.ends_with(PENDING)))
             .unwrap()
@@ -355,7 +357,7 @@ async fn msm(
     })
     .unwrap();
     // Send only Enter. An echoed command is not proof of preserved PTY input.
-    command(view, cx, "", |s| {
+    command(window, view, cx, "", |s| {
         shell_line(s, |line| line == "msm-input-ok")
     })
     .await;
@@ -408,7 +410,7 @@ pub(super) async fn outside_home(
             .unwrap()
             .is_none()
     );
-    command(view, cx, "ft kernel-6.1/", ft_pending).await;
+    command(window, view, cx, "ft kernel-6.1/", ft_pending).await;
     draw(window, cx);
     view.update(cx, |s, _| {
         let Some(Prompt {
@@ -446,7 +448,7 @@ pub(super) async fn outside_home(
     settle(window, view, cx).await;
     view.update(cx, |s, cx| check_file(s, cx, &file, false))
         .unwrap();
-    command(view, cx, "ft .", |s| {
+    command(window, view, cx, "ft .", |s| {
         s.desk()
             .and_then(|desk| desk.folder.as_ref())
             .is_some_and(|f| f.path == cwd)
@@ -462,7 +464,7 @@ pub(super) async fn outside_home(
     })
     .unwrap();
     eprintln!("ft_external: opening with live scope · {OPEN}");
-    command(view, cx, OPEN, |s| s.active == 2 || ft_pending(s)).await;
+    command(window, view, cx, OPEN, |s| s.active == 2 || ft_pending(s)).await;
     view.update(cx, |s, cx| {
         check_file(s, cx, &file, true);
         clear_scope(s);
@@ -488,7 +490,7 @@ pub(super) async fn outside_home(
             .is_none()
     );
     eprintln!("ft_external: repeating from saved grant · {OPEN}");
-    command(view, cx, OPEN, |s| s.active == 2 || ft_pending(s)).await;
+    command(window, view, cx, OPEN, |s| s.active == 2 || ft_pending(s)).await;
     view.update(cx, |s, cx| {
         check_file(s, cx, &file, true);
         let desk = s.desk().unwrap();
@@ -504,7 +506,7 @@ pub(super) async fn outside_home(
             .is_none()
     );
     eprintln!("ft_external: repeating after revocation · {OPEN}");
-    command(view, cx, OPEN, ft_pending).await;
+    command(window, view, cx, OPEN, ft_pending).await;
     view.update(cx, |s, cx| {
         s.prompt_key("escape", cx);
         assert!(s.desk().unwrap().scope.is_none() && s.tabs.len() == 2);

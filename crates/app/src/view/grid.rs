@@ -2,12 +2,20 @@
 //! GPU lifetime: GPUI owns the glyph atlas, instance buffers and composition.
 use super::*;
 use crate::theme::Theme;
-use std::cell::{OnceCell, RefCell};
+#[cfg(not(windows))]
+use std::cell::OnceCell;
+use std::cell::RefCell;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::Grid;
+#[cfg(not(windows))]
 const ROWS: usize = 6;
 type Selection = Option<((usize, usize), (usize, usize))>;
 
 // Cache only visible panes. An unchanged band can replay GPUI scene operations,
 // a dirty band reuses glyphs and positions from its unchanged rows.
+#[cfg(not(windows))]
 #[derive(Default)]
 pub(crate) struct Grid {
     panes: [Vec<Entity<Band>>; 4],
@@ -22,6 +30,7 @@ struct StyleKey {
     active: bool,
     left: f32,
 }
+#[cfg(not(windows))]
 struct Band {
     key: StyleKey,
     shapes: Shapes,
@@ -40,6 +49,7 @@ struct Glyph {
     emoji: bool,
     color: Hsla,
 }
+#[cfg(not(windows))]
 struct Row {
     runs: Vec<Run>,
     selected: Option<(usize, usize)>,
@@ -68,10 +78,24 @@ impl DisplayList {
     ) {
         let ink = rgb(fg).into();
         grid_runs(text, |col, text| {
+            let anchor = px(x + face.cell() * col as f32);
+            #[cfg(windows)]
+            if let Some(table) = cache.ascii(text, face, w) {
+                self.glyphs.reserve(text.len());
+                table.each(text, |offset, font, id| {
+                    self.glyphs.push(Glyph {
+                        offset: point(anchor + offset.x, offset.y),
+                        font,
+                        id,
+                        emoji: false,
+                        color: ink,
+                    });
+                });
+                return;
+            }
             cache.with_span(text, fg, face, w, |line, _| {
                 let baseline =
                     (px(f32::from(face.height)) - line.ascent - line.descent) / 2. + line.ascent;
-                let anchor = px(x + face.cell() * col as f32);
                 for run in &line.runs {
                     self.glyphs.extend(
                         run.glyphs
@@ -89,10 +113,20 @@ impl DisplayList {
             });
         });
     }
-    fn prepare(row: &Row, key: StyleKey, cache: &mut shapes::Cache, w: &mut Window) -> Self {
-        let mut out = Self::default();
+    fn prepare(
+        &mut self,
+        runs: &[Run],
+        stamp: Option<u64>,
+        key: StyleKey,
+        cache: &mut shapes::Cache,
+        w: &mut Window,
+    ) {
+        let out = self;
+        out.glyphs.clear();
+        out.backgrounds.clear();
+        out.width = 0.;
         let p = key.theme.palette();
-        if let Some(ms) = row.stamp {
+        if let Some(ms) = stamp {
             out.span(
                 &forge_terminal::serial_timestamp(ms),
                 p.secondary,
@@ -102,7 +136,7 @@ impl DisplayList {
                 w,
             );
         }
-        for run in &row.runs {
+        for run in runs {
             let width = columns(&run.text, usize::MAX) as f32 * key.face.cell();
             let x = out.width;
             let fg = if run.bg == p.canvas {
@@ -121,9 +155,9 @@ impl DisplayList {
             out.span(run.text.trim_end(), fg, x, key.face, cache, w);
             out.width += width;
         }
-        out
     }
 }
+#[cfg(not(windows))]
 impl Render for Band {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let key = self.key;
@@ -149,9 +183,11 @@ impl Render for Band {
                 w.paint_layer(bounds, |w| {
                     for (i, row) in rows.iter().enumerate() {
                         let y = top + i as f32 * height;
-                        let list = row
-                            .paint
-                            .get_or_init(|| DisplayList::prepare(row, key, &mut cache, w));
+                        let list = row.paint.get_or_init(|| {
+                            let mut list = DisplayList::default();
+                            list.prepare(&row.runs, row.stamp, key, &mut cache, w);
+                            list
+                        });
                         for &(x, width, bg) in &list.backgrounds {
                             w.paint_quad(fill(box_at(left + x, y, width, height), rgb(bg)));
                         }
@@ -200,6 +236,7 @@ pub(super) struct Pane<'a> {
     pub shift: f32,
     pub glide: f32,
 }
+#[cfg(not(windows))]
 impl Grid {
     pub(super) fn begin(&mut self, scale: f32, count: usize) {
         if self.scale != scale.to_bits() {
@@ -302,9 +339,10 @@ pub(crate) type Grids = RefCell<Grid>;
 
 #[cfg(test)]
 mod tests {
-    use super::{ROWS, highlight};
+    use super::highlight;
     #[test]
     fn selection_crosses_bands_without_highlighting_the_exclusive_end() {
+        const ROWS: usize = 6;
         let range = Some(((ROWS - 1, 3), (ROWS + 1, 0)));
         assert_eq!(highlight(range, ROWS - 2), None);
         assert_eq!(highlight(range, ROWS - 1), Some((3, usize::MAX)));

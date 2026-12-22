@@ -1876,6 +1876,7 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "async-channel 2.5.0",
+ "memchr",
  "portable-pty",
  "regex",
  "serial2",

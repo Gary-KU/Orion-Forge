@@ -12,6 +12,9 @@ const SETS: usize = 256;
 const WAYS: usize = 4;
 const MAX_BYTES: usize = 512;
 
+#[cfg(windows)]
+mod ascii;
+
 pub(crate) type Shapes = Rc<RefCell<Cache>>;
 
 struct Entry {
@@ -30,6 +33,8 @@ pub(crate) struct Cache {
     scale: u32,
     lookups: u64,
     hits: u64,
+    #[cfg(windows)]
+    ascii: ascii::Tables,
 }
 
 impl Cache {
@@ -37,11 +42,23 @@ impl Cache {
         (self.lookups, self.hits)
     }
 
+    #[cfg(windows)]
+    pub(crate) fn ascii_stats(&self) -> (u64, u64) {
+        self.ascii.stats()
+    }
+
+    #[cfg(windows)]
+    pub(super) fn ascii(&mut self, text: &str, face: Face, w: &Window) -> Option<&ascii::Table> {
+        self.ascii.get(text, face, w)
+    }
+
     pub(super) fn begin(&mut self, scale: f32) {
         if self.scale != scale.to_bits() {
             self.scale = scale.to_bits();
             self.sets.clear();
             self.sets.resize_with(SETS, Default::default);
+            #[cfg(windows)]
+            self.ascii.invalidate();
         }
     }
 
@@ -124,6 +141,19 @@ impl Cache {
         cx: &mut App,
     ) {
         let height = px(f32::from(face.height));
+        #[cfg(windows)]
+        if let Some(table) = self.ascii(text, face, w) {
+            let width = px(face.cell() * text.len() as f32);
+            let bounds = gpui::Bounds::new(at, gpui::size(width, height));
+            let size = px(f32::from(face.size));
+            let color = rgb(fg).into();
+            w.paint_layer(bounds, |w| {
+                table.each(text, |offset, font, id| {
+                    let _ = w.paint_glyph(at + offset, font, id, size, color);
+                });
+            });
+            return;
+        }
         self.with_span(text, fg, face, w, |line, w| {
             let _ = line.paint(at, height, w, cx);
         });

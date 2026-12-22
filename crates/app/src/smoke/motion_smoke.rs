@@ -107,8 +107,16 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         }
     }
     let (lookups, hits) = view.update(cx, |s, _| s.shapes.borrow().stats()).unwrap();
+    #[cfg(windows)]
+    {
+        let (spans, builds) = view
+            .update(cx, |s, _| s.shapes.borrow().ascii_stats())
+            .unwrap();
+        assert!(spans > builds && builds > 0, "expected a warm ASCII table");
+        eprintln!("motion: ASCII spans={spans} tables={builds}");
+    }
     assert!(
-        lookups > hits && hits > 0,
+        (cfg!(windows) && lookups == 0) || (lookups > hits && hits > 0),
         "expected both first layout and reuse"
     );
     eprintln!("motion: shaped spans lookups={lookups} hits={hits}");

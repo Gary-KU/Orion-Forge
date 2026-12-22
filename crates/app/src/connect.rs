@@ -1,5 +1,30 @@
 use super::*;
 
+#[cfg(windows)]
+impl Session {
+    /// Called only from the active or split pane during Workspace::render.
+    /// A terminal canvas retains paint data, never an Rc to this frame.
+    pub(crate) fn pull_frame(&mut self) -> bool {
+        if !self.term.changed() {
+            if let Some(frame) = Rc::get_mut(&mut self.frame) {
+                frame.timing = None;
+            }
+            return false;
+        }
+        // An external reader may still hold a snapshot (e.g. a test). Rebuild
+        // from the live grid in that case, never deep-clone the old frame.
+        if Rc::get_mut(&mut self.frame).is_none() {
+            self.frame = Rc::default();
+        }
+        let frame = Rc::get_mut(&mut self.frame).expect("exclusive visible frame");
+        self.term.update_frame(frame);
+        if let Some(desk) = &mut self.desk {
+            desk.check_ft_output(frame);
+        }
+        true
+    }
+}
+
 /// Accept one endpoint, never a shell command or configuration flags.
 pub(crate) fn endpoint(raw: &str) -> Result<(String, u16), String> {
     let raw = raw.trim();
@@ -262,6 +287,14 @@ impl Workspace {
                                         && wakeups.same_channel(&sess.term.wakeups())
                                         && sess.term.is_dirty()
                                     {
+                                        // Windows leaves dirty set until GPUI renders. More
+                                        // output before then needs no further wake or snapshot.
+                                        #[cfg(windows)]
+                                        {
+                                            sess.term.record_wakeup();
+                                            s.output_paint.wake();
+                                        }
+                                        #[cfg(not(windows))]
                                         if sess.term.changed() {
                                             if i == s.active {
                                                 s.link_hover = None;

@@ -49,11 +49,20 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     assert_eq!(same.0, original.0);
     assert_eq!(same.1 - original.1, 24);
     assert_eq!(same.2, original.2);
+    #[cfg(windows)]
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |s, _| s.grid_batches.borrow().verify_display(w));
+    })
+    .unwrap();
     view.update(cx, |s, _| {
         let Content::Shell(sh) = &mut s.tabs[s.active].content else {
             panic!()
         };
-        Rc::make_mut(&mut sh.frame).lines[8][0].text.push('!');
+        #[cfg(windows)]
+        let frame = Rc::get_mut(&mut sh.frame).expect("terminal canvas must release the snapshot");
+        #[cfg(not(windows))]
+        let frame = Rc::make_mut(&mut sh.frame);
+        frame.lines[8][0].text.push('!');
     })
     .unwrap();
     draw(window, cx);
@@ -64,7 +73,26 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         .unwrap();
     draw(window, cx);
     let selection = stats(cx);
+    #[cfg(not(windows))]
     assert_eq!(selection.0 - edit.0, 2);
+    #[cfg(windows)]
+    {
+        assert_eq!((selection.0 - edit.0, selection.1 - edit.1), (0, 24));
+        view.update(cx, |s, _| {
+            let Content::Shell(sh) = &mut s.tabs[s.active].content else {
+                panic!()
+            };
+            let frame = Rc::get_mut(&mut sh.frame).unwrap();
+            frame.lines.rotate_left(1);
+            frame.lines[23][0].text = "24 log line".into();
+        })
+        .unwrap();
+        draw(window, cx);
+        let scroll = stats(cx);
+        assert_eq!((scroll.0 - selection.0, scroll.1 - selection.1), (1, 23));
+        assert_eq!(scroll.2, selection.2, "ASCII line reached shaping cache");
+    }
+    let before_theme = stats(cx);
     view.update(cx, |s, _| {
         s.theme = if s.theme == theme::Theme::ModernLight {
             theme::Theme::ModernDark
@@ -74,6 +102,11 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     })
     .unwrap();
     draw(window, cx);
-    assert_eq!(stats(cx).0 - selection.0, 24);
+    assert_eq!(stats(cx).0 - before_theme.0, 24);
+    #[cfg(not(windows))]
     eprintln!("grid=PASS rows=24 idle_layouts=0 edit=1 reused=23 selection=2 theme=24");
+    #[cfg(windows)]
+    eprintln!(
+        "grid=PASS rows=24 idle_layouts=0 edit=1 reused=23 selection_layouts=0 scroll_reused=23 theme=24 ascii=95 mixed=true"
+    );
 }

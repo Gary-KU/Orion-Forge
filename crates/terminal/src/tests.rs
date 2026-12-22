@@ -543,3 +543,80 @@ fn pty_clear_preserves_wrapped_input_then_yields_to_fullscreen_and_home() {
     feed(b"\x1b[?1049l");
     assert_eq!(terminal.snapshot().cursor, Some((2, 2)));
 }
+
+#[cfg(windows)]
+#[test]
+fn stalled_presentation_coalesces_text_but_controls_and_io_still_wake() {
+    let (terminal, _rx) = memory_terminal();
+    terminal.enable_directory_tracking();
+    let events = terminal.subscribe_results().unwrap();
+    let signal = terminal.wakeups();
+    assert_eq!(signal.try_recv(), Ok(()));
+    // Leave the initial frame dirty, as if there had been no GPUI render.
+    let screen = &terminal.screen;
+    let mut osc = cwd::Observer::default();
+    for _ in 0..64 {
+        screen.mark_output(screen.observe(&mut osc, b"log line\r\n"));
+    }
+    assert!(signal.is_empty());
+    let result =
+        b"\x1b]777;ForgeTerm-Result;v1;127;90;5\x07\x1b]777;ForgeTerm-Result;v1;0;92;6\x07";
+    screen.mark_output(screen.observe(&mut osc, result));
+    assert_eq!(signal.try_recv(), Ok(()));
+    assert_eq!(events.try_recv().unwrap().code, 127);
+    assert_eq!(events.try_recv().unwrap().code, 0);
+    let open = b"\x1b]777;ForgeTerm-Open;v1;F;9;3;/src/test.c\x07";
+    screen.mark_output(screen.observe(&mut osc, open));
+    assert_eq!(signal.try_recv(), Ok(()));
+    assert_eq!(terminal.take_open_target().unwrap().path, "/src/test.c");
+    assert!(terminal.take_open_target().is_none());
+    screen.write_failed();
+    assert_eq!(signal.try_recv(), Ok(()));
+    // The wake task may have observed a hidden tab. Keep the error until
+    // reselect without waking the UI again for every subsequent read.
+    for _ in 0..64 {
+        screen.write_failed();
+        screen.mark_changed();
+    }
+    assert!(signal.is_empty());
+    assert!(terminal.take_io_error().unwrap().contains("写入失败"));
+    screen.write_failed();
+    assert_eq!(signal.try_recv(), Ok(()));
+    assert!(terminal.take_io_error().unwrap().contains("写入失败"));
+    assert!(terminal.changed());
+    assert!(!terminal.changed());
+    screen.mark_changed();
+    assert_eq!(signal.try_recv(), Ok(()));
+}
+
+#[cfg(windows)]
+#[test]
+fn frame_keeps_warm_storage_and_refreshes_only_changed_row_hashes() {
+    let mut term = Term::new(Config::default(), &Size(20, 4), VoidListener);
+    let mut parser: Processor = Processor::default();
+    let mut frame = Frame::default();
+    parser.advance(&mut term, b"warm row\r\nkeep");
+    frame.refresh(&mut term, false);
+    let rows = frame.lines.as_ptr();
+    let runs = frame.lines[0].as_ptr();
+    let text = frame.lines[0][0].text.as_ptr();
+    let first = frame.line_hashes.clone();
+    for ch in b"123456789" {
+        parser.advance(&mut term, b"\x1b[H");
+        parser.advance(&mut term, &[*ch]);
+        frame.refresh(&mut term, false);
+        assert_eq!(frame.lines.as_ptr(), rows);
+        assert_eq!(frame.lines[0].as_ptr(), runs);
+        assert_eq!(frame.lines[0][0].text.as_ptr(), text);
+        assert_ne!(frame.line_hashes[0], first[0]);
+        assert_eq!(frame.line_hashes[1..], first[1..]);
+        assert_eq!(
+            frame.line_hashes[0],
+            line_fingerprint(&frame.lines[0], None)
+        );
+        assert_ne!(
+            frame.line_hashes[0],
+            line_fingerprint(&frame.lines[0], Some(100))
+        );
+    }
+}

@@ -433,6 +433,23 @@ impl crate::Terminal {
         frame: &mut crate::Frame,
         cut: usize,
     ) {
+        // Refresh the cached fingerprints after the UART overlay is known,
+        // including the first frame after timestamps are turned off.
+        #[cfg(windows)]
+        let had_stamps = !frame.serial_timestamps.is_empty();
+        self.stamp_rows(term, frame, cut);
+        #[cfg(windows)]
+        if had_stamps || !frame.serial_timestamps.is_empty() {
+            for (i, (hash, line)) in frame.line_hashes.iter_mut().zip(&frame.lines).enumerate() {
+                *hash = crate::line_fingerprint(
+                    line,
+                    frame.serial_timestamps.get(i).copied().flatten(),
+                );
+            }
+        }
+    }
+
+    fn stamp_rows(&self, term: &crate::Term<crate::Replies>, frame: &mut crate::Frame, cut: usize) {
         use alacritty_terminal::{
             grid::Dimensions,
             index::Line,

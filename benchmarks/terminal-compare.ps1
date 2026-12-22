@@ -28,11 +28,12 @@ function Read-ProbeResult([string]$File) {
             $rows = @($rows | Where-Object { $_.EndsWith(',true') -and [int]($_.Split(',')[3]) -gt 0 })
             $rate = @($rows | ForEach-Object { $cells=$_.Split(','); [double]$cells[4] / 1MB * 1e6 / [double]$cells[2] })
             $metrics["$name-MiBs"] = Get-Percentile $rate 0.5
+            $metrics["$name-MiBs95"] = Get-Percentile $rate 0.95
         }
         $ms = @($rows | ForEach-Object { [double]($_.Split(',')[2+[int]$burst]) / 1000 })
         $metrics["$name-N"] = $rows.Count
         $metrics["$name-ms50"] = Get-Percentile $ms 0.5
-        if (!$burst) { $metrics["$name-ms95"] = Get-Percentile $ms 0.95 }
+        $metrics["$name-ms95"] = Get-Percentile $ms 0.95
     }
     [pscustomobject]$metrics
 }
@@ -54,6 +55,10 @@ function Start-ProbeWindow([string]$Name,[string]$Exe,[string[]]$Arguments) {
     $launch = @{FilePath=$Exe; WorkingDirectory=$root; PassThru=$true}
     if ($Arguments) { $launch.ArgumentList = $Arguments }
     if ($Name -eq 'wind') { $launch.WorkingDirectory = Split-Path $Exe }
+    if ($Name -eq 'ft' -and $env:FORGETERM_FRAME_TIMING -eq '1') {
+        # Separate diagnostic run only. Never intermix it with the latency samples.
+        $launch.RedirectStandardError = Join-Path $root 'ft-frame-us.log'
+    }
     $proc = Start-Process @launch
     $owned.Add($proc)
     for ($i=0; $i -lt 120; $i++) {

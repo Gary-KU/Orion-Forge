@@ -469,33 +469,40 @@ impl Workspace {
             self.tabs.get(index).map(|t| &t.content),
             Some(Content::Shell(_))
         );
-        let bands = if terminal {
+        let pane_grid = terminal.then(|| {
             let slot = self
                 .visible()
                 .iter()
                 .position(|x| *x == Some(index))
                 .unwrap_or(0);
-            self.grid_batches.borrow_mut().bands(
-                grid::Pane {
-                    slot,
-                    frame: &frame,
-                    selection,
-                    theme: self.theme,
-                    face,
-                    active,
-                    stamp: stamp_width,
-                    shift,
-                    glide,
-                },
-                &shapes,
-                cx,
-            )
-        } else {
-            Vec::new()
-        };
+            grid::Pane {
+                slot,
+                frame: &frame,
+                selection,
+                theme: self.theme,
+                face,
+                active,
+                stamp: stamp_width,
+                shift,
+                glide,
+            }
+        });
+        let layer = div().size_full().relative();
+        #[cfg(not(windows))]
+        let layer = layer.children(pane_grid.map_or_else(Vec::new, |p| {
+            self.grid_batches.borrow_mut().bands(p, &shapes, cx)
+        }));
+        #[cfg(windows)]
+        let draw = pane_grid.map(|p| self.grid_batches.borrow_mut().draw(p));
+        #[cfg(windows)]
+        let timing = frame.timing;
+        // The paint callback needs only these two terminal fields. Release
+        // the snapshot now so the next render can update it in place.
+        let (cursor_at, exited) = (frame.cursor, frame.exited);
+        let code = (!terminal).then_some(frame);
         let marked = self.marked.clone();
         let prompt = self.prompt.is_some() || self.picker.is_some() || self.drawer_focused();
-        div().size_full().relative().children(bands).child(
+        layer.child(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, w, cx| {
@@ -512,7 +519,12 @@ impl Workspace {
                     }
                     let mut cache = shapes.borrow_mut();
                     cache.begin(w.scale_factor());
-                    if !terminal {
+                    #[cfg(windows)]
+                    if let Some(draw) = draw {
+                        crate::timing::paint(timing);
+                        draw.paint(bounds, &mut cache, w);
+                    }
+                    if let Some(frame) = code {
                         for (i, line) in frame.lines.iter().enumerate() {
                             let y = top + height * i as f32;
                             if stamp_width > 0.
@@ -586,10 +598,10 @@ impl Workspace {
                             rgb(skin.secondary),
                         ));
                     }
-                    if let Some((x, y)) = frame.cursor
+                    if let Some((x, y)) = cursor_at
                         && active
                         && !prompt
-                        && !frame.exited
+                        && !exited
                     {
                         let x = left + x as f32 * cell;
                         let y = top + y as f32 * height;
@@ -657,6 +669,11 @@ impl Render for Workspace {
         }
         self.schedule_follow(cx);
         let (slide, animating) = self.slide_frame(room + right, window);
+        #[cfg(windows)]
+        let pending_hint = self
+            .tabs
+            .get(self.active)
+            .is_some_and(|tab| matches!(&tab.content, Content::Shell(sh) if sh.term.is_dirty()));
         let hint = self.history_hint();
         let serial_active = self.serial_session().is_some();
         let footer_visible = serial_active
@@ -746,6 +763,11 @@ impl Render for Workspace {
                 if let Some(error) = s.term.take_io_error() {
                     self.status = error;
                 }
+                #[cfg(windows)]
+                if s.pull_frame() {
+                    self.link_hover = None;
+                }
+                #[cfg(not(windows))]
                 if s.term.changed() {
                     s.term.update_frame(Rc::make_mut(&mut s.frame));
                 }
@@ -833,6 +855,14 @@ impl Render for Workspace {
                     Content::Graph(_) => unreachable!(),
                     Content::Shell(s) => {
                         s.term.resize(peer_grid.0, peer_grid.1);
+                        #[cfg(windows)]
+                        {
+                            if let Some(error) = s.term.take_io_error() {
+                                self.status = error;
+                            }
+                            s.pull_frame();
+                        }
+                        #[cfg(not(windows))]
                         if s.term.changed() {
                             s.term.update_frame(Rc::make_mut(&mut s.frame));
                         }
@@ -954,6 +984,17 @@ impl Render for Workspace {
                 let top = if height < 410. { 18. } else { 62. };
                 self.overlay(room, top, self.prompt_view(prompt, cx))
             })
+        };
+        #[cfg(windows)]
+        let hint = if pending_hint {
+            let current = self.history_hint();
+            if !footer_visible && (current.is_some() || self.offer_ft()) {
+                // Only a newly visible footer can change the terminal's height.
+                window.request_animation_frame();
+            }
+            current
+        } else {
+            hint
         };
         let offer_ft = self.offer_ft() && hint.is_none();
         let index_chip = self.index_chip(cx);
