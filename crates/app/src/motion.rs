@@ -133,6 +133,8 @@ pub(crate) struct Strip {
     pub tab: f32,
     pub limit: f32,
     pub compact: bool,
+    // Grouping changes only the tab strip, never the session list below it.
+    slot: Option<usize>,
 }
 impl Strip {
     pub fn new(room: f32, count: usize) -> Self {
@@ -148,6 +150,7 @@ impl Strip {
             tab,
             limit: (count as f32 * tab - width).max(0.),
             compact,
+            slot: None,
         }
     }
     fn reveal(self, active: usize, offset: f32) -> f32 {
@@ -290,6 +293,7 @@ impl Motion {
         // Constrain the strip and marker only on selection or layout changes.
         if old.is_none_or(|(i, n, _, g)| (active, count, geometry) != (i, n, g)) {
             self.precise = false;
+            let active = geometry.slot.unwrap_or(active);
             let left = geometry.reveal(active, self.strip.target);
             self.strip.point_to(left);
             // Stay inside the marker's 12px inset even on the first frame.
@@ -297,8 +301,12 @@ impl Motion {
 
             let x = active as f32 * geometry.tab;
             self.focus.point_to(x);
-            let adjacent = old
-                .is_some_and(|(i, n, _, g)| n == count && g == geometry && i.abs_diff(active) == 1);
+            let adjacent = old.is_some_and(|(i, n, _, g)| {
+                n == count
+                    && g.width == geometry.width
+                    && g.tab == geometry.tab
+                    && g.slot.unwrap_or(i).abs_diff(active) == 1
+            });
             if adjacent {
                 // Repeated adjacent selections can outrun the marker. Follow
                 // by at most one visible slot, also after a manual scroll.
@@ -399,13 +407,12 @@ impl Workspace {
                 spring.velocity = 0.;
             }
         }
-        let animate = self.motion.step(
-            now,
-            self.active,
-            count,
-            self.section,
-            Strip::new(room, count),
-        );
+        let groups = &self.tab_names.groups;
+        let mut strip = Strip::new(room, groups.count(count));
+        strip.slot = Some(groups.slot(self.active));
+        let animate = self
+            .motion
+            .step(now, self.active, count, self.section, strip);
         if self.prefs.reduce_motion && animate {
             let m = &mut self.motion;
             for v in [

@@ -82,6 +82,8 @@ impl Panes {
     }
 }
 
+pub(super) const TITLE_HEIGHT: f32 = 30.;
+
 pub(super) struct Mosaic {
     pub panes: Vec<(usize, Bounds<Pixels>)>,
     pub lines: Vec<(tiles::Drag, Bounds<Pixels>)>,
@@ -100,6 +102,25 @@ impl Mosaic {
         }
         result
     }
+    /// Divide first, then reserve space *inside* the leaves. The terminal,
+    /// IME and pointer paths all consume the very same content rectangles.
+    pub fn reserve_titles(&mut self, force: bool) -> bool {
+        let (width, height) = if force { (74., 68.) } else { (140., 110.) };
+        if (!force && self.panes.len() < 3)
+            || self
+                .panes
+                .iter()
+                .any(|(_, b)| b.size.height < px(height) || b.size.width < px(width))
+        {
+            return false;
+        }
+        for (_, b) in &mut self.panes {
+            b.origin.y += px(TITLE_HEIGHT);
+            b.size.height -= px(TITLE_HEIGHT);
+        }
+        true
+    }
+
     fn divide(&mut self, t: &tiles::Tree, b: Bounds<Pixels>, id: u8) {
         let tiles::Tree::Cut {
             down,
@@ -163,6 +184,37 @@ pub(super) fn text_origin(bounds: Bounds<Pixels>, rail: f32, slide: f32) -> Poin
 mod tests {
     use super::{BAR, Panes, TOP, box_at, point, px, text_origin};
     use crate::appearance;
+
+    #[test]
+    fn titles_keep_dividers_and_all_pane_origins_in_sync() {
+        use super::{Mosaic, TITLE_HEIGHT, tiles::Tree};
+        let pair = Tree::pair(1, 2, true, 50);
+        let triple = Tree::branch(Tree::Leaf(0), pair.clone(), false, 48);
+        let four = Tree::branch(Tree::pair(0, 3, true, 65), pair.clone(), false, 52);
+        for tree in [&triple, &four] {
+            let mut m = Mosaic::new(Some(tree), 0, 1200., 730.);
+            let old = m.panes.clone();
+            let lines: Vec<_> = m.lines.iter().map(|(_, rect)| *rect).collect();
+            assert!(m.reserve_titles(false));
+            assert!(m.lines.iter().map(|(_, rect)| *rect).eq(lines));
+            for ((id, before), (next, after)) in old.into_iter().zip(m.panes) {
+                assert_eq!(id, next);
+                assert_eq!(before.bottom(), after.bottom());
+                assert_eq!(before.size.width, after.size.width);
+                assert_eq!(
+                    text_origin(after, BAR, 0.) - text_origin(before, BAR, 0.),
+                    point(px(0.), px(TITLE_HEIGHT))
+                );
+            }
+        }
+        assert!(!Mosaic::new(None, 0, 800., 600.).reserve_titles(false));
+        assert!(!Mosaic::new(Some(&pair), 1, 800., 600.).reserve_titles(false));
+        assert!(!Mosaic::new(Some(&triple), 0, 800., 180.).reserve_titles(false));
+        assert!(!Mosaic::new(Some(&triple), 0, 240., 600.).reserve_titles(false));
+        assert!(Mosaic::new(None, 0, 800., 600.).reserve_titles(true));
+        assert!(Mosaic::new(Some(&pair), 1, 190., 180.).reserve_titles(true));
+        assert!(!Mosaic::new(Some(&pair), 1, 190., 110.).reserve_titles(true));
+    }
 
     #[test]
     fn asymmetric_split_tracks_each_grid_across_focus_changes() {

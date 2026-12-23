@@ -493,7 +493,7 @@ pub(crate) struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            hide_numbers: false,
+            hide_numbers: true,
             hide_status: false,
             reduce_motion: false,
             rich_motion: false,
@@ -714,7 +714,7 @@ mod tests {
         prefs.toggle(2);
         assert_eq!(prefs.motion_level(), MotionLevel::Reduced);
         assert!(!prefs.rich_motion);
-        assert_eq!(prefs.flags(), [false, false, true, true, true]);
+        assert_eq!(prefs.flags(), [true, false, true, true, true]);
     }
 
     #[test]
@@ -741,6 +741,8 @@ mod tests {
     }
     #[test]
     fn workbench_flags_roundtrip() {
+        assert!(Options::default().hide_numbers);
+        assert!(!Options::decode(b"00001").unwrap().hide_numbers);
         for n in 0..32 {
             let b = [0, 1, 2, 3, 4].map(|i| if n & (1 << i) != 0 { b'1' } else { b'0' });
             let loaded = Options::decode(&b).unwrap();

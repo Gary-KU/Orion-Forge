@@ -192,6 +192,9 @@ impl Workspace {
     }
     pub(crate) fn pick_tile(&mut self, index: usize) {
         self.divider_drag = None;
+        if self.pick_group(index) {
+            return;
+        }
         if let Some(t) = &mut self.split
             && !t.contains(index)
         {
@@ -239,6 +242,7 @@ impl Workspace {
         self.motion.enter_right = self.split.is_some();
     }
     pub(crate) fn single(&mut self) {
+        self.tab_names.groups.ungroup(self.active);
         self.forget_ft_pair();
         self.split = None;
         self.maximized = false;
@@ -258,6 +262,9 @@ impl Workspace {
     }
     pub(crate) fn detach_pane(&mut self, deleting: bool) {
         let active = self.active;
+        if !deleting {
+            self.tab_names.groups.ungroup(active);
+        }
         let Some(tree) = self.split.take() else {
             return;
         };
@@ -279,11 +286,12 @@ impl Workspace {
         }
         let Some(next) = (1..n)
             .map(|d| (d + self.active) % n)
-            .find(|i| !ids.contains(&Some(*i)))
+            .find(|i| !ids.contains(&Some(*i)) && self.tab_names.groups.group(*i).is_none())
         else {
             self.status = "请先打开另一个标签，再拆分当前窗格".into();
             return;
         };
+        self.tab_names.groups.ungroup(self.active);
         self.forget_ft_pair();
         self.maximized = false;
         if let Some(t) = &mut self.split {
@@ -341,6 +349,7 @@ impl Workspace {
         } else {
             editor
         };
+        layout.visit(&mut |i| self.tab_names.groups.ungroup(i));
         self.forget_ft_pair();
         self.split = Some(layout);
         self.maximized = false;

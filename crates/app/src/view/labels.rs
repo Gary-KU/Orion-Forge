@@ -120,7 +120,7 @@ fn parts<'a>((title, destination, path): Identity<'a>) -> Parts<'a> {
     }
 }
 
-fn safe(text: &str) -> String {
+pub(super) fn safe(text: &str) -> String {
     text.chars().filter(|&c| !c.is_control() &&
         !matches!(c,'\u{061c}'|'\u{200e}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
         .collect()

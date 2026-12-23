@@ -21,6 +21,12 @@ macro_rules! glyphs {
 }
 
 glyphs! {
+    "lang-c" => r#"<path stroke-width="3.6" d="M18.5 6.2a8 8 0 1 0 0 11.6"/>"#,
+    "lang-h" => r#"<path stroke-width="3" d="M6 4v16M18 4v16M6 12h12"/>"#,
+    "lang-css" => r#"<path stroke-width="3" stroke-linecap="square" d="M6 4h14l-3 14-7 2-6-2 .7-3M6 10h12"/>"#,
+    "lang-rs" => r#"<circle cx="12" cy="12" r="8.8"/><path d="M8 16V8h5a2.6 2.6 0 0 1 0 5H8m5 0 3.3 3.2M12 2.8V1.6M12 22.4v-1.2M2.8 12H1.6M22.4 12h-1.2M5.5 5.5l-1-1m15 15-1-1M5.5 18.5l-1 1m15-15-1 1"/>"#,
+    "brackets" => r#"<path d="m8 6-6 6 6 6M16 6l6 6-6 6"/>"#,
+    "gear" => r#"<path stroke="none" fill-rule="evenodd" fill="black" d="M10 2h4l.7 2.9 1.6.7 2.6-1.5 2.9 2.9-1.5 2.6.6 1.5L24 12v3.4l-3 .6-.6 1.5 1.3 2.2-2.8 2.7-2.7-1.5-1.5.6-.7 2.5h-4l-.7-2.5-1.6-.6-2.6 1.5-2.8-2.8 1.5-2.5-.6-1.6L0 15v-3.5l3-.7.7-1.6-1.5-2.5L5 4l2.7 1.6 1.6-.7zM16 13a4 4 0 1 0-8 0 4 4 0 0 0 8 0Z" transform="translate(1 .25) scale(.91)"/>"#,
     "grip" => r#"<path stroke-width="3" d="M9 5h.1m6 0h.1M9 12h.1m6 0h.1M9 19h.1m6 0h.1"/>"#,
     "pencil" => r#"<path d="M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/>"#,
     "stack" => r#"<rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M3 12h18"/>"#,

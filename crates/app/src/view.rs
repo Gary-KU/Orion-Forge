@@ -20,6 +20,7 @@ pub(crate) mod gallery;
 mod graph;
 pub(crate) mod labels;
 pub(crate) mod lanes;
+mod pane_titles;
 mod panes;
 mod rail;
 mod weather_preview;
@@ -32,6 +33,9 @@ pub(super) struct Captions {
     width: usize,
     names: Vec<SharedString>,
     side: Vec<SharedString>,
+    pane_titles: pane_titles::Titles,
+    marks: tab_marks::Marks,
+    pub(crate) groups: tab_groups::Groups,
     numbers: Vec<SharedString>,
 }
 impl Captions {
@@ -62,6 +66,8 @@ impl Captions {
                     (a.to_owned(), b.to_owned(), c.to_owned())
                 })
                 .collect();
+            self.pane_titles = Default::default();
+            self.marks.refresh(tabs);
             self.qualified = labels::qualified_names(tabs);
             self.side = captions(&self.qualified, SIDE_WIDTH);
             self.numbers.truncate(tabs.len());
@@ -213,6 +219,8 @@ fn grid_runs(text: &str, mut emit: impl FnMut(usize, &str)) {
 }
 mod grid;
 mod shapes;
+mod tab_groups;
+mod tab_marks;
 pub(crate) use grid::Grids;
 pub(crate) use shapes::Shapes;
 impl Workspace {
@@ -670,6 +678,7 @@ impl Render for Workspace {
             self.rail.release();
         }
         self.schedule_follow(cx);
+        self.tab_names.groups.sync(self.tabs.len());
         let (slide, animating) = self.slide_frame(room + right, window);
         #[cfg(windows)]
         let pending_hint = self
@@ -712,7 +721,9 @@ impl Render for Workspace {
             .split
             .as_ref()
             .filter(|t| !self.maximized && t.valid(self.active, self.tabs.len()));
-        let mosaic = panes::Mosaic::new(root, self.active, room, height);
+        let mut mosaic = panes::Mosaic::new(root, self.active, room, height);
+        let grouped = self.tab_names.groups.group(self.active).is_some();
+        let titles = mosaic.reserve_titles(grouped || (self.maximized && self.split.is_some()));
         let slide = if root.is_some() && !self.motion.sliding_split {
             0.
         } else {
@@ -1205,6 +1216,13 @@ impl Render for Workspace {
                                             .when_some(sky, |d, layer| d.child(layer))
                                             .child(body)
                                             .children(second)
+                                            .when(titles, |d| {
+                                                d.children(mosaic.panes.iter().enumerate().map(
+                                                    |(slot, &(i, b))| {
+                                                        self.pane_title(slot, i, b, cx)
+                                                    },
+                                                ))
+                                            })
                                             .children(mosaic.lines.into_iter().map(
                                                 |(drag, line)| {
                                                     let mut hit = line;

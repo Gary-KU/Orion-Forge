@@ -1,0 +1,224 @@
+//! Multi-pane captions use the same identity invalidation as the tab strip.
+use super::*;
+use crate::icons::icon;
+use panes::TITLE_HEIGHT;
+
+// Only the four visible leaves need captions. Keep string work and serial
+// configuration lookup off the steady-state repaint path.
+pub(super) type Titles = [Option<(usize, Header)>; 4];
+
+pub(super) struct Header {
+    glyph: &'static str,
+    title: SharedString,
+    detail: Option<SharedString>,
+}
+
+fn breadcrumb(path: &str) -> String {
+    let mut parts: Vec<_> = path
+        .rsplit(['/', '\\'])
+        .filter(|piece| !piece.is_empty() && *piece != ".")
+        .take(4)
+        .collect();
+    parts.reverse();
+    labels::safe(&parts.join("   ›   "))
+}
+
+impl Header {
+    fn new(tab: &Tab, name: &str, mark: &tab_marks::Mark) -> Self {
+        let mut detail = None;
+        let (glyph, title) = match &tab.content {
+            Content::Code(_) => {
+                let path = labels::identity(tab).2;
+                (
+                    "file",
+                    if path.is_empty() {
+                        name.to_owned()
+                    } else {
+                        breadcrumb(path)
+                    },
+                )
+            }
+            Content::Graph(_) => ("git", name.to_owned()),
+            Content::Shell(shell) => {
+                if let Some(port) = &mark.serial {
+                    detail = Some(format!("{}   ·   {}", port.baud, port.protocol).into());
+                    ("plug", format!("串口   {}", port.name))
+                } else if shell.desk.is_some() || shell.reconnect.is_some() {
+                    let kind = if tab.name.starts_with("SFTP  ") {
+                        "SFTP"
+                    } else {
+                        "SSH"
+                    };
+                    let name = name
+                        .strip_prefix(kind)
+                        .and_then(|rest| rest.strip_prefix(' '))
+                        .unwrap_or(name);
+                    ("server", format!("{kind}   {name}"))
+                } else {
+                    ("terminal", name.to_owned())
+                }
+            }
+        };
+        Self {
+            glyph,
+            title: title.into(),
+            detail,
+        }
+    }
+}
+
+impl Workspace {
+    fn focus_caption(&mut self, index: usize, zoom: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.prompt.is_some() || self.picker.is_some() || !self.visible().contains(&Some(index))
+        {
+            return;
+        }
+        w.focus(&self.focus);
+        if index != self.active {
+            self.select(index);
+        }
+        if zoom {
+            self.toggle_max();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn pane_title(
+        &mut self,
+        slot: usize,
+        index: usize,
+        mut bounds: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.theme.palette();
+        let active = self.active == index;
+        let upload = self.upload_drop(index, cx);
+        let saved = &mut self.tab_names.pane_titles[slot];
+        let header = match saved {
+            Some((i, h)) if *i == index => h,
+            _ => {
+                &mut saved
+                    .insert((
+                        index,
+                        Header::new(
+                            &self.tabs[index],
+                            &self.tab_names.qualified[index],
+                            &self.tab_names.marks.rows[index],
+                        ),
+                    ))
+                    .1
+            }
+        };
+        bounds.origin.y -= px(TITLE_HEIGHT);
+        bounds.size.height = px(TITLE_HEIGHT);
+        let zoom_glyph = if self.maximized {
+            "win-restore"
+        } else {
+            "win-max"
+        };
+        let grouped = self.tab_names.groups.group(index).is_some();
+        let caption = pane_at(bounds)
+            .id(("pane-title", index))
+            .on_drop(upload)
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(11.))
+            .text_size(px(12.))
+            .bg(rgb(p.surface))
+            .border_b_1()
+            .border_color(rgba(p.hairline))
+            .child(icon(
+                header.glyph,
+                15.,
+                if active { p.accent } else { p.secondary },
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(if active { p.primary } else { p.secondary }))
+                    .child(header.title.clone()),
+            )
+            .when(bounds.size.width >= px(270.), |d| {
+                d.children(
+                    header
+                        .detail
+                        .clone()
+                        .map(|detail| div().flex_none().text_color(rgb(p.secondary)).child(detail)),
+                )
+            })
+            .child(
+                div()
+                    .id("pane-zoom")
+                    .w(px(32.))
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(rgb(p.hover)))
+                    .child(icon(zoom_glyph, 15., p.secondary))
+                    .on_click(cx.listener(move |s, _: &ClickEvent, w, cx| {
+                        cx.stop_propagation();
+                        s.focus_caption(index, true, w, cx);
+                    })),
+            )
+            .when(grouped && bounds.size.width >= px(195.), |d| {
+                d.child(
+                    div()
+                        .id("close-pane")
+                        .w(px(30.))
+                        .h_full()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(p.hover)))
+                        .child(icon("close", 14., p.secondary))
+                        .on_click(cx.listener(move |s, _: &ClickEvent, w, cx| {
+                            cx.stop_propagation();
+                            if s.prompt.is_none()
+                                && s.picker.is_none()
+                                && s.visible().contains(&Some(index))
+                            {
+                                s.focus_caption(index, false, w, cx);
+                                s.act(Action::Close, cx);
+                            }
+                        })),
+                )
+            })
+            .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                cx.stop_propagation();
+                s.focus_caption(index, e.click_count() == 2, w, cx);
+            }));
+        if grouped {
+            caption
+                .cursor_move()
+                .on_drag(self.tab_drag(index, true), tab_groups::Preview::start)
+        } else {
+            caption
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::breadcrumb;
+
+    #[test]
+    fn editor_caption_retains_filename_and_nearest_parents() {
+        assert_eq!(
+            breadcrumb("./kernel/drivers/pwm/pwm.c"),
+            "kernel   ›   drivers   ›   pwm   ›   pwm.c"
+        );
+        assert_eq!(
+            breadcrumb(r"C:\src\board\drivers\pwm\计时.c"),
+            "board   ›   drivers   ›   pwm   ›   计时.c"
+        );
+        assert_eq!(breadcrumb("./a\n\u{202e}b"), "ab");
+    }
+}

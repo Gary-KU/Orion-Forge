@@ -189,7 +189,7 @@ impl Workspace {
             self.setting_toggle(h, name, hint, enabled, Choice::Option(i), cx)
         };
         area = area
-            .child(toggle(0, "显示标签编号", "与侧栏序号一致"))
+            .child(toggle(0, "显示标签编号", "标签栏和已打开列表"))
             .child(toggle(1, "显示状态栏", "隐藏后仍显示重要消息和传输进度"))
             .child(motion)
             .child(toggle(3, "紧凑侧栏", "减小行距"))

@@ -554,6 +554,10 @@ impl Workspace {
     }
     fn remove(&mut self) {
         if !self.tabs.is_empty() {
+            self.tab_names
+                .groups
+                .remember(self.active, self.split.as_ref());
+            self.tab_names.groups.close(self.active);
             self.tabs.remove(self.active);
         }
         if self.split.is_some() {

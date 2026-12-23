@@ -276,23 +276,19 @@ impl Workspace {
             let i = filtered.map_or(pos, |indices| indices[pos]);
             let t = &self.tabs[i];
             let active = i == self.active;
-            let (kind, exited) = match &t.content {
-                Content::Code(_) => ("file", false),
-                Content::Graph(_) => ("git", false),
-                Content::Shell(s) => (
-                    if s.reconnect.is_some() {
-                        "server"
-                    } else {
-                        "terminal"
-                    },
-                    s.frame.exited,
-                ),
+            let mark = &self.tab_names.marks.rows[i];
+            let exited = matches!(&t.content, Content::Shell(s) if s.term.exited());
+            let name = &self.tab_names.side[i];
+            let title = match &mark.serial {
+                Some(port) if *name == port.name => port.side.clone(),
+                _ => name.clone(),
             };
-            let ink = if active { p.primary } else { p.secondary };
-            let title = self.tab_names.side[i].clone();
             side = side.child(
                 div()
                     .id(("open-tab", i))
+                    .when(self.tab_names.groups.group(i).is_some(), |d| {
+                        d.on_drag(self.tab_drag(i, true), tab_groups::Preview::start)
+                    })
                     .on_drop(self.upload_drop(i, cx))
                     .flex_none()
                     .flex()
@@ -306,13 +302,18 @@ impl Workspace {
                     .rounded(px(R_SM))
                     .when(!active, |d| d.hover(move |d| d.bg(rgb(p.hover))))
                     .when(active, |d| d.bg(rgb(p.active)))
-                    .child(session_prefix(
-                        self.tab_names.numbers[i].clone(),
-                        digits,
-                        if active { p.accent } else { p.secondary },
-                        kind,
-                        ink,
-                    ))
+                    .when(self.prefs.hide_numbers, |d| {
+                        d.child(icon(mark.glyph, 16., mark.color(p)))
+                    })
+                    .when(!self.prefs.hide_numbers, |d| {
+                        d.child(session_prefix(
+                            self.tab_names.numbers[i].clone(),
+                            digits,
+                            if active { p.accent } else { p.secondary },
+                            mark.glyph,
+                            mark.color(p),
+                        ))
+                    })
                     .child(
                         div()
                             .min_w_0()
@@ -324,6 +325,15 @@ impl Workspace {
                             .text_color(rgb(if exited { p.secondary } else { p.primary }))
                             .child(title),
                     )
+                    .when_some(mark.serial.as_ref(), |d, port| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_color(rgb(p.secondary))
+                                .text_size(px(11.))
+                                .child(port.protocol.clone()),
+                        )
+                    })
                     .when(i != self.active && self.visible().contains(&Some(i)), |d| {
                         d.child(icon("split", 16., p.secondary))
                     })
@@ -747,7 +757,7 @@ impl Workspace {
                 .text_size(px(10.))
                 .text_color(rgb(p.secondary))
                 .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
-                .child(icon("sliders", 18., p.secondary))
+                .child(icon("gear", 17., p.secondary))
                 .child("设置")
                 .on_click(cx.listener(|s, _, w, cx| {
                     w.focus(&s.focus);
@@ -819,7 +829,37 @@ impl Workspace {
                     ),
             );
         if self.section == Section::Sessions {
-            side = side.child(self.drawer_filter(cx).id("session-filter"));
+            side = side.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .pr(px(8.))
+                    .child(
+                        self.drawer_filter(cx)
+                            .id("session-filter")
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(
+                        div()
+                            .id("new-session")
+                            .size(px(32.))
+                            .mb(px(4.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(R_SM))
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(rgb(p.hover)))
+                            .child(icon("plus", 17., p.secondary))
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                w.focus(&s.focus);
+                                s.act(Action::Ssh, cx);
+                            })),
+                    ),
+            );
         }
         if self.section == Section::Remote && self.desk().is_some() {
             return outer
@@ -903,7 +943,8 @@ impl Workspace {
     }
     pub(super) fn tab_bar(&mut self, room: f32, maxed: bool, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
-        let g = crate::motion::Strip::new(room, self.tabs.len());
+        let count = self.tab_names.groups.count(self.tabs.len());
+        let g = crate::motion::Strip::new(room, count);
         let compact = g.compact;
         let numbers = self.tabs.len() > 1 && !self.prefs.hide_numbers;
         let gap = if g.tab < 115. { 4. } else { 7. };
@@ -913,6 +954,8 @@ impl Workspace {
             0
         };
         let active_close = g.tab >= 136.;
+        let show_glyph = !compact || !numbers;
+        let glyph_size = if compact { 15. } else { 16. };
         // Keep every name stable across selection changes, including 100+ tabs.
         let label_width = g.tab
             - 19.
@@ -921,17 +964,17 @@ impl Workspace {
             } else {
                 0.
             }
-            - if compact { 0. } else { 16. + gap }
+            - if show_glyph { glyph_size + gap } else { 0. }
             - if active_close { 32. + gap } else { 0. };
         self.tab_names.refresh(
             &self.tabs,
-            (label_width / if compact { 6.8 } else { 7.4 })
+            (label_width / if compact { 6.1 } else { 6.7 })
                 .floor()
                 .max(5.) as usize,
         );
         let offset = self.motion.offset().min(g.limit);
         let start = (offset / g.tab) as usize;
-        let end = (((offset + g.width) / g.tab).ceil() as usize).min(self.tabs.len());
+        let end = (((offset + g.width) / g.tab).ceil() as usize).min(count);
         let mut strip = div()
             .relative()
             .flex()
@@ -942,18 +985,40 @@ impl Workspace {
         if self.tabs.is_empty() {
             strip = strip.child(div().flex().h_full().items_center().pl_2().child("工作台"));
         }
-        for i in start..end {
+        for slot in start..end {
+            let i = self.tab_names.groups.at(slot);
+            let group = self.tab_names.groups.group(i);
             let t = &self.tabs[i];
-            let active = i == self.active;
+            let active = self.tab_names.groups.slot(self.active) == slot;
+            let dirty = group.map_or_else(
+                || t.dirty(),
+                |tree| {
+                    tree.leaves()
+                        .into_iter()
+                        .flatten()
+                        .any(|j| self.tabs[j].dirty())
+                },
+            );
             let title = self.tab_names.names[i].clone();
             let ink = if active { p.primary } else { p.secondary };
-            let glyph = match t.content {
-                Content::Code(_) => "file",
-                Content::Graph(_) => "git",
-                Content::Shell(_) => "terminal",
-            };
+            let mark = &self.tab_names.marks.rows[i];
+            let detail = mark
+                .serial
+                .as_ref()
+                .filter(|_| group.is_none() && !numbers)
+                .and_then(|port| {
+                    use unicode_width::UnicodeWidthStr;
+                    let budget = label_width
+                        + if active_close && !active {
+                            32. + gap
+                        } else {
+                            0.
+                        };
+                    port.detail(budget - title.as_ref().width() as f32 * 7. - gap)
+                });
             let tab = div()
                 .id(("tab", i))
+                .group("top-tab")
                 .on_drop(self.upload_drop(i, cx))
                 .relative()
                 .flex()
@@ -997,7 +1062,7 @@ impl Workspace {
                             }
                         }))
                 })
-                .when(self.tabs.len() > 1 && !self.prefs.hide_numbers, |d| {
+                .when(group.is_none() && numbers, |d| {
                     d.child(
                         div()
                             .flex_none()
@@ -1007,8 +1072,28 @@ impl Workspace {
                             .child(self.tab_names.numbers[i].clone()),
                     )
                 })
-                .when(!compact, |d| d.child(icon(glyph, 16., ink)))
-                .when(t.dirty(), |d| {
+                .when_some(group, |d, tree| {
+                    let count = match tree.leaves() {
+                        [_, _, _, Some(_)] => "4",
+                        [_, _, Some(_), _] => "3",
+                        _ => "2",
+                    };
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(3.))
+                            .text_size(px(11.))
+                            .text_color(rgb(if active { p.accent } else { p.secondary }))
+                            .child(icon("split", 15., if active { p.accent } else { ink }))
+                            .child(count),
+                    )
+                })
+                .when(show_glyph && group.is_none(), |d| {
+                    d.child(icon(mark.glyph, glyph_size, mark.color(p)))
+                })
+                .when(dirty, |d| {
                     d.child(
                         div()
                             .absolute()
@@ -1026,13 +1111,23 @@ impl Workspace {
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_ellipsis()
-                        .font_family(fonts::mono())
                         .child(title),
                 )
-                .when(active && active_close, |d| {
+                .when_some(detail, |d, text| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(rgb(p.secondary))
+                            .child(text.clone()),
+                    )
+                })
+                .when(active && active_close && group.is_none(), |d| {
                     d.child(
                         div()
                             .id("close")
+                            .opacity(0.)
+                            .group_hover("top-tab", |d| d.opacity(1.))
                             .size(px(32.))
                             .flex_none()
                             .flex()
@@ -1050,9 +1145,13 @@ impl Workspace {
                 })
                 .on_click(cx.listener(move |s, _, w, cx| {
                     w.focus(&s.focus);
+                    if s.tab_names.groups.group(i).is_some() {
+                        s.maximized = false;
+                    }
                     s.act(Action::Select(i), cx);
                 }));
-            strip = strip.child(tab);
+            let left = self.rail_width() + 8. + slot as f32 * g.tab - offset;
+            strip = strip.child(self.draggable_tab(tab, i, left, g.tab - 4., cx));
         }
         let tabs = div()
             .id("tabs")
@@ -1062,16 +1161,21 @@ impl Workspace {
             .flex_none()
             .h_full()
             .overflow_hidden()
-            .when(g.tab * (self.tabs.len() as f32) < g.width, |d| {
+            .when(g.tab * (count as f32) < g.width, |d| {
                 // Only the unoccupied tail can drag. Tabs keep click, drop
                 // and scroll handling even when there are hundreds of them.
                 d.child(
-                    native_caption("tab-tail-drag", WindowControlArea::Drag)
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right_0()
-                        .left(px(g.tab * self.tabs.len() as f32)),
+                    self.tab_tail(
+                        native_caption("tab-tail-drag", WindowControlArea::Drag),
+                        g.tab,
+                        offset,
+                        cx,
+                    )
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .left(px(g.tab * count as f32)),
                 )
             })
             .child(strip)
@@ -1110,15 +1214,20 @@ impl Workspace {
             .gap(px(2.))
             .pl(px(6.))
             .bg(rgb(p.surface))
-            .child(tabs)
+            .child(self.tab_tail(tabs, g.tab, offset, cx))
             .when(self.tabs.len() > 1, |d| {
                 d.child(self.tool("down", "", Action::Switch, cx))
             })
             .child(
-                native_caption("rail-gap-drag", WindowControlArea::Drag)
-                    .flex_1()
-                    .min_w_0()
-                    .h_full(),
+                self.tab_tail(
+                    native_caption("rail-gap-drag", WindowControlArea::Drag),
+                    g.tab,
+                    offset,
+                    cx,
+                )
+                .flex_1()
+                .min_w_0()
+                .h_full(),
             )
             .child(self.tool("plus", "", self.new_terminal(), cx))
             .when(!self.tabs.is_empty(), |d| {

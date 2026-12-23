@@ -141,33 +141,6 @@ fn server_tint(p: theme::Palette, key: &str) -> u32 {
     [p.accent, p.info, p.ok, p.warn, ansi[5], ansi[6]][(hash % 6) as usize]
 }
 
-/// Two-letter rounded-square badge: faster to recognise than a generic icon.
-fn monogram(p: theme::Palette, name: &str, server: &str) -> Div {
-    let tint = if server.is_empty() {
-        p.secondary
-    } else {
-        server_tint(p, server)
-    };
-    let letters: String = name
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .take(2)
-        .collect::<String>()
-        .to_uppercase();
-    div()
-        .flex_none()
-        .size(px(22.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(crate::view::R_SM))
-        .bg(rgba((tint << 8) | 0x2e))
-        .text_color(rgb(tint))
-        .text_size(px(10.))
-        .font_weight(FontWeight::BOLD)
-        .child(letters)
-}
-
 #[derive(Clone)]
 pub(crate) struct HostDrag {
     id: String,
@@ -472,9 +445,29 @@ impl Workspace {
                         .items_center()
                         .justify_center()
                         .cursor_move()
-                        .opacity(0.)
-                        .group_hover("host-row", |s| s.opacity(1.))
-                        .child(icon("grip", 16., p.muted))
+                        .relative()
+                        .child(
+                            div()
+                                .size(px(7.))
+                                .rounded_full()
+                                .bg(rgb(if self.ssh_tab_open(&entry.destination) {
+                                    p.ok
+                                } else {
+                                    p.muted
+                                }))
+                                .group_hover("host-row", |s| s.opacity(0.)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .opacity(0.)
+                                .group_hover("host-row", |s| s.opacity(1.))
+                                .child(icon("grip", 16., p.secondary)),
+                        )
                         .on_drag(drag, |info, _, _, cx| cx.new(|_| info.clone())),
                 )
                 .child(
@@ -487,11 +480,7 @@ impl Workspace {
                         .items_center()
                         .gap(px(8.))
                         .cursor_pointer()
-                        .child(monogram(
-                            p,
-                            short.unwrap_or(&entry.label),
-                            server_of(&entry.label).map_or("", |(_, s)| s),
-                        ))
+                        .child(icon("server", 14., p.secondary))
                         .child(
                             div()
                                 .min_w_0()

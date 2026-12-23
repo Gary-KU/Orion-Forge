@@ -314,9 +314,11 @@ impl Workspace {
         cx.notify();
     }
     pub(crate) fn cycle_tab(&mut self, previous: bool) {
-        let n = self.tabs.len();
-        if n != 0 {
-            self.select((self.active + if previous { n - 1 } else { 1 }) % n);
+        let groups = &self.tab_names.groups;
+        let n = groups.count(self.tabs.len());
+        if n > 1 {
+            let slot = (groups.slot(self.active) + if previous { n - 1 } else { 1 }) % n;
+            self.select(groups.at(slot));
         }
     }
 
