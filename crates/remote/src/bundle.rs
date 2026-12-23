@@ -38,7 +38,7 @@ pub struct Member {
 }
 
 pub fn supported(tool: &str) -> bool {
-    matches!(tool, "clangd" | "ctags")
+    matches!(tool, "clangd" | "ctags" | "jdtls")
 }
 
 pub fn version_ok(v: &str) -> bool {
@@ -103,23 +103,29 @@ impl Manifest {
     pub fn validate(&self) -> Result<u64, String> {
         if !version_ok(&self.version)
             || !matches!(self.arch.as_str(), "x86_64" | "aarch64")
-            || self.entry != format!("bin/{}", self.name)
             || !hash_ok(&self.sha256)
             || self.files.len() > 4096
         {
             return Err(BAD.into());
         }
-        // jdtls is an external descriptor only. Its launcher and JDK are never shipped.
-        if self.name == "jdtls" {
-            return if self.files.is_empty() {
-                Ok(0)
+        // Old metadata-only descriptors are still readable, never installable.
+        let java = self.name == "jdtls";
+        if java && self.entry == "bin/jdtls" && self.files.is_empty() {
+            return Ok(0);
+        }
+        if self.entry
+            != if java {
+                java::ENTRY.into()
             } else {
-                Err(BAD.into())
-            };
+                format!("bin/{}", self.name)
+            }
+        {
+            return Err(BAD.into());
         }
         let license = match self.name.as_str() {
             "clangd" => "LICENSE.TXT",
             "ctags" => "COPYING",
+            "jdtls" => "jdtls/LICENSE",
             _ => return Err(BAD.into()),
         };
         let mut paths = HashSet::new();
@@ -140,7 +146,9 @@ impl Manifest {
                 .checked_add(f.size)
                 .filter(|v| *v <= MAX_BYTES)
                 .ok_or(BAD)?;
-            if f.path == self.entry {
+            if java {
+                java::validate_member(f)?;
+            } else if f.path == self.entry {
                 entry = f.size >= 64 && f.sha256.eq_ignore_ascii_case(&self.sha256);
             } else if f.path == license {
                 notice = f.size > 0;
@@ -162,16 +170,22 @@ impl Manifest {
                 return Err(BAD.into());
             }
         }
-        if !entry || !notice || (self.name == "clangd" && !header) {
+        if java {
+            java::validate_kit(self)?;
+        } else if !entry || !notice || (self.name == "clangd" && !header) {
             return Err(BAD.into());
         }
         Ok(total)
     }
     pub fn require(&self, tool: &str, arch: &str) -> Result<u64, String> {
-        if !supported(tool) || tool != self.name || arch != self.arch {
+        if !supported(tool) || tool != self.name || arch != self.arch || self.files.is_empty() {
             return Err("工具名或远端 Linux 架构与离线包不匹配".into());
         }
         self.validate()
+    }
+    pub fn executable(&self, path: &str) -> bool {
+        path == self.entry
+            || (self.name == "jdtls" && matches!(path, "jdk/bin/javac" | "jdk/lib/jspawnhelper"))
     }
 }
 
@@ -207,8 +221,13 @@ impl Member {
         while left > 0 {
             let n = left.min(buffer.len() as u64) as usize;
             r.read_exact(&mut buffer[..n]).map_err(|_| DAMAGED)?;
-            if left == self.size && self.path == m.entry {
-                verify_elf(&buffer[..n], &m.arch)?;
+            if left == self.size {
+                if m.executable(&self.path) || m.name == "jdtls" && self.path.ends_with(".so") {
+                    verify_elf(&buffer[..n], &m.arch)?;
+                }
+                if m.name == "jdtls" {
+                    java::check_header(&self.path, &buffer[..n], &m.arch)?;
+                }
             }
             hash.update(&buffer[..n]);
             w.write_all(&buffer[..n])
@@ -348,6 +367,8 @@ impl Bundle {
     }
 }
 
+mod java;
+pub use java::{JavaLauncher, java_launcher};
 mod managed;
 pub use managed::managed;
 #[cfg(test)]

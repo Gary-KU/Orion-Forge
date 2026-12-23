@@ -419,6 +419,37 @@ fn live_history_resizes_the_primary_buffer_even_from_an_alternate_screen() {
 }
 
 #[test]
+fn repeated_edge_scroll_never_changes_the_frame_or_schedules_a_wake() {
+    let (mut term, rx) = memory_terminal();
+    let mut parser: Processor = Processor::default();
+    parser.advance(
+        &mut *term.screen.term.lock().unwrap(),
+        b"0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9",
+    );
+    term.changed();
+    for (delta, up, down) in [(-9, true, false), (9, false, true), (-9, true, false)] {
+        term.scroll(delta);
+        term.changed();
+        while term.wakeups.try_recv().is_ok() {}
+        let frame = term.snapshot();
+        for _ in 0..40 {
+            for lines in [0, delta] {
+                let edge = term.scroll_with_edges(lines);
+                assert_eq!((edge.moved, edge.can_up, edge.can_down), (false, up, down));
+                assert!(!term.changed());
+            }
+        }
+        assert_eq!(term.snapshot(), frame);
+        assert!(term.wakeups.try_recv().is_err());
+    }
+    parser.advance(&mut *term.screen.term.lock().unwrap(), b"\x1b[?1049h");
+    for delta in [0, 100, -100] {
+        assert_eq!(term.scroll_with_edges(delta), ScrollState::default());
+    }
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
 fn clear_view_retains_scrollback_and_never_writes_to_a_child() {
     let (mut terminal, rx) = memory_terminal();
     let mut parser: Processor = Processor::default();
@@ -438,7 +469,9 @@ fn clear_view_retains_scrollback_and_never_writes_to_a_child() {
             .flatten()
             .all(|run| run.text.trim().is_empty())
     );
-    terminal.scroll(3);
+    assert!(terminal.scroll_with_edges(0).can_up);
+    assert!(!terminal.scroll_with_edges(-3).moved);
+    assert!(terminal.scroll_with_edges(3).moved);
     assert!(terminal.snapshot().lines[0][0].text.starts_with("first"));
     parser.advance(
         &mut *terminal.screen.term.lock().unwrap(),

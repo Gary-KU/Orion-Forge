@@ -80,6 +80,14 @@ impl Dimensions for Size {
 const MAX_INPUT: usize = 1024 * 1024;
 const MAX_HISTORY: usize = 50_000;
 
+/// Result and remaining directions for a vertical viewport movement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScrollState {
+    pub moved: bool,
+    pub can_up: bool,
+    pub can_down: bool,
+}
+
 fn terminal_config(history: usize) -> Config {
     Config {
         scrolling_history: history.min(MAX_HISTORY),
@@ -977,12 +985,26 @@ impl Terminal {
         render::recent_rows(&self.screen.term.lock().unwrap())
     }
     pub fn scroll(&mut self, lines: i32) {
+        self.scroll_with_edges(lines);
+    }
+
+    /// Query with zero rows, or move and report the edges under the same
+    /// lock. A cleared PTY still has rows between its projected and real top.
+    pub fn scroll_with_edges(&mut self, lines: i32) -> ScrollState {
         let mut term = self.screen.term.lock().unwrap();
         let offset = term.grid().display_offset();
         let anchor = self.screen.anchor(&term);
         let shown = self.screen.revealed.load(Ordering::Relaxed).min(anchor);
+        if lines == 0 {
+            return ScrollState {
+                moved: false,
+                can_up: shown < anchor || offset < term.history_size(),
+                can_down: shown > 0 || offset > 0,
+            };
+        }
         let wanted = (offset + shown)
-            .saturating_add_signed(lines.clamp(-(MAX_HISTORY as i32), MAX_HISTORY as i32) as isize);
+            .saturating_add_signed(lines.clamp(-(MAX_HISTORY as i32), MAX_HISTORY as i32) as isize)
+            .min(term.history_size() + anchor);
         let delta = wanted.saturating_sub(anchor) as i32 - offset as i32;
         let mark = term.vi_mode_cursor.point;
         if delta != 0 {
@@ -995,8 +1017,16 @@ impl Terminal {
                 .revealed
                 .store(wanted.min(anchor), Ordering::Relaxed);
         }
-        if offset != term.grid().display_offset() || shown != wanted.min(anchor) {
+        let after = term.grid().display_offset();
+        let revealed = wanted.min(anchor);
+        let moved = offset != after || shown != revealed;
+        if moved {
             self.screen.mark_changed();
+        }
+        ScrollState {
+            moved,
+            can_up: revealed < anchor || after < term.history_size(),
+            can_down: revealed > 0 || after > 0,
         }
     }
     pub fn is_dirty(&self) -> bool {

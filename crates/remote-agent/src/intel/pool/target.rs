@@ -1,7 +1,7 @@
 //! Server replies can only name a visible regular project file. No shell
 //! command, edit, absolute navigation target or opaque URI crosses the RPC.
 use super::super::{MAX_TEXT, line};
-use super::{CANCELLED, INVALID, Symbol, clang};
+use super::{CANCELLED, INVALID, RenamePlan, Symbol, clang};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use url::Url;
@@ -110,6 +110,191 @@ fn location(item: &Value, root: &Path, source: &str, text: &str) -> Option<(Stri
     Some((path, start.0 as u32 + 1))
 }
 
+/// Read at most four *additional* small project files, on explicit peek/find.
+/// No URI, raw markup or unvalidated control characters go to the UI.
+pub(super) fn snippets(
+    hits: &mut [Symbol],
+    root: &Path,
+    source: &str,
+    text: &str,
+    stop: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let mut budget = 4;
+    let mut last: Option<(String, String)> = None;
+    for hit in hits.iter_mut().take(20) {
+        if stop() {
+            return Err(CANCELLED.into());
+        }
+        let snapshot = if hit.path == source {
+            text
+        } else {
+            if last.as_ref().is_none_or(|(p, _)| p != &hit.path) {
+                if budget == 0 {
+                    continue;
+                }
+                budget -= 1;
+                let Some(file) = checked(root, &hit.path) else {
+                    continue;
+                };
+                let mut options = std::fs::File::options();
+                options.read(true);
+                #[cfg(target_os = "linux")]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+                }
+                use std::io::Read;
+                let Ok(fd) = options.open(&file) else {
+                    continue;
+                };
+                if !fd.metadata().is_ok_and(|m| m.is_file()) {
+                    continue;
+                }
+                let mut data = String::new();
+                if fd
+                    .take(MAX_TEXT as u64 + 1)
+                    .read_to_string(&mut data)
+                    .is_err()
+                    || data.len() > MAX_TEXT
+                    || forge_project::binary_or_private(data.as_bytes())
+                {
+                    continue;
+                }
+                last = Some((hit.path.clone(), data));
+            }
+            let Some((_, s)) = &last else { continue };
+            s.as_str()
+        };
+        if let Some(code) = line(snapshot, hit.line as usize - 1) {
+            let snippet = code
+                .trim()
+                .chars()
+                .take(126)
+                .collect::<String>()
+                .replace('\t', " ");
+            if forge_remote::toolchain::printable(&snippet) {
+                hit.signature = snippet;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Accept only plain TextEdits on this exact URI. No cross-file prefix
+/// matching, operations, snippets, annotations, arbitrary text or silent subsets.
+pub(super) fn rename(
+    reply: &Value,
+    uri: &str,
+    text: &str,
+    old: &str,
+    new: &str,
+) -> Result<RenamePlan, String> {
+    const REFUSED: &str = "仅支持单文件符号重命名，跨文件或其他类型修改未应用";
+    let one = |item: &Value| item.as_object().is_some_and(|o| o.len() == 1);
+    if !one(reply) {
+        return Err(REFUSED.into());
+    }
+    let edits = if one(&reply["changes"]) {
+        &reply["changes"][uri]
+    } else if let Some([item]) = reply["documentChanges"].as_array().map(Vec::as_slice) {
+        let id = &item["textDocument"];
+        if item.get("kind").is_some()
+            || id["uri"] != uri
+            || !(id["version"].is_null() || id["version"] == 1)
+        {
+            return Err(REFUSED.into());
+        }
+        &item["edits"]
+    } else {
+        return Err(REFUSED.into());
+    };
+    let edits = edits
+        .as_array()
+        .filter(|items| (1..=512).contains(&items.len()))
+        .ok_or(REFUSED)?;
+    let mut positions = Vec::with_capacity(edits.len());
+    let position = |p: &Value| -> Result<(usize, usize), String> {
+        let row = p["line"].as_u64().ok_or(REFUSED)?;
+        let col = p["character"].as_u64().ok_or(REFUSED)?;
+        if row > MAX_TEXT as u64 || col > MAX_TEXT as u64 {
+            return Err(REFUSED.into());
+        }
+        Ok((row as usize, col as usize))
+    };
+    for edit in edits {
+        if edit.as_object().is_none_or(|m| m.len() != 2) {
+            return Err(REFUSED.into());
+        }
+        let start = position(&edit["range"]["start"])?;
+        let end = position(&edit["range"]["end"])?;
+        if start >= end {
+            return Err(REFUSED.into());
+        }
+        positions.push((start, end, edit["newText"].as_str().ok_or(REFUSED)?));
+    }
+    positions.sort_unstable_by_key(|p| p.0);
+    let mut offsets = Vec::with_capacity(positions.len());
+    let mut cursor = (0, 0);
+    let mut bytes = 0;
+    let mut chars = text.chars();
+    let mut seek = |target: (usize, usize)| -> Result<usize, String> {
+        while cursor < target {
+            let c = chars.next().ok_or(REFUSED)?;
+            bytes += c.len_utf8();
+            if c == '\n' {
+                cursor = (cursor.0 + 1, 0)
+            } else {
+                cursor.1 += c.len_utf16()
+            }
+        }
+        if cursor != target
+            || (bytes > 0
+                && text.as_bytes()[bytes - 1] == b'\r'
+                && text.as_bytes().get(bytes) == Some(&b'\n'))
+        {
+            return Err(REFUSED.into());
+        }
+        Ok(bytes)
+    };
+    // JDT LS coalesces multiple identifier edits into one multi-line range.
+    // Every intervening token (including whitespace) must remain byte-identical.
+    fn token(s: &str) -> &str {
+        let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+        let len = if s.starts_with(word) {
+            s.find(|c| !word(c)).unwrap_or(s.len())
+        } else {
+            s.chars().next().map_or(0, char::len_utf8)
+        };
+        &s[..len]
+    }
+    for (start, end, mut after) in positions {
+        let begin = seek(start)?;
+        let finish = seek(end)?;
+        let mut before = &text[begin..finish];
+        let count = offsets.len();
+        while !before.is_empty() && !after.is_empty() {
+            let a = token(before);
+            let b = token(after);
+            if a != b {
+                if a != old || b != new || offsets.len() >= 512 {
+                    return Err(REFUSED.into());
+                }
+                offsets.push(finish - before.len());
+            }
+            before = &before[a.len()..];
+            after = &after[b.len()..];
+        }
+        if !before.is_empty() || !after.is_empty() || offsets.len() == count {
+            return Err(REFUSED.into());
+        }
+    }
+    Ok(RenamePlan {
+        old: old.to_owned(),
+        new: new.to_owned(),
+        offsets,
+    })
+}
+
 pub(super) fn locations(
     response: &Value,
     root: &Path,
@@ -148,6 +333,54 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    fn jdtls_coalesced_edits_preserve_every_intervening_byte() {
+        let uri = "file:///home/tester/project/Hello.java";
+        let text = "class Hello {\n    static int value() { return 23; }\n    static int read() { return value(); }\n}\n";
+        let reply = |body: &str| json!({"changes":{(uri):[{"range":{"start":{"line":1,"character":15},"end":{"line":2,"character":36}},"newText":body}]}});
+        let body = "compute() { return 23; }\n    static int read() { return compute";
+        let plan = rename(&reply(body), uri, text, "value", "compute").unwrap();
+        assert_eq!(
+            plan.offsets,
+            vec![text.find("value").unwrap(), text.rfind("value").unwrap()]
+        );
+        assert!(plan.valid_for(text, 2, 32));
+        for bad in [
+            body.replace("23", "24"),
+            body.replace("read", "write"),
+            body.replace("    ", " "),
+            body.replace("compute", "computeSuffix"),
+        ] {
+            assert!(rename(&reply(&bad), uri, text, "value", "compute").is_err());
+        }
+    }
+
+    #[test]
+    fn rename_never_accepts_cross_document_or_partial_changes() {
+        let text = "int pin;\r\n🙂 pin(pin2);";
+        let uri = "file:///project/test.c";
+        let edit = |row: u32, col: u32| json!({"newText":"port","range":{"start":{"line":row,"character":col},"end":{"line":row,"character":col+3}}});
+        let valid = |reply: Value| {
+            rename(&reply, uri, text, "pin", "port").is_ok_and(|p| p.valid_for(text, 1, 2))
+        };
+        let edits = json!([edit(1, 3), edit(0, 4)]);
+        assert!(valid(json!({"changes":{(uri):edits}})));
+        assert!(valid(
+            json!({"documentChanges":[{"textDocument":{"uri":uri,"version":1},"edits":edits}]})
+        ));
+        for bad in [
+            json!({"changes":{(uri):edits,"file:///other.c":[]}}),
+            json!({"changes":{(uri):edits},"command":"untrusted"}),
+            json!({"changes":{(uri):[edit(1,3),edit(1,7)]}}),
+            json!({"changes":{(uri):[edit(1,1)]}}),
+            json!({"changes":{(uri):[edit(1,3),edit(1,3)]}}),
+            json!({"documentChanges":[{"textDocument":{"uri":uri,"version":2},"edits":edits}]}),
+            json!({"documentChanges":[{"kind":"create","textDocument":{"uri":uri,"version":1},"edits":edits}]}),
+        ] {
+            assert!(!valid(bad));
+        }
+    }
 
     #[test]
     fn only_visible_in_project_files_with_valid_ranges() {
@@ -193,10 +426,14 @@ mod tests {
             hit("test.h", 2),
             hit("test.h", 2)
         ]);
-        let hits = locations(&data, &root, "a file.c", "🙂ab", "ab", &|| false).unwrap();
+        let mut hits = locations(&data, &root, "a file.c", "🙂ab", "ab", &|| false).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].path, "test.h");
         assert_eq!(hits[0].line, 1);
+        snippets(&mut hits, &root, "a file.c", "🙂ab", &|| false).unwrap();
+        assert_eq!(hits[0].signature, "🙂ab");
+        snippets(&mut hits, &root, "test.h", "unsaved\tab", &|| false).unwrap();
+        assert_eq!(hits[0].signature, "unsaved ab");
         assert!(locations(&data, &root, "a file.c", "🙂ab", "ab", &|| true).is_err());
         assert_eq!(identifier("🙂 board$1();", 5), "board$1");
     }

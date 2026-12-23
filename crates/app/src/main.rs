@@ -686,6 +686,15 @@ impl Workspace {
             Action::Definition => {
                 self.language(Some(forge_tools::workspace::Feature::Definition), cx)
             }
+            Action::References
+                if self
+                    .tabs
+                    .get(self.active)
+                    .and_then(Tab::remote_file)
+                    .is_some() =>
+            {
+                self.ask_index(language::index::Op::References, cx)
+            }
             Action::References => {
                 self.language(Some(forge_tools::workspace::Feature::References), cx)
             }

@@ -15,6 +15,14 @@ pub struct Position {
     pub character: u32,
 }
 
+/// Only negotiated read/preview requests. Never execute a WorkspaceEdit here.
+#[derive(Clone, Copy)]
+pub enum SymbolRequest<'a> {
+    Declaration,
+    References,
+    Rename(&'a str),
+}
+
 impl Position {
     /// Convert a UTF-8 byte offset at a character boundary to a zero-based UTF-16 position.
     pub fn at(text: &str, offset: usize) -> io::Result<Self> {
@@ -60,6 +68,7 @@ pub struct LspClient {
     next_id: u64,
     timeout: Duration,
     sync_kind: u64,
+    symbol_support: [bool; 3],
     documents: HashMap<String, Document>,
     folders: Value,
     settings: Value,
@@ -128,6 +137,7 @@ impl LspClient {
             next_id: 1,
             timeout,
             sync_kind: 0,
+            symbol_support: [false; 3],
             documents: HashMap::new(),
             folders: root_uri.map_or(Value::Null, |uri| json!([{"uri":uri,"name":"ForgeTerm"}])),
             settings,
@@ -139,7 +149,8 @@ impl LspClient {
             "initializationOptions":client.settings,
             "capabilities":{"general":{"positionEncodings":["utf-16"]},
                 "workspace":{"configuration":true,"workspaceFolders":true},
-                "textDocument":{"completion":{},"definition":{"linkSupport":true},"references":{}}}
+                "textDocument":{"completion":{},"definition":{"linkSupport":true},
+                    "declaration":{"linkSupport":true},"references":{},"rename":{"prepareSupport":false}}}
         }),timeout,cancelled)?;
         let caps = response
             .get("capabilities")
@@ -152,6 +163,12 @@ impl LspClient {
             ));
         }
         let sync = &caps["textDocumentSync"];
+        client.symbol_support = [
+            "declarationProvider",
+            "referencesProvider",
+            "renameProvider",
+        ]
+        .map(|key| caps[key] == true || caps[key].is_object());
         client.sync_kind = sync
             .as_u64()
             .or_else(|| sync["change"].as_u64())
@@ -325,6 +342,35 @@ impl LspClient {
             timeout,
             cancelled,
         )
+    }
+
+    pub fn symbol_while(
+        &mut self,
+        uri: &str,
+        position: Position,
+        op: SymbolRequest<'_>,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Value> {
+        if !self.documents.contains_key(uri) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let mut params = json!({"textDocument":{"uri":uri},"position":position.value()});
+        let (index, method) = match op {
+            SymbolRequest::Declaration => (0, "textDocument/declaration"),
+            SymbolRequest::References => {
+                params["context"] = json!({"includeDeclaration":true});
+                (1, "textDocument/references")
+            }
+            SymbolRequest::Rename(name) => {
+                params["newName"] = json!(name);
+                (2, "textDocument/rename")
+            }
+        };
+        if !self.symbol_support[index] {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.request_while(method, params, timeout, cancelled)
     }
 
     /// clangd's in-memory compilation database overlay uses raw file paths,

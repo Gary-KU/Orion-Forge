@@ -41,7 +41,7 @@ fn sample(tool: &str) -> Manifest {
     m
 }
 #[test]
-fn manifests_are_bounded_and_jdtls_is_external_only() {
+fn manifests_are_bounded_and_legacy_jdtls_descriptors_cannot_be_installed() {
     for name in ["ctags", "jdtls", "clangd"] {
         let m = sample(name);
         let data = serde_json::to_vec(&m).unwrap();

@@ -4,6 +4,49 @@ use super::*;
 use appearance::{Choice, MotionLevel};
 mod shortcuts;
 mod weather;
+
+/// Run against an extracted installer with both optional Linux bundles.
+/// The normal smoke launcher supplies a private, throwaway configuration.
+pub(super) fn check_tools(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
+    use welcome::kits;
+    assert!(std::env::var_os("FORGETERM_BRIDGE_PROBE").is_some());
+    assert_eq!(kits::preferred().unwrap(), 0);
+    view.update(cx, |s, cx| {
+        s.welcome = Some(welcome::Guide::new(s.powershell, false));
+        cx.notify();
+    })
+    .unwrap();
+    draw(window, cx);
+    // Finish on the SSH form without submitting a connection.
+    for key in ["enter", "c", "j", "right", "enter"] {
+        cx.update_window(window, |_, w, cx| {
+            view.update(cx, |s, cx| {
+                s.guide_key(
+                    &KeyDownEvent {
+                        keystroke: Keystroke {
+                            key: key.into(),
+                            key_char: None,
+                            modifiers: Modifiers::default(),
+                        },
+                        is_held: false,
+                    },
+                    w,
+                    cx,
+                );
+            })
+        })
+        .unwrap();
+        draw(window, cx);
+    }
+    view.update(cx, |s, _| {
+        assert!(s.welcome.is_none() && s.prompt.take().is_some());
+        assert_eq!(kits::preferred().unwrap(), kits::CLANG | kits::JAVA);
+        assert!(!s.tool_change);
+    })
+    .unwrap();
+    eprintln!("welcome_kits=PASS default=off persisted=clangd,jdtls ssh_form=unsubmitted");
+}
+
 async fn show(window: AnyWindowHandle, cx: &mut AsyncApp, name: &str) {
     draw(window, cx);
     if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--inspect")) {

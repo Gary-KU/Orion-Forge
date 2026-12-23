@@ -201,11 +201,15 @@ impl Workspace {
                 };
                 d.index = Default::default();
                 d.scope = Some(follow::Scope::bound(root));
+                d.index.offer_after_open =
+                    request.target.kind == OpenKind::File && save_error.is_none();
                 d.folder = Some(Rc::new(folder));
                 s.reveal_section(Section::Remote);
                 s.status = format!("已打开远程目录  ·  {count} 项");
                 if request.target.kind == OpenKind::File {
                     s.open_hint(request.target, cx);
+                } else if save_error.is_none() {
+                    s.offer_project_tools(cx);
                 }
                 if let Some(reason) = save_error {
                     s.status = format!("仅本次授权 · 未记住此项目 · {reason}");
@@ -411,12 +415,13 @@ impl Workspace {
         {
             if owns_tab(d, &self.tabs[i], &file) {
                 self.show_code(i, &target);
+                self.offer_after_ft_file(cx);
             } else {
                 self.status = CONFLICT.into();
             }
             return;
         }
-        self.file_request(
+        self.file_request_with_context(
             Request::Read,
             "ft 正在读取文本…   Esc 取消",
             move |session| {
@@ -429,7 +434,7 @@ impl Workspace {
                 }
                 Ok(text)
             },
-            move |s, result| {
+            move |s, result, cx| {
                 if !current(s) || s.tabs.iter().any(|t| t.remote_file() == Some(&file)) {
                     return;
                 }
@@ -443,12 +448,21 @@ impl Workspace {
                         }
                         s.tabs.push(tab);
                         s.show_code(s.tabs.len() - 1, &target);
+                        s.offer_after_ft_file(cx);
                     }
                     Err(e) => s.status = format!("ft 读取失败 · {e}   Ctrl+Shift+E 核对连接"),
                 }
             },
             cx,
         )
+    }
+    fn offer_after_ft_file(&mut self, cx: &mut Context<Self>) {
+        if let Some(i) = self.desk_index()
+            && let Some(d) = self.tabs[i].desk_mut()
+            && std::mem::take(&mut d.index.offer_after_open)
+        {
+            self.offer_project_tools(cx);
+        }
     }
 }
 

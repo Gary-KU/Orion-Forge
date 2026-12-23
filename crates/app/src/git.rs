@@ -39,7 +39,13 @@ const REVOKED: &str = "项目或连接已变化，请从对应会话重新打开
 // Git shares the index transport. Translate only the client's transport
 // diagnostics, never turn a repository or authorization error into a key error.
 fn remote_git_error(reason: String) -> String {
-    if reason.starts_with("索引代理不可用") {
+    if reason.starts_with("Git 元数据超出项目授权") {
+        "Git 元数据在授权外，读取已停止。若信任整个公共项目，请回原 SSH 按 Ctrl+Shift+E，确认工作树与元数据的最小公共目录，再按 Ctrl+Shift+G。".into()
+    } else if reason.starts_with("不受支持或越界的 .git 链接")
+        || reason.starts_with("不支持或越界的 .git 链接")
+    {
+        "旧版代理无法确认 .git 链接。请先更新 forge-remote-agent，再核对项目范围。".into()
+    } else if reason.starts_with("索引代理不可用") {
         "远端 Git 通道不可用。后台 SSH 需已核验的主机密钥和公钥登录，不复用终端密码。请核对连接并更新 Linux 代理 ~/.local/bin/forge-remote-agent（--index-stdio v2，需支持 GitAt）。".into()
     } else if reason.starts_with("索引代理响应超时") {
         "远端 Git 查询超时，请检查 SSH 连接或缩小查询范围".into()
@@ -53,7 +59,32 @@ fn remote_git_error(reason: String) -> String {
 #[derive(Clone)]
 enum Source {
     Local(PathBuf),
-    Remote(ProjectRoot, Weak<()>, Weak<()>, Option<String>),
+    Remote(ProjectRoot, Weak<()>, Weak<()>, RemoteLocation),
+}
+
+// Paths in this type are always relative to the project grant. Git filters,
+// in contrast, are relative to the nearest repository returned by GitAt.
+#[derive(Clone, PartialEq, Eq)]
+enum RemoteLocation {
+    Shell(String),
+    File(String),
+}
+
+impl RemoteLocation {
+    fn cwd(&self) -> &str {
+        match self {
+            Self::Shell(cwd) => cwd,
+            Self::File(file) => file.rsplit_once('/').map_or("", |(dir, _)| dir),
+        }
+    }
+    fn file_in(&self, repo: &str) -> Option<String> {
+        let Self::File(file) = self else { return None };
+        if repo.is_empty() {
+            Some(file.clone())
+        } else {
+            within(repo, file).filter(|path| !path.is_empty())
+        }
+    }
 }
 
 impl Source {
@@ -77,10 +108,25 @@ impl Source {
         if !explicit && !d.git_binding.ptr_eq(&binding) {
             return Err(NEED_GIT);
         }
-        Ok(Self::Remote(root.clone(), d.owner(), binding, Some(cwd)))
+        Ok(Self::Remote(
+            root.clone(),
+            d.owner(),
+            binding,
+            RemoteLocation::Shell(cwd),
+        ))
     }
     fn follows(&self) -> bool {
-        matches!(self, Self::Remote(_, _, _, Some(_)))
+        matches!(self, Self::Remote(_, _, _, RemoteLocation::Shell(_)))
+    }
+    fn follows_binding(&self, desk: &crate::bridge::Desk) -> bool {
+        matches!(self, Self::Remote(_, owner, generation, RemoteLocation::Shell(_))
+            if desk.owner().ptr_eq(owner) && desk.index.binding_id().ptr_eq(generation))
+    }
+    fn location(&self) -> Option<&RemoteLocation> {
+        match self {
+            Self::Local(_) => None,
+            Self::Remote(_, _, _, location) => Some(location),
+        }
     }
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
@@ -103,13 +149,16 @@ impl Source {
                     && desk.index.binding_id().ptr_eq(generation)
                     && desk.bound_project() == Some(root)
                     && !sh.term.exited()
-                    && cwd.as_ref().is_none_or(|rel| {
-                        sh.term
-                            .working_directory()
-                            .and_then(|v| within(root.physical(), &v))
-                            .as_ref()
-                            == Some(rel)
-                    })
+                    && match cwd {
+                        RemoteLocation::File(_) => true,
+                        RemoteLocation::Shell(rel) => {
+                            sh.term
+                                .working_directory()
+                                .and_then(|v| within(root.physical(), &v))
+                                .as_ref()
+                                == Some(rel)
+                        }
+                    }
             }),
         }
     }
@@ -118,18 +167,6 @@ impl Source {
             (Self::Local(root), Origin::Local(path)) => {
                 let path = path.strip_prefix(root).ok()?.to_str()?;
                 Some(path.replace(std::path::MAIN_SEPARATOR, "/"))
-            }
-            (Self::Remote(root, id, ..), origin) => {
-                let (file, owner) = origin.peer()?;
-                if !owner.ptr_eq(id) || root.host() != file.host || !root.contains(&file.path) {
-                    return None;
-                }
-                Some(
-                    file.path
-                        .strip_prefix(root.path())?
-                        .strip_prefix('/')?
-                        .to_owned(),
-                )
             }
             _ => None,
         }
@@ -226,6 +263,8 @@ pub(crate) struct Model {
     pub skip: usize,
     pub path: Option<String>,
     pub file: Option<String>,
+    // File history waits for the repository prefix before sending any path.
+    waiting_history: bool,
     pub terminal: Option<Weak<()>>,
     pub current_branch: bool,
     pub search: String,
@@ -237,6 +276,9 @@ pub(crate) struct Model {
     log_error: Option<String>,
     pub scroll: UniformListScrollHandle,
     pub revoked: bool,
+    // A different, unconfirmed SSH tab must not fall back to the old owner
+    // when the user next selects the empty graph.
+    detached: bool,
     jobs: [Slot; 4],
     search_left: usize,
 }
@@ -245,6 +287,30 @@ const LOG: usize = 1;
 const DETAIL: usize = 2;
 const DIFF: usize = 3;
 impl Model {
+    fn bind_repo(
+        &mut self,
+        dir: String,
+        location: Option<&RemoteLocation>,
+    ) -> Result<bool, String> {
+        if self.repository.as_ref().is_some_and(|p| p != &dir) {
+            return Err("仓库已切换，请重新打开 Git Graph".into());
+        }
+        if let Some(location @ RemoteLocation::File(_)) = location {
+            let file = location.file_in(&dir).ok_or("当前文件不在返回的仓库内")?;
+            if self.waiting_history {
+                // Status may have resolved the prefix first. A late discovery
+                // reply must never replace or append to the file history.
+                self.jobs[LOG].cancel();
+                self.path = Some(file.clone());
+            }
+            self.file = Some(file);
+        } else if self.waiting_history {
+            return Err("文件与仓库的绑定已失效，请重新打开文件历史".into());
+        }
+        self.repository = Some(dir);
+        Ok(std::mem::take(&mut self.waiting_history))
+    }
+
     pub fn loading(&self) -> bool {
         self.jobs[LOG].0.is_some()
     }
@@ -252,7 +318,14 @@ impl Model {
         self.jobs[DETAIL].0.is_some() || self.jobs[DIFF].0.is_some()
     }
     pub fn problem(&self) -> Option<&str> {
-        self.log_error.as_deref().or(self.error.as_deref())
+        self.log_error
+            .as_deref()
+            .or(self.error.as_deref())
+            .or_else(|| {
+                self.status_error
+                    .as_deref()
+                    .filter(|_| self.waiting_history && !self.loading())
+            })
     }
     pub fn status_action(&self, graph_active: bool) -> (&'static str, Op) {
         if self.status_error.is_some() {
@@ -336,6 +409,43 @@ impl Model {
     fn remaining_rows(&self) -> usize {
         WINDOW.saturating_sub(self.rows.len())
     }
+    fn next_query(&self, remote: bool) -> Option<Query> {
+        if self.loading() || !self.more || self.revoked {
+            return None;
+        }
+        if self.waiting_history {
+            // GitAt reports the nearest repository on every successful query.
+            // Use the independent log channel when status is slow or oversized.
+            return Some(Query::Log {
+                reference: None,
+                path: None,
+                skip: 0,
+                limit: 1,
+            });
+        }
+        let reference = self.current_branch.then(|| "HEAD".into());
+        let path = self.path.clone();
+        Some(if self.search.is_empty() {
+            Query::Log {
+                reference,
+                path,
+                skip: self.skip,
+                limit: if remote && self.skip == 0 {
+                    SSH_FIRST_PAGE
+                } else {
+                    PAGE
+                },
+            }
+        } else {
+            Query::Search {
+                reference,
+                path,
+                skip: self.skip,
+                limit: PAGE,
+                search: self.search.clone(),
+            }
+        })
+    }
     pub fn next_on_scroll(&self) -> bool {
         self.more
             && !self.loading()
@@ -399,12 +509,12 @@ impl Repo {
     fn new(source: Source) -> Self {
         let title = match &source {
             Source::Local(root) => root.display().to_string(),
-            Source::Remote(root, _, _, Some(cwd)) if !cwd.is_empty() => {
-                format!("{} · {}/{cwd}", root.host(), root.path())
+            Source::Remote(root, _, _, location) if !location.cwd().is_empty() => {
+                format!("{} · {}/{}", root.host(), root.path(), location.cwd())
             }
             Source::Remote(root, ..) => format!("{} · {}", root.host(), root.path()),
         };
-        let tracked_only = source.follows();
+        let tracked_only = matches!(source, Source::Remote(..));
         Self {
             source,
             title,
@@ -415,16 +525,16 @@ impl Repo {
             clients: Default::default(),
         }
     }
-    pub fn follows_shell(&self) -> bool {
-        self.source.follows()
+    pub fn remote(&self) -> bool {
+        matches!(self.source, Source::Remote(..))
     }
     pub fn caption(&self) -> String {
         let m = self.model.borrow();
         if m.revoked {
             return "SSH · 未绑定仓库".into();
         }
-        if let Source::Remote(root, _, _, Some(cwd)) = &self.source {
-            let rel = m.repository.as_ref().unwrap_or(cwd);
+        if let Source::Remote(root, _, _, location) = &self.source {
+            let rel = m.repository.as_deref().unwrap_or_else(|| location.cwd());
             let path = if rel.is_empty() {
                 root.path().to_owned()
             } else {
@@ -444,6 +554,15 @@ impl Repo {
         }
         self.revoke(REVOKED);
         false
+    }
+    fn can_follow(&self, desk: &crate::bridge::Desk) -> bool {
+        // A late RPC may already have revoked the old rows after a cwd change.
+        // Only the owner and binding can carry over, never a result or grant.
+        !self.model.borrow().detached && self.source.follows_binding(desk)
+    }
+    fn pause(&self, desk: Option<&crate::bridge::Desk>, reason: &str) {
+        self.revoke(reason);
+        self.model.borrow_mut().detached = !desk.is_some_and(|d| self.source.follows_binding(d));
     }
     fn revoke(&self, reason: &str) {
         if self.model.borrow().revoked && self.model.borrow().error.as_deref() == Some(reason) {
@@ -471,10 +590,10 @@ impl Repo {
         let flag = token.clone();
         // The untracked scan must never hold up log, detail or pagination.
         let client = self.clients[usize::from(kind == STATUS)].clone();
-        let target = if let Source::Remote(_, _, _, Some(cwd)) = &self.source {
+        let target = if let Source::Remote(_, _, _, location) = &self.source {
             let m = self.model.borrow();
             Some(backend::Target {
-                cwd: cwd.clone(),
+                cwd: location.cwd().to_owned(),
                 expected: m.repository.clone(),
                 tracked_only: m.tracked_only,
             })
@@ -538,13 +657,14 @@ impl Repo {
                 let mut first = None;
                 let mut next = false;
                 let result = result.and_then(|(dir, reply)| {
-                    if m.repository.as_ref().is_some_and(|p| p != &dir) {
-                        return Err("仓库已切换，请重新打开 Git Graph".into());
-                    }
-                    m.repository = Some(dir);
+                    next = m.bind_repo(dir, repo.source.location())?;
                     Ok(reply)
                 });
                 match result {
+                    // The unfiltered row is only a probe. Do not count it,
+                    // select it or ask for its details. 'next' issues the
+                    // first real page with the validated repository prefix.
+                    Ok(Reply::Log(_)) if next => {}
                     Ok(Reply::Status(v)) => {
                         m.status = Some(v);
                         m.status_error = None;
@@ -592,34 +712,10 @@ impl Repo {
         self.request(Query::Detail { sha }, cx);
     }
     fn more(self: &Rc<Self>, cx: &mut Context<Workspace>) {
-        let m = self.model.borrow();
-        if m.loading() || !m.more || m.revoked {
-            return;
+        let query = self.model.borrow().next_query(self.remote());
+        if let Some(q) = query {
+            self.request(q, cx);
         }
-        let reference = m.current_branch.then(|| "HEAD".into());
-        let path = m.path.clone();
-        let q = if m.search.is_empty() {
-            Query::Log {
-                reference,
-                path,
-                skip: m.skip,
-                limit: if self.source.follows() && m.skip == 0 {
-                    SSH_FIRST_PAGE
-                } else {
-                    PAGE
-                },
-            }
-        } else {
-            Query::Search {
-                reference,
-                path,
-                skip: m.skip,
-                limit: PAGE,
-                search: m.search.clone(),
-            }
-        };
-        drop(m);
-        self.request(q, cx);
     }
     fn reload(self: &Rc<Self>, cx: &mut Context<Workspace>) {
         self.model.borrow_mut().reset();

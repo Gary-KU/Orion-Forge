@@ -329,6 +329,14 @@ begin
     Exit;
   end;
 #endif
+#ifdef JdtlsBundle
+  if WizardIsComponentSelected('jdtls') and
+     (not SafeDirectory(Dir + '\tools\jdtls-linux-{#JdtlsArch}') or
+      not EmptyDirectory(Dir + '\tools\jdtls-linux-{#JdtlsArch}')) then begin
+    Result := CustomMessage('ToolExists');
+    Exit;
+  end;
+#endif
   if not FileExists(ExpandConstant('{sys}\vcruntime140.dll')) then begin
     Result := CustomMessage('Runtime');
     Exit;

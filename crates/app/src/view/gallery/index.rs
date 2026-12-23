@@ -128,7 +128,9 @@ impl Workspace {
                 Some(Ok(f)) => format!("{} · {} · {}", f.source.label(), f.version, f.path),
                 Some(Err(e)) => e.clone(),
                 None if !custom.is_empty() => custom.to_owned(),
-                None if matches!(tool, Tool::Jdtls | Tool::Java) => "仅远端可用".to_owned(),
+                None if matches!(tool, Tool::Jdtls | Tool::Java) => {
+                    "探测远端及随身 Java 包".to_owned()
+                }
                 None => "未探测".to_owned(),
             };
             let mut line = row(h).child(label(tool.label())).child(note(p, detail));
@@ -169,7 +171,7 @@ impl Workspace {
                     );
                 }
             }
-            if matches!(tool, Tool::Clangd | Tool::Ctags)
+            if matches!(tool, Tool::Clangd | Tool::Ctags | Tool::Jdtls)
                 && let Some(status) = status
             {
                 for (n, version) in status.managed.iter().enumerate() {

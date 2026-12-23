@@ -169,7 +169,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     .unwrap();
     draw(window, cx);
     view.update(cx, |s, cx| {
-        s.open_menu(hub::Menu::Surface, point(px(410.), px(188.)), cx);
+        s.open_menu(hub::Menu::Surface(None), point(px(410.), px(188.)), cx);
     })
     .unwrap();
     draw(window, cx);

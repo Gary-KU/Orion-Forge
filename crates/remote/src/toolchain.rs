@@ -187,6 +187,15 @@ pub fn classify(t: Tool, ok: bool, text: &str) -> Result<String, String> {
     if !printable(line) {
         return Err("版本输出有不可见字符".into());
     }
+    if t == Tool::Java
+        && line
+            .split_once("version \"")
+            .and_then(|(_, tail)| tail.split(['.', '"']).next())
+            .and_then(|v| v.parse::<u32>().ok())
+            .is_none_or(|major| major < 21)
+    {
+        return Err("JDT LS 需要 JDK 21 或更高版本，请选择兼容的 JAVA_HOME".into());
+    }
     Ok(line.chars().take(64).collect())
 }
 
@@ -355,6 +364,7 @@ fn allowed_project_tool(tool: Tool, path: &Path, root: &Path) -> bool {
     match tool {
         Tool::Java => relative
             .strip_suffix("/bin/java")
+            .or_else(|| relative.strip_suffix("/bin/javac"))
             .is_some_and(|p| standard_path(tool, p)),
         Tool::Clangd => standard_path(tool, relative),
         _ => false,
@@ -428,6 +438,20 @@ fn candidates(
     {
         list.push((Source::Custom, PathBuf::from(s)));
     }
+    // The managed Eclipse kit and its companion JDK are an inseparable
+    // release. Explicit paths win; otherwise keep them ahead of PATH so that
+    // an unrelated Java installation cannot end up running the managed jars.
+    let mut versions = vec![];
+    if matches!(tool, Tool::Java | Tool::Jdtls) {
+        for (v, p) in crate::bundle::managed(home, "jdtls").into_iter().take(32) {
+            if tool == Tool::Jdtls {
+                versions.push(v);
+            }
+            if tool == Tool::Jdtls || custom.jdtls.is_empty() {
+                list.push((Source::Managed, p));
+            }
+        }
+    }
     if let Some(path) = std::env::var_os("PATH") {
         // Equivalent to command -v for an executable, without aliases,
         // shell functions, relative entries or an implicit current directory.
@@ -443,7 +467,6 @@ fn candidates(
     } else {
         vec![]
     };
-    let mut versions = vec![];
     for (v, p) in managed.into_iter().take(32) {
         versions.push(v);
         list.push((Source::Managed, p));
@@ -467,19 +490,41 @@ fn choose(
     Err(err.unwrap_or_else(|| "未找到可信的可执行文件".to_string()))
 }
 
+// Check the resolved location, so an alias in PATH cannot bypass the
+// managed receipt or claim a staged executable before it is published.
+fn source_matches(source: Source, path: &Path, managed_dir: &Path) -> bool {
+    path.starts_with(managed_dir) == (source == Source::Managed)
+}
+
 pub fn resolve(tool: Tool, home: &Path, root: &Path, custom: &Paths) -> Status {
     let (list, managed) = candidates(tool, home, root, custom);
+    let managed_dir = home.join(crate::bundle::MANAGED);
     let mut checked = std::collections::HashSet::new();
     let found = choose(list, |source, candidate| {
         if checked.len() >= 3 && source != Source::Managed || checked.len() >= 4 {
             return None;
         }
         let path = trusted(candidate, root, source, tool)?;
-        if !checked.insert(path.clone()) {
+        if !source_matches(source, &path, &managed_dir) || !checked.insert(path.clone()) {
             return None;
         }
-        if tool == Tool::Java && !path.with_file_name("javac").is_file() {
+        if tool == Tool::Java
+            && trusted(&path.with_file_name("javac"), root, source, tool).is_none()
+        {
             return Some(Err("找到 Java，缺少 JDK（javac）".into()));
+        }
+        if source == Source::Managed && matches!(tool, Tool::Java | Tool::Jdtls) {
+            let launcher = match crate::bundle::java_launcher(&path) {
+                Ok(Some(launcher)) => launcher,
+                _ => return Some(Err("Java 工具包校验失败，请核对文件完整性及权限".into())),
+            };
+            if tool == Tool::Jdtls {
+                return Some(Ok(Found {
+                    source,
+                    path: path.to_string_lossy().into_owned(),
+                    version: format!("Eclipse JDT LS {}", launcher.version),
+                }));
+            }
         }
         Some(inspect(tool, &path).map(|version| Found {
             source,
@@ -489,10 +534,25 @@ pub fn resolve(tool: Tool, home: &Path, root: &Path, custom: &Paths) -> Status {
     });
     Status { found, managed }
 }
+
+fn check_java_pair(tools: &mut [Status; 4]) {
+    if let (Ok(server), Ok(java)) = (
+        &tools[Tool::Jdtls as usize].found,
+        &tools[Tool::Java as usize].found,
+    ) && server.source == Source::Managed
+        && server.path != java.path
+    {
+        tools[Tool::Jdtls as usize].found =
+            Err("托管 JDT LS 请使用配套 JDK，请清空自定义 JAVA_HOME 后重试".into());
+    }
+}
+
 pub fn probe(home: &Path, root: &Path, paths: &Paths) -> Report {
+    let mut tools = Tool::ALL.map(|t| resolve(t, home, root, paths));
+    check_java_pair(&mut tools);
     Report {
         arch: std::env::consts::ARCH.to_string(),
-        tools: Tool::ALL.map(|t| resolve(t, home, root, paths)),
+        tools,
         hints: Hints::discover(root),
     }
 }
@@ -500,6 +560,55 @@ pub fn probe(home: &Path, root: &Path, paths: &Paths) -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_files_cannot_be_probed_as_external_tools() {
+        let dir = Path::new("/home/tester").join(crate::bundle::MANAGED);
+        let java = dir.join("jdtls/1.45.0/jdk/bin/java");
+        let staged = dir.join(".staging-id/tree/jdk/bin/java");
+        let outside = dir.with_file_name("tools-other").join("bin/java");
+        for source in [Source::Path, Source::Custom, Source::Project] {
+            assert!(!source_matches(source, &java, &dir));
+            assert!(!source_matches(source, &staged, &dir));
+            assert!(source_matches(source, &outside, &dir));
+        }
+        assert!(source_matches(Source::Managed, &java, &dir));
+        assert!(!source_matches(Source::Managed, &outside, &dir));
+    }
+
+    #[test]
+    fn probe_reports_mismatched_managed_jdk_before_start() {
+        let mut tools = Tool::ALL.map(|_| Status {
+            found: Ok(Found {
+                source: Source::Managed,
+                path: "/kit/jdk/bin/java".into(),
+                version: "21".into(),
+            }),
+            managed: vec![],
+        });
+        let server = Tool::Jdtls as usize;
+        tools[server].managed.push("1.45.0".into());
+        check_java_pair(&mut tools);
+        assert!(tools[server].found.is_ok());
+        let java = tools[Tool::Java as usize].found.as_mut().unwrap();
+        java.source = Source::Custom;
+        java.path = "/external/bin/java".into();
+        let mut external = tools.clone();
+        external[server].found.as_mut().unwrap().source = Source::Custom;
+        check_java_pair(&mut external);
+        assert!(external[server].found.is_ok());
+        check_java_pair(&mut tools);
+        assert!(
+            tools[server]
+                .found
+                .as_ref()
+                .unwrap_err()
+                .contains("JAVA_HOME")
+        );
+        assert_eq!(tools[server].managed, ["1.45.0"]);
+        assert!(tools[Tool::Java as usize].found.is_ok());
+    }
+
     #[test]
     fn probe_hints_are_passive_bounded_and_do_not_grant_execution() {
         let tmp = std::env::temp_dir().join(format!(
@@ -612,6 +721,8 @@ mod tests {
     }
     #[test]
     fn reject_unsafe_path_and_non_universal_tool() {
+        assert!(classify(Tool::Java, true, "openjdk version \"17.0.1\"").is_err());
+        assert!(classify(Tool::Java, true, "openjdk version \"21.0.1\"").is_ok());
         let mut p = Paths::default();
         for invalid in [
             "",

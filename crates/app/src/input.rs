@@ -1,4 +1,5 @@
 use super::*;
+use forge_terminal::ScrollState;
 use std::ops::Range;
 use unicode_width::UnicodeWidthChar;
 
@@ -83,7 +84,7 @@ impl Prompt {
     }
 
     pub(super) fn tool_confirmation(&self) -> bool {
-        matches!(&self.mode,Mode::Index(req) if req.changes_tools())
+        matches!(&self.mode,Mode::Index(req) if req.requires_click())
     }
     pub(super) fn editable(&self) -> bool {
         if let Mode::Connect(form) = &self.mode {
@@ -269,7 +270,18 @@ impl Workspace {
         if matches!(&self.tabs[self.active].content, Content::Shell(_)) && self.prefs.right_paste {
             self.paste(cx);
         } else {
-            self.open_menu(hub::Menu::Surface, e.position, cx);
+            let (row, x) = self.coordinates(e.position);
+            let mut selected_hit = None;
+            if let Content::Code(ed) = &mut self.tabs[self.active].content {
+                let pos = ed.hit(row, x, &self.prefs, self.grid, true);
+                if ed.doc.selection().is_some_and(|(a, b)| a <= pos && pos < b) {
+                    selected_hit = Some(pos);
+                } else {
+                    ed.doc.set_cursor(pos.0, pos.1);
+                }
+                self.edit_drag = None;
+            }
+            self.open_menu(hub::Menu::Surface(selected_hit), e.position, cx);
         }
         cx.stop_propagation();
         cx.notify();
@@ -685,6 +697,19 @@ impl Workspace {
             self.act(Action::Step, cx);
         } else if editor && m.alt && k == "left" {
             self.act(Action::Back, cx);
+        } else if editor
+            && self.tabs[self.active].remote_file().is_some()
+            && ((k == "f2" && !m.modified())
+                || (k == "f12" && m.alt && m.number_of_modifiers() == 1))
+        {
+            self.ask_index(
+                if k == "f2" {
+                    language::index::Op::Rename
+                } else {
+                    language::index::Op::Preview
+                },
+                cx,
+            );
         } else if editor && k == "f12" {
             self.act(
                 if m.shift {
@@ -911,34 +936,46 @@ impl Workspace {
     pub fn wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(p) = &mut self.picker {
             let y = f32::from(e.delta.pixel_delta(px(H_SCROLL)).y);
+            if y == 0. || !y.is_finite() {
+                return;
+            }
+            let old = p.selected;
             if y > 0. {
                 p.selected = p.selected.saturating_sub(1)
             } else {
                 p.selected = (p.selected + 1).min(p.len().saturating_sub(1));
             }
-            cx.notify();
+            if old != p.selected {
+                cx.notify();
+            }
             return;
         }
-        self.wheel_grid(self.active, e, cx);
+        self.wheel_grid(self.active, self.grid, e, cx);
     }
     pub(crate) fn wheel_grid(
         &mut self,
         index: usize,
+        grid: (u16, u16),
         e: &ScrollWheelEvent,
         cx: &mut Context<Self>,
     ) {
         let d = f32::from(e.delta.pixel_delta(px(H_SCROLL)).y);
-        if d == 0. {
+        if d == 0. || !d.is_finite() {
             return;
         }
         if self.prefs.reduce_motion {
-            self.scroll_rows(
-                index,
-                (d / H_SCROLL).abs().ceil() as i32 * d.signum() as i32,
-                self.grid,
-            );
+            let lines = (d / H_SCROLL).abs().ceil() as i32 * d.signum() as i32;
+            let moving = self.board.scroll.take().is_some();
+            if !self.scroll_rows(index, lines, grid).moved && !moving {
+                return;
+            }
         } else {
             if self.board.scroll.as_ref().is_none_or(|v| v.index != index) {
+                // Do not even schedule the first fractional frame when the
+                // requested direction is already blocked.
+                if !can_scroll(self.scroll_rows(index, 0, grid), d) {
+                    return;
+                }
                 self.board.scroll = Some(Glide::new(index));
             }
             let g = self.board.scroll.as_mut().unwrap();
@@ -947,31 +984,35 @@ impl Workspace {
         }
         cx.notify();
     }
-    fn scroll_rows(&mut self, index: usize, lines: i32, grid: (u16, u16)) {
-        if lines == 0 {
-            return;
-        }
-        if let Some(t) = self.tabs.get_mut(index) {
-            match &mut t.content {
-                Content::Graph(_) => (),
-                Content::Shell(s) => {
+    fn scroll_rows(&mut self, index: usize, lines: i32, grid: (u16, u16)) -> ScrollState {
+        match self.tabs.get_mut(index).map(|tab| &mut tab.content) {
+            Some(Content::Shell(s)) => {
+                let state = s.term.scroll_with_edges(lines);
+                if state.moved {
                     self.link_hover = None;
-                    s.term.scroll(lines);
                     if index == self.active {
                         self.selection = None;
                     }
                 }
-                Content::Code(ed) => {
-                    if self.prefs.wrap {
-                        wrapped::Wrap::new(grid, ed.typography(self.prefs.ty)).scroll(ed, lines);
-                    } else {
-                        ed.top = ed
-                            .top
-                            .saturating_add_signed(-(lines as isize))
-                            .min(ed.doc.line_count().saturating_sub(grid.1 as usize))
-                    }
+                state
+            }
+            Some(Content::Code(ed)) if self.prefs.wrap => {
+                let wrap = wrapped::Wrap::new(grid, ed.typography(self.prefs.ty));
+                wrap.scroll_view(ed, grid.1.into(), lines)
+            }
+            Some(Content::Code(ed)) => {
+                let before = ed.top;
+                let last = ed.doc.line_count().saturating_sub(grid.1.into());
+                if lines != 0 {
+                    ed.top = before.saturating_add_signed(-(lines as isize)).min(last);
+                }
+                ScrollState {
+                    moved: ed.top != before,
+                    can_up: ed.top > 0,
+                    can_down: ed.top < last,
                 }
             }
+            _ => ScrollState::default(),
         }
     }
     pub(crate) fn glide_offset(&self, index: usize) -> f32 {
@@ -997,7 +1038,7 @@ impl Workspace {
         let elapsed = g.last.elapsed().as_secs_f32();
         g.last = std::time::Instant::now();
         let (delta, again) = g.step(elapsed);
-        self.scroll_rows(
+        let state = self.scroll_rows(
             g.index,
             delta,
             grids
@@ -1005,11 +1046,17 @@ impl Workspace {
                 .find(|(i, _)| *i == g.index)
                 .map_or(self.grid, |(_, grid)| *grid),
         );
+        // The logical rows may hit either edge before the interpolated
+        // target. Discard both the pending distance and its pixel remainder.
+        let again = again && can_scroll(state, g.target - g.position);
         if again {
             self.board.scroll = Some(g);
         }
         again
     }
+}
+fn can_scroll(state: ScrollState, direction: f32) -> bool {
+    (direction > 0. && state.can_up) || (direction < 0. && state.can_down)
 }
 pub(crate) struct Glide {
     index: usize,
@@ -1196,6 +1243,25 @@ mod tests {
             }
             assert_eq!(sum, 7);
             assert_eq!(g.step(0.02), (0, false));
+        }
+    }
+    #[test]
+    fn edge_scroll_blocks_only_the_outward_direction() {
+        use super::{ScrollState, can_scroll};
+        let bottom = ScrollState {
+            can_up: true,
+            ..Default::default()
+        };
+        let top = ScrollState {
+            can_down: true,
+            ..Default::default()
+        };
+        for direction in [0.01, 1., 3., 120.] {
+            assert!(!can_scroll(bottom, -direction));
+            assert!(can_scroll(bottom, direction));
+            assert!(!can_scroll(top, direction));
+            assert!(can_scroll(top, -direction));
+            assert!(!can_scroll(ScrollState::default(), direction));
         }
     }
     #[test]

@@ -183,7 +183,7 @@ impl Workspace {
                     .h(px(42.))
                     .rounded(px(R_LG)),
             );
-        if repo.follows_shell() {
+        if repo.remote() {
             list = list.child(control(
                 "git-untracked",
                 if m.tracked_only {

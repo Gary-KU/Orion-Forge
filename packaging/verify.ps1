@@ -5,7 +5,10 @@ param(
     [Parameter(Mandatory)][string] $Executable,
     [Parameter(Mandatory)][string] $WorkDir,
     [switch] $SmokeTest,
-    [string] $ConPtyDir
+    [string] $ConPtyDir,
+    [string] $ClangdBundleDir,
+    [string] $CtagsBundleDir,
+    [string] $JdtlsBundleDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,6 +18,18 @@ if ($ConPtyDir) {
     . "$PSScriptRoot/conpty.ps1"
     $ConPtyDir = Get-ForgeConPtyDirectory $ConPtyDir
     Assert-ForgeConPtyDirectory $ConPtyDir
+}
+$components = [ordered]@{}
+if ($ClangdBundleDir -or $CtagsBundleDir -or $JdtlsBundleDir) {
+    . "$PSScriptRoot/bundle.ps1"
+    foreach ($entry in @{clangd=$ClangdBundleDir;ctags=$CtagsBundleDir;jdtls=$JdtlsBundleDir}.GetEnumerator()) {
+        if (-not $entry.Value) { continue }
+        $arch = Read-ForgeToolManifest -Directory $entry.Value -Name $entry.Key
+        $components[$entry.Key] = @{
+            Root=(Get-Item -LiteralPath $entry.Value).FullName
+            Dest="tools/$($entry.Key)-linux-$arch"
+        }
+    }
 }
 $allowedRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp\eda_work'
 function Get-VerificationDirectory([string] $Path) {
@@ -60,8 +75,12 @@ function Invoke-Extraction([string] $LogName) {
     $log = Join-Path $scratch $LogName
     $options = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/EXTRACTONLY=1', '/LANG=zhcn',
         ('/DIR="{0}"' -f $destination), ('/LOG="{0}"' -f $log))
+    if ($components.Count) {
+        $options += "/COMPONENTS=main,$($components.Keys -join ',')"
+    }
     $process = Start-Process -FilePath $Setup -WindowStyle Hidden -PassThru -WorkingDirectory $scratch -ArgumentList $options
-    if (-not $process.WaitForExit(60000)) { throw 'Installer timed out' }
+    $timeout = if ($components.Count) { 240000 } else { 60000 }
+    if (-not $process.WaitForExit($timeout)) { throw 'Installer timed out' }
     return $process.ExitCode
 }
 
@@ -88,6 +107,16 @@ try {
         $expected["docs/licenses/$file"] = "$PSScriptRoot/../docs/licenses/$file"
     }
     Assert-VerificationTree (Get-Item -LiteralPath (Get-VerificationDirectory $destination))
+    foreach ($name in $components.Keys) {
+        $component = $components[$name]
+        $extracted = Join-Path $destination $component.Dest
+        $null = Read-ForgeToolManifest -Directory $extracted -Name $name
+        foreach ($member in (Get-ChildItem -LiteralPath $component.Root -Recurse -File -Force)) {
+            $relative = [IO.Path]::GetRelativePath($component.Root, $member.FullName).Replace('\','/')
+            $expected["$($component.Dest)/$relative"] = $member.FullName
+        }
+        Write-Output "verified_tool_manifest=$name"
+    }
     if ($ConPtyDir) {
         Assert-ForgeConPtyDirectory $destination
         foreach ($file in (Get-ForgeConPtyHashes).Keys) {

@@ -2,6 +2,8 @@
 
 [使用说明](../../README.md) · [0.4 真实验收](../performance/0.4-windows.md) · [0.4 工作区决策](../adr/0004-workspace.md) · [0.3 历史记录](../performance/0.3-windows.md) · [0.2 验收记录](../performance/0.2-windows.md) · [0.1 历史结果](../performance/windows.md)
 
+**[0.14.2 · DevTools 交付与验收](14-2-devtools.md)** · [SSH 工作目录与 Git Graph](14-2-ssh-graph.md) · [离线工具打包](../../packaging/README.md)
+
 **[0.14.1 · Windows 窗口、编辑器定位与终端复制粘贴](14-1-window.md)**
 
 **[0.14.0 · 编译反馈、历史、日志与挂载上传](14-kernel.md)** · [项目索引预览](14-project-index.md)

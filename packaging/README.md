@@ -82,7 +82,7 @@ $setup = Get-ChildItem -LiteralPath $release -Filter 'ForgeTerm-Setup-*-x64.exe'
 
 ## 选择附带的 Linux 工具
 
-传入 `-ClangdBundleDir` 或 `-CtagsBundleDir` 后，只有对应的工具进入安装包。安装向导默认不勾选任何工具，勾选仅将文件放进本机 `{app}\tools`。安装器不发起 SSH 连接。已存在同名非空目录时，请取消该组件或先移走旧包。
+构建时可独立传入 `-ClangdBundleDir`、`-CtagsBundleDir` 和 `-JdtlsBundleDir`。安装向导默认不勾选任何工具，勾选仅将文件放进本机 `{app}\tools`。安装器不发起 SSH 连接。已存在同名非空目录时，请取消该组件或先移走旧包。
 
 也可以直接放置便携目录。按远端架构选择 `x86_64` 或 `aarch64`，与 Windows 本机架构无关。ForgeTerm 先找配置目录下的 `tools`，再找 EXE 同级的 `tools`。同名覆盖包损坏时会提示错误，避免静默换包。
 
@@ -97,10 +97,24 @@ tools/
     manifest.json
     COPYING
     bin/ctags
-  jdtls/manifest.json            可选外部描述，仅预留
+  jdtls-linux-x86_64/
+    manifest.json
+    SOURCES.txt                 两份上游原包的版本、下载地址、摘要和源码出处
+    jdtls/LICENSE
+    jdtls/NOTICE
+    jdtls/config_linux/config.ini
+    jdtls/plugins/*.jar         包含唯一的 equinox.launcher、jdt.ls.core、osgi
+    jdk/release
+    jdk/bin/java
+    jdk/bin/javac
+    jdk/conf/…
+    jdk/lib/…                    含 modules、libjvm.so、libjli.so、jspawnhelper
+    jdk/legal/…
 ~~~
 
 使用发布者的可信 Linux ELF64 构建并先核验来源与上游签名。建议在目标服务器支持的最旧 glibc 环境构建，Universal Ctags 可选静态构建。核查依赖和 [再分发要求](../docs/licenses/README.md#可选的远程开发工具)，保留许可证和对应源码。clangd 要保留完整可用的配套资源头，先将包中的链接展开为可信普通文件。脚本只能验证目录、文件和 ELF 头，不能证明头文件集完整、运行库兼容或许可条件已履行。
+
+Java 示例使用 Eclipse JDT LS 1.45.0 和 Temurin Linux x64 JDK 21.0.13.1+2。保留原始 JAR 内的组件声明和 JDK 各模块许可。清单支持 Linux JDK 21 或 25，目标 CPU 要与清单和原生库一致。代理直接使用包内 `java -jar` 启动 Eclipse，配置和工作区写入私有临时目录。启动时要求 Linux Landlock ABI ≥ 3，Java 项目需要 `pom.xml`、`build.gradle` 或 `.classpath`。版本探测通过后仍应在目标环境测试真实的定义查询和引用查找。
 
 用 PowerShell 7.4+ 在可信、独占的本地目录中生成清单。以下示例沿用上文构建变量。命令不会下载工具，也不会覆盖现有清单。
 
@@ -108,22 +122,28 @@ tools/
 . "$project\packaging\bundle.ps1"
 $clang = Join-Path $work 'tools\clangd-linux-x86_64'
 $ctags = Join-Path $work 'tools\ctags-linux-aarch64'
+$jdtls = Join-Path $work 'tools\jdtls-linux-x86_64'
 New-ForgeToolManifest -Directory $clang -Name clangd -Version 20.1.8 -Arch x86_64
 New-ForgeToolManifest -Directory $ctags -Name ctags -Version 6.2.0 -Arch aarch64
+New-ForgeToolManifest -Directory $jdtls -Name jdtls -Version 1.45.0 -Arch x86_64
 $build = @{
     Executable = $exe
     Iscc = "$work\iscc\tools\ISCC.exe"
     ChineseFile = "$work\ChineseSimplified.isl"
     OutputDir = $release
 }
-& "$project\packaging\build.ps1" @build -ClangdBundleDir $clang -CtagsBundleDir $ctags
+& "$project\packaging\build.ps1" @build -ClangdBundleDir $clang -CtagsBundleDir $ctags -JdtlsBundleDir $jdtls
 ~~~
 
-`manifest.json` 使用 UTF-8 无 BOM，顶层字段为 `name`、`version`、`arch`、`entry`、`sha256`、`files`。顶层 SHA-256 对应 `bin/<name>` 原始内容。每个 `files` 成员都含正斜杠相对路径 `path`、字节数 `size` 和原始文件的 `sha256`，覆盖执行文件、许可和头文件，不包含清单本身。最多 4096 个文件、合计 512 MiB、清单 1 MiB。构建验证会拒绝多余文件、链接、非法路径和摘要不符。SHA-256 可检测文件变化，无法替代对来源的认证。JDT LS 插槽仅保留元数据，`name` 为 `jdtls`、`entry` 为 `bin/jdtls`、`files` 为空数组，不含 JDK，不参与打包和部署。
+`manifest.json` 使用 UTF-8 无 BOM，顶层字段为 `name`、`version`、`arch`、`entry`、`sha256`、`files`。每个 `files` 成员都含正斜杠相对路径 `path`、字节数 `size` 和原始文件的 `sha256`，覆盖执行文件、许可和头文件，不包含清单本身。最多 4096 个文件、合计 512 MiB、清单 1 MiB。构建验证会拒绝多余文件、链接、非法路径和摘要不符。SHA-256 可检测文件变化，无法替代对来源的认证。
+
+clangd 和 ctags 的顶层 SHA-256 对应 `bin/<name>` 原始内容。Java 合包的入口为 `jdk/bin/java`。顶层摘要覆盖 `版本 架构` 首行和按相对路径 ASCII 升序排列的每行 `路径 字节数 SHA256`，使用单个空格分隔，所有行以 LF 结束。旧版 `bin/jdtls` 空清单可读，不能部署。
 
 远端须为非 root Linux 账号，具备匹配的 `forge-remote-agent --install-stdio`、SFTP、`/proc`、`openat2` 和禁止覆盖的原子改名能力。登录目录须与 SSH、SFTP 的物理登录路径及 HOME 一致。确认后本地重新校验并固定文件快照，上传到 `~/.local/share/forgeterm/tools/.staging-…`。请为暂存与发布预留约两倍包大小的磁盘空间。远端逐文件复核，入口权限为 0700，原子发布到 `<工具>/<版本>` 后执行限时自检。仅自检成功才写入托管记录。普通失败会清理暂存，异常断电或网络中断导致结果未知时先重新检查。卸载限于清单和内容均未变化的托管版本，不移除系统工具或工程文件。
 
-可用上文的解包模式验证选择行为。在独立空目录中省略 `/COMPONENTS` 时，基础版应有七个文件，附带 ConPTY 时为十一个。加入 `/COMPONENTS=main,clangd,ctags` 解包后，用 `Read-ForgeToolManifest -Directory <工具目录> -Name clangd` 或 `-Name ctags` 校验各自内容。
+旧版代理可能把无法识别的 Java 包报告为架构错误。先核对探测结果和清单的 CPU 架构。若一致，经该账号授权后，在服务器上备份原有代理，验证同版 Linux 代理的来源、摘要和权限，再原子更新 `~/.local/bin/forge-remote-agent`。重新连接索引服务并探测。安装器和工具部署均不替换远端代理。卸载托管 JDT LS 时，配套 JDK 一同移除。删除 Windows 端安装不会自动删除服务器上的工具。
+
+可用上文的解包模式验证选择行为。在独立空目录中省略 `/COMPONENTS` 时，基础版应有七个文件，附带 ConPTY 时为十一个。验证可选工具时，向 `verify.ps1` 传入与构建时相同的工具目录参数。脚本会选择对应组件，复核解包后的清单和所有文件，逐项输出 `verified_tool_manifest`。
 
 ## 验证边界
 

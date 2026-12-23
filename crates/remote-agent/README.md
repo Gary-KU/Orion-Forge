@@ -7,18 +7,19 @@
 | 在项目子目录中搜索文本 | 「远程」侧栏内 Ctrl+Shift+F，或图形 SFTP 列表内 F | `--stdio` |
 | 把草稿保存到原路径并保留旧文件 | Ctrl+S 查看差异，Ctrl+R 核对，Ctrl+Enter 后输入 `SAVE` 并确认 | `--save-stdio` |
 | 查询当前 CSS、SCSS、Less 文档 | Ctrl+F12 跳转到定义，Ctrl+Alt+空格请求补全，逐次确认 | `--intel-stdio` |
-| 远端探测、模块索引和符号导航 | 在已确认项目中使用 F12、Ctrl+T、Ctrl+Shift+O | `--index-stdio` |
+| 远端探测、模块索引和符号导航 | 在已确认项目中使用 F12、Ctrl+T、Ctrl+Shift+O；C/C++ 和 Java 还可右键查询声明、引用、定义预览及单文件重命名 | `--index-stdio` |
 | 只读 Git Graph | 在已绑定的远端 Git 项目中按 Ctrl+Shift+G | `--index-stdio` 的独立 Git 通道 |
-| 可选的 clangd 与 Universal Ctags 管理 | 设置 → 远程与集成 → 探测工具，另行点击确认部署或卸载 | `--install-stdio` |
+| 可选的 clangd、JDT LS + JDK 与 Universal Ctags 管理 | 设置 → 远程与集成 → 探测工具，另行点击确认部署或卸载 | `--install-stdio` |
 
-**配套要求**　代理包号沿用 0.10.0。较早的同号二进制可能没有新入口，部署前请核对本次产物的 SHA-256。见[索引使用与验收记录](../../docs/phases/14-project-index.md)和[离线目录及打包说明](../../packaging/README.md)。
+**配套要求**　代理包号沿用 0.10.0。较早的同号二进制可能没有新入口，部署前请核对本次产物的 SHA-256。见[本轮 DevTools 验收记录](../../docs/phases/14-2-devtools.md)、[索引使用说明](../../docs/phases/14-project-index.md)和[离线目录及打包说明](../../packaging/README.md)。
 
 ## 远端开发工具
 
 只允许在可信项目上探测、建索引和请求语义服务。探测会尝试执行已配置的程序和符合条件的工程预置程序。先检查工程来源，尤其是 AOSP 工具、Gradle 和 Maven 元数据。账户不应具有特权。版本检查和散列不提供发布者认证。
 
 - `--index-stdio` 使用带长度头的 JSON v2。一个 SSH 通道仅接受同一登录目录、项目物理路径与路径配置。首个请求固定为 Git 或索引操作，两类请求不能复用同一管道。Git 只接受空工具配置，提交分页最多 300 条。桌面按 SSH 标签和项目分开管理连接。代理约 90 秒回收空闲语言服务，约 100 秒退出空闲通道。关闭 SSH 会话后不保留常驻服务。
-- 建索引前填写项目内子目录。缓存位于 `~/.local/share/forgeterm/index/<物理根路径的 SHA-256>/tags`。模块界限、符号数量和资源限制见上述验收记录。语言服务使用独立临时目录。只有 clangd 使用筛选后的编译参数，Java 服务需要外置 JDK、启动器、项目元数据及 Landlock ABI 3 以上。条件不足自动尝试 ctags。
+- 建索引前填写项目内子目录。缓存位于 `~/.local/share/forgeterm/index/<物理根路径的 SHA-256>/tags`。模块界限、符号数量和资源限制见上述验收记录。语言服务使用独立临时目录。clangd 读取项目根 `compile_commands.json` 中筛选后的参数。Java 可用托管 JDT LS 和配套 JDK，也可自行配置可信启动器与 JDK；需项目根 `pom.xml`、`build.gradle` 或 `.classpath`，以及 Landlock ABI ≥ 3。定义查询失败时可回退到已有的 ctags 索引，声明、引用、预览和重命名不会用文本匹配冒充语义结果。
+- 欢迎页选择仅保存本地偏好。绑定 SSH 项目后按提示确认探测，每个缺失的工具包单独确认部署。仅登录不会部署，部署也不授予源码查询权限。重命名先预览，明确确认后只修改当前缓冲区；跨文件修改会被拒绝。
 - `--install-stdio` 使用独立的 FTI1 消息。桌面先固定并验证离线包，代理按登录账号准备私有暂存目录，SFTP 独占写入 payload。代理再次验证文件、架构和摘要，禁止覆盖同名版本，运行版本自检后签发托管记录。仅记录、目录和文件均相符的版本可卸载。断线结果不明确时先检查当前状态，避免重复操作。
 
 ## 安装与升级

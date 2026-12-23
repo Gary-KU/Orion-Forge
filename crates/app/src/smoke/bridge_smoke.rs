@@ -352,7 +352,14 @@ async fn first_ft(
     view.update(cx, |s, _| {
         assert_eq!(s.active, 1);
         let desk = s.tabs[1].desk_mut().unwrap();
-        assert_eq!(desk.folder.as_ref().unwrap().path, "./kernel/drivers");
+        assert_eq!(
+            desk.folder.as_ref().map(|folder| folder.path.as_str()),
+            Some("./kernel/drivers"),
+            "ft drivers: status={} prompt={} bound={}",
+            s.status,
+            s.prompt.is_some(),
+            desk.scope.is_some()
+        );
         let scope = desk.scope.as_ref().unwrap();
         assert_eq!(scope.root(), "./kernel");
         assert!(!scope.enabled);

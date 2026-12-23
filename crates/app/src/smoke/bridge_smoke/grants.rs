@@ -163,7 +163,8 @@ async fn msm(
 ) {
     const DRM: &str = "alps/kernel-6.1/drivers/gpu/drm";
     const PENDING: &str = "builtin echo msm-input-ok";
-    const CODE: &str = "/* isolated msm fixture */\nint msm_probe(void) { return 0; }\n";
+    const CODE: &str =
+        "/* isolated msm fixture */\nint msm_probe(void) { return 0; }\nint x = foo-bar;\n";
     let disk = mount.join(DRM).join("msm");
     let mut dirs = Vec::new();
     let mut child = mount.to_owned();
@@ -260,6 +261,59 @@ async fn msm(
             panic!()
         };
         assert_eq!(ed.doc.export_text().unwrap(), CODE);
+    })
+    .unwrap();
+    // Preserve a multi-token selection until the user actually chooses a
+    // symbol action. The hit on `bar` must not resolve to `foo` or the caret.
+    draw(window, cx);
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |s, cx| {
+            let face = s.face(s.active);
+            let Content::Code(ed) = &mut s.tabs[s.active].content else {
+                panic!()
+            };
+            ed.doc.set_cursor(2, 8);
+            ed.doc.extend_cursor(2, 15);
+            let gutter = input::gutter(ed.typography(s.prefs.ty).numbers, s.grid.0);
+            let position = s.origin
+                + point(
+                    px((gutter as f32 + 13.5) * face.cell()),
+                    px(2.5 * f32::from(face.height)),
+                );
+            s.context_grid(
+                &MouseDownEvent {
+                    position,
+                    button: MouseButton::Right,
+                    click_count: 1,
+                    modifiers: Modifiers::default(),
+                    first_mouse: false,
+                },
+                w,
+                cx,
+            );
+            assert!(s.hub_open());
+            let Content::Code(ed) = &s.tabs[s.active].content else {
+                panic!()
+            };
+            assert_eq!(ed.doc.selected_text().as_deref(), Some("foo-bar"));
+        });
+    })
+    .unwrap();
+    draw(window, cx);
+    view.update(cx, |s, cx| {
+        s.hub_action(hub::Op::Symbol(language::index::Op::Rename), cx);
+        let Some(Mode::Index(req)) = s.prompt.as_ref().map(|p| &p.mode) else {
+            panic!()
+        };
+        assert!(req.target().ends_with(" ·   bar"), "{}", req.target());
+        let Content::Code(ed) = &s.tabs[s.active].content else {
+            panic!()
+        };
+        assert_eq!(ed.doc.cursor(), (2, 13));
+        assert!(s.operation.is_none());
+        s.prompt_key("escape", cx);
+        eprintln!("right_click_selection=preserved symbol=bar rename_cancelled=true");
+        s.smoke_recorded_navigation(cx);
     })
     .unwrap();
     #[cfg(debug_assertions)]

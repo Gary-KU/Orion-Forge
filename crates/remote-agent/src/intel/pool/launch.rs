@@ -121,18 +121,47 @@ fn java(cmd: &mut Command, home: &Path, tmp: &Path) -> Result<Value, String> {
     let paths = [home.join("bin"), "/usr/bin".into(), "/bin".into()];
     cmd.env("JAVA_HOME", home)
         .env("PATH", env::join_paths(paths).map_err(|_| INVALID)?)
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .env("GRADLE_USER_HOME", tmp.join("gradle"))
-        .arg("-data")
+        .env("GRADLE_USER_HOME", tmp.join("gradle"));
+    let jvm = [
+        "-Xms128m".into(),
+        "-Xmx1024m".into(),
+        "-XX:ActiveProcessorCount=2".into(),
+        "-Djava.import.generatesMetadataFilesAtProjectRoot=false".into(),
+        format!("-Duser.home={}", tmp.display()),
+        format!("-Djava.io.tmpdir={}", tmp.display()),
+    ];
+    if let Some(kit) = forge_remote::bundle::java_launcher(Path::new(cmd.get_program()))? {
+        if cmd.get_program() != home.join("bin/java").as_os_str() {
+            return Err("托管 JDT LS 请使用配套 JDK，请清空自定义 JAVA_HOME 后重试".into());
+        }
+        // Run the bundled VM directly. Eclipse derives private state from
+        // the immutable shared configuration in this process's scratch dir.
+        cmd.args(jvm)
+            .args([
+                "-Declipse.application=org.eclipse.jdt.ls.core.id1",
+                "-Dosgi.bundles.defaultStartLevel=4",
+                "-Declipse.product=org.eclipse.jdt.ls.core.product",
+                "-Dosgi.checkConfiguration=true",
+                "-Dosgi.sharedConfiguration.area.readOnly=true",
+                "-Dosgi.configuration.cascaded=true",
+                "--add-modules=ALL-SYSTEM",
+                "--add-opens=java.base/java.util=ALL-UNNAMED",
+                "--add-opens=java.base/java.lang=ALL-UNNAMED",
+            ])
+            .arg(format!(
+                "-Dosgi.sharedConfiguration.area={}",
+                kit.config.display()
+            ))
+            .arg("-jar")
+            .arg(kit.jar);
+    } else {
+        cmd.env("PYTHONDONTWRITEBYTECODE", "1")
+            .args(jvm.map(|arg| format!("--jvm-arg={arg}")));
+    }
+    cmd.arg("-data")
         .arg(tmp.join("workspace"))
         .arg("-configuration")
-        .arg(tmp.join("configuration"))
-        .arg("--jvm-arg=-Xms128m")
-        .arg("--jvm-arg=-Xmx1024m")
-        .arg("--jvm-arg=-XX:ActiveProcessorCount=2")
-        .arg("--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false")
-        .arg(format!("--jvm-arg=-Duser.home={}", tmp.display()))
-        .arg(format!("--jvm-arg=-Djava.io.tmpdir={}", tmp.display()));
+        .arg(tmp.join("configuration"));
     #[cfg(target_os = "linux")]
     restrict_writes(cmd, tmp)
         .map_err(|_| "jdtls 需要 Linux Landlock ABI ≥3 以保护工程文件，请使用 ctags")?;

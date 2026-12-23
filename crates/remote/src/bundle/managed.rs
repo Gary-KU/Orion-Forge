@@ -47,7 +47,7 @@ pub fn managed(home: &Path, name: &str) -> Vec<(String, PathBuf)> {
         }
         let root = entry.path();
         let marker = root.join(MARKER);
-        if !clean(&root, true) || !clean(&marker, false) || !clean(&root.join("bin"), true) {
+        if !clean(&root, true) || !clean(&marker, false) {
             continue;
         }
         let Ok(m) = read_manifest(&marker) else {
@@ -57,7 +57,14 @@ pub fn managed(home: &Path, name: &str) -> Vec<(String, PathBuf)> {
             continue;
         }
         let bin = root.join(&m.entry);
-        if clean(&bin, false) && bin.metadata().is_ok_and(|attr| attr.mode() & 0o100 != 0) {
+        if bin
+            .ancestors()
+            .skip(1)
+            .take_while(|p| *p != root)
+            .all(|p| clean(p, true))
+            && clean(&bin, false)
+            && bin.metadata().is_ok_and(|attr| attr.mode() & 0o100 != 0)
+        {
             versions.push((version, bin));
         }
     }

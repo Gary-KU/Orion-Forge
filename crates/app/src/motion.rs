@@ -105,7 +105,11 @@ impl Spring {
     fn limit_lag(&mut self, distance: f32) {
         self.clamp_position(self.target - distance, self.target + distance);
     }
-    fn scroll_by(&mut self, amount: f32, max: f32, pixel_lag: Option<f32>) {
+    fn scroll_by(&mut self, amount: f32, max: f32, pixel_lag: Option<f32>) -> bool {
+        if !amount.is_finite() || amount == 0. {
+            return false;
+        }
+        let before = (self.value, self.target);
         self.point_to((self.target - amount).clamp(0., max));
         // Pixel streams already carry momentum. Only reset velocity on a real
         // clamp or reversal, otherwise small, frequent deltas restart the damper.
@@ -113,6 +117,7 @@ impl Spring {
             self.limit_lag(distance);
         }
         self.bound(max);
+        before != (self.value, self.target)
     }
     fn point_to(&mut self, target: f32) {
         if (target - self.value) * self.velocity < 0. {
@@ -234,20 +239,23 @@ impl Motion {
     pub(crate) fn offset(&self) -> f32 {
         self.strip.value.round()
     }
-    pub(crate) fn wheel(&mut self, event: &ScrollWheelEvent, limit: f32) {
+    pub(crate) fn wheel(&mut self, event: &ScrollWheelEvent, limit: f32) -> bool {
         let d = event.delta.pixel_delta(px(36.));
         let dx = f32::from(d.x);
         let dy = f32::from(d.y);
         let amount = if dx.abs() > dy.abs() { dx } else { dy };
-        self.precise = event.delta.precise();
-        self.strip
-            .scroll_by(amount, limit, self.precise.then_some(7.));
+        let precise = event.delta.precise();
+        let changed = self.strip.scroll_by(amount, limit, precise.then_some(7.));
+        if changed {
+            self.precise = precise;
+        }
+        changed
     }
-    pub(crate) fn scroll_list(&mut self, event: &ScrollWheelEvent) {
+    pub(crate) fn scroll_list(&mut self, event: &ScrollWheelEvent) -> bool {
         let max = f32::from(self.scroll.max_offset().height).max(0.);
         let amount = f32::from(event.delta.pixel_delta(px(30.)).y);
         self.list
-            .scroll_by(amount, max, event.delta.precise().then_some(6.));
+            .scroll_by(amount, max, event.delta.precise().then_some(6.))
     }
     fn step(
         &mut self,
@@ -587,6 +595,30 @@ mod tests {
                 g,
             );
             check_selection(&m, g, 1);
+        }
+    }
+
+    #[test]
+    fn repeated_wheel_at_rest_does_not_restart_list_or_tab_motion() {
+        let mut list = Spring::default();
+        for lag in [None, Some(6.)] {
+            for _ in 0..16 {
+                assert!(!list.scroll_by(3., 30., lag));
+            }
+            assert!(list.scroll_by(-50., 30., lag));
+            for _ in 0..180 {
+                list.tick(1. / 120., 38.);
+            }
+            assert_eq!(list.value, 30.);
+            for _ in 0..16 {
+                assert!(!list.scroll_by(-3., 30., lag));
+                assert!(!list.tick(1. / 120., 38.));
+            }
+            assert!(list.scroll_by(50., 30., lag));
+            for _ in 0..180 {
+                list.tick(1. / 120., 38.);
+            }
+            assert_eq!(list.value, 0.);
         }
     }
 

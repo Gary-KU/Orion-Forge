@@ -100,6 +100,8 @@ english.ClangdBundle=Include Linux clangd bundle (C/C++/Kernel/AOSP Native)
 zhcn.ClangdBundle=附带远程 Linux clangd 离线包（C/C++/Kernel/AOSP Native）
 english.CtagsBundle=Include Linux universal-ctags bundle (AOSP Java/Kotlin/DTS)
 zhcn.CtagsBundle=附带远程 Linux universal-ctags 离线包（AOSP Java/Kotlin/DTS 免编译索引）
+english.JdtlsBundle=Include Linux Java language server (Eclipse JDT LS + JDK)
+zhcn.JdtlsBundle=附带远程 Linux Java 语言服务（Eclipse JDT LS 与配套 JDK）
 english.ToolExists=An offline tool directory already exists or is unsafe. Deselect the component or move the old directory first.
 zhcn.ToolExists=离线工具目录已存在或路径不安全。请取消勾选相应组件，或先移走原目录。
 
@@ -114,6 +116,9 @@ Name: "clangd"; Description: "{cm:ClangdBundle}"
 #endif
 #ifdef CtagsBundle
 Name: "ctags"; Description: "{cm:CtagsBundle}"
+#endif
+#ifdef JdtlsBundle
+Name: "jdtls"; Description: "{cm:JdtlsBundle}"
 #endif
 #endif
 
@@ -136,6 +141,9 @@ Source: "{#ClangdBundle}\*"; DestDir: "{app}\tools\clangd-linux-{#ClangdArch}"; 
 #endif
 #ifdef CtagsBundle
 Source: "{#CtagsBundle}\*"; DestDir: "{app}\tools\ctags-linux-{#CtagsArch}"; Components: ctags; Flags: ignoreversion recursesubdirs
+#endif
+#ifdef JdtlsBundle
+Source: "{#JdtlsBundle}\*"; DestDir: "{app}\tools\jdtls-linux-{#JdtlsArch}"; Components: jdtls; Flags: ignoreversion recursesubdirs
 #endif
 
 [Icons]

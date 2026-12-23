@@ -4,8 +4,9 @@ mod launch;
 mod target;
 
 use super::{CANCELLED, INVALID, clang, line, valid_snapshot};
+use crate::index::{Navigation, RenamePlan};
 use crate::tags::Symbol;
-use forge_tools::lsp::{LspClient, Position};
+use forge_tools::lsp::{LspClient, Position, SymbolRequest};
 use std::{
     collections::HashSet,
     io,
@@ -16,6 +17,10 @@ use url::Url;
 
 const IDLE: Duration = Duration::from_secs(930);
 const MAX_COMMANDS: usize = 32;
+pub(crate) enum Outcome {
+    Hits(Vec<Symbol>),
+    Rename(RenamePlan),
+}
 const DB_GUIDE: &str = "缺少可用的 compile_commands.json，内核运行 ./scripts/clang-tools/gen_compile_commands.py，AOSP 设置 SOONG_GEN_COMPDB=1 后生成编译库";
 const JAVA_GUIDE: &str = "jdtls 需要 pom.xml、build.gradle 或 .classpath，只有 Android.bp 的 AOSP 模块请生成 .classpath 或使用 ctags";
 
@@ -150,6 +155,26 @@ impl Pool {
         col: usize,
         cancelled: impl Fn() -> bool,
     ) -> Result<Vec<Symbol>, String> {
+        match self.navigate(
+            root, relative, server, java_home, text, row, col, None, cancelled,
+        )? {
+            Outcome::Hits(hits) => Ok(hits),
+            Outcome::Rename(_) => Err(INVALID.into()),
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn navigate(
+        &mut self,
+        root: &Path,
+        relative: &str,
+        server: &Path,
+        java_home: Option<&Path>,
+        text: &str,
+        row: usize,
+        col: usize,
+        operation: Option<&Navigation>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Outcome, String> {
         self.reap_idle();
         if cancelled() {
             return Err(CANCELLED.into());
@@ -240,13 +265,45 @@ impl Pool {
         client
             .did_open(uri.as_str(), language, text)
             .map_err(|e| session.key.error(e))?;
-        let reply = client
-            .definition_while(uri.as_str(), position, Duration::from_secs(7), &stop)
-            .map_err(|e| session.key.error(e))?;
+        let timeout = Duration::from_secs(7);
+        let op = match operation {
+            Some(Navigation::Declaration) => Some(SymbolRequest::Declaration),
+            Some(Navigation::References) => Some(SymbolRequest::References),
+            Some(Navigation::Rename(new)) => Some(SymbolRequest::Rename(new)),
+            _ => None,
+        };
+        let reply = match op {
+            None => client.definition_while(uri.as_str(), position, timeout, &stop),
+            Some(op) => client.symbol_while(uri.as_str(), position, op, timeout, &stop),
+        }
+        .map_err(|e| {
+            if let Some(op) = operation
+                && e.kind() == io::ErrorKind::Unsupported
+            {
+                format!("当前语言服务未提供{}，请检查服务版本和项目配置", op.label())
+            } else {
+                session.key.error(e)
+            }
+        })?;
         client
             .did_close(uri.as_str())
             .map_err(|e| session.key.error(e))?;
-        let result = target::locations(&reply, root, relative, text, &name, &stop)?;
+        let result = if let Some(Navigation::Rename(new)) = operation {
+            let plan = target::rename(&reply, uri.as_str(), text, &name, new)?;
+            if !plan.valid_for(text, row, col) {
+                return Err("重命名包含不匹配或非标识符修改，已拒绝".into());
+            }
+            Outcome::Rename(plan)
+        } else {
+            let mut hits = target::locations(&reply, root, relative, text, &name, &stop)?;
+            if matches!(
+                operation,
+                Some(Navigation::Preview | Navigation::References)
+            ) {
+                target::snippets(&mut hits, root, relative, text, &stop)?;
+            }
+            Outcome::Hits(hits)
+        };
         session.last = Instant::now();
         *slot = Some(session);
         Ok(result)

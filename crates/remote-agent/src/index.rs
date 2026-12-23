@@ -30,6 +30,8 @@ const DATABASE: &str = "缺少 compile_commands.json · Kernel 运行 scripts/cl
 const JAVA_PROJECT: &str =
     "缺少 pom.xml、build.gradle 或 .classpath，纯 Android.bp 模块请使用 ctags";
 const MAX_TEXT: usize = 1024 * 1024;
+mod navigation;
+pub use navigation::{Navigation, RenamePlan};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Provider {
@@ -57,6 +59,18 @@ pub fn preferred(file: &str) -> Provider {
         _ => Provider::Ctags,
     }
 }
+/// Some users have a custom Java server with Kotlin support for F12. The
+/// bundled Eclipse JDT LS supplies advanced semantic edits for Java only.
+pub fn supports_navigation(file: &str) -> bool {
+    match preferred(file) {
+        Provider::Clangd => true,
+        Provider::Jdtls => file
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("java")),
+        Provider::Ctags => false,
+    }
+}
+
 fn semantic_tools(
     target: Provider,
     db: bool,
@@ -117,6 +131,11 @@ pub enum Action {
     Build(String),
     Outline(String),
     Fuzzy(String),
+    Navigate {
+        file: String,
+        doc: Document,
+        operation: Navigation,
+    },
     Definition {
         file: String,
         symbol: String,
@@ -142,6 +161,19 @@ impl Action {
             Self::Build(m) => valid_module(m),
             Self::Outline(file) => relative(file),
             Self::Fuzzy(q) => !q.trim().is_empty() && q.len() <= 256 && printable(q),
+            Self::Navigate {
+                file,
+                doc,
+                operation,
+            } => {
+                relative(file)
+                    && supports_navigation(file)
+                    && doc.text.len() <= MAX_TEXT
+                    && !forge_project::binary_or_private(doc.text.as_bytes())
+                    && doc.row <= MAX_TEXT
+                    && doc.col <= MAX_TEXT
+                    && operation.valid()
+            }
             Self::Definition { file, symbol, doc } => {
                 relative(file)
                     && !symbol.trim().is_empty()
@@ -160,7 +192,7 @@ impl Action {
     fn seconds(&self) -> u64 {
         match self {
             Self::Build(_) => 150,
-            Self::Probe | Self::Definition { .. } => 45,
+            Self::Probe | Self::Definition { .. } | Self::Navigate { .. } => 45,
             _ => 18,
         }
     }
@@ -182,11 +214,13 @@ pub enum ResultSet {
     Probe(Box<Report>),
     Built(String),
     Matches(Matches),
+    Rename(RenamePlan),
 }
 fn short(s: &str) -> bool {
     printable(s) && s.len() <= 1024
 }
-fn valid_reply(action: &Action, result: &ResultSet) -> bool {
+/// Validate even recorded responses against the precise operation and snapshot.
+pub fn valid_reply(action: &Action, result: &ResultSet) -> bool {
     match (action, result) {
         (Action::Git(query), ResultSet::Git(reply)) => reply.valid_for(query),
         (Action::GitAt { target, query }, ResultSet::GitAt { repo, reply }) => {
@@ -195,10 +229,27 @@ fn valid_reply(action: &Action, result: &ResultSet) -> bool {
         (Action::Probe, ResultSet::Probe(report)) => report.valid(),
         (Action::Build(_), ResultSet::Built(s)) => short(s),
         (
-            Action::Outline(_) | Action::Definition { .. } | Action::Fuzzy(_),
+            Action::Navigate {
+                operation: Navigation::Rename(new),
+                doc,
+                ..
+            },
+            ResultSet::Rename(plan),
+        ) => plan.new == *new && plan.valid(doc),
+        (
+            Action::Outline(_)
+            | Action::Definition { .. }
+            | Action::Fuzzy(_)
+            | Action::Navigate { .. },
             ResultSet::Matches(m),
         ) => {
             let allowed = match action {
+                Action::Navigate {
+                    operation: Navigation::Rename(_),
+                    ..
+                } => return false,
+                Action::Navigate { file, .. } if m.source == preferred(file) => m.source,
+                Action::Navigate { .. } => return false,
                 Action::Definition { file, .. } => preferred(file),
                 _ => Provider::Ctags,
             };
@@ -506,8 +557,9 @@ impl Server {
         s: &Scope,
         file: &str,
         doc: Option<&Document>,
+        operation: Option<&Navigation>,
         cancel: &impl Fn() -> bool,
-    ) -> Result<Matches, String> {
+    ) -> Result<ResultSet, String> {
         let root = Path::new(&s.root);
         let source = preferred(file);
         let db = ordinary(&root.join("compile_commands.json"));
@@ -520,7 +572,7 @@ impl Server {
             return Err("文档不在可信工程内".into());
         }
         let (server, java) = semantic_tools(source, db, metadata, |tool| self.tool(s, tool))?;
-        let hits = self.pool.definition(
+        let outcome = self.pool.navigate(
             root,
             file,
             &server,
@@ -528,16 +580,25 @@ impl Server {
             &doc.text,
             doc.row,
             doc.col,
+            operation,
             cancel,
         )?;
+        let hits = match outcome {
+            crate::intel::pool::Outcome::Hits(hits) => hits,
+            crate::intel::pool::Outcome::Rename(plan) => return Ok(ResultSet::Rename(plan)),
+        };
         if hits.is_empty() {
-            return Err(format!("{} 没有返回定义", source.label()));
+            return Err(format!(
+                "{} 未找到项目内的{}",
+                source.label(),
+                operation.map_or("定义", Navigation::label)
+            ));
         }
-        Ok(Matches {
+        Ok(ResultSet::Matches(Matches {
             source,
-            note: String::new(),
+            note: operation.map_or_else(String::new, |op| op.label().to_owned()),
             items: hits,
-        })
+        }))
     }
     fn run(&mut self, req: &Request, cancel: impl Fn() -> bool) -> Result<ResultSet, String> {
         let s = &req.scope;
@@ -569,10 +630,17 @@ impl Server {
                 let path = self.tool(s, Tool::Ctags)?;
                 return tags::build(root, module, &path, cancel).map(ResultSet::Built);
             }
+            Action::Navigate {
+                file,
+                doc,
+                operation,
+            } => {
+                return self.semantic(s, file, Some(doc), Some(operation), &cancel);
+            }
             Action::Definition { file, symbol, doc } => {
                 if preferred(file) != Provider::Ctags {
-                    match self.semantic(s, file, doc.as_ref(), &cancel) {
-                        Ok(matches) => return Ok(ResultSet::Matches(matches)),
+                    match self.semantic(s, file, doc.as_ref(), None, &cancel) {
+                        Ok(result) => return Ok(result),
                         Err(e) => note = e,
                     }
                 }

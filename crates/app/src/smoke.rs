@@ -111,6 +111,16 @@ pub fn run(
             }
             let result_us=started.elapsed().as_micros();
             draw(window, cx);
+            if std::env::args().skip(1).eq(["--smoke-appearance", "--kits"]) {
+                appearance_smoke::check_tools(window, &view, cx);
+                let _ = cx.update(|cx| cx.quit());
+                return;
+            }
+            if std::env::args().skip(1).eq(["--smoke-motion", "--edges"]) {
+                edges::run(window, &view, cx).await;
+                let _ = cx.update(|cx| cx.quit());
+                return;
+            }
             if measure {
                 let first_result_us=started.elapsed().as_micros();
                 println!("first_result_us={first_result_us}");
@@ -617,6 +627,7 @@ pub(crate) fn live_ssh_enabled() -> bool {
     std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-bridge"))
         && std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--live-read-only"))
 }
+mod edges;
 mod editor_smoke;
 mod hosts_smoke;
 mod intel_smoke;

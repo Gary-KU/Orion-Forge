@@ -26,24 +26,28 @@ pub(super) fn reference_command(sha: &str) -> Option<String> {
 
 impl Workspace {
     fn git_source(&self) -> Option<Source> {
-        let project = || {
-            let desk = self.desk()?;
-            Some(Source::Remote(
-                desk.bound_project()?.clone(),
-                desk.owner(),
-                desk.index.binding_id(),
-                None,
-            ))
-        };
         match self.tabs.get(self.active).map(|t| &t.content) {
             Some(Content::Graph(g)) => g.check(self).then(|| g.source.clone()),
             Some(Content::Shell(sh)) if sh.reconnect.is_some() || sh.desk.is_some() => {
                 Source::shell(sh, false).ok()
             }
             Some(Content::Code(ed)) if !matches!(ed.origin, Origin::Local(_)) => {
-                let source = project()?;
-                source.file(ed)?;
-                Some(source)
+                let desk = self.desk()?;
+                let root = desk.bound_project()?;
+                let (file, owner) = ed.origin.peer()?;
+                if !owner.ptr_eq(&desk.owner())
+                    || root.host() != file.host
+                    || !root.contains(&file.path)
+                {
+                    return None;
+                }
+                let path = within(root.path(), &file.path).filter(|p| !p.is_empty())?;
+                Some(Source::Remote(
+                    root.clone(),
+                    desk.owner(),
+                    desk.index.binding_id(),
+                    RemoteLocation::File(path),
+                ))
             }
             _ => Some(Source::Local(self.cwd.clone())),
         }
@@ -93,14 +97,9 @@ impl Workspace {
         });
         let sh = match self.tabs.get(self.active).map(|t| &t.content) {
             Some(Content::Shell(sh)) if sh.desk.is_some() || sh.reconnect.is_some() => sh,
-            Some(Content::Graph(g)) if g.source.follows() && !g.model.borrow().revoked => {
-                let Source::Remote(_, owner, ..) = &g.source else {
-                    return;
-                };
+            Some(Content::Graph(g)) if g.source.follows() => {
                 let Some(sh) = self.tabs.iter().find_map(|t| match &t.content {
-                    Content::Shell(sh)
-                        if sh.desk.as_ref().is_some_and(|d| d.owner().ptr_eq(owner)) =>
-                    {
+                    Content::Shell(sh) if sh.desk.as_ref().is_some_and(|d| g.can_follow(d)) => {
                         Some(sh)
                     }
                     _ => None,
@@ -115,7 +114,7 @@ impl Workspace {
             Ok(src) => src,
             Err(reason) => {
                 if let Some(repo) = old {
-                    repo.revoke(reason)
+                    repo.pause(sh.desk.as_deref(), reason)
                 }
                 return;
             }
@@ -180,7 +179,9 @@ impl Workspace {
         let repo = self
             .git_for(&source)
             .unwrap_or_else(|| Rc::new(Repo::new(source)));
-        if let Some(Content::Code(e)) = self.tabs.get(self.active).map(|t| &t.content) {
+        if let Some(Content::Code(e)) = self.tabs.get(self.active).map(|t| &t.content)
+            && matches!(repo.source, Source::Local(_))
+        {
             repo.model.borrow_mut().file = repo.source.file(e);
         }
         if let Some(Content::Shell(sh)) = self.tabs.get(self.active).map(|t| &t.content) {
@@ -216,8 +217,10 @@ impl Workspace {
             return;
         };
         let file = g.model.borrow().file.clone();
+        let discovering = matches!(g.source, Source::Remote(_, _, _, RemoteLocation::File(_)))
+            && g.model.borrow().repository.is_none();
         if history
-            && (file.is_none()
+            && ((file.is_none() && !discovering)
                 || !matches!(
                     self.tabs.get(self.active).map(|t| &t.content),
                     Some(Content::Code(_))
@@ -229,6 +232,7 @@ impl Workspace {
         self.git_tab(&g);
         {
             let mut m = g.model.borrow_mut();
+            m.waiting_history = history && discovering;
             m.path = if history { file } else { None };
             m.search.clear();
         }
@@ -255,6 +259,7 @@ impl Workspace {
                 return;
             }
             m.path = (!v.is_empty()).then(|| v.to_owned());
+            m.waiting_history = false;
         } else if value.len() > 256 {
             self.status = "搜索词最多 256 个 UTF-8 字节".into();
             self.prompt = Some(Prompt {
@@ -332,7 +337,10 @@ impl Workspace {
                 repo.reload(cx);
             }
             Op::Path(path) => {
-                repo.model.borrow_mut().path = path;
+                let mut model = repo.model.borrow_mut();
+                model.waiting_history = false;
+                model.path = path;
+                drop(model);
                 repo.reload(cx);
             }
             Op::Branch => {

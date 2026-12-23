@@ -42,6 +42,24 @@ impl Item {
 }
 
 impl Workspace {
+    pub(crate) fn smoke_symbol_menu(&mut self, name: &str, cx: &mut Context<Self>) {
+        assert_eq!(self.desk().unwrap().host, "fixture");
+        let row = self
+            .menu_items(&Menu::Surface(None))
+            .into_iter()
+            .find(|item| item.title == name)
+            .unwrap();
+        assert!(row.enabled, "{name}: {}", row.hint);
+        self.open_menu(Menu::Surface(None), Point::default(), cx);
+        self.hub_action(row.op, cx);
+        assert!(
+            matches!(self.prompt.as_ref().map(|p| &p.mode), Some(Mode::Index(_))),
+            "{name} · {}",
+            self.status
+        );
+        assert!(self.operation.is_none());
+    }
+
     pub(crate) fn open_menu(&mut self, kind: Menu, at: Point<Pixels>, cx: &mut Context<Self>) {
         let first = self
             .menu_items(&kind)
@@ -61,9 +79,10 @@ impl Workspace {
         let many = self.tabs.len() > 1;
         let key = |i| self.keys.label(i);
         match kind {
-            Menu::Surface if code => {
+            Menu::Surface(_) if code => {
+                use language::index::Op as Index;
                 let selection = matches!(tab.map(|t|&t.content),Some(Content::Code(e)) if e.doc.selection().is_some());
-                vec![
+                let mut rows = vec![
                     item("复制", "copy", Action::Copy)
                         .key("Ctrl+C")
                         .when(selection),
@@ -73,15 +92,42 @@ impl Workspace {
                         .key("Ctrl+A")
                         .line(),
                     I::new("跳转到行", "arrow", Op::GotoLine).key(self.keys.hint("Ctrl+G")),
-                    item("打开 Git Graph", "git", Action::GitGraph).key("Ctrl+Shift+G"),
+                    item("转到定义", "arrow", Action::Definition)
+                        .key("F12")
+                        .line(),
+                ];
+                if tab.and_then(Tab::remote_file).is_some() {
+                    let reason = self.semantic_unavailable();
+                    let semantic = |name, glyph, op, hint| {
+                        I::new(name, glyph, Op::Symbol(op))
+                            .key(reason.unwrap_or(hint))
+                            .when(reason.is_none())
+                    };
+                    rows.extend([
+                        semantic("转到声明", "code", Index::Declaration, ""),
+                        semantic("查找引用", "link", Index::References, "Shift+F12"),
+                        semantic("预览定义", "search", Index::Preview, "Alt+F12"),
+                        semantic("重命名符号…", "pencil", Index::Rename, "F2"),
+                    ]);
+                    if reason.is_some() {
+                        rows.push(I::new("检查远端索引…", "code", Op::IndexSettings));
+                    }
+                } else {
+                    rows.push(item("查找引用", "link", Action::References).key("Shift+F12"));
+                }
+                rows.extend([
+                    item("打开 Git Graph", "git", Action::GitGraph)
+                        .key("Ctrl+Shift+G")
+                        .line(),
                     item("查看当前文件提交历史", "git", Action::GitHistory).when(code),
                     item("在关联终端中定位", "terminal", Action::SwitchPeer)
                         .key(key(3))
                         .when(self.peer_index().is_some())
                         .line(),
-                ]
+                ]);
+                rows
             }
-            Menu::Surface => vec![
+            Menu::Surface(_) => vec![
                 item("复制", "copy", Action::Copy).key("Ctrl+Shift+C"),
                 I::new("粘贴", "clipboard", Op::Paste).key("Ctrl+Shift+V"),
                 I::new("清屏", "panel", Op::Clear).line(),

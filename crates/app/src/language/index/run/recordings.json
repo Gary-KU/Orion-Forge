@@ -1,0 +1,262 @@
+{
+  "main.c": {
+    "doc": {
+      "text": "int bump(int);\nint bump(int v) {return v+1;}\nint run(void){ return bump(1) + bump(2); }\n",
+      "row": 2,
+      "col": 23
+    },
+    "results": {
+      "Definition": {
+        "Ok": {
+          "Matches": {
+            "source": "Clangd",
+            "note": "",
+            "items": [
+              {
+                "path": "main.c",
+                "line": 2,
+                "name": "bump",
+                "signature": ""
+              }
+            ]
+          }
+        }
+      },
+      "Preview": {
+        "Ok": {
+          "Matches": {
+            "source": "Clangd",
+            "note": "定义预览",
+            "items": [
+              {
+                "path": "main.c",
+                "line": 2,
+                "name": "bump",
+                "signature": "int bump(int v) {return v+1;}"
+              }
+            ]
+          }
+        }
+      },
+      "Declaration": {
+        "Ok": {
+          "Matches": {
+            "source": "Clangd",
+            "note": "声明",
+            "items": [
+              {
+                "path": "main.c",
+                "line": 1,
+                "name": "bump",
+                "signature": ""
+              }
+            ]
+          }
+        }
+      },
+      "References": {
+        "Ok": {
+          "Matches": {
+            "source": "Clangd",
+            "note": "引用",
+            "items": [
+              {
+                "path": "main.c",
+                "line": 1,
+                "name": "bump",
+                "signature": "int bump(int);"
+              },
+              {
+                "path": "main.c",
+                "line": 2,
+                "name": "bump",
+                "signature": "int bump(int v) {return v+1;}"
+              },
+              {
+                "path": "main.c",
+                "line": 3,
+                "name": "bump",
+                "signature": "int run(void){ return bump(1) + bump(2); }"
+              }
+            ]
+          }
+        }
+      },
+      "Rename": {
+        "Ok": {
+          "Rename": {
+            "old": "bump",
+            "new": "bumped",
+            "offsets": [
+              4,
+              19,
+              67,
+              77
+            ]
+          }
+        }
+      }
+    }
+  },
+  "board.cpp": {
+    "doc": {
+      "text": "int bump(int);\nint bump(int v) {return v+1;}\nint run(void){ return bump(1) + bump(2); }\n",
+      "row": 2,
+      "col": 23
+    },
+    "results": {
+      "Definition": {
+        "Ok": {
+          "Matches": {
+            "source": "Clangd",
+            "note": "",
+            "items": [
+              {
+                "path": "board.cpp",
+                "line": 2,
+                "name": "bump",
+                "signature": ""
+              }
+            ]
+          }
+        }
+      },
+      "Preview": {
+        "Ok": {
+          "Matches": {
+            "source": "Clangd",
+            "note": "定义预览",
+            "items": [
+              {
+                "path": "board.cpp",
+                "line": 2,
+                "name": "bump",
+                "signature": "int bump(int v) {return v+1;}"
+              }
+            ]
+          }
+        }
+      },
+      "Declaration": {
+        "Ok": {
+          "Matches": {
+            "source": "Clangd",
+            "note": "声明",
+            "items": [
+              {
+                "path": "board.cpp",
+                "line": 1,
+                "name": "bump",
+                "signature": ""
+              }
+            ]
+          }
+        }
+      },
+      "References": {
+        "Ok": {
+          "Matches": {
+            "source": "Clangd",
+            "note": "引用",
+            "items": [
+              {
+                "path": "board.cpp",
+                "line": 1,
+                "name": "bump",
+                "signature": "int bump(int);"
+              },
+              {
+                "path": "board.cpp",
+                "line": 2,
+                "name": "bump",
+                "signature": "int bump(int v) {return v+1;}"
+              },
+              {
+                "path": "board.cpp",
+                "line": 3,
+                "name": "bump",
+                "signature": "int run(void){ return bump(1) + bump(2); }"
+              }
+            ]
+          }
+        }
+      },
+      "Rename": {
+        "Ok": {
+          "Rename": {
+            "old": "bump",
+            "new": "bumped",
+            "offsets": [
+              4,
+              19,
+              67,
+              77
+            ]
+          }
+        }
+      }
+    }
+  },
+  "Hello.java": {
+    "doc": {
+      "text": "class Hello {\n    static int value() { return 23; }\n    static int read() { return value(); }\n    static int test() { int local = 42; return local; }\n}\n",
+      "row": 2,
+      "col": 32
+    },
+    "results": {
+      "Preview": {
+        "Ok": {
+          "Matches": {
+            "source": "Jdtls",
+            "note": "定义预览",
+            "items": [
+              {
+                "path": "Hello.java",
+                "line": 2,
+                "name": "value",
+                "signature": "static int value() { return 23; }"
+              }
+            ]
+          }
+        }
+      },
+      "Declaration": {
+        "Err": "jdtls 未找到项目内的声明"
+      },
+      "References": {
+        "Ok": {
+          "Matches": {
+            "source": "Jdtls",
+            "note": "引用",
+            "items": [
+              {
+                "path": "Hello.java",
+                "line": 2,
+                "name": "value",
+                "signature": "static int value() { return 23; }"
+              },
+              {
+                "path": "Hello.java",
+                "line": 3,
+                "name": "value",
+                "signature": "static int read() { return value(); }"
+              }
+            ]
+          }
+        }
+      },
+      "Rename": {
+        "Ok": {
+          "Rename": {
+            "old": "value",
+            "new": "compute",
+            "offsets": [
+              29,
+              83
+            ]
+          }
+        }
+      }
+    }
+  }
+}

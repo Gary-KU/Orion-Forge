@@ -94,6 +94,16 @@ fn git_rpc_rejects_options_tools_legacy_version_and_traversal_before_execution()
 }
 
 #[test]
+fn bundled_navigation_requires_the_actual_document_language() {
+    for f in ["App.java", "driver.C", "hal.hpp"] {
+        assert!(super::supports_navigation(f));
+    }
+    for f in ["Test.kt", "build.kts", "boot.S", "Makefile"] {
+        assert!(!super::supports_navigation(f));
+    }
+}
+
+#[test]
 fn language_matrix_gates_process_launch_and_falls_back() {
     let route = |file: &str, db, meta, jdk: bool, server: bool| {
         let p = preferred(file);

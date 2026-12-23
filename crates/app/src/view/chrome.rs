@@ -900,9 +900,10 @@ impl Workspace {
                             .relative()
                             .left(px(self.motion.side()))
                             .on_scroll_wheel(cx.listener(|s, event: &ScrollWheelEvent, _, cx| {
-                                s.motion.scroll_list(event);
+                                if s.motion.scroll_list(event) {
+                                    cx.notify();
+                                }
                                 cx.stop_propagation();
-                                cx.notify();
                             })),
                     ),
             );
@@ -1198,8 +1199,9 @@ impl Workspace {
             )
             .on_scroll_wheel(cx.listener(move |s, event: &ScrollWheelEvent, _, cx| {
                 if g.limit > 0. {
-                    s.motion.wheel(event, g.limit);
-                    cx.notify();
+                    if s.motion.wheel(event, g.limit) {
+                        cx.notify();
+                    }
                     cx.stop_propagation();
                 }
             }));

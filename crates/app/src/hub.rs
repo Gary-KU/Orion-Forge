@@ -65,7 +65,9 @@ pub(crate) enum Page {
 }
 #[derive(Clone)]
 pub(crate) enum Menu {
-    Surface,
+    // Keep the original scalar hit inside a selection for symbol actions.
+    // Copy, cut, paste and cancel must still see the entire selection.
+    Surface(Option<(usize, usize)>),
     Bar(usize),
     Host(HostEntry),
     Device(devices::Device, bool),
@@ -73,6 +75,8 @@ pub(crate) enum Menu {
 #[derive(Clone)]
 pub(crate) enum Op {
     Action(Action),
+    Symbol(language::index::Op),
+    IndexSettings,
     EditDevice(devices::Device),
     ConfirmDeviceRemoval(devices::Device),
     RemoveDevice(devices::Device),
@@ -338,6 +342,19 @@ impl Workspace {
         {
             return;
         }
+        if matches!(
+            op,
+            Op::Action(Action::Definition | Action::References) | Op::Symbol(_)
+        ) && self.hub_open()
+            && let Page::Menu {
+                kind: Menu::Surface(Some(pos)),
+                ..
+            } = self.hub.page
+            && let Some(Content::Code(ed)) = self.tabs.get_mut(self.active).map(|t| &mut t.content)
+            && ed.doc.selection().is_some_and(|(a, b)| a <= pos && pos < b)
+        {
+            ed.doc.set_cursor(pos.0, pos.1);
+        }
         match op {
             Op::EditDevice(device) => {
                 self.close_hub();
@@ -454,6 +471,15 @@ impl Workspace {
             Op::Action(action) => {
                 self.close_hub();
                 self.act(action, cx);
+            }
+            Op::Symbol(action) => {
+                self.close_hub();
+                self.ask_index(action, cx);
+            }
+            Op::IndexSettings => {
+                self.close_hub();
+                self.open_appearance(cx);
+                self.style_choice(appearance::Choice::Page(5), cx);
             }
             Op::GotoLine => {
                 self.close_hub();

@@ -43,6 +43,60 @@ pub fn indent_for_path(path: &Path) -> Option<(usize, bool)> {
 }
 
 impl Document {
+    /// Byte offsets are relative to one verified document snapshot, not LSP
+    /// UTF-16 positions. Validate the complete set before one undo checkpoint.
+    pub fn apply_identifier_rename(
+        &mut self,
+        old: &str,
+        new: &str,
+        offsets: &[usize],
+    ) -> Result<(), String> {
+        const STALE: &str = "重命名目标已变化，未修改";
+        let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+        if !(1..=512).contains(&offsets.len())
+            || old == new
+            || [old, new].iter().any(|name| {
+                !(1..=256).contains(&name.len())
+                    || !name.chars().all(word)
+                    || name.starts_with(|c: char| c.is_numeric())
+            })
+        {
+            return Err(STALE.into());
+        }
+        let text = self.completion_text()?;
+        if text.len() + new.len().saturating_sub(old.len()) * offsets.len() > 1024 * 1024 {
+            return Err("重命名后将超过 1 MiB".into());
+        }
+        let mut previous = 0;
+        let mut spans = Vec::with_capacity(offsets.len());
+        for &start in offsets {
+            let end = start.checked_add(old.len()).ok_or(STALE)?;
+            if start < previous
+                || text.get(start..end) != Some(old)
+                || text[..start].ends_with(word)
+                || text[end..].starts_with(word)
+            {
+                return Err(STALE.into());
+            }
+            spans.push(self.state.text.byte_to_char(start)..self.state.text.byte_to_char(end));
+            previous = end;
+        }
+        let mut cursor = self.offset();
+        let width = new.chars().count();
+        self.checkpoint();
+        for span in spans.into_iter().rev() {
+            if cursor >= span.end {
+                cursor = cursor - span.len() + width;
+            } else if cursor > span.start {
+                cursor = span.start + width;
+            }
+            self.state.text.remove(span.clone());
+            self.state.text.insert(span.start, new);
+        }
+        self.seek(cursor);
+        Ok(())
+    }
+
     pub fn selection(&self) -> Option<(Position, Position)> {
         let a = self.state.anchor?;
         let b = self.cursor();

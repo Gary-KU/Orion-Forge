@@ -26,15 +26,33 @@ pub(crate) enum Op {
     Build,
     Cancel,
     Definition,
+    Declaration,
+    References,
+    Preview,
+    Rename,
+    ApplyRename,
     Fuzzy,
     Outline,
 }
 impl Op {
     fn lookup(self) -> bool {
-        matches!(self, Self::Definition | Self::Outline | Self::Fuzzy)
+        matches!(
+            self,
+            Self::Definition
+                | Self::Outline
+                | Self::Fuzzy
+                | Self::Declaration
+                | Self::References
+                | Self::Preview
+                | Self::Rename
+                | Self::ApplyRename
+        )
     }
     fn immediate(self, authorized: bool, value: &str) -> bool {
-        authorized && self.lookup() && (!matches!(self, Self::Fuzzy) || !value.trim().is_empty())
+        authorized
+            && self.lookup()
+            && !matches!(self, Self::Rename | Self::ApplyRename)
+            && (!matches!(self, Self::Fuzzy) || !value.trim().is_empty())
     }
 }
 
@@ -58,6 +76,8 @@ pub(crate) struct State {
     client: Arc<Mutex<Client>>,
     pub paths: Paths,
     pub catalog: Option<Catalog>,
+    suggested_tools: usize,
+    pub(crate) offer_after_open: bool,
     module: String,
     source: Option<Provider>,
     pub busy: Option<&'static str>,
@@ -124,22 +144,27 @@ impl Binding {
 }
 pub(crate) struct Request {
     binding: Binding,
+    return_settings: bool,
     op: Op,
     authorized: bool,
     file: String,
     symbol: String,
     package: Option<Bundle>,
     version: String,
+    rename: Option<rpc::RenamePlan>,
 }
 impl Request {
     pub fn changes_tools(&self) -> bool {
         matches!(self.op, Op::Deploy(_) | Op::Remove(..))
     }
+    pub fn requires_click(&self) -> bool {
+        self.changes_tools() || matches!(self.op, Op::ApplyRename)
+    }
     pub fn settings(&self) -> bool {
-        !self.op.lookup()
+        self.return_settings && !self.op.lookup()
     }
     pub fn editable(&self) -> bool {
-        matches!(self.op, Op::Build | Op::Fuzzy | Op::Path(_))
+        matches!(self.op, Op::Build | Op::Fuzzy | Op::Path(_) | Op::Rename)
     }
     pub fn labels(&self) -> (&'static str, &'static str, &'static str, &'static str) {
         match self.op {
@@ -150,6 +175,17 @@ impl Request {
             Op::Remove(..) => ("code", "移除此托管版本？", "", "确认卸载"),
             Op::Authorize => ("code", "允许当前 SSH 项目会话查询代码？", "", "允许查询"),
             Op::Definition => ("code", "允许本次项目会话查询定义？", "", "允许并跳转"),
+            Op::Declaration => ("code", "允许本次项目会话查询声明？", "", "允许并跳转"),
+            Op::References => ("link", "允许本次项目会话查找引用？", "", "允许并查找"),
+            Op::Preview => ("code", "允许本次项目会话预览定义？", "", "允许并预览"),
+            Op::Rename if !self.authorized => (
+                "code",
+                "允许本次项目会话查询重命名？",
+                "新标识符",
+                "允许并预览",
+            ),
+            Op::Rename => ("code", "重命名符号", "新标识符", "预览修改"),
+            Op::ApplyRename => ("code", "确认单文件重命名？", "", "应用到编辑器"),
             Op::Fuzzy if self.authorized => ("code", "搜索项目符号", "输入部分符号名", "查找"),
             Op::Fuzzy => (
                 "code",
@@ -162,6 +198,15 @@ impl Request {
         }
     }
     pub fn target(&self) -> String {
+        if matches!(self.op, Op::Rename | Op::ApplyRename) {
+            return format!(
+                "{}   ·   {}/{}   ·   {}",
+                self.binding.root.host(),
+                self.binding.root.physical(),
+                self.file,
+                self.symbol
+            );
+        }
         format!(
             "{}   ·   {}",
             self.binding.root.host(),
@@ -173,10 +218,21 @@ impl Request {
             Op::Build => "读取子目录源码并替换该模块旧索引",
             Op::Path(_) => "本次会话可执行该工具，请核实路径",
             Op::Probe => "检查版本，未确认的候选工具不运行",
-            Op::Deploy(_) => "校验后上传并运行工具，请核实来源",
+            Op::Deploy(_) => "校验、安装并复查远端工具，请核实来源",
             Op::Remove(..) => "仅删除下方托管版本",
-            Op::Authorize | Op::Definition | Op::Outline | Op::Fuzzy if !self.authorized => {
-                "可发送全文至远端，含未保存修改"
+            Op::ApplyRename => "仅修改当前缓冲区，可撤销。保存仍需单独确认",
+            Op::Rename if self.authorized => "仅接受当前文件修改，先预览后应用",
+            Op::Authorize
+            | Op::Definition
+            | Op::Outline
+            | Op::Fuzzy
+            | Op::Declaration
+            | Op::References
+            | Op::Preview
+            | Op::Rename
+                if !self.authorized =>
+            {
+                "仅限可信项目。可发送未保存全文，Java 可能导入构建脚本"
             }
             _ => "查询远端索引，最多 100 项",
         }
@@ -198,6 +254,12 @@ impl Symbols {
     }
     pub fn label(&self, n: usize) -> (String, String) {
         let hit = &self.hits.items[n];
+        if self.hits.source != Provider::Ctags && !hit.signature.is_empty() {
+            return (
+                format!("{}    {}:{}", hit.signature, hit.path, hit.line),
+                self.hits.source.label().into(),
+            );
+        }
         (
             format!(
                 "{}  {}:{}    {}",
@@ -215,9 +277,17 @@ fn relative<'a>(root: &ProjectRoot, path: &'a str) -> Option<&'a str> {
     path.strip_prefix(root.path())?.strip_prefix('/')
 }
 
+fn device_tree(path: &str) -> bool {
+    path.ends_with(".dts") || path.ends_with(".dtsi")
+}
+
+fn symbol_char(c: char, dts: bool) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '$') || (dts && c == '-')
+}
+
 // Cursor columns count Unicode scalar values. Bound work even on minified code.
 fn symbol_at(chars: impl Iterator<Item = char>, column: usize, dts: bool) -> Option<String> {
-    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$') || (dts && c == '-');
+    let word = |c| symbol_char(c, dts);
     let chars: Vec<_> = chars.take(514).collect();
     if column > chars.len() {
         return None;
@@ -234,7 +304,94 @@ fn symbol_at(chars: impl Iterator<Item = char>, column: usize, dts: bool) -> Opt
     (!s.is_empty() && s.len() <= 256).then_some(s)
 }
 
+fn rename_preview(text: &str, plan: &rpc::RenamePlan) -> String {
+    use std::fmt::Write;
+    let mut value = format!("{} → {} · {} 处", plan.old, plan.new, plan.offsets.len());
+    let mut last = 0;
+    let mut line = 1;
+    for &pos in &plan.offsets {
+        let prefix = &text[last..pos];
+        line += prefix.bytes().filter(|&b| b == b'\n').count();
+        last = pos;
+        let before = &text[..pos];
+        let prefix = before
+            .char_indices()
+            .rev()
+            .take(40)
+            .take_while(|(_, c)| *c != '\n')
+            .last()
+            .map_or(pos, |(i, _)| i);
+        let left = &text[prefix..pos];
+        let right: String = text[pos + plan.old.len()..]
+            .chars()
+            .take(55)
+            .take_while(|&c| c != '\n')
+            .collect();
+        let _ = write!(
+            value,
+            "\n{line}   {}[{} → {}]{}",
+            left.trim_start(),
+            plan.old,
+            plan.new,
+            right.trim_end()
+        );
+    }
+    value
+}
+
+fn query_position(ed: &Editor) -> (usize, usize) {
+    // Double-click places the active cursor just after the selected identifier.
+    // Use its first scalar instead, since LSP positions are half-open.
+    let dts = ed
+        .origin
+        .remote()
+        .is_some_and(|file| device_tree(&file.path));
+    if let Some(((row, start), (end_row, end))) = ed.doc.selection()
+        && row == end_row
+        && end - start <= 256
+        && ed
+            .doc
+            .line_chars_from(row, start)
+            .take(end - start)
+            .all(|ch| symbol_char(ch, dts))
+    {
+        return (row, start);
+    }
+    ed.doc.cursor()
+}
+
 impl Workspace {
+    // Cached diagnostics only. Never probe SSH or start a language server as
+    // a side effect of displaying the context menu.
+    pub(crate) fn semantic_unavailable(&self) -> Option<&'static str> {
+        let tab = self.tabs.get(self.active)?;
+        let file = tab.remote_file()?;
+        let Content::Code(editor) = &tab.content else {
+            return None;
+        };
+        if editor.doc.syntax_input().is_none() {
+            return Some("文档过大");
+        }
+        let provider = rpc::preferred(&file.path);
+        if !rpc::supports_navigation(&file.path) {
+            return Some("需 C/C++ 或 Java");
+        }
+        let Some(desk) = self.desk() else {
+            return Some("需重连 SSH");
+        };
+        let Some(root) = desk.bound_project().filter(|p| p.contains(&file.path)) else {
+            return Some("需绑定项目");
+        };
+        let report = &desk.index.for_root(Some(root))?.catalog.as_ref()?.report;
+        match provider {
+            Provider::Clangd if report.get(Tool::Clangd).found.is_err() => Some("缺 clangd"),
+            Provider::Clangd if !report.hints.compile_commands => Some("缺编译数据库"),
+            Provider::Jdtls if report.get(Tool::Java).found.is_err() => Some("缺 JDK"),
+            Provider::Jdtls if report.get(Tool::Jdtls).found.is_err() => Some("缺 jdtls"),
+            _ => None,
+        }
+    }
+
     pub(crate) fn local_index_label(&self) -> Option<String> {
         let Content::Code(e) = &self.tabs.get(self.active)?.content else {
             return None;
@@ -383,6 +540,7 @@ impl Workspace {
         let catalog = state.and_then(|s| s.catalog.as_ref());
         let mut request = Request {
             op,
+            return_settings: self.appearance_open(),
             authorized: state.is_some_and(|s| s.authorized(&owner)),
             binding: Binding {
                 owner,
@@ -394,6 +552,7 @@ impl Workspace {
             symbol: String::new(),
             version: String::new(),
             package: None,
+            rename: None,
         };
         let value = match op {
             Op::Authorize => "F12 定义    Ctrl+Shift+O 大纲    Ctrl+T 符号".into(),
@@ -414,10 +573,15 @@ impl Workspace {
                     .ok_or("请先探测匹配的工具包")?;
                 request.package = Some(b.clone());
                 format!(
-                    "Linux {}   ~/.local/share/forgeterm/tools/{}/{}/\nSHA-256  {}",
+                    "Linux {}   ~/.local/share/forgeterm/tools/{}/{}/\n{}  {}",
                     b.arch,
                     b.name,
                     b.version,
+                    if matches!(t, Tool::Jdtls) {
+                        "整包 SHA-256"
+                    } else {
+                        "程序 SHA-256"
+                    },
                     b.sha256()
                 )
             }
@@ -439,7 +603,13 @@ impl Workspace {
                     .unwrap_or_default()
                     .to_owned()
             }
-            Op::Definition | Op::Outline | Op::Fuzzy => {
+            Op::Definition
+            | Op::Outline
+            | Op::Fuzzy
+            | Op::Declaration
+            | Op::References
+            | Op::Preview
+            | Op::Rename => {
                 let Content::Code(editor) = &self.tabs[self.active].content else {
                     return Err(PROJECT);
                 };
@@ -449,8 +619,8 @@ impl Workspace {
                 if matches!(op, Op::Outline) {
                     request.file.clone()
                 } else {
-                    let (row, col) = editor.doc.cursor();
-                    let dts = file.path.ends_with(".dts") || file.path.ends_with(".dtsi");
+                    let (row, col) = query_position(editor);
+                    let dts = device_tree(&file.path);
                     let symbol = symbol_at(
                         editor.doc.line_chars_from(row, col.saturating_sub(257)),
                         col.min(257),
@@ -460,6 +630,18 @@ impl Workspace {
                         symbol.unwrap_or_default()
                     } else {
                         request.symbol = symbol.ok_or("请将光标放在符号名称上")?;
+                        if !matches!(op, Op::Definition) && !rpc::supports_navigation(&request.file)
+                        {
+                            return Err(
+                                "此文件仅支持 ctags 定义与大纲，语义查询需要 C/C++ 或 Java",
+                            );
+                        }
+                        if matches!(op, Op::Rename) {
+                            return Ok(Prompt {
+                                mode: Mode::Index(Box::new(request)),
+                                value: String::new(),
+                            });
+                        }
                         format!(
                             "{}    ·    {}:{}    ·    {}",
                             request.symbol,
@@ -470,7 +652,7 @@ impl Workspace {
                     }
                 }
             }
-            Op::Cancel | Op::Revoke | Op::LocalDefinition => unreachable!(),
+            Op::Cancel | Op::Revoke | Op::LocalDefinition | Op::ApplyRename => unreachable!(),
         };
         Ok(Prompt {
             mode: Mode::Index(Box::new(request)),
@@ -483,7 +665,7 @@ impl Workspace {
             return;
         };
         let key = results.binding;
-        if !key.valid(self) {
+        if !key.valid(self) || !self.desk().is_some_and(|d| d.index.authorized(&key.owner)) {
             self.status = "会话或文档已变化，已忽略旧结果".into();
             return;
         }
@@ -544,7 +726,14 @@ mod tests {
 
     #[test]
     fn grants_skip_lookup_confirmation_only_and_preserve_empty_query_input() {
-        for op in [Op::Definition, Op::Outline, Op::Fuzzy] {
+        for op in [
+            Op::Definition,
+            Op::Outline,
+            Op::Fuzzy,
+            Op::Preview,
+            Op::References,
+            Op::Declaration,
+        ] {
             assert!(!op.immediate(false, "drm"));
             assert!(op.immediate(true, "drm"));
         }
@@ -554,10 +743,31 @@ mod tests {
             Op::Path(Tool::Java),
             Op::Suggest(Tool::Clangd, 0),
             Op::Build,
+            Op::Rename,
+            Op::ApplyRename,
             Op::Deploy(Tool::Clangd),
             Op::Remove(Tool::Ctags, 0),
         ] {
             assert!(!op.immediate(true, "drm"));
+        }
+    }
+
+    #[test]
+    fn selection_start_is_a_symbol_position_only_for_a_single_identifier() {
+        use super::{Content, RemoteFile, Tab, query_position};
+        for (ext, col) in [("c", 7), ("cpp", 7), ("java", 7), ("dts", 0), ("dtsi", 0)] {
+            let file = RemoteFile {
+                host: "fixture".into(),
+                path: format!("./demo.{ext}"),
+            };
+            let tab = Tab::from_remote(file, "foo-bar".into()).unwrap();
+            let Content::Code(mut ed) = tab.content else {
+                panic!()
+            };
+            ed.doc.select_all();
+            assert_eq!(query_position(&ed), (0, col));
+            ed.doc.select_word(0, 5);
+            assert_eq!(query_position(&ed), (0, 4));
         }
     }
 

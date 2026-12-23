@@ -91,6 +91,35 @@ impl Wrap {
                 .map(|line| self.containing(doc, line, usize::MAX))
         }
     }
+    /// Keep a full viewport at EOF. Usually the physical line count proves
+    /// there is enough room. Near EOF inspect only this page plus the step.
+    pub fn scroll_view(
+        self,
+        ed: &mut Editor,
+        height: usize,
+        lines: i32,
+    ) -> forge_terminal::ScrollState {
+        let height = height.max(1);
+        let down = lines.clamp(-256, 0).unsigned_abs() as usize;
+        let probe = height + down + 1;
+        let below = if ed.doc.line_count().saturating_sub(ed.top) >= probe {
+            down + 1
+        } else {
+            self.visible(ed, probe).count().saturating_sub(height)
+        };
+        let before = (ed.top, ed.wrap_start);
+        let delta = lines.max(-(below as i32));
+        if delta != 0 {
+            self.scroll(ed, delta);
+        }
+        let moved = before != (ed.top, ed.wrap_start);
+        forge_terminal::ScrollState {
+            moved,
+            can_up: ed.top != 0 || ed.wrap_start != 0,
+            can_down: below > down || (moved && delta > 0),
+        }
+    }
+
     pub fn scroll(self, ed: &mut Editor, lines: i32) {
         let mut row = self.row(&ed.doc, ed.top, ed.wrap_start, ed.wrap_column);
         for _ in 0..lines.unsigned_abs().min(256) {
@@ -110,6 +139,16 @@ impl Wrap {
         ed.top = ed.top.min(line);
         let first = self.containing(&ed.doc, ed.top, ed.wrap_start);
         (ed.wrap_start, ed.wrap_column) = (first.start, first.column);
+        // A taller viewport or wider wrapping column can expose space below
+        // EOF without a wheel event. Backfill only when physical lines alone
+        // cannot fill the new height, keeping the cursor in view.
+        if (ed.top > 0 || ed.wrap_start > 0) && ed.doc.line_count().saturating_sub(ed.top) < height
+        {
+            let missing = height.saturating_sub(self.visible(ed, height).count());
+            if missing > 0 {
+                self.scroll(ed, missing as i32);
+            }
+        }
         if self
             .visible(ed, height)
             .any(|r| r.line == line && r.start <= col && (col < r.end || r.last))
@@ -161,5 +200,48 @@ mod tests {
         let oversized = narrow.row(&doc, 1, 0, 0);
         assert_eq!((oversized.end, oversized.next_column), (2, 2));
         assert!(narrow.next(&doc, oversized).unwrap().last);
+    }
+
+    #[test]
+    fn wrapped_wheel_stops_at_the_last_full_visual_page() {
+        use super::{Content, RemoteFile, Tab};
+        let tab = Tab::from_remote(
+            RemoteFile {
+                host: "fixture".into(),
+                path: "./demo.txt".into(),
+            },
+            "one\ntwo\n三四五六七八九十".into(),
+        )
+        .unwrap();
+        let Content::Code(mut ed) = tab.content else {
+            panic!()
+        };
+        let w = Wrap { width: 4, tab: 4 };
+        let end = w.scroll_view(&mut ed, 3, -99);
+        assert!(end.moved && end.can_up && !end.can_down);
+        assert_eq!((ed.top, ed.wrap_start, ed.wrap_column), (2, 2, 4));
+        for _ in 0..32 {
+            let still = w.scroll_view(&mut ed, 3, -3);
+            assert!(!still.moved && !still.can_down && still.can_up);
+            assert_eq!(w.visible(&ed, 4).count(), 3);
+        }
+        assert!(w.scroll_view(&mut ed, 3, 1).can_down);
+        let start = w.scroll_view(&mut ed, 3, 99);
+        assert!(start.moved && !start.can_up && start.can_down);
+        assert_eq!((ed.top, ed.wrap_start), (0, 0));
+        assert_eq!(
+            w.scroll_view(&mut ed, 10, -3),
+            forge_terminal::ScrollState::default()
+        );
+        ed.doc.set_cursor(2, 8);
+        w.reveal(&mut ed, 3);
+        assert_eq!((ed.top, ed.wrap_start), (2, 2));
+        w.reveal(&mut ed, 5);
+        assert_eq!((ed.top, ed.wrap_start), (1, 0));
+        assert!(!w.scroll_view(&mut ed, 5, -3).moved);
+        let wider = Wrap { width: 8, tab: 4 };
+        wider.reveal(&mut ed, 5);
+        assert_eq!((ed.top, ed.wrap_start), (0, 0));
+        assert!(!wider.scroll_view(&mut ed, 5, -3).moved);
     }
 }

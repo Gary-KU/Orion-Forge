@@ -7,7 +7,8 @@ param(
     [Parameter(Mandatory)][string] $OutputDir,
     [string] $ClangdBundleDir,
     [string] $CtagsBundleDir,
-    [string] $ConPtyDir
+    [string] $ConPtyDir,
+    [string] $JdtlsBundleDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,7 +35,7 @@ if ($ConPtyDir) {
     Assert-ForgeConPtyDirectory $ConPtyDir
     $bundleArgs += "/DConPtyDir=$ConPtyDir"
 }
-if ($ClangdBundleDir -or $CtagsBundleDir) {
+if ($ClangdBundleDir -or $CtagsBundleDir -or $JdtlsBundleDir) {
     . "$PSScriptRoot/bundle.ps1"
     $bundleArgs += '/DWithTools=1'
     if ($ClangdBundleDir) {
@@ -44,6 +45,10 @@ if ($ClangdBundleDir -or $CtagsBundleDir) {
     if ($CtagsBundleDir) {
         $arch = Read-ForgeToolManifest -Directory $CtagsBundleDir -Name ctags
         $bundleArgs += "/DCtagsBundle=$((Get-Item -LiteralPath $CtagsBundleDir).FullName)", "/DCtagsArch=$arch"
+    }
+    if ($JdtlsBundleDir) {
+        $arch = Read-ForgeToolManifest -Directory $JdtlsBundleDir -Name jdtls
+        $bundleArgs += "/DJdtlsBundle=$((Get-Item -LiteralPath $JdtlsBundleDir).FullName)", "/DJdtlsArch=$arch"
     }
 }
 & $Iscc "/DAppVersion=$version" "/DPayloadSHA256=$payloadHash" "/DPayload=$Executable" "/DOutputDir=$OutputDir" "/DChineseFile=$ChineseFile" @bundleArgs "$PSScriptRoot/installer.iss"

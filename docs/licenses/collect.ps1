@@ -173,7 +173,8 @@ $summary = @'
 |---|---|
 | [clangd 与配套头文件](https://www.llvm.org/docs/DeveloperPolicy.html#licensing) | Apache-2.0 WITH LLVM-exception。随包保留 `LICENSE.TXT`，核对修改声明、NOTICE 和其他适用的第三方许可。 |
 | [Universal Ctags](https://github.com/universal-ctags/ctags/blob/master/COPYING) | GPL-2.0。独立可执行文件，不静态链接到 ForgeTerm。保留 `COPYING`，按 GPL 第 3 节提供该构建的完整对应源码或满足适用条件的书面要约。单独提供许可证文件无法履行源码义务。 |
-| [Eclipse JDT Language Server](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/main/LICENSE) | EPL-2.0。只配置服务器已有的工具，不分发 JDT LS 或 JDK。若另行再分发，须单独核对 EPL、第三方组件及 JDK 授权。 |
+| [Eclipse JDT Language Server](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.45.0/LICENSE) | EPL-2.0。可选 Linux 工具包保留 LICENSE、NOTICE 和插件 JAR 内声明。发布前核实各组件版权、版本和对应源代码。 |
+| [Eclipse Temurin JDK 21](https://github.com/adoptium/temurin21-binaries) | Java 工具包配套运行时。保留 GPL-2.0、Classpath Exception、`jdk/legal` 及 `SOURCES.txt`。公开再分发前须提供构建对应的完整源码或适用的书面要约，并复核其他组件许可。 |
 
 ## 复现与覆盖范围
 

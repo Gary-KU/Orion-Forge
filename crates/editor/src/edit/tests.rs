@@ -7,6 +7,25 @@ fn doc(text: &str) -> Document {
 }
 
 #[test]
+fn identifier_rename_is_all_or_nothing_with_one_undo_step() {
+    let text = "int pin;\r\n🙂 pin(pin2);";
+    let mut d = doc(text);
+    d.select_word(1, 2);
+    for offsets in [&[4, 19][..], &[4, 4], &[4, 10], &[4, usize::MAX]] {
+        assert!(d.apply_identifier_rename("pin", "port", offsets).is_err());
+        assert_eq!(d.completion_text().unwrap(), text);
+    }
+    d.apply_identifier_rename("pin", "port", &[4, 15]).unwrap();
+    assert_eq!(d.completion_text().unwrap(), "int port;\r\n🙂 port(pin2);");
+    assert_eq!(d.cursor(), (1, 6));
+    d.undo();
+    assert_eq!(d.completion_text().unwrap(), text);
+    assert_eq!(d.selected_text().as_deref(), Some("pin"));
+    d.redo();
+    assert_eq!(d.cursor(), (1, 6));
+}
+
+#[test]
 fn arrows_selection_and_erase_keep_user_characters_whole() {
     for glyph in ["👍🏽", "👩‍💻", "🇨🇳", "e\u{301}", "❤️", "1️⃣"] {
         let text = format!("A{glyph}B");

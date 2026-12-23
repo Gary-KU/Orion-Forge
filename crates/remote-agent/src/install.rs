@@ -35,6 +35,16 @@ enum Request {
         version: String,
     },
 }
+
+impl Request {
+    fn tool(&self) -> Option<&str> {
+        match self {
+            Self::Stage { manifest, .. } => Some(&manifest.name),
+            Self::Remove { tool, .. } => Some(tool),
+            Self::Publish(_) => None,
+        }
+    }
+}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Reply {
@@ -60,8 +70,16 @@ enum Fault {
     Busy,
 }
 impl Fault {
-    fn text(self) -> &'static str {
+    fn text(self, tool: Option<&str>) -> &'static str {
         match self {
+            // Agents predating the Java kit report Arch for an unknown
+            // Stage payload and Restricted for an unknown removal target.
+            Self::Arch if tool == Some("jdtls") => {
+                "Java 包架构不匹配或代理过旧，请核对架构并更新 ~/.local/bin/forge-remote-agent"
+            }
+            Self::Restricted if tool == Some("jdtls") => {
+                "请核对非 root 账户及工具目录权限，旧代理需更新后才能管理 Java 包"
+            }
             Self::Restricted => "仅支持本人拥有的安全托管路径及非 root Linux 登录账号",
             Self::Unsupported => "此操作需要支持工具管理的 Linux x86_64 或 aarch64 代理",
             Self::Conflict => "该版本已存在，不会覆盖，请先核对已托管版本",
@@ -72,7 +90,7 @@ impl Fault {
             Self::Timeout => "工具自检超时，请核对离线包",
             Self::Glibc => "服务器 glibc 版本不兼容，请更换静态或低 glibc 构建",
             Self::NotUniversal => "需要 Universal Ctags，请核对离线包",
-            Self::Version => "工具 --version 自检未通过，请检查运行库和版本",
+            Self::Version => "工具版本自检未通过，请检查运行库和版本",
             Self::Uncertain => UNKNOWN,
             Self::Busy => "该账号正在进行工具管理，请稍后重试",
         }
@@ -96,6 +114,18 @@ fn classify(name: &str, version: &str, ok: bool, out: &str) -> Result<(), Fault>
             .find_map(|s| s.trim_start().strip_prefix("universal ctags "))
             .ok_or(Fault::NotUniversal)?,
         "clangd" => text.split_once("clangd version").ok_or(Fault::Version)?.1,
+        "jdtls" => {
+            let actual = text
+                .split_once("version \"")
+                .and_then(|(_, suffix)| suffix.split_once('"'))
+                .map(|(v, _)| v)
+                .ok_or(Fault::Version)?;
+            return if actual == version && matches!(version.split('.').next(), Some("21" | "25")) {
+                Ok(())
+            } else {
+                Err(Fault::Version)
+            };
+        }
         _ => return Err(Fault::Restricted),
     };
     // Permit distro packaging suffixes and shortened versions such as "20",
@@ -162,7 +192,7 @@ fn rpc(p: &ToolProcess, req: &Request) -> Result<Reply, String> {
         .ok_or(failure)?;
     let reply = serde_json::from_slice(bytes).map_err(|_| failure)?;
     match reply {
-        Reply::Failed(err) => Err(err.text().into()),
+        Reply::Failed(err) => Err(err.text(req.tool()).into()),
         Reply::Ready { .. } if !mutating => Ok(reply),
         Reply::Complete if mutating => Ok(reply),
         _ => Err(failure.into()),
@@ -231,10 +261,23 @@ pub fn serve() -> io::Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn legacy_agent_rejecting_java_manifest_suggests_agent_upgrade() {
+        assert!(
+            Fault::Arch
+                .text(Some("jdtls"))
+                .contains("forge-remote-agent")
+        );
+        assert!(Fault::Restricted.text(Some("jdtls")).contains("旧代理"));
+        assert!(!Fault::Arch.text(Some("clangd")).contains("代理"));
+        assert!(!Fault::Arch.text(None).contains("代理"));
+    }
+
+    #[test]
     fn uninstall_requires_fixed_tool_name_and_version_only() {
         assert!(target("ctags", "6.1.0"));
         assert!(target("clangd", "19.1.7-1"));
-        for t in ["../ctags", "system", "jdtls", "ctags/bin", ""] {
+        assert!(target("jdtls", "1.45.0"));
+        for t in ["../ctags", "system", "java", "ctags/bin", ""] {
             assert!(!target(t, "1"));
         }
         for v in [
@@ -253,6 +296,18 @@ mod tests {
     }
     #[test]
     fn classify_linux_self_test_diagnostics() {
+        assert!(classify("jdtls", "21.0.1", true, "openjdk version \"21.0.1\"").is_ok());
+        for actual in ["17.0.9", "21.0.10", "25.0.1"] {
+            assert_eq!(
+                classify(
+                    "jdtls",
+                    "21.0.1",
+                    true,
+                    &format!("openjdk version \"{actual}\"")
+                ),
+                Err(Fault::Version)
+            );
+        }
         assert_eq!(
             classify("ctags", "6.0", true, "not Universal Ctags 6.0"),
             Err(Fault::NotUniversal)

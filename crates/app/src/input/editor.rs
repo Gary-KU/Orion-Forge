@@ -37,7 +37,8 @@ impl Editor {
         self.top = self
             .top
             .min(row)
-            .max((row + 1).saturating_sub(grid.1.into()));
+            .max((row + 1).saturating_sub(grid.1.into()))
+            .min(self.doc.line_count().saturating_sub(grid.1.into()));
         self.left = self.left.min(x).max((x + 1).saturating_sub(width));
         // The caret is just past a search match. Keeping only that cell in
         // view can leave every selected glyph clipped off the left edge.

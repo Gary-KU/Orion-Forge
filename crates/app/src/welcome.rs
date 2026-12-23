@@ -4,6 +4,7 @@ use crate::{icons::icon, theme::Palette};
 use std::ffi::OsStr;
 
 mod columns;
+pub(crate) mod kits;
 pub(crate) use columns::{right_default, save_right};
 
 pub struct Launch {
@@ -38,6 +39,7 @@ enum Page {
 #[derive(Clone, Copy)]
 enum Intent {
     Select(usize),
+    Kit(usize),
     Columns(bool),
     Next,
     Back,
@@ -72,6 +74,7 @@ impl Draft {
         let at = self.selected();
         Some(match key {
             "2" | "3" if self.page == Page::Shell => Intent::Columns(key == "3"),
+            "c" | "j" if self.page == Page::Start => Intent::Kit(usize::from(key == "j")),
             "enter" | "space" => Intent::Next,
             "backspace" => Intent::Back,
             "escape" => Intent::Cancel,
@@ -85,6 +88,7 @@ impl Draft {
 
     fn apply(&mut self, intent: Intent) -> Option<Finish> {
         match intent {
+            Intent::Kit(_) => (),
             Intent::Columns(right) => self.right = right,
             Intent::Select(i) if self.page == Page::Shell => self.powershell = i == 1,
             Intent::Select(i) => self.start = i,
@@ -99,6 +103,7 @@ impl Draft {
 
 pub struct Guide {
     draft: Draft,
+    kits: kits::Choices,
     error: Option<String>,
 }
 
@@ -132,6 +137,10 @@ impl Workspace {
             return;
         };
         cx.notify();
+        if let Intent::Kit(i) = intent {
+            guide.error = guide.kits.toggle(i).err();
+            return;
+        }
         let Some(finish) = guide.draft.apply(intent) else {
             return;
         };
@@ -139,6 +148,10 @@ impl Workspace {
         let choice = guide.draft.powershell;
         let right = guide.draft.right;
         if let Finish::Start(_) = finish {
+            if let Err(e) = guide.kits.save() {
+                guide.error = Some(e);
+                return;
+            }
             if let Err(e) = columns::check() {
                 guide.error = Some(format!("无法保存布局。{e}。按 Esc 退出引导"));
                 return;
@@ -208,6 +221,7 @@ impl Guide {
 
     pub fn new(powershell: bool, reopened: bool) -> Self {
         Self {
+            kits: kits::Choices::load(),
             draft: Draft {
                 page: Page::Shell,
                 powershell,
@@ -347,7 +361,7 @@ impl Guide {
         let (title, detail) = if first {
             ("终端与布局", "方向键选终端，按 2 或 3 切换布局")
         } else {
-            ("启动方式", "F1 查看远程编辑指南")
+            ("启动方式与远端工具", "F1 查看远程编辑指南")
         };
         let (secondary, back) = match (first, self.draft.reopened) {
             (false, _) => ("上一步", Intent::Back),
@@ -478,6 +492,7 @@ impl Guide {
             .child(intro)
             .child(self.choices(p, compact, cx))
             .when(first, |d| d.child(self.columns(p, compact, cx)))
+            .when(!first, |d| d.child(self.kits.panel(p, compact, cx)))
             .when_some(self.error.as_ref(), |d, e| {
                 d.child(div().text_color(rgb(p.error)).child(e.clone()))
             })

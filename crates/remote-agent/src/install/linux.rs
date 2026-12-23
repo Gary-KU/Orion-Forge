@@ -214,7 +214,7 @@ fn install_payload(
                 member
                     .copy_checked(&mut input, &mut out, m)
                     .map_err(|_| Fault::BadHash)?;
-                if member.path == m.entry {
+                if m.executable(&member.path) {
                     fs::fchmod(&out, DIR).map_err(|_| Fault::Disk)?;
                 }
                 out.sync_all().map_err(|_| Fault::Disk)?;
@@ -267,8 +267,28 @@ fn test_version(tree: &File, m: &Manifest) -> Result<()> {
     if m.name == "ctags" {
         command.arg("--options=NONE");
     }
+    // A Java kit carries two versions. The core plugin filename was checked
+    // against the JDT LS version; compare this executable to its JDK release.
+    let java = m.name == "jdtls";
+    let release = if java {
+        let mut data = String::new();
+        read(tree, "jdk/release")?
+            .take(32769)
+            .read_to_string(&mut data)
+            .map_err(|_| Fault::Version)?;
+        let v = data
+            .lines()
+            .find_map(|s| {
+                s.strip_prefix("JAVA_VERSION=\"")
+                    .and_then(|s| s.strip_suffix('"'))
+            })
+            .ok_or(Fault::Version)?;
+        Some(v.to_owned())
+    } else {
+        None
+    };
     let mut child = command
-        .arg("--version")
+        .arg(if java { "-version" } else { "--version" })
         .env_clear()
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
@@ -324,7 +344,7 @@ fn test_version(tree: &File, m: &Manifest) -> Result<()> {
         output.push_str(&String::from_utf8_lossy(&bytes));
         output.push('\n');
     }
-    classify(&m.name, &m.version, ok, &output)
+    classify(&m.name, release.as_ref().unwrap_or(&m.version), ok, &output)
 }
 
 fn remove(tools: &File, parent: &File, name: &str, version: &str) -> Result<()> {

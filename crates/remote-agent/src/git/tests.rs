@@ -570,7 +570,7 @@ fn git_cwd_stops_at_nearest_repo_and_never_crosses_grant() {
 }
 #[cfg(unix)]
 #[test]
-fn git_cwd_split_metadata_requires_exact_in_grant_target() {
+fn git_cwd_uses_actual_in_grant_link_not_the_name_of_the_worktree() {
     use std::os::unix::fs::symlink;
     let tmp = repo();
     let top = tmp.path();
@@ -598,5 +598,144 @@ fn git_cwd_split_metadata_requires_exact_in_grant_target() {
     assert!(scoped(top, &target, &query(), || false).is_err());
     fs::remove_file(&link).unwrap();
     symlink("../../.allgitrepositories/other.git", &link).unwrap();
+    // A different name is legitimate. The target must itself be a real
+    // repository, not just an existing directory (or a second redirect).
+    assert_eq!(
+        scoped(top, &target, &query(), || false).unwrap().1,
+        Reply::Log(page)
+    );
+    fs::rename(store.join("other.git"), store.join("archive")).unwrap();
+    fs::create_dir(store.join("other.git")).unwrap();
     assert!(scoped(top, &target, &query(), || false).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn git_cwd_nested_split_store_needs_common_grant_even_for_subdirectories() {
+    use std::os::unix::fs::symlink;
+    let tmp = repo();
+    let top = tmp.path();
+    let tree = top.join("alps/kernel/kernel-5.10");
+    fs::create_dir_all(tree.join("drivers/gpu")).unwrap();
+    git(&tree, &["init", "-q", "-b", "board"]);
+    git(&tree, &["commit", "-q", "--allow-empty", "-m", "nested"]);
+    let store = top.join(".allgitrepositories");
+    fs::create_dir(&store).unwrap();
+    let real = store.join("alps-kernel-5.10.git");
+    let marker = tree.join(".git");
+    fs::rename(&marker, &real).unwrap();
+    symlink("../../../.allgitrepositories/alps-kernel-5.10.git", &marker).unwrap();
+    let target = location("alps/kernel/kernel-5.10/drivers/gpu");
+    let (dir, Reply::Log(rows)) = scoped(top, &target, &query(), || false).unwrap() else {
+        panic!()
+    };
+    assert_eq!(dir, "alps/kernel/kernel-5.10");
+    assert_eq!(rows[0].subject, "nested");
+    let result = scoped(&tree, &location("drivers/gpu"), &query(), || false);
+    assert!(result.unwrap_err().contains("超出项目授权"));
+    fs::remove_file(&marker).unwrap();
+    symlink(&real, &marker).unwrap();
+    assert!(scoped(top, &target, &Query::Status, || false).is_ok());
+    assert!(
+        local(&tree, &Query::Status, || false)
+            .unwrap_err()
+            .contains("超出项目授权")
+    );
+    fs::write(real.join("objects/info/alternates"), "../elsewhere").unwrap();
+    assert!(scoped(top, &target, &query(), || false).is_err());
+}
+
+#[test]
+fn gitfile_accepts_real_independent_names_and_rejects_escapes_and_malformed_files() {
+    let tmp = repo();
+    let top = tmp.path();
+    let tree = top.join("service");
+    fs::create_dir(&tree).unwrap();
+    git(&tree, &["init", "-q", "-b", "app"]);
+    git(&tree, &["commit", "-q", "--allow-empty", "-m", "service"]);
+    let marker = tree.join(".git");
+    let store = top.join("pool 37");
+    fs::rename(&marker, &store).unwrap();
+    let target = location("service");
+    let read = || scoped(top, &target, &query(), || false);
+    for raw in [
+        "../pool 37".to_owned(),
+        store.to_str().unwrap().replace('\\', "/"),
+    ] {
+        fs::write(&marker, format!("gitdir: {raw}\r\n")).unwrap();
+        let (dir, Reply::Log(page)) = read().unwrap() else {
+            panic!()
+        };
+        assert_eq!(dir, "service");
+        assert_eq!(page[0].subject, "service");
+        assert!(
+            local(&tree, &query(), || false)
+                .unwrap_err()
+                .contains("超出项目授权")
+        );
+    }
+    for bad in [
+        "gitdir: ",
+        "gitdir: ../",
+        "gitdir: ../missing/../pool 37",
+        "gitdir: ../pool 37\nignored",
+        "gitdir: ../pool 37\0",
+        "gitdir: ../pool 37\u{202e}",
+        "gitdir: .git",
+        "gitdir: ../pool 37/objects",
+        "other: ../pool 37",
+    ] {
+        fs::write(&marker, bad).unwrap();
+        assert!(read().is_err(), "{bad:?}");
+    }
+    fs::write(&marker, format!("gitdir: {}", "x".repeat(4097))).unwrap();
+    assert!(read().is_err());
+    fs::write(&marker, "gitdir: ../../not-even-present").unwrap();
+    assert!(read().unwrap_err().contains("超出项目授权"));
+}
+
+#[test]
+fn linked_worktree_requires_both_pointers_and_checks_common_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let main = root.join("main");
+    let linked = root.join("checkout");
+    fs::create_dir(&main).unwrap();
+    git(&main, &["init", "-q", "-b", "main"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+    git(
+        &main,
+        &["worktree", "add", "-q", "-b", "feature", "../checkout"],
+    );
+    git(
+        &linked,
+        &["commit", "-q", "--allow-empty", "-m", "feature-only"],
+    );
+    let target = location("checkout");
+    let read = || scoped(root, &target, &query(), || false);
+    let (_, Reply::Log(page)) = read().unwrap() else {
+        panic!()
+    };
+    assert_eq!(page[0].subject, "feature-only");
+    let (_, Reply::Status(status)) = scoped(root, &target, &Query::Status, || false).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(status.branch, "feature");
+    assert!(
+        local(&linked, &query(), || false)
+            .unwrap_err()
+            .contains("超出项目授权")
+    );
+    let common = main.join(".git");
+    let admin = common.join("worktrees/checkout");
+    let back = admin.join("gitdir");
+    let before = fs::read(&back).unwrap();
+    fs::write(&back, "wrong/.git").unwrap();
+    assert!(read().unwrap_err().contains("worktree"));
+    fs::write(&back, before).unwrap();
+    fs::write(common.join("config"), "[include]\npath=../untrusted").unwrap();
+    assert!(read().is_err());
+    fs::write(admin.join("commondir"), "../../../../../../outside").unwrap();
+    assert!(read().unwrap_err().contains("超出项目授权"));
 }

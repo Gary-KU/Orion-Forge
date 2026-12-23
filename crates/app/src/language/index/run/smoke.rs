@@ -8,6 +8,8 @@ impl Workspace {
         let Content::Code(e) = &mut self.tabs[self.active].content else {
             panic!()
         };
+        e.doc.select_word(1, 5);
+        assert_eq!(query_position(e), (1, 4));
         e.doc.set_cursor(0, 4);
         self.open_appearance(cx);
         self.style_choice(appearance::Choice::Page(5), cx);
@@ -43,6 +45,7 @@ impl Workspace {
             report: Box::new(report),
             bundles: vec![],
         });
+        assert_eq!(self.semantic_unavailable(), Some("缺 clangd"));
         self.style_choice(appearance::Choice::Index(Op::Suggest(Tool::Clangd, 0)), cx);
         assert_eq!(
             self.prompt.as_ref().unwrap().value,
@@ -89,6 +92,8 @@ impl Workspace {
         assert_eq!(req.file, "msm/msm_drv.c");
         assert_eq!(req.symbol, "isolated");
         assert_eq!(req.binding.root.host(), "fixture");
+        let i = self.desk_index().unwrap();
+        self.tabs[i].desk_mut().unwrap().index.grant = Some(req.binding.owner.clone());
         let items = [2, 1]
             .map(|line| forge_remote_agent::tags::Symbol {
                 path: req.file.clone(),

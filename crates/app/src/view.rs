@@ -930,7 +930,7 @@ impl Render for Workspace {
                             && s.prompt.is_none()
                             && s.picker.is_none()
                         {
-                            s.wheel_grid(index, e, cx);
+                            s.wheel_grid(index, peer_grid, e, cx);
                         }
                     }))
                     .into_any_element()

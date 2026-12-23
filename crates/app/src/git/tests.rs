@@ -136,6 +136,17 @@ fn ssh_guidance_does_not_blame_credentials_for_other_git_errors() {
     assert!(remote_git_error("索引请求或响应无效".into()).contains("v2"));
     let denied = "仅支持项目根下的普通 .git 目录";
     assert_eq!(remote_git_error(denied.into()), denied);
+    let outside = remote_git_error("Git 元数据超出项目授权。需自行确认".into());
+    assert!(outside.contains("Ctrl+Shift+E") && outside.contains("最小公共目录"));
+    assert!(!outside.contains("公钥"));
+    for msg in [
+        "找不到系统 Git",
+        "无权读取 Git 仓库",
+        "Git worktree 的公共目录或反向指针不匹配",
+    ] {
+        assert_eq!(remote_git_error(msg.into()), msg);
+    }
+    assert!(remote_git_error("不受支持或越界的 .git 链接".into()).contains("旧版代理"));
 }
 
 #[test]
@@ -234,4 +245,208 @@ fn ssh_first_page_continues_from_actual_length_and_rejects_similar_prefixes() {
     m.append(vec![entry(); 17], 17, PAGE);
     assert!(!m.more);
     assert_eq!(m.skip, 47);
+}
+
+#[test]
+#[ignore = "requires FORGETERM_TEST_SFTP_SERVER local OpenSSH subsystem"]
+fn ssh_graph_identity_tracks_cwd_owner_and_binding_in_local_fixture() {
+    use super::{Repo, Source, within};
+    use crate::bridge::Desk;
+    use forge_remote::browser::ReadSession;
+    use forge_terminal::Terminal;
+    use std::{env, fs, path::PathBuf};
+
+    // Resolve an actual project capability without a network or SSH credentials.
+    let server = PathBuf::from(env::var_os("FORGETERM_TEST_SFTP_SERVER").unwrap());
+    let home = tempfile::tempdir().unwrap();
+    let kernel = "alps/kernel/kernel-5.10";
+    let project = home.path().join("operation");
+    fs::create_dir_all(project.join(kernel).join("drivers")).unwrap();
+    fs::create_dir(project.join("tools")).unwrap();
+    let mut channel = ReadSession::local_fixture(&server, home.path()).unwrap();
+    let root = channel.resolve_project("fixture", "./operation").unwrap();
+    drop(channel);
+
+    // Feed OSC 7 into in-memory terminals only. A host in OSC is not an owner.
+    let open = || Terminal::open_remote((80, 24), Terminal::DEFAULT_TERM, true).unwrap();
+    let (a, mut out_a, _input_a) = open();
+    let (b, mut out_b, _input_b) = open();
+    let report = |suffix: &str| format!("\x1b]7;file://ignored{}{suffix}\x07", root.physical());
+    let mut first = Desk::new(root.host().into());
+    let second = Desk::new(root.host().into());
+    let source = |desk: &Desk, term: &Terminal| {
+        let cwd = within(root.physical(), &term.working_directory()?)?;
+        Some(Source::Remote(
+            root.clone(),
+            desk.owner(),
+            desk.index.binding_id(),
+            super::RemoteLocation::Shell(cwd),
+        ))
+    };
+    out_a.feed_remote(report(&format!("/{kernel}")).as_bytes());
+    out_b.feed_remote(report(&format!("/{kernel}")).as_bytes());
+    let initial = source(&first, &a).unwrap();
+    // A file opened through ft can be below a nested repo while the shell
+    // moves elsewhere. Wait for discovery before sending the history filter.
+    let file = super::RemoteLocation::File(format!("{kernel}/drivers/probe.c"));
+    assert_eq!(file.cwd(), format!("{kernel}/drivers"));
+    assert!(file.file_in("alps/kernel/kernel-5").is_none());
+    let editor = Source::Remote(root.clone(), first.owner(), first.index.binding_id(), file);
+    assert!(!editor.follows() && !editor.same(&initial));
+    let mut history = Model {
+        waiting_history: true,
+        ..Default::default()
+    };
+    assert!(history.bind_repo(kernel.into(), editor.location()).unwrap());
+    assert_eq!(history.path.as_deref(), Some("drivers/probe.c"));
+    assert!(!history.bind_repo(kernel.into(), editor.location()).unwrap());
+    assert!(history.bind_repo("alps".into(), editor.location()).is_err());
+    assert_eq!(history.repository.as_deref(), Some(kernel));
+    assert!(initial.same(&source(&first, &a).unwrap()));
+    assert!(!initial.same(&source(&second, &b).unwrap()));
+    assert!(!editor.follows_binding(&first));
+    // A late response can reach check() before the next sync_ssh_graph frame.
+    // It must clear the visible data, not the identity of the following tab.
+    let following = Repo::new(initial.clone());
+    following.model.borrow_mut().append(vec![entry()], 1, PAGE);
+    following.revoke(super::REVOKED);
+    assert!(following.model.borrow().rows.is_empty());
+    assert!(following.can_follow(&first) && !following.can_follow(&second));
+    following.pause(Some(&first), super::OUTSIDE);
+    assert!(following.can_follow(&first));
+    following.pause(Some(&second), super::OUTSIDE);
+    assert!(!following.can_follow(&first) && !following.can_follow(&second));
+    following.pause(None, super::NO_ROOT);
+    assert!(!following.can_follow(&first));
+    // Isolate the owner comparison from the binding generation comparison.
+    let mut other_owner = initial.clone();
+    let Source::Remote(_, owner, ..) = &mut other_owner else {
+        unreachable!()
+    };
+    *owner = second.owner();
+    assert!(!initial.same(&other_owner));
+
+    out_a.feed_remote(report(&format!("/{kernel}/drivers")).as_bytes());
+    let child = source(&first, &a).unwrap();
+    assert!(!initial.same(&child));
+    let repo = Repo::new(child);
+    repo.model.borrow_mut().repository = Some(kernel.into());
+    assert!(repo.caption().starts_with("kernel-5.10 "));
+    out_a.feed_remote(report("/tools").as_bytes());
+    assert!(!repo.source.same(&source(&first, &a).unwrap()));
+    out_a.feed_remote(report("-other/tools").as_bytes());
+    assert!(source(&first, &a).is_none());
+    out_a.feed_remote(report(&format!("/{kernel}")).as_bytes());
+    first.index = Default::default();
+    assert!(!repo.can_follow(&first));
+    assert!(!initial.same(&source(&first, &a).unwrap()));
+}
+
+#[test]
+fn revoked_graph_clears_old_repository_and_rejects_inflight_results() {
+    let repo = super::Repo::new(super::Source::Local("fixture".into()));
+    let mut m = repo.model.borrow_mut();
+    m.repository = Some("alps/kernel/kernel-5.10".into());
+    m.append(vec![entry()], 1, PAGE);
+    m.selected = Some(entry().sha);
+    let pending = [STATUS, LOG, DETAIL, DIFF].map(|kind| (kind, m.start(kind)));
+    drop(m);
+    repo.revoke(super::REVOKED);
+    let mut m = repo.model.borrow_mut();
+    assert!(m.revoked && m.rows.is_empty() && m.selected.is_none() && m.repository.is_none());
+    assert_eq!(m.problem(), Some(super::REVOKED));
+    for (kind, token) in pending {
+        assert!(token.load(Ordering::Acquire));
+        assert!(!m.jobs[kind].finish(&token));
+    }
+}
+
+#[test]
+fn editor_history_paths_are_relative_to_the_discovered_repository() {
+    use super::RemoteLocation;
+    let file = RemoteLocation::File("tools/app/lib/core.rs".into());
+    assert_eq!(file.cwd(), "tools/app/lib");
+    assert_eq!(file.file_in("").as_deref(), Some("tools/app/lib/core.rs"));
+    assert_eq!(file.file_in("tools/app").as_deref(), Some("lib/core.rs"));
+    assert!(file.file_in("tools/ap").is_none());
+    assert!(file.file_in("tools/other").is_none());
+    assert_eq!(RemoteLocation::File("build.rs".into()).cwd(), "");
+    assert!(
+        RemoteLocation::Shell("tools/app".into())
+            .file_in("tools")
+            .is_none()
+    );
+}
+
+#[test]
+fn file_history_can_resolve_while_status_is_slow_or_too_large() {
+    use super::{Query, RemoteLocation, SSH_FIRST_PAGE};
+    let location = RemoteLocation::File("a/project/src/foo.c".into());
+    for failed in [false, true] {
+        let mut m = Model {
+            waiting_history: true,
+            ..Default::default()
+        };
+        let status = m.start(STATUS);
+        m.reset();
+        assert_eq!(
+            m.next_query(true),
+            Some(Query::Log {
+                reference: None,
+                path: None,
+                skip: 0,
+                limit: 1
+            })
+        );
+        let probe = m.start(LOG);
+        if failed {
+            assert!(m.jobs[STATUS].finish(&status));
+            m.fail(STATUS, "status too large".into());
+        }
+        assert!(m.loading() && m.problem().is_none());
+        assert!(m.jobs[LOG].finish(&probe));
+        assert!(m.bind_repo("a/project".into(), Some(&location)).unwrap());
+        assert!(m.rows.is_empty() && m.skip == 0 && m.selected.is_none());
+        assert_eq!(
+            m.next_query(true),
+            Some(Query::Log {
+                reference: None,
+                path: Some("src/foo.c".into()),
+                skip: 0,
+                limit: SSH_FIRST_PAGE
+            })
+        );
+        assert!(m.problem().is_none());
+        assert_eq!(m.status_error.is_some(), failed);
+    }
+}
+
+#[test]
+fn status_first_cancels_the_probe_and_ordinary_graph_skips_discovery() {
+    use super::{Query, RemoteLocation, SSH_FIRST_PAGE};
+    let location = RemoteLocation::File("a/project/src/foo.c".into());
+    let mut m = Model::default();
+    m.reset();
+    for (remote, limit) in [(true, SSH_FIRST_PAGE), (false, PAGE)] {
+        assert_eq!(
+            m.next_query(remote),
+            Some(Query::Log {
+                reference: None,
+                path: None,
+                skip: 0,
+                limit
+            })
+        );
+    }
+    m.waiting_history = true;
+    let probe = m.start(LOG);
+    assert!(m.bind_repo("a/other".into(), Some(&location)).is_err());
+    assert!(m.waiting_history && m.path.is_none() && !probe.load(Ordering::Acquire));
+    assert!(m.bind_repo("a/project".into(), Some(&location)).unwrap());
+    assert!(probe.load(Ordering::Acquire));
+    let history = m.start(LOG);
+    assert!(!m.jobs[LOG].finish(&probe));
+    assert!(!m.bind_repo("a/project".into(), Some(&location)).unwrap());
+    assert!(m.jobs[LOG].finish(&history));
+    assert_eq!(m.path.as_deref(), Some("src/foo.c"));
 }

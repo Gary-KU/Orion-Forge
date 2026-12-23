@@ -91,7 +91,21 @@ pub(super) async fn run(
         })
         .await;
         if idx == 3 {
-            assert!(view.update(cx,|s,_|matches!(&s.tabs[2].content,Content::Graph(g) if g.model.borrow().revoked && g.model.borrow().rows.is_empty())).unwrap());
+            // Selecting the graph before enabling Git on this new session
+            // must not silently resume the previously active SSH owner.
+            view.update(cx, |s, cx| s.act(Action::Select(2), cx))
+                .unwrap();
+            draw(window, cx);
+            view.update(cx, |s, cx| {
+                let Content::Graph(g) = &s.tabs[2].content else {
+                    panic!()
+                };
+                assert!(g.model.borrow().revoked && g.model.borrow().rows.is_empty());
+                assert!(s.git_drawer.is_none());
+                s.act(Action::Select(idx), cx);
+            })
+            .unwrap();
+            eprintln!("live_git_unconfirmed_session=cleared");
         }
         view.update(cx, |s, cx| s.act(Action::GitGraph, cx))
             .unwrap();
