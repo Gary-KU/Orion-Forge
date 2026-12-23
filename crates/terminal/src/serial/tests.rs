@@ -540,6 +540,8 @@ fn receive_timestamps_follow_scroll_and_soft_wrap_without_changing_vt_or_selecti
     let line = "X".repeat(95);
     feed(line.as_bytes(), 303);
     feed(b"\r\nready", 404);
+    assert!(t.serial_timestamps());
+    t.set_serial_timestamps(false);
     let plain = t.snapshot();
     assert!(plain.serial_timestamps.is_empty());
     t.set_serial_timestamps(true);
@@ -835,4 +837,40 @@ fn identical_echo_never_steals_rx_timestamp_even_when_scrolled_past() {
     receive(b"foo\r\n", 66);
     t.set_serial_timestamps(true);
     assert_eq!(&t.snapshot().serial_timestamps[3..5], &[Some(55), None]);
+}
+
+#[test]
+fn non_serial_terminal_supports_lazy_live_timestamps() {
+    let size = Size(80, 6);
+    let (sender, _rx) = sync_channel(8);
+    let input = Input {
+        sender,
+        pending: Arc::default(),
+    };
+    let (notify, wakeups) = async_channel::bounded(1);
+    let screen = Screen::new(size, &input, notify);
+    let t = Terminal {
+        screen,
+        master: Arc::default(),
+        killer: None,
+        input,
+        wakeups,
+        size,
+    };
+    assert!(!t.serial_timestamps());
+    assert!(t.session_log().is_none());
+    t.set_serial_timestamps(true);
+    assert!(t.serial_timestamps());
+    let log = t.session_log().expect("timestamp toggle enables log tap");
+    let mut parser: crate::Processor = crate::Processor::default();
+    let mut feed = |data: &[u8], ms: u64| {
+        parser.advance(&mut *t.screen.term.lock().unwrap(), data);
+        log.receive_at(data, ms);
+    };
+    feed(b"hello ssh\r\n", 1001);
+    feed(b"second line", 2002);
+    let frame = t.snapshot();
+    assert_eq!(&frame.serial_timestamps[..2], &[Some(1001), Some(2002)]);
+    t.set_serial_timestamps(false);
+    assert!(t.snapshot().serial_timestamps.is_empty());
 }

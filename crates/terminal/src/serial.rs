@@ -6,7 +6,7 @@ use std::{
     io::{self, ErrorKind, Read, Write},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
         mpsc::{Receiver, RecvTimeoutError, sync_channel},
     },
     thread,
@@ -93,17 +93,16 @@ impl Terminal {
         self.serial_state() == Some(SerialState::Waiting)
     }
     pub fn set_serial_timestamps(&self, enabled: bool) {
-        if let Some(link) = self.screen.serial.get()
-            && link.timestamps.swap(enabled, Ordering::AcqRel) != enabled
-        {
+        if enabled && self.screen.log().is_none() {
+            let _ = self.enable_session_log();
+        }
+        if self.screen.timestamps.swap(enabled, Ordering::AcqRel) != enabled {
+            self.screen.repaint.store(true, Ordering::Release);
             self.screen.mark_changed();
         }
     }
     pub fn serial_timestamps(&self) -> bool {
-        self.screen
-            .serial
-            .get()
-            .is_some_and(|l| l.timestamps.load(Ordering::Acquire))
+        self.screen.timestamps.load(Ordering::Acquire)
     }
 }
 
@@ -119,7 +118,6 @@ pub(super) struct Link {
     pub(super) log: SerialLog,
     state: Mutex<State>,
     changed: Condvar,
-    timestamps: AtomicBool,
 }
 
 impl Link {
@@ -134,6 +132,7 @@ impl Link {
         )
     }
     fn with_config(screen: &Arc<Screen>, config: SerialConfig) -> Self {
+        screen.timestamps.store(true, Ordering::Release);
         Self {
             log: SerialLog::new(Arc::downgrade(screen)),
             state: Mutex::new(State {
@@ -144,7 +143,6 @@ impl Link {
                 immediate: false,
             }),
             changed: Condvar::new(),
-            timestamps: AtomicBool::new(false),
         }
     }
 

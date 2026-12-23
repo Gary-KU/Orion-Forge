@@ -81,20 +81,37 @@ impl Workspace {
                         .line(),
                 ]
             }
-            Menu::Surface => vec![
-                item("复制", "copy", Action::Copy).key("Ctrl+Shift+C"),
-                I::new("粘贴", "clipboard", Op::Paste).key("Ctrl+Shift+V"),
-                I::new("清屏", "panel", Op::Clear).line(),
-                item("会话日志", "panel", Action::SerialLog)
-                    .key("Ctrl+Alt+L")
-                    .when(self.can_session_log()),
-                I::new("左右分屏", "split", Op::Split(false)),
-                I::new("上下分屏", "stack", Op::Split(true)),
-                item("打开远程目录", "folder", Action::OpenRemote)
-                    .key(key(2))
-                    .line()
-                    .when(self.desk().is_some()),
-            ],
+            Menu::Surface => {
+                let shell = self.tabs.get(self.active).and_then(|t| match &t.content {
+                    Content::Shell(sh) => Some(sh),
+                    _ => None,
+                });
+                let stamped = shell.is_some_and(|sh| sh.term.serial_timestamps());
+                vec![
+                    item("复制", "copy", Action::Copy).key("Ctrl+Shift+C"),
+                    I::new("粘贴", "clipboard", Op::Paste).key("Ctrl+Shift+V"),
+                    I::new("清屏", "panel", Op::Clear).line(),
+                    I::new(
+                        if stamped {
+                            "隐藏时间戳"
+                        } else {
+                            "显示时间戳"
+                        },
+                        "clock",
+                        Op::Timestamps,
+                    )
+                    .when(shell.is_some()),
+                    item("会话日志", "panel", Action::SerialLog)
+                        .key("Ctrl+Alt+L")
+                        .when(self.can_session_log()),
+                    I::new("左右分屏", "split", Op::Split(false)),
+                    I::new("上下分屏", "stack", Op::Split(true)),
+                    item("打开远程目录", "folder", Action::OpenRemote)
+                        .key(key(2))
+                        .line()
+                        .when(self.desk().is_some()),
+                ]
+            }
             Menu::Device(d, false) => vec![
                 I::new("编辑参数", "pencil", Op::EditDevice(d.clone()))
                     .when(self.can_edit_device()),
