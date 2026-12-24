@@ -1,23 +1,25 @@
 # ForgeTerm
 
-**Windows x64 · 0.14.2 预览版**
+**Windows x64 · 最新预览版**
 
 在同一个工作区里连接 SSH、打开远端源码、跟踪编译错误和查看开发板串口。ForgeTerm 使用 Rust、GPUI 和 Alacritty 终端内核，安装后无需 Python、Qt 或 Rust 环境。
 
-**[下载安装包 · 10.80 MiB](https://github.com/Gary-KU/Orion-Forge/releases/download/v0.14.2/ForgeTerm-Setup-0.14.2-x64.exe)**　[SHA-256 校验文件](https://github.com/Gary-KU/Orion-Forge/releases/download/v0.14.2/ForgeTerm-0.14.2-SHA256SUMS.txt)　[发布说明](https://github.com/Gary-KU/Orion-Forge/releases/tag/v0.14.2)
+**[下载最新版 Windows x64 安装包](https://github.com/Gary-KU/Orion-Forge/releases/latest)**　[历史版本](https://github.com/Gary-KU/Orion-Forge/releases)
 
-本次只提供 Windows x64 安装版。**安装包未签名，需手动安装或升级。** 第三方许可与署名仍有待复核项，详见[许可清单](docs/licenses/README.md)。
+在最新发布页的 Assets 中选择 Windows x64 安装包；文件大小、发布说明和 SHA-256 以该版本的发布页为准。
+
+目前提供 Windows x64 安装版。**安装包未签名，需手动安装或升级。** 第三方许可与署名仍有待复核项，详见[许可清单](docs/licenses/README.md)。
 
 <details>
 <summary>校验下载、选择安装目录与升级注意事项</summary>
 
-在下载目录打开 PowerShell，运行以下命令。
+在下载目录打开 PowerShell，运行以下命令并输入实际下载的安装包文件名（含 `.exe`）。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath '.\ForgeTerm-Setup-0.14.2-x64.exe'
+Get-FileHash -Algorithm SHA256 -LiteralPath (Read-Host '请输入安装包文件名')
 ```
 
-预期 SHA-256 为 `674ad49ff6d9ed251f40cddb1f7896239f86529abc848511b6420496815bf330`。若结果不一致，请勿运行。摘要用于核对文件完整性，无法代替发布者数字签名。
+将输出的 SHA-256 与同一版本发布页公布的 SHA-256 比对。若结果不一致，请勿运行。摘要用于核对文件完整性，无法代替发布者数字签名。
 
 1. 升级前先保存编辑内容，等传输和录制结束，再退出要升级的实例。关闭终端会结束其中的进程。
 2. 双击安装包，在「选择安装位置」确认目标目录。默认安装到当前用户的 `%LOCALAPPDATA%\Programs\ForgeTerm`，安装后从开始菜单启动。
