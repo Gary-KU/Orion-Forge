@@ -16,7 +16,7 @@ mod search;
 mod syntax;
 pub use copy::FileCopy;
 pub use edit::{indent_for_path, tab_advance};
-pub use highlight::{highlight, highlight_for_path};
+pub use highlight::{COMMENT, highlight, highlight_for_path};
 use ropey::Rope;
 use std::borrow::Cow;
 use std::collections::VecDeque;

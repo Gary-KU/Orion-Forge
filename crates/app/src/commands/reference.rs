@@ -17,6 +17,7 @@ const WORKSPACE: Group = &[
     ("下个标签", "Ctrl+Tab"),
     ("关闭标签", "Ctrl+Shift+W"),
     ("左侧栏", "Ctrl+Shift+B"),
+    ("专注模式", "Alt+Z"),
     ("切换主题", "Ctrl+Shift+L"),
     ("放大字号", "Ctrl++"),
     ("缩小字号", "Ctrl+-"),
@@ -26,8 +27,11 @@ const WORKSPACE: Group = &[
 const TERMINAL: Group = &[
     ("复制", "Ctrl+Shift+C"),
     ("粘贴", "Ctrl+Shift+V"),
+    ("查找输出", "Ctrl+Alt+F"),
     ("快捷命令", "Ctrl+Shift+K"),
     ("行号显示", "Ctrl+Shift+N"),
+    ("上条命令", "Ctrl+Alt+↑"),
+    ("下条命令", "Ctrl+Alt+↓"),
 ];
 const SSH: Group = &[
     ("远程项目", "Ctrl+Shift+E"),
@@ -48,6 +52,7 @@ const EDITOR: Group = &[
     ),
     ("后退", "Alt+←"),
     ("前进", "Alt+→"),
+    ("头/源互切", "Alt+O"),
     ("查找", "Ctrl+F"),
     ("替换", "Ctrl+H"),
     ("跳转行", "Ctrl+G"),
@@ -90,7 +95,10 @@ const LOG: Group = &[
 const PANE: Group = &[
     ("上个窗格", "Ctrl+Alt+←"),
     ("下个窗格", "Ctrl+Alt+→"),
+    ("调窄分屏", "Ctrl+Alt+["),
+    ("调宽分屏", "Ctrl+Alt+]"),
     ("最大化切换", "Ctrl+Alt+Enter"),
+    ("同步输入", "Ctrl+Alt+S"),
 ];
 
 #[derive(Clone, Copy)]
@@ -165,6 +173,7 @@ fn resolved(keys: &Bindings, default: &'static str, editor: bool) -> Option<Cow<
 impl Workspace {
     pub(crate) fn toggle_shortcut_rail(&mut self, cx: &mut Context<Self>) {
         if self.prompt.is_none() && self.picker.is_none() && self.welcome.is_none() {
+            self.zen_restore = None;
             self.shortcut_rail = !(self.shortcut_rail && self.right_expanded());
             self.request_right(self.shortcut_rail || self.right_tools);
             cx.notify();

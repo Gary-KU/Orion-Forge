@@ -104,6 +104,8 @@ impl Chord {
     fn reserved(self) -> Option<&'static str> {
         match (self.key, self.shift, self.alt) {
             ("tab" | "t" | "l" | "d", _, true) => Some("系统快捷键"),
+            ("s", false, true) => Some("同步输入"),
+            ("f", false, true) => Some("查找终端输出"),
             ("tab", true, _) => Some("反向切换"),
             ("c" | "v" | "z" | "y", _, _) => Some("复制、粘贴、撤销或重做"),
             ("a" | "x" | "f", false, false) => Some("编辑器操作"),

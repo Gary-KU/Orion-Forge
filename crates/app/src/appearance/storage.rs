@@ -485,8 +485,8 @@ mod tests {
             valid.replace("selection-bg\t-\n", "selection-bg\tGGGGGG\n"),
             valid.replace("terminal-custom\t-\n", "terminal-custom\t\n"),
             valid.replace("\t14\t18", "\t14\t15"),
-            valid.replace("\t16\t21", "\t16\t17"),
-            valid.replace("\t16\t21", "\t0\t21"),
+            valid.replace("\t14\t20", "\t14\t15"),
+            valid.replace("\t14\t20", "\t0\t20"),
             valid.trim_end().to_owned(),
             format!("{valid}extra\n"),
         ] {
@@ -734,13 +734,13 @@ mod tests {
             ..Face::default()
         };
         face.zoom(i8::MAX);
-        assert_eq!((face.size, face.height), (30, 35));
+        assert_eq!((face.size, face.height), (30, 36));
         face.zoom(i8::MIN);
-        assert_eq!((face.size, face.height), (10, 15));
+        assert_eq!((face.size, face.height), (10, 16));
         face.reset_zoom(true);
         assert_eq!(
             (face.size, face.height, face.name()),
-            (16, 21, "Cascadia Mono")
+            (14, 20, "Cascadia Mono")
         );
         face = Face {
             family: 3,

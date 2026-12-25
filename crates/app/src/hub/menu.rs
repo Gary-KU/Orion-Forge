@@ -208,6 +208,7 @@ impl Workspace {
                 vec![
                     item("复制", "copy", Action::Copy).key("Ctrl+Shift+C"),
                     I::new("粘贴", "clipboard", Op::Paste).key("Ctrl+Shift+V"),
+                    I::new("查找输出", "search", Op::FindOutput).key("Ctrl+Alt+F"),
                     I::new("清屏", "panel", Op::Clear).line(),
                     I::new(
                         if stamped {
@@ -224,6 +225,17 @@ impl Workspace {
                         .when(self.can_session_log()),
                     I::new("左右分屏", "split", Op::Split(false)),
                     I::new("上下分屏", "stack", Op::Split(true)),
+                    I::new(
+                        if self.broadcast_input {
+                            "关闭同步输入"
+                        } else {
+                            "同步输入（分屏终端）"
+                        },
+                        "terminal",
+                        Op::Broadcast,
+                    )
+                    .key("Ctrl+Alt+S")
+                    .when(self.broadcast_input || self.broadcast_shell_count() >= 2),
                     item("打开远程目录", "folder", Action::OpenRemote)
                         .key(key(2))
                         .line()

@@ -5,6 +5,7 @@ use unicode_width::UnicodeWidthChar;
 
 mod editor;
 mod symbol;
+mod workspace_ops;
 pub(crate) use editor::{EditDrag, edit_width, gutter};
 use editor::{Unit, edit_key};
 pub(crate) use symbol::{Mark as SymbolMark, Symbols};
@@ -206,11 +207,23 @@ impl Workspace {
             }
             return;
         }
+        if self.term_search.open
+            && matches!(
+                self.tabs.get(self.active).map(|t| &t.content),
+                Some(Content::Shell(_))
+            )
+            && !text.contains(char::is_control)
+            && self.term_search.query.len() + text.len() <= 256
+        {
+            self.term_search.query.push_str(text);
+            self.refresh_term_search(true);
+            return;
+        }
         self.selection = None;
         self.edit_drag = None;
         match self.tabs.get_mut(self.active).map(|t| &mut t.content) {
-            Some(Content::Shell(s)) => {
-                if !s.term.send(text.as_bytes()) {
+            Some(Content::Shell(_)) => {
+                if !self.send_to_shells(text.as_bytes(), false) {
                     self.status = "终端忙或已退出，输入未发送".into()
                 }
             }
@@ -451,7 +464,7 @@ impl Workspace {
                 cx.stop_propagation();
                 return;
             }
-            if !m.control && !m.shift && !m.alt && self.recall_key(k) {
+            if !m.control && !m.shift && !m.alt && self.recall_key(k, cx) {
                 cx.notify();
                 cx.stop_propagation();
                 return;
@@ -510,9 +523,53 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        if self.prompt.is_none()
+            && self.picker.is_none()
+            && self.term_search.open
+            && !editor
+            && self.marked.is_empty()
+            && !m.platform
+        {
+            let handled = match (k, m.control, m.alt, m.shift) {
+                ("escape", false, false, false) => {
+                    self.close_term_search();
+                    true
+                }
+                ("enter", false, false, rev) | ("f3", false, false, rev) => {
+                    self.step_term_search(rev);
+                    true
+                }
+                ("backspace", false, false, false) => {
+                    self.term_search.query.pop();
+                    self.refresh_term_search(true);
+                    true
+                }
+                ("u" | "a", true, false, false) => {
+                    self.term_search.query.clear();
+                    self.refresh_term_search(false);
+                    true
+                }
+                ("f", true, true, false) => {
+                    self.open_term_search(cx);
+                    true
+                }
+                _ => false,
+            };
+            if handled {
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+        }
         if self.prompt.is_none() && self.welcome.is_none() {
             if !m.platform && self.marked.is_empty() {
                 let consumed = match (k, m.control, m.alt, m.shift) {
+                    ("f", true, true, false) if !editor => {
+                        if !event.is_held {
+                            self.open_term_search(cx);
+                        }
+                        true
+                    }
                     ("o", true, false, true) | ("t", true, false, false)
                         if editor && self.tabs[self.active].remote_file().is_some() =>
                     {
@@ -531,6 +588,48 @@ impl Workspace {
                     }
                     ("p", true, false, false) => {
                         self.quick_files(cx);
+                        true
+                    }
+                    ("z", false, true, false) => {
+                        if !event.is_held {
+                            self.toggle_zen(cx);
+                        }
+                        true
+                    }
+                    ("o", false, true, false) if editor => {
+                        if !event.is_held {
+                            self.switch_alternate_file(cx);
+                        }
+                        true
+                    }
+                    ("s", true, true, false) => {
+                        if !event.is_held {
+                            self.toggle_broadcast(cx);
+                        }
+                        true
+                    }
+                    ("up" | "down", true, true, false) if !editor => {
+                        if let Some(Tab {
+                            content: Content::Shell(sh),
+                            ..
+                        }) = self.tabs.get_mut(self.active)
+                        {
+                            let up = k == "up";
+                            if sh.term.scroll_to_prompt(up) {
+                                self.selection = None;
+                                self.status = if up {
+                                    "已跳到上一条命令".into()
+                                } else {
+                                    "已跳到下一条命令".into()
+                                };
+                            } else {
+                                self.status = if up {
+                                    "已到最早命令".into()
+                                } else {
+                                    "已在最新输出".into()
+                                };
+                            }
+                        }
                         true
                     }
                     ("left" | "right", true, true, false) if self.split.is_some() => {
@@ -738,8 +837,6 @@ impl Workspace {
             );
         } else if editor && k == "f10" {
             self.act(Action::Step, cx);
-        } else if editor && m.alt && k == "left" {
-            self.act(Action::Back, cx);
         } else if editor
             && self.tabs[self.active].remote_file().is_some()
             && ((k == "f2" && !m.modified())
@@ -872,11 +969,7 @@ impl Workspace {
                     }
                     // Enter and command shortcuts follow the configured serial
                     // line ending. Other control keys remain literal bytes.
-                    let queued = if k == "enter" {
-                        s.term.send(data)
-                    } else {
-                        s.term.send_raw(data)
-                    };
+                    let queued = self.send_to_shells(data, k != "enter");
                     if !queued {
                         self.status = "终端忙或已退出".into();
                     }
@@ -1017,12 +1110,23 @@ impl Workspace {
                         Some(EditDrag::start(&mut ed.doc, pos, unit, e.modifiers.shift));
                 }
                 Content::Shell(s) => {
+                    if let Some(prefix) = s.prompt_text() {
+                        s.recall.dismissed = Some(prefix);
+                        s.recall.engaged = false;
+                        s.recall.pick = 0;
+                    }
                     if e.click_count == 2 {
                         self.terminal_drag = false;
                         self.selection = s.frame.word_bounds(y, x.floor() as usize);
+                        if self.prefs.auto_copy && self.selection.is_some_and(|(a, b)| a != b) {
+                            self.copy(cx);
+                        }
                     } else if e.click_count >= 3 {
                         self.terminal_drag = false;
                         self.selection = s.frame.line_bounds(y);
+                        if self.prefs.auto_copy && self.selection.is_some_and(|(a, b)| a != b) {
+                            self.copy(cx);
+                        }
                     } else {
                         let pos = (y, x.round() as usize);
                         self.terminal_drag = true;

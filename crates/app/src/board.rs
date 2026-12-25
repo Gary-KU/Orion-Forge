@@ -171,6 +171,15 @@ impl Snapshot {
         }
     }
 }
+pub(crate) fn split_commands(text: &str) -> Vec<String> {
+    let cleaned = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines: Vec<String> = cleaned.split('\n').map(str::to_owned).collect();
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    lines
+}
+
 impl Workspace {
     pub(crate) fn confirm_paste(&mut self, paste: Paste, value: &str) {
         let Some(Content::Shell(sh)) = self.tabs.get_mut(self.active).map(|t| &mut t.content)
@@ -193,6 +202,102 @@ impl Workspace {
                 self.edit_drag = None;
             }
         }
+    }
+
+    /// Send pasted multi-line commands one line at a time (180 ms spacing),
+    /// aborting immediately if the target session closes, switches or reconnects.
+    pub(crate) fn confirm_paste_lines(
+        &mut self,
+        paste: Paste,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if value.chars().any(unsafe_control) {
+            self.status = "已阻止不安全控制符，未发送".into();
+            return;
+        }
+        let lines = split_commands(value);
+        if lines.is_empty() {
+            return;
+        }
+        let total = lines.len();
+        let target_index = self.active;
+        let Some(Content::Shell(sh)) = self.tabs.get_mut(target_index).map(|t| &mut t.content)
+        else {
+            self.status = "目标会话已变化，未发送".into();
+            return;
+        };
+        if !paste.id.ptr_eq(&Rc::downgrade(&sh.id)) || sh.term.exited() {
+            self.status = "目标会话已变化，未发送".into();
+            return;
+        }
+        if sh.term.serial_generation() != paste.generation {
+            self.status = "串口连接已变化，未发送。请重新粘贴".into();
+            return;
+        }
+        let mut iter = lines.into_iter();
+        if let Some(first) = iter.next() {
+            let mut payload = first.into_bytes();
+            payload.push(b'\r');
+            if !sh.term.send(&payload) {
+                self.status = "终端忙，逐行发送未启动".into();
+                return;
+            }
+        }
+        self.selection = None;
+        self.edit_drag = None;
+        let rest: Vec<String> = iter.collect();
+        if rest.is_empty() {
+            return;
+        }
+        self.status = format!("逐行发送 1/{total}…");
+        let id = paste.id;
+        let generation = paste.generation;
+        cx.spawn(async move |this, cx| {
+            for (idx, line) in rest.into_iter().enumerate() {
+                cx.background_executor()
+                    .timer(Duration::from_millis(180))
+                    .await;
+                let keep_going = this.update(cx, |s, cx| {
+                    let Some(Content::Shell(sh)) = s
+                        .tabs
+                        .iter_mut()
+                        .find(|t| {
+                            matches!(&t.content, Content::Shell(sh) if id.ptr_eq(&Rc::downgrade(&sh.id)))
+                        })
+                        .map(|t| &mut t.content)
+                    else {
+                        s.status = "目标会话已关闭，已停止逐行发送".into();
+                        cx.notify();
+                        return false;
+                    };
+                    if sh.term.exited() || sh.term.serial_generation() != generation {
+                        s.status = "会话已变化，已停止逐行发送".into();
+                        cx.notify();
+                        return false;
+                    }
+                    let mut payload = line.into_bytes();
+                    payload.push(b'\r');
+                    if !sh.term.send(&payload) {
+                        s.status = format!("终端忙，已在 {}/{} 处停止", idx + 1, total);
+                        cx.notify();
+                        return false;
+                    }
+                    let done = idx + 2;
+                    s.status = if done == total {
+                        format!("已逐行发送 {total} 条命令")
+                    } else {
+                        format!("逐行发送 {done}/{total}…")
+                    };
+                    cx.notify();
+                    true
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
     pub(crate) fn suggest_ft(&mut self, cx: &mut Context<Self>) {
         let Some(d) = self.desk() else {

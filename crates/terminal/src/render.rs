@@ -204,6 +204,88 @@ impl Frame {
         (occupied > 0).then_some(((row, 0), (row, occupied)))
     }
 
+    /// Find all visible occurrences of `query` as `(row, start_col, end_col)`
+    /// cell spans for smart match highlighting. Caps output at 200 matches.
+    pub fn match_spans(&self, query: &str) -> Vec<(usize, usize, usize)> {
+        self.match_spans_with(query, true)
+    }
+
+    pub fn match_spans_with(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+    ) -> Vec<(usize, usize, usize)> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let needle = if case_sensitive {
+            query.to_owned()
+        } else {
+            query.to_lowercase()
+        };
+        let mut out = Vec::new();
+        let mut text = String::new();
+        let mut cols = Vec::new();
+        for (row, runs) in self.lines.iter().enumerate() {
+            text.clear();
+            cols.clear();
+            let mut x = 0usize;
+            for ch in runs.iter().flat_map(|r| r.text.chars()) {
+                let w = ch.width().unwrap_or(1);
+                cols.push((text.len(), x, w));
+                text.push(ch);
+                x += w;
+            }
+            let total_cols = x;
+            let lower;
+            let hay = if case_sensitive {
+                text.as_str()
+            } else {
+                lower = text.to_lowercase();
+                lower.as_str()
+            };
+            let mut from = 0;
+            while from <= hay.len().saturating_sub(needle.len()) {
+                let Some(rel) = hay[from..].find(&needle) else {
+                    break;
+                };
+                let start_byte = from + rel;
+                let end_byte = start_byte + needle.len();
+                let start_col = if case_sensitive {
+                    cols.binary_search_by_key(&start_byte, |c| c.0)
+                        .ok()
+                        .map(|i| cols[i].1)
+                } else {
+                    let ci = hay[..start_byte].chars().count();
+                    cols.get(ci).map(|c| c.1)
+                };
+                let end_col = if case_sensitive {
+                    if end_byte == text.len() {
+                        Some(total_cols)
+                    } else {
+                        cols.binary_search_by_key(&end_byte, |c| c.0)
+                            .ok()
+                            .map(|i| cols[i].1)
+                    }
+                } else {
+                    let ci = hay[..end_byte].chars().count();
+                    cols.get(ci).map(|c| c.1).or(Some(total_cols))
+                };
+                if let (Some(sc), Some(ec)) = (start_col, end_col)
+                    && ec > sc
+                {
+                    out.push((row, sc, ec));
+                    if out.len() >= 200 {
+                        return out;
+                    }
+                }
+                let advance = hay[start_byte..].chars().next().map_or(1, char::len_utf8);
+                from = start_byte + advance.max(needle.len());
+            }
+        }
+        out
+    }
+
     /// Read all visible rows without changing the terminal's damage history.
     pub fn capture<T: EventListener>(term: &Term<T>, exited: bool) -> Self {
         let mut frame = Self::default();
@@ -475,5 +557,30 @@ mod copy_tests {
             frame.selected_text(l.0, l.1),
             "R   MTK/AIOT/MT8362_8365/AN10"
         );
+    }
+
+    #[test]
+    fn match_spans_handles_ascii_and_wide_chars() {
+        let frame = Frame {
+            lines: vec![
+                vec![super::Run {
+                    text: "git clone foo && echo foo".to_owned(),
+                    fg: 0xffffff,
+                    bg: 0,
+                }],
+                vec![super::Run {
+                    text: "中文 foo 结尾".to_owned(),
+                    fg: 0xffffff,
+                    bg: 0,
+                }],
+            ],
+            wrap_columns: vec![0, 0],
+            ..Frame::default()
+        };
+        assert_eq!(
+            frame.match_spans("foo"),
+            vec![(0, 10, 13), (0, 22, 25), (1, 5, 8)]
+        );
+        assert!(frame.match_spans("").is_empty());
     }
 }

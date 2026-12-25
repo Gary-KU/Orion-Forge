@@ -469,10 +469,79 @@ impl Workspace {
             "Enter"
         };
         let mut actions = div().flex().justify_end().gap_2();
-        for (key, title, shortcut, primary) in [
-            ("escape", "取消", "Esc", false),
-            ("enter", submit, shortcut, true),
-        ] {
+        let line_count = if paste {
+            board::split_commands(&p.value).len()
+        } else {
+            0
+        };
+        actions = actions.child(
+            div()
+                .id("escape")
+                .flex()
+                .items_center()
+                .h(px(32.))
+                .px(px(12.))
+                .gap(px(9.))
+                .cursor_pointer()
+                .rounded(px(5.))
+                .text_color(rgb(skin.secondary))
+                .hover(move |s| s.bg(rgb(skin.hover)).text_color(rgb(skin.primary)))
+                .active(move |s| s.bg(rgb(skin.active)))
+                .child("取消")
+                .child(
+                    div()
+                        .font_family(fonts::mono())
+                        .text_size(px(11.))
+                        .opacity(0.8)
+                        .child("Esc"),
+                )
+                .on_click(cx.listener(|s, _, w, cx| {
+                    w.focus(&s.focus);
+                    s.prompt_key("escape", cx);
+                })),
+        );
+        if paste && line_count >= 2 {
+            actions = actions.child(
+                div()
+                    .id("paste-by-line")
+                    .flex()
+                    .items_center()
+                    .h(px(32.))
+                    .px(px(12.))
+                    .gap(px(6.))
+                    .cursor_pointer()
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(rgba(skin.edge))
+                    .text_color(rgb(skin.primary))
+                    .hover(move |s| s.bg(rgb(skin.hover)))
+                    .active(move |s| s.bg(rgb(skin.active)))
+                    .child(format!("逐行发送 ({line_count})"))
+                    .on_click(cx.listener(|s, click: &gpui::ClickEvent, w, cx| {
+                        if click.click_count() != 1 {
+                            return;
+                        }
+                        w.focus(&s.focus);
+                        if let Some(prompt) = s.prompt.take()
+                            && let Mode::Paste(p) = prompt.mode
+                        {
+                            s.confirm_paste_lines(p, &prompt.value, cx);
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        {
+            let (key, title, shortcut, primary) = (
+                "enter",
+                if paste && line_count >= 2 {
+                    "全部发送"
+                } else {
+                    submit
+                },
+                shortcut,
+                true,
+            );
             let approval = approval.clone();
             actions = actions.child(
                 div()

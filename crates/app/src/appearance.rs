@@ -63,6 +63,7 @@ pub(crate) enum Choice {
     Option(usize),
     Motion(MotionLevel),
     Minimal(bool),
+    Scrim(u8),
     Theme(theme::Theme),
     FontEdit(bool),
     FontCommit(bool),
@@ -260,6 +261,7 @@ impl Workspace {
                     fresh.set_opacity(old.opacity());
                     fresh.chime = old.chime;
                     fresh.minimal_tabs = old.minimal_tabs;
+                    fresh.scrim = old.scrim;
                     let previous = std::mem::replace(&mut s.appearance.backdrop, fresh);
                     discard(&previous, &s.appearance.backdrop, cx);
                     cx.notify();
@@ -344,6 +346,7 @@ impl Workspace {
                 });
             }
             Choice::Minimal(value) => self.appearance.backdrop.minimal_tabs = value,
+            Choice::Scrim(level) => self.appearance.backdrop.scrim = level.min(2),
             Choice::Option(index) => {
                 self.prefs.toggle(index);
             }
@@ -648,6 +651,7 @@ impl Workspace {
         }
         next.chime = a.backdrop.chime;
         next.minimal_tabs = a.backdrop.minimal_tabs;
+        next.scrim = a.backdrop.scrim;
         if let Some((_, initial)) = &a.original {
             discard(&a.backdrop, initial, cx);
         }
@@ -741,8 +745,8 @@ impl Default for Face {
         Self {
             family: 0,
             custom: None,
-            size: 16,
-            height: 21,
+            size: 14,
+            height: 20,
         }
     }
 }

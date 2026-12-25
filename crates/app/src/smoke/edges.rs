@@ -125,6 +125,7 @@ fn at_top(s: &mut Workspace) -> bool {
     }
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn position(s: &mut Workspace) -> (usize, usize, usize) {
     match &mut s.tabs[s.active].content {
         Content::Shell(sh) => {

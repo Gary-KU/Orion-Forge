@@ -5,6 +5,27 @@ use crate::motion::{SESSION_HEADER, SESSION_ROW};
 
 mod search;
 
+fn tab_swatch(tab: &Tab, label: &str, p: theme::Palette) -> u32 {
+    match &tab.content {
+        Content::Shell(sh) if sh.term.serial_log().is_some() => 0xe5a54a,
+        Content::Shell(sh) if sh.desk.is_some() => {
+            const HOST_COLORS: [u32; 6] =
+                [0x3ec6e0, 0xe06c9f, 0x62b6ff, 0x8bd450, 0xb38cff, 0xf29f58];
+            let key = label
+                .split([':', '-', ' ', '/'])
+                .find(|part| !part.is_empty())
+                .unwrap_or(label);
+            let hash = key.bytes().fold(2166136261u32, |h, b| {
+                (h ^ u32::from(b)).wrapping_mul(16777619)
+            });
+            HOST_COLORS[(hash as usize) % HOST_COLORS.len()]
+        }
+        Content::Shell(_) => 0x5ea8c9,
+        Content::Code(_) => p.accent,
+        Content::Graph(_) => p.secondary,
+    }
+}
+
 // Keep the ordinal and glyph in one column. The row still owns its hit
 // target, hover, title truncation and dirty/split indicators. Right-align
 // ordinals so moving across 99/100 cannot shift the icon or title.
@@ -67,9 +88,41 @@ impl Workspace {
     }
     pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.blur_drawer_filter();
+        self.zen_restore = None;
         self.sidebar_hidden = !self.sidebar_hidden && !self.rail.folded_left;
         if !self.sidebar_hidden {
             self.reveal_left();
+        }
+        self.reveal_layout = true;
+        cx.notify();
+    }
+    pub(crate) fn toggle_zen(&mut self, cx: &mut Context<Self>) {
+        self.blur_drawer_filter();
+        if let Some((left, right_tools, shortcut_rail)) = self.zen_restore.take() {
+            self.sidebar_hidden = left;
+            self.right_tools = right_tools;
+            self.shortcut_rail = shortcut_rail;
+            if !left {
+                self.reveal_left();
+            }
+            self.request_right(right_tools || shortcut_rail);
+            self.status = "已恢复侧栏".into();
+        } else {
+            let left = self.sidebar_hidden;
+            let right_tools = self.right_tools;
+            let shortcut_rail = self.shortcut_rail;
+            if left && !right_tools && !shortcut_rail {
+                self.sidebar_hidden = false;
+                self.reveal_left();
+                self.status = "已显示左侧栏".into();
+            } else {
+                self.zen_restore = Some((left, right_tools, shortcut_rail));
+                self.sidebar_hidden = true;
+                self.right_tools = false;
+                self.shortcut_rail = false;
+                self.request_right(false);
+                self.status = "已进入专注模式 · Alt+Z 恢复侧栏".into();
+            }
         }
         self.reveal_layout = true;
         cx.notify();
@@ -304,16 +357,49 @@ impl Workspace {
                     .when(!active, |d| d.hover(move |d| d.bg(rgb(p.hover))))
                     .when(active, |d| d.bg(rgb(p.active)))
                     .when(self.prefs.hide_numbers, |d| {
-                        d.child(icon(mark.glyph, 16., mark.color(p)))
+                        if let Content::Code(_) = &t.content
+                            && let Some(badge) = file_icons::badge_for_name(&t.name)
+                        {
+                            d.child(file_icons::render_badge(badge, 18.))
+                        } else {
+                            d.child(icon(mark.glyph, 16., mark.color(p)))
+                        }
                     })
                     .when(!self.prefs.hide_numbers, |d| {
-                        d.child(session_prefix(
-                            self.tab_names.numbers[i].clone(),
-                            digits,
-                            if active { p.accent } else { p.secondary },
-                            mark.glyph,
-                            mark.color(p),
-                        ))
+                        if let Content::Code(_) = &t.content
+                            && let Some(badge) = file_icons::badge_for_name(&t.name)
+                        {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .w(px(fonts::ordinal_width(digits).round()))
+                                            .flex()
+                                            .justify_end()
+                                            .font_family(fonts::mono())
+                                            .text_size(px(fonts::ORDINAL_SIZE))
+                                            .text_color(rgb(if active {
+                                                p.accent
+                                            } else {
+                                                p.secondary
+                                            }))
+                                            .child(self.tab_names.numbers[i].clone()),
+                                    )
+                                    .child(file_icons::render_badge(badge, 16.)),
+                            )
+                        } else {
+                            d.child(session_prefix(
+                                self.tab_names.numbers[i].clone(),
+                                digits,
+                                if active { p.accent } else { p.secondary },
+                                mark.glyph,
+                                mark.color(p),
+                            ))
+                        }
                     })
                     .child(
                         div()
@@ -1012,6 +1098,16 @@ impl Workspace {
                         .any(|j| self.tabs[j].dirty())
                 },
             );
+            let unseen = !active
+                && !dirty
+                && group.map_or_else(
+                    || matches!(&t.content, Content::Shell(sh) if sh.term.is_dirty()),
+                    |tree| {
+                        tree.leaves().into_iter().flatten().any(|j| {
+                            matches!(&self.tabs[j].content, Content::Shell(sh) if sh.term.is_dirty())
+                        })
+                    },
+                );
             let title = self.tab_names.names[i].clone();
             let ink = if active { p.primary } else { p.secondary };
             let mark = &self.tab_names.marks.rows[i];
@@ -1029,6 +1125,7 @@ impl Workspace {
                         };
                     port.detail(budget - title.as_ref().width() as f32 * 7. - gap)
                 });
+            let swatch = tab_swatch(t, title.as_ref(), p);
             let tab = div()
                 .id(("tab", i))
                 .group("top-tab")
@@ -1043,11 +1140,21 @@ impl Workspace {
                 .rounded(px(R_SM))
                 .items_center()
                 .gap(px(gap))
-                .pl(px(9.))
+                .pl(px(11.))
                 .pr(px(5.))
                 .cursor_pointer()
                 .text_color(rgb(ink))
                 .text_size(px(if compact { 12. } else { 13. }))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .top(px(8.))
+                        .bottom(px(8.))
+                        .w(px(3.))
+                        .rounded_r(px(2.))
+                        .bg(rgba((swatch << 8) | if active { 0xff } else { 0x99 })),
+                )
                 .when(active, |d| {
                     // Keep the 32px close target centered. The top edge replaces
                     // the shadow without adding another element per tab.
@@ -1104,9 +1211,15 @@ impl Workspace {
                     )
                 })
                 .when(show_glyph && group.is_none(), |d| {
-                    d.child(icon(mark.glyph, glyph_size, mark.color(p)))
+                    if let Content::Code(_) = &t.content
+                        && let Some(badge) = file_icons::badge_for_name(&t.name)
+                    {
+                        d.child(file_icons::render_badge(badge, glyph_size + 2.))
+                    } else {
+                        d.child(icon(mark.glyph, glyph_size, mark.color(p)))
+                    }
                 })
-                .when(dirty, |d| {
+                .when(dirty || unseen, |d| {
                     d.child(
                         div()
                             .absolute()
@@ -1114,7 +1227,7 @@ impl Workspace {
                             .right(px(6.))
                             .size(px(5.))
                             .rounded_full()
-                            .bg(rgb(p.accent)),
+                            .bg(rgb(if dirty { p.accent } else { 0x3ec6e0 })),
                     )
                 })
                 .child(

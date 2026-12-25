@@ -52,6 +52,44 @@ fn unwrapped(doc: &Document, line: usize, left: usize, room: usize, tab: usize) 
     row
 }
 
+/// Bounded lookback computing bracket nesting depth just before `target_line`.
+fn bracket_depth_before(doc: &Document, target_line: usize) -> usize {
+    let start = target_line.saturating_sub(240);
+    let mut depth = 0usize;
+    for line in start..target_line {
+        let mut in_str: Option<char> = None;
+        let mut escape = false;
+        let mut prev = '\0';
+        for c in doc.line_chars(line) {
+            if let Some(q) = in_str {
+                if escape {
+                    escape = false;
+                } else if c == '\\' {
+                    escape = true;
+                } else if c == q {
+                    in_str = None;
+                }
+                prev = c;
+                continue;
+            }
+            if c == '/' && prev == '/' {
+                break;
+            }
+            if c == '"' || c == '\'' {
+                in_str = Some(c);
+            } else {
+                match c {
+                    '{' | '(' | '[' => depth = depth.saturating_add(1),
+                    '}' | ')' | ']' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            prev = c;
+        }
+    }
+    depth
+}
+
 impl Editor {
     #[cfg(test)]
     pub(super) fn frame(
@@ -133,6 +171,17 @@ impl Editor {
         let marks = self.colors.gutter(&self.doc);
         let pair_bg = mix(skin.canvas, skin.accent, 96);
         let current_bg = mix(skin.canvas, skin.primary, 8);
+        let light = skin.canvas > 0x808080;
+        let bracket_palette: [u32; 3] = if light {
+            [0x9c6e00, 0x8e35a0, 0x0451a5]
+        } else {
+            [0xffd700, 0xda70d6, 0x179fff]
+        };
+        let mut depth = bracket_depth_before(&self.doc, self.top);
+        let mut depth_line = self.top;
+        let mut in_str: Option<char> = None;
+        let mut line_comment = false;
+        let mut escape = false;
         let mut visual =
             wrapped::Wrap::new(grid, ty).visible(self, if wrap { grid.1.into() } else { 0 });
         let mut cursor = None;
@@ -218,6 +267,14 @@ impl Editor {
             let mut offset = r.start;
             let mut attach = false;
             let mut caret = None;
+            if n != depth_line {
+                // Keep depth aligned across wrapped lines or scrolled jumps.
+                depth = bracket_depth_before(&self.doc, n);
+                depth_line = n;
+                in_str = None;
+                line_comment = false;
+                escape = false;
+            }
             for (text, color) in runs {
                 let normal = skin.ink(color, true);
                 for c in text.chars() {
@@ -226,6 +283,38 @@ impl Editor {
                         caret = Some(x);
                     }
                     offset += 1;
+                    // Track lightweight rainbow bracket nesting depth (skipping strings & // comments).
+                    let mut bracket_tint = None;
+                    if !line_comment {
+                        if let Some(q) = in_str {
+                            if escape {
+                                escape = false;
+                            } else if c == '\\' {
+                                escape = true;
+                            } else if c == q {
+                                in_str = None;
+                            }
+                        } else if c == '"' || c == '\'' {
+                            in_str = Some(c);
+                        } else if c == '/'
+                            && text[..].contains("//")
+                            && color == forge_editor::COMMENT
+                        {
+                            line_comment = true;
+                        } else if color != forge_editor::COMMENT {
+                            match c {
+                                '{' | '(' | '[' => {
+                                    bracket_tint = Some(bracket_palette[depth % 3]);
+                                    depth = depth.saturating_add(1);
+                                }
+                                '}' | ')' | ']' => {
+                                    depth = depth.saturating_sub(1);
+                                    bracket_tint = Some(bracket_palette[depth % 3]);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                     let width = edit_width(c, x, ty.tab_width);
                     if width == 0 {
                         // Never separate a mark from its glyph or attach it
@@ -251,9 +340,9 @@ impl Editor {
                     } else if extra == Some(false) {
                         (skin.primary, skin.active)
                     } else if pair.is_some_and(|(a, b)| a == pos || b == pos) {
-                        (skin.primary, pair_bg)
+                        (bracket_tint.unwrap_or(skin.primary), pair_bg)
                     } else {
-                        (normal, background)
+                        (bracket_tint.unwrap_or(normal), background)
                     };
                     if line.len() == prefixes
                         || line.last().is_none_or(|r| r.fg != fg || r.bg != bg)

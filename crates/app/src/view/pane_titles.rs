@@ -125,14 +125,27 @@ impl Workspace {
             .gap(px(8.))
             .pl(px(11.))
             .text_size(px(12.))
-            .bg(rgb(p.surface))
+            .bg(rgb(if active { p.active } else { p.surface }))
+            .border_t_2()
             .border_b_1()
-            .border_color(rgba(p.hairline))
-            .child(icon(
-                header.glyph,
-                15.,
-                if active { p.accent } else { p.secondary },
-            ))
+            .border_color(rgba(if active {
+                (p.accent << 8) | 0xff
+            } else {
+                p.hairline
+            }))
+            .map(|d| {
+                if matches!(self.tabs[index].content, Content::Code(_))
+                    && let Some(badge) = file_icons::badge_for_name(&self.tabs[index].name)
+                {
+                    d.child(file_icons::render_badge(badge, 16.))
+                } else {
+                    d.child(icon(
+                        header.glyph,
+                        15.,
+                        if active { p.accent } else { p.secondary },
+                    ))
+                }
+            })
             .child(
                 div()
                     .flex_1()

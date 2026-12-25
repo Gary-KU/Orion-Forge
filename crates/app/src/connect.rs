@@ -223,6 +223,8 @@ impl Workspace {
                 self.recents
                     .host(&self.hub.entries, name, &conn.destination);
                 session.desk = Some(Box::new(bridge::Desk::new(conn.destination.clone())));
+                let _ = session.term.enable_session_log();
+                session.term.set_serial_timestamps(true);
                 self.logging.apply(session);
             }
             session.reconnect = reconnect;

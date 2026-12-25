@@ -598,6 +598,22 @@ impl Palette {
                 ]
             }
         };
+        let [storage, r#macro, field] = match self.theme {
+            Theme::ModernDark => [0x569cd6, 0x4fc1ff, 0x9cdcfe],
+            Theme::ModernLight => [0x0000ff, 0x0070c1, 0x001080],
+            Theme::NordNight => [0x81a1c1, 0x88c0d0, 0xa3cbe8],
+            Theme::NordFrost => [0x3b6696, 0x1d6a87, 0x2c567a],
+            Theme::Carbon => [0x6fa8dc, 0x6ec5e9, 0xaad4f5],
+            Theme::Obsidian
+            | Theme::Pine
+            | Theme::Atlantic
+            | Theme::Walnut
+            | Theme::Aubergine
+            | Theme::Graphite => [function, self.accent, self.primary],
+            Theme::Paper | Theme::Porcelain | Theme::Linen | Theme::Rose => {
+                [self.info, self.accent, self.primary]
+            }
+        };
         let rgb = match color {
             0x10151d => self.canvas,
             0xd7dfeb => self.primary,
@@ -606,8 +622,11 @@ impl Palette {
             0x60dfc4 => self.accent,
             0xff826d => self.error,
             0xd4a0ff => keyword,
+            0x569cd6 => storage,
             0x66d8cb => ty,
+            0x4fc1ff => r#macro,
             0x83c5ff => function,
+            0x9cdcfe => field,
             0xaad994 => string,
             0xf3bb87 => number,
             other => other,
@@ -663,7 +682,7 @@ mod tests {
     fn modern_ui_layers_and_actual_lexer_colors_remain_readable() {
         let sample = forge_editor::highlight_for_path(
             Path::new("board.c"),
-            r#"static u32 gpio(17, "on"); // panel"#,
+            r#"return u32 gpio(17, "on"); // panel"#,
         );
         let expected = [
             (
@@ -692,7 +711,7 @@ mod tests {
                     << shift
             };
             let current = channel(16) | channel(8) | channel(0);
-            for (text, ink) in ["// panel", "static", "u32", "gpio", r#""on""#, "17"]
+            for (text, ink) in ["// panel", "return", "u32", "gpio", r#""on""#, "17"]
                 .into_iter()
                 .zip(inks)
             {

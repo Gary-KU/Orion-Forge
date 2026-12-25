@@ -94,6 +94,8 @@ pub(crate) enum Op {
     Paste,
     Clear,
     Timestamps,
+    Broadcast,
+    FindOutput,
     Cut,
     SelectText,
     GotoLine,
@@ -514,6 +516,14 @@ impl Workspace {
                     .into();
                 }
             }
+            Op::FindOutput => {
+                self.close_hub();
+                self.open_term_search(cx);
+            }
+            Op::Broadcast => {
+                self.close_hub();
+                self.toggle_broadcast(cx);
+            }
             Op::Timestamps => {
                 self.close_hub();
                 self.terminal_drag = false;
@@ -523,6 +533,9 @@ impl Workspace {
                 }) = self.tabs.get(self.active)
                 {
                     let enabled = !sh.term.serial_timestamps();
+                    if enabled && sh.term.serial_log().is_none() {
+                        let _ = sh.term.enable_session_log();
+                    }
                     sh.term.set_serial_timestamps(enabled);
                     self.selection = None;
                     self.status = if enabled {

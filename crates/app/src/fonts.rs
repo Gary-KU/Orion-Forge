@@ -170,7 +170,7 @@ mod tests {
         assert_eq!((f.name(), f.size, f.height), ("Consolas", 13, 15));
         assert_eq!(f.cell(), 7.);
         assert_eq!(Face { family: 1, ..f }.cell(), 8.);
-        assert_eq!(Face::default().cell(), 9.);
+        assert_eq!(Face::default().cell(), 8.);
         f.zoom(1);
         assert_eq!((f.cell(), f.height), (8., 16));
         f.zoom(-1);

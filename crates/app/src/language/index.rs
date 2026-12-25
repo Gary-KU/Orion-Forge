@@ -19,7 +19,7 @@ pub(crate) mod agentless;
 pub(crate) mod compdb;
 mod run;
 
-pub(crate) const KERNEL_COMPDB_CMD: &str = r#"if [ ! -f scripts/clang-tools/gen_compile_commands.py ]; then echo "Please cd into kernel directory first (e.g. cd kernel-5.10)"; else python3 scripts/clang-tools/gen_compile_commands.py -o compile_commands.json && if [ "$(wc -c < compile_commands.json)" -le 10 ]; then OBJ=$(find ../out out -maxdepth 6 -type d -name KERNEL_OBJ 2>/dev/null | head -n 1); if [ -n "$OBJ" ]; then echo "Found out-of-tree: $OBJ"; python3 scripts/clang-tools/gen_compile_commands.py -d "$OBJ" -o compile_commands.json; else echo "WARN: compile_commands.json is empty ([]). Rerun with: -d <KERNEL_OBJ_DIR> -o compile_commands.json"; fi; fi; ls -lh compile_commands.json; fi"#;
+pub(crate) const KERNEL_COMPDB_CMD: &str = r#"if [ ! -f scripts/clang-tools/gen_compile_commands.py ]; then echo "Please cd into kernel directory first (e.g. cd kernel-5.10)"; else python3 scripts/clang-tools/gen_compile_commands.py -o compile_commands.json && if [ "$(wc -c < compile_commands.json)" -le 10 ]; then OBJ=$(find ../out out -maxdepth 6 -type d -name KERNEL_OBJ 2>/dev/null | head -n 1); if [ -z "$OBJ" ]; then CFG=$(find build ../out out -maxdepth 4 -type f -name .config 2>/dev/null | head -n 1); [ -n "$CFG" ] && OBJ=$(dirname "$CFG"); fi; if [ -n "$OBJ" ]; then echo "Found out-of-tree: $OBJ"; python3 scripts/clang-tools/gen_compile_commands.py -d "$OBJ" -o compile_commands.json; else echo "WARN: compile_commands.json is empty ([]). Rerun with: -d <OBJ_DIR> -o compile_commands.json"; fi; fi; ls -lh compile_commands.json; fi"#;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Op {

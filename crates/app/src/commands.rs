@@ -2,6 +2,8 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 mod reference;
+pub(crate) mod slash;
+pub(crate) mod suggest;
 const HEADER: &[u8] = b"ForgeTerm/Commands/1\n";
 const FILE: &str = "commands-v1";
 const BAD: &str = "快捷命令文件损坏或版本不兼容，已保留原文件";
@@ -258,6 +260,8 @@ pub(crate) struct Recall {
     pub enabled: bool,
     pub recent: Vec<String>,
     pub pick: usize,
+    pub last_prefix: String,
+    pub engaged: bool,
     pub dismissed: Option<String>,
 }
 impl Recall {
@@ -364,35 +368,149 @@ impl Workspace {
             sh.recall.toggle();
         }
     }
-    pub fn recall_key(&mut self, k: &str) -> bool {
-        if !matches!(k, "tab" | "escape" | "up" | "down") {
+    pub(crate) fn dismiss_autocomplete(&mut self) {
+        if let Some(Content::Shell(sh)) = self.tabs.get_mut(self.active).map(|t| &mut t.content)
+            && let Some(prefix) = sh.prompt_text()
+        {
+            sh.recall.dismissed = Some(prefix);
+            sh.recall.engaged = false;
+            sh.recall.pick = 0;
+        }
+    }
+
+    pub fn suggest_menu(&self) -> Option<suggest::Menu> {
+        if self.prompt.is_some()
+            || self.picker.is_some()
+            || !self.marked.is_empty()
+            || self.welcome.is_some()
+        {
+            return None;
+        }
+        let Content::Shell(sh) = &self.tabs.get(self.active)?.content else {
+            return None;
+        };
+        let cursor = sh.frame.cursor?;
+        let prefix = sh.prompt_text()?;
+        if prefix.is_empty()
+            || prefix.ends_with(' ')
+            || sh.recall.dismissed.as_deref() == Some(prefix.as_str())
+        {
+            return None;
+        }
+        let items = suggest::suggest(&prefix, &sh.recall.recent, sh.recall.enabled);
+        if items.is_empty() {
+            return None;
+        }
+        let is_slash = slash::is_slash_prefix(&prefix);
+        let same_prefix = sh.recall.last_prefix == prefix;
+        let pick = if same_prefix { sh.recall.pick } else { 0 };
+        let engaged = if is_slash {
+            true
+        } else {
+            same_prefix && sh.recall.engaged
+        };
+        let selected = engaged.then(|| pick % items.len());
+        Some(suggest::Menu {
+            prefix,
+            items,
+            selected,
+            cursor,
+        })
+    }
+
+    pub fn accept_suggestion(&mut self, index: usize, execute_slash: bool, cx: &mut Context<Self>) {
+        let Some(menu) = self.suggest_menu() else {
+            return;
+        };
+        let Some(item) = menu.items.get(index) else {
+            return;
+        };
+        if execute_slash && let Some(spec) = slash::find_exact(&item.text) {
+            if let Some(Content::Shell(sh)) = self.tabs.get_mut(self.active).map(|t| &mut t.content)
+            {
+                let erase = vec![0x7f; menu.prefix.chars().count()];
+                let _ = sh.term.send_raw(&erase);
+                sh.recall.dismissed = None;
+                sh.recall.pick = 0;
+                sh.recall.engaged = false;
+                sh.recall.last_prefix.clear();
+            }
+            self.run_slash(spec.action, cx);
+            return;
+        }
+        let Some(Content::Shell(sh)) = self.tabs.get_mut(self.active).map(|t| &mut t.content)
+        else {
+            return;
+        };
+        let sent = if item.is_prefix {
+            sh.term.send(&item.text.as_bytes()[menu.prefix.len()..])
+        } else {
+            let mut payload = vec![0x7f; menu.prefix.chars().count()];
+            payload.extend_from_slice(item.text.as_bytes());
+            sh.term.send_raw(&payload)
+        };
+        if !sent {
+            self.status = "终端忙，未补全".into();
+        }
+        sh.recall.dismissed = Some(item.text.clone());
+        sh.recall.pick = 0;
+        sh.recall.engaged = false;
+        sh.recall.last_prefix.clear();
+    }
+
+    pub fn recall_key(&mut self, k: &str, cx: &mut Context<Self>) -> bool {
+        if !matches!(k, "tab" | "escape" | "up" | "down" | "enter") {
+            return false;
+        }
+        let Some(menu) = self.suggest_menu() else {
+            return false;
+        };
+        let is_slash = slash::is_slash_prefix(&menu.prefix);
+        // Never hijack ↑ when the user hasn't actively engaged a regular popup;
+        // let ↑ go straight to native Bash history!
+        if k == "up" && menu.selected.is_none() {
+            return false;
+        }
+        if k == "enter" {
+            if is_slash {
+                self.accept_suggestion(menu.selected.unwrap_or(0), true, cx);
+                return true;
+            }
+            if let Some(sel) = menu.selected {
+                self.accept_suggestion(sel, false, cx);
+                return true;
+            }
             return false;
         }
         let Some(Content::Shell(sh)) = self.tabs.get_mut(self.active).map(|t| &mut t.content)
         else {
             return false;
         };
-        let Some((prefix, suggestion)) = sh.candidate() else {
-            return false;
-        };
         match k {
-            "escape" => sh.recall.dismissed = Some(prefix),
-            "tab" => {
-                if !sh.term.send(&suggestion.as_bytes()[prefix.len()..]) {
-                    self.status = "终端忙，未补全".into();
-                }
-                sh.recall.dismissed = Some(prefix);
+            "escape" => {
+                sh.recall.dismissed = Some(menu.prefix);
+                sh.recall.engaged = false;
+                sh.recall.pick = 0;
             }
-            _ => {
-                let n = sh
-                    .recall
-                    .recent
-                    .iter()
-                    .filter(|s| s.starts_with(&prefix) && s.len() > prefix.len())
-                    .count()
-                    .max(1);
-                sh.recall.pick = (sh.recall.pick + if k == "up" { n - 1 } else { 1 }) % n;
+            "tab" => self.accept_suggestion(menu.selected.unwrap_or(0), false, cx),
+            "down" => {
+                let n = menu.items.len().max(1);
+                let next = match menu.selected {
+                    None => 0,
+                    Some(cur) => (cur + 1) % n,
+                };
+                sh.recall.last_prefix = menu.prefix;
+                sh.recall.engaged = true;
+                sh.recall.pick = next;
             }
+            "up" => {
+                let n = menu.items.len().max(1);
+                let cur = menu.selected.unwrap_or(0);
+                sh.recall.last_prefix = menu.prefix;
+                sh.recall.engaged = true;
+                sh.recall.pick = (cur + n - 1) % n;
+            }
+            _ => return false,
         }
         true
     }
@@ -541,6 +659,7 @@ impl Workspace {
         {
             let on = sh.recall.enabled;
             let id = Rc::downgrade(&sh.id);
+            let scrolled_cmds = sh.term.scan_commands(40);
             side = side
                 .child(
                     div()
@@ -569,6 +688,9 @@ impl Workspace {
                             let cmd = line.clone();
                             div()
                                 .id(("recall", i))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
                                 .cursor_pointer()
                                 .py_1()
                                 .px_1()
@@ -578,6 +700,13 @@ impl Workspace {
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .overflow_hidden()
+                                .child(
+                                    div()
+                                        .size(px(5.))
+                                        .flex_none()
+                                        .rounded_full()
+                                        .bg(rgb(0x5da9f6)),
+                                )
                                 .child(cmd.clone())
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     if s.prompt.is_none()
@@ -592,7 +721,65 @@ impl Workspace {
                                     }
                                     cx.notify();
                                 }))
-                        })),
+                        }))
+                        .when(!scrolled_cmds.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .border_t_1()
+                                    .border_color(rgba(p.hairline))
+                                    .mt_2()
+                                    .pt_2()
+                                    .pb_1()
+                                    .child(label("输出中的命令 · 点击定位")),
+                            )
+                            .children(
+                                scrolled_cmds
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(i, (raw, cmd))| {
+                                        let id = id.clone();
+                                        div()
+                                            .id(("scroll-cmd", i))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .cursor_pointer()
+                                            .py_1()
+                                            .px_1()
+                                            .rounded(px(4.))
+                                            .hover(move |d| d.bg(rgb(p.hover)))
+                                            .font_family(fonts::mono())
+                                            .text_size(px(12.))
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .overflow_hidden()
+                                            .child(
+                                                div()
+                                                    .size(px(5.))
+                                                    .flex_none()
+                                                    .rounded_full()
+                                                    .bg(rgb(p.accent)),
+                                            )
+                                            .child(cmd.clone())
+                                            .on_click(cx.listener(move |s, _, w, cx| {
+                                                w.focus(&s.focus);
+                                                if s.prompt.is_none()
+                                                    && s.picker.is_none()
+                                                    && let Some(Content::Shell(sh)) = s
+                                                        .tabs
+                                                        .get_mut(s.active)
+                                                        .map(|t| &mut t.content)
+                                                    && id.ptr_eq(&Rc::downgrade(&sh.id))
+                                                    && sh.term.scroll_to_raw_line(raw)
+                                                {
+                                                    s.selection = None;
+                                                    s.status = format!("已定位命令：{cmd}");
+                                                }
+                                                cx.notify();
+                                            }))
+                                    }),
+                            )
+                        }),
                 );
         } else {
             side = side

@@ -669,11 +669,25 @@ impl Workspace {
                                     .cursor_pointer()
                                     .when(current, |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
                                     .hover(move |d| d.bg(rgb(p.hover)))
-                                    .child(icon(
-                                        if item.is_dir { "folder" } else { "file" },
-                                        16.,
-                                        if current { p.accent } else { p.secondary },
-                                    ))
+                                    .map(|d| {
+                                        if item.is_dir {
+                                            d.child(icon(
+                                                "folder",
+                                                16.,
+                                                if current { p.accent } else { 0xdcb67a },
+                                            ))
+                                        } else if let Some(badge) =
+                                            file_icons::badge_for_name(&item.name)
+                                        {
+                                            d.child(file_icons::render_badge(badge, 18.))
+                                        } else {
+                                            d.child(icon(
+                                                "file",
+                                                16.,
+                                                if current { p.accent } else { p.secondary },
+                                            ))
+                                        }
+                                    })
                                     .child(
                                         div()
                                             .min_w_0()

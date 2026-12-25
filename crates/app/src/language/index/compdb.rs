@@ -99,6 +99,7 @@ else\n\
   python3 scripts/clang-tools/gen_compile_commands.py -o compile_commands.json >/dev/null 2>&1 || true\n\
   if [ ! -s compile_commands.json ] || [ \"$(wc -c < compile_commands.json)\" -le 10 ]; then\n\
     OBJ=$(find ../out out -maxdepth 6 -type d -name KERNEL_OBJ 2>/dev/null | head -n 1)\n\
+    if [ -z \"$OBJ\" ]; then CFG=$(find build ../out out -maxdepth 4 -type f -name .config 2>/dev/null | head -n 1); [ -n \"$CFG\" ] && OBJ=$(dirname \"$CFG\"); fi\n\
     if [ -z \"$OBJ\" ]; then echo 'ERR:NO_OBJ'; exit 3; fi\n\
     echo \"OBJ=$OBJ\"\n\
     python3 scripts/clang-tools/gen_compile_commands.py -d \"$OBJ\" -o compile_commands.json >/dev/null 2>&1 || {{ echo 'ERR:GEN_FAIL'; exit 4; }}\n\

@@ -22,11 +22,14 @@ use crate::theme::Palette;
 mod chrome;
 mod dialogs;
 mod explorer;
+mod file_icons;
 pub(crate) mod gallery;
 mod graph;
 pub(crate) mod labels;
 pub(crate) mod lanes;
 pub(crate) mod minimap;
+mod overlays;
+pub(crate) use overlays::TermSearch;
 mod pane_titles;
 mod panes;
 mod rail;
@@ -528,6 +531,32 @@ impl Workspace {
         // The paint callback needs only these two terminal fields. Release
         // the snapshot now so the next render can update it in place.
         let (cursor_at, exited) = (frame.cursor, frame.exited);
+        let smart_matches = if terminal
+            && active
+            && let Some((a, b)) = selection
+            && a.0 == b.0
+            && a.1 != b.1
+        {
+            let needle = frame.selected_text(a, b);
+            let trimmed = needle.trim();
+            if trimmed.chars().count() >= 2 && trimmed.len() <= 64 && !trimmed.contains('\n') {
+                frame
+                    .match_spans(trimmed)
+                    .into_iter()
+                    .filter(|&(row, sc, ec)| !(row == a.0 && sc >= a.1 && ec <= b.1))
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        let search_matches =
+            if terminal && active && self.term_search.open && !self.term_search.query.is_empty() {
+                frame.match_spans_with(&self.term_search.query, self.term_search.case_sensitive)
+            } else {
+                Vec::new()
+            };
         let number_rows = frame.lines.len();
         let number_range = if terminal && self.prefs.terminal_numbers && prefix_width > 0. {
             match self.tabs.get(index).map(|tab| &tab.content) {
@@ -593,6 +622,35 @@ impl Workspace {
                             rgba((skin.accent << 8) | 0xb0),
                         ));
                     }
+                    if terminal && active && !search_matches.is_empty() {
+                        for &(row, sc, ec) in &search_matches {
+                            let mx = left + sc as f32 * cell;
+                            let my = top + height * row as f32;
+                            let mw = (ec - sc) as f32 * cell;
+                            w.paint_quad(fill(box_at(mx, my, mw, height), rgba(0xe5a54a44)));
+                            w.paint_quad(fill(
+                                box_at(mx, my + height - 1.5, mw, 1.5),
+                                rgba(0xe5a54acc),
+                            ));
+                        }
+                    }
+                    if terminal && active && !smart_matches.is_empty() {
+                        let fill_alpha = if skin.canvas > 0x808080 { 0x24 } else { 0x2e };
+                        let line_alpha = if skin.canvas > 0x808080 { 0x60 } else { 0x78 };
+                        for &(row, sc, ec) in &smart_matches {
+                            let mx = left + sc as f32 * cell;
+                            let my = top + height * row as f32;
+                            let mw = (ec - sc) as f32 * cell;
+                            w.paint_quad(fill(
+                                box_at(mx, my, mw, height),
+                                rgba((skin.accent << 8) | fill_alpha),
+                            ));
+                            w.paint_quad(fill(
+                                box_at(mx, my + height - 1., mw, 1.),
+                                rgba((skin.accent << 8) | line_alpha),
+                            ));
+                        }
+                    }
                     let mut cache = shapes.borrow_mut();
                     cache.begin(w.scale_factor());
                     #[cfg(windows)]
@@ -616,6 +674,12 @@ impl Workspace {
                         }
                     }
                     if let Some(frame) = code {
+                        let guide_color = if skin.canvas > 0x808080 {
+                            rgba(0x00000018)
+                        } else {
+                            rgba(0xffffff18)
+                        };
+                        let tab_step = 4usize;
                         for (i, line) in frame.lines.iter().enumerate() {
                             let y = top + height * i as f32;
                             if stamp_width > 0.
@@ -631,8 +695,29 @@ impl Workspace {
                                 );
                             }
                             let mut x = left;
-                            for run in line {
+                            let mut leading_spaces = 0usize;
+                            let mut gutter_cells = 0usize;
+                            let mut counting_indent = true;
+                            for (ri, run) in line.iter().enumerate() {
                                 let width = columns(&run.text, usize::MAX) as f32 * cell;
+                                if ri == 0 && !run.text.is_empty() {
+                                    // Skip gutter line-number / breakpoint run.
+                                    gutter_cells = columns(&run.text, usize::MAX);
+                                } else if ri == 1 && run.text == "▎" {
+                                    gutter_cells += 1;
+                                } else if counting_indent {
+                                    for ch in run.text.chars() {
+                                        if ch == ' ' {
+                                            leading_spaces += 1;
+                                        } else if ch == '\t' {
+                                            leading_spaces +=
+                                                tab_step - (leading_spaces % tab_step);
+                                        } else {
+                                            counting_indent = false;
+                                            break;
+                                        }
+                                    }
+                                }
                                 if run.bg != skin.canvas {
                                     w.paint_quad(fill(box_at(x, y, width, height), rgb(run.bg)));
                                 }
@@ -672,6 +757,14 @@ impl Workspace {
                                     cx,
                                 );
                                 x += width;
+                            }
+                            if gutter_cells > 0 && leading_spaces > tab_step {
+                                let mut guide = tab_step;
+                                while guide < leading_spaces {
+                                    let gx = left + (gutter_cells + guide) as f32 * cell;
+                                    w.paint_quad(fill(box_at(gx, y, 1., height), guide_color));
+                                    guide += tab_step;
+                                }
                             }
                         }
                     }
@@ -1418,6 +1511,9 @@ impl Render for Workspace {
                                                                     .object_fit(ObjectFit::Cover),
                                                             ),
                                                     )
+                                                    .when(!self.tabs.is_empty(), |d| {
+                                                        d.child(self.wallpaper_scrim())
+                                                    })
                                                 },
                                             )
                                             .when_some(sky, |d, layer| d.child(layer))
@@ -1431,43 +1527,29 @@ impl Render for Workspace {
                                                 ))
                                             })
                                             .children(mosaic.lines.into_iter().map(
-                                                |(drag, line)| {
-                                                    let mut hit = line;
-                                                    let mut strip = line;
-                                                    strip.origin = point(px(0.), px(0.));
-                                                    if drag.down {
-                                                        hit.origin.y -= px(3.);
-                                                        hit.size.height += px(6.);
-                                                        strip.origin.y = px(3.);
-                                                    } else {
-                                                        hit.origin.x -= px(3.);
-                                                        hit.size.width += px(6.);
-                                                        strip.origin.x = px(3.);
-                                                    }
-                                                    pane_at(hit)
-                                                        .occlude()
-                                                        .cursor(if drag.down {
-                                                            CursorStyle::ResizeUpDown
-                                                        } else {
-                                                            CursorStyle::ResizeLeftRight
-                                                        })
-                                                        .child(
-                                                            pane_at(strip).bg(rgba(skin.hairline)),
-                                                        )
-                                                        .on_mouse_down(
-                                                            MouseButton::Left,
-                                                            cx.listener(move |s, _, _, cx| {
-                                                                if s.prompt.is_none()
-                                                                    && s.picker.is_none()
-                                                                {
-                                                                    s.divider_drag = Some(drag);
-                                                                    cx.notify();
-                                                                }
-                                                                cx.stop_propagation();
-                                                            }),
-                                                        )
-                                                },
+                                                |(drag, line)| self.divider_line(drag, line, cx),
                                             ))
+                                            .when_some(
+                                                self.broadcast_banner(active_bounds, room, cx),
+                                                |d, el| d.child(el),
+                                            )
+                                            .when_some(
+                                                self.term_search_bar(active_bounds, room, cx),
+                                                |d, el| d.child(el),
+                                            )
+                                            .when_some(
+                                                self.scroll_to_bottom_pill(active_bounds, room, cx),
+                                                |d, el| d.child(el),
+                                            )
+                                            .when_some(
+                                                self.autocomplete_popup(
+                                                    active_bounds,
+                                                    room,
+                                                    self.face(self.active),
+                                                    cx,
+                                                ),
+                                                |d, el| d.child(el),
+                                            )
                                             .when_some(
                                                 self.jump_hint_banner(
                                                     active_bounds,
@@ -1478,95 +1560,14 @@ impl Render for Workspace {
                                                 |d, el| d.child(el),
                                             )
                                             .when(code_active && self.minimap_hidden, |d| {
-                                                let top = f32::from(active_bounds.origin.y) + 10.;
-                                                let right = (room
-                                                    - f32::from(active_bounds.right()))
-                                                .max(0.)
-                                                    + 6.;
-                                                d.child(
-                                                    div()
-                                                        .id("minimap-restore")
-                                                        .absolute()
-                                                        .top(px(top))
-                                                        .right(px(right))
-                                                        .w(px(22.))
-                                                        .h(px(28.))
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .rounded(px(R_SM))
-                                                        .bg(rgba((skin.elevated << 8) | 0xcc))
-                                                        .border_1()
-                                                        .border_color(rgba(skin.hairline))
-                                                        .cursor_pointer()
-                                                        .hover(move |h| {
-                                                            h.bg(rgb(skin.hover))
-                                                                .border_color(rgba(skin.edge))
-                                                        })
-                                                        .child(crate::icons::icon(
-                                                            "panel",
-                                                            13.,
-                                                            skin.secondary,
-                                                        ))
-                                                        .on_click(cx.listener(|s, _, w, cx| {
-                                                            w.focus(&s.focus);
-                                                            s.toggle_minimap(cx);
-                                                        })),
-                                                )
+                                                d.child(self.minimap_restore_button(
+                                                    active_bounds,
+                                                    room,
+                                                    cx,
+                                                ))
                                             })
                                             .when_some(self.divider_drag, |d, drag| {
-                                                d.child(
-                                                    div()
-                                                        .absolute()
-                                                        .inset_0()
-                                                        .occlude()
-                                                        .cursor(if drag.down {
-                                                            CursorStyle::ResizeUpDown
-                                                        } else {
-                                                            CursorStyle::ResizeLeftRight
-                                                        })
-                                                        .on_mouse_move(cx.listener(
-                                                            move |s, e: &MouseMoveEvent, _, cx| {
-                                                                if e.dragging() {
-                                                                    let coord = if drag.down {
-                                                                        f32::from(e.position.y)
-                                                                            - TOP
-                                                                    } else {
-                                                                        f32::from(e.position.x)
-                                                                            - rail
-                                                                    };
-                                                                    if let Some(t) = &mut s.split {
-                                                                        t.set_ratio(
-                                                                            drag.id,
-                                                                            ((coord - drag.start)
-                                                                                * 100.
-                                                                                / drag.span.max(1.))
-                                                                            .round()
-                                                                                as i16,
-                                                                        );
-                                                                        s.reveal_layout = true;
-                                                                    }
-                                                                } else {
-                                                                    s.divider_drag = None;
-                                                                }
-                                                                cx.notify();
-                                                            },
-                                                        ))
-                                                        .on_mouse_up(
-                                                            MouseButton::Left,
-                                                            cx.listener(|s, _, _, cx| {
-                                                                s.divider_drag = None;
-                                                                cx.notify();
-                                                            }),
-                                                        )
-                                                        .on_mouse_up_out(
-                                                            MouseButton::Left,
-                                                            cx.listener(|s, _, _, cx| {
-                                                                s.divider_drag = None;
-                                                                cx.notify();
-                                                            }),
-                                                        ),
-                                                )
+                                                d.child(self.divider_drag_overlay(drag, rail, cx))
                                             })
                                             .children(overlay),
                                     )

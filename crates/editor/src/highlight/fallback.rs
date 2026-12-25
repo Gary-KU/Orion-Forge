@@ -1,6 +1,9 @@
 //! Stateless fallback for visible line fragments. No parsing across lines:
 //! block comments, here-documents and fences only affect their own line.
-use super::{COMMENT, FUNCTION, KEYWORD, NUMBER, STRING, TEXT, TYPE, highlight, lex, quoted_len};
+use super::{
+    COMMENT, FIELD, FUNCTION, KEYWORD, MACRO, NUMBER, STORAGE, STRING, TEXT, TYPE, highlight, lex,
+    quoted_len,
+};
 use std::path::Path;
 
 mod linux;
@@ -170,6 +173,15 @@ fn code(mode: Mode, before: &str, leading: bool, s: &str, c: char) -> (usize, u3
         if let Some(rest) = s.strip_prefix("/*") {
             return (rest.find("*/").map_or(s.len(), |i| i + 4), COMMENT);
         }
+        // Color likely continuation lines of Linux kernel multi-line /* ... */ comments
+        // without miscoloring pointer dereference assignments like `*ptr = 1;`.
+        if leading
+            && (s.starts_with("*/")
+                || s == "*"
+                || (s.starts_with("* ") && !s.contains('=') && !s.trim_end().ends_with(';')))
+        {
+            return (s.len(), COMMENT);
+        }
         if leading && c == '#' {
             let rest = s[1..].trim_start();
             let end = span(rest, name);
@@ -233,11 +245,11 @@ fn code(mode: Mode, before: &str, leading: bool, s: &str, c: char) -> (usize, u3
         }
     } else {
         match word {
-            "auto" | "break" | "case" | "const" | "continue" | "default" | "do" | "else"
-            | "enum" | "extern" | "for" | "goto" | "if" | "inline" | "register" | "restrict"
-            | "return" | "sizeof" | "static" | "struct" | "switch" | "typedef" | "union"
-            | "volatile" | "while" | "_Atomic" | "defined" | "__init" | "__exit"
-            | "__always_inline" | "__attribute__" => KEYWORD,
+            "break" | "case" | "continue" | "default" | "do" | "else" | "for" | "goto" | "if"
+            | "return" | "switch" | "while" => KEYWORD,
+            "auto" | "const" | "enum" | "extern" | "inline" | "register" | "restrict"
+            | "sizeof" | "static" | "struct" | "typedef" | "union" | "volatile" | "_Atomic"
+            | "defined" | "__init" | "__exit" | "__always_inline" | "__attribute__" => STORAGE,
             "alignas" | "alignof" | "catch" | "class" | "concept" | "constexpr" | "consteval"
             | "constinit" | "co_await" | "co_return" | "co_yield" | "delete" | "explicit"
             | "final" | "friend" | "mutable" | "namespace" | "new" | "noexcept" | "operator"
@@ -251,15 +263,23 @@ fn code(mode: Mode, before: &str, leading: bool, s: &str, c: char) -> (usize, u3
             "bool" | "char" | "double" | "float" | "int" | "long" | "short" | "signed"
             | "unsigned" | "void" | "_Bool" | "u8" | "u16" | "u32" | "u64" | "s8" | "s16"
             | "s32" | "s64" | "__iomem" | "__user" | "__be16" | "__be32" | "__be64" | "__le16"
-            | "__le32" | "__le64" => TYPE,
+            | "__le32" | "__le64" | "__u8" | "__u16" | "__u32" | "__u64" | "__s8" | "__s16"
+            | "__s32" | "__s64" => TYPE,
             _ if matches!(
                 directive(before),
                 Some("define" | "undef" | "ifdef" | "ifndef")
             ) =>
             {
-                TYPE
+                MACRO
             }
             _ if word.ends_with("_t") || rest.starts_with("::") => TYPE,
+            _ if {
+                let tail = before.trim_end();
+                (tail.ends_with("->") || tail.ends_with('.')) && !rest.trim_start().starts_with('(')
+            } =>
+            {
+                FIELD
+            }
             _ => identifier(word, rest),
         }
     };
@@ -273,6 +293,13 @@ fn directive(before: &str) -> Option<&str> {
 fn identifier(word: &str, tail: &str) -> u32 {
     if tail.trim_start().starts_with('(') {
         FUNCTION
+    } else if word.len() >= 2
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        && word.as_bytes()[0].is_ascii_uppercase()
+    {
+        MACRO
     } else if word.starts_with(char::is_uppercase) {
         TYPE
     } else {

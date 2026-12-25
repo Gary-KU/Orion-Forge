@@ -5,11 +5,14 @@ pub use fallback::highlight_for_path;
 
 pub(super) const TEXT: u32 = 0xd7dfeb;
 pub(super) const KEYWORD: u32 = 0xd4a0ff;
+pub(super) const STORAGE: u32 = 0x569cd6;
 pub(super) const TYPE: u32 = 0x66d8cb;
+pub(super) const MACRO: u32 = 0x4fc1ff;
 pub(super) const FUNCTION: u32 = 0x83c5ff;
+pub(super) const FIELD: u32 = 0x9cdcfe;
 pub(super) const STRING: u32 = 0xaad994;
 pub(super) const NUMBER: u32 = 0xf3bb87;
-pub(super) const COMMENT: u32 = 0x8298ad;
+pub const COMMENT: u32 = 0x8298ad;
 
 fn word_color(word: &str, tail: &str) -> u32 {
     match word {

@@ -172,18 +172,32 @@ impl Workspace {
         let p = self.theme.palette();
         let flags = self.prefs.flags();
         let simple = self.appearance.backdrop.minimal_tabs;
+        let scrim = self.appearance.backdrop.scrim;
         let h = if compact { 39. } else { 53. };
-        let mut area = group(p).child(
-            div()
-                .flex()
-                .items_center()
-                .px(px(14.))
-                .h(px(h))
-                .gap_2()
-                .child(div().flex_1().child("标签栏样式"))
-                .child(self.chip(35, "圆角滑轨", !simple, Choice::Minimal(false), cx))
-                .child(self.chip(36, "极简线条", simple, Choice::Minimal(true), cx)),
-        );
+        let mut area = group(p)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .px(px(14.))
+                    .h(px(h))
+                    .gap_2()
+                    .child(div().flex_1().child("标签栏样式"))
+                    .child(self.chip(35, "圆角滑轨", !simple, Choice::Minimal(false), cx))
+                    .child(self.chip(36, "极简线条", simple, Choice::Minimal(true), cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .px(px(14.))
+                    .h(px(h))
+                    .gap_2()
+                    .child(div().flex_1().child("壁纸遮罩"))
+                    .child(self.chip(37, "清透", scrim == 1, Choice::Scrim(1), cx))
+                    .child(self.chip(38, "均衡", scrim == 0, Choice::Scrim(0), cx))
+                    .child(self.chip(39, "护眼", scrim == 2, Choice::Scrim(2), cx)),
+            );
         let motion = self.motion_row(h, cx);
         let toggle = |i: usize, name: &'static str, hint: &'static str| {
             let enabled = flags[i] ^ matches!(i, 0 | 1 | 4);

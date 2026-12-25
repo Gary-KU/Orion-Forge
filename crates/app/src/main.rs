@@ -223,6 +223,9 @@ struct Workspace {
     rail: view::Rail,
     right_tools: bool,
     shortcut_rail: bool,
+    zen_restore: Option<(bool, bool, bool)>,
+    broadcast_input: bool,
+    term_search: view::TermSearch,
     file_worker: files::Worker,
     debugger: debug::Debugger,
     language_worker: language::Worker,
@@ -369,6 +372,7 @@ impl Workspace {
     fn select(&mut self, index: usize) {
         if index != self.active {
             self.stop_tail();
+            self.dismiss_autocomplete();
         }
         self.board.scroll = None;
         self.bars.hide();
@@ -1168,6 +1172,9 @@ fn main() {
                             rail: view::Rail::default(),
                             right_tools,
                             shortcut_rail: !right_tools,
+                            zen_restore: None,
+                            broadcast_input: false,
+                            term_search: view::TermSearch::default(),
                             welcome: (launch.show && !workbench).then(|| {
                                 welcome::Guide::new(powershell, false).with_right(right_tools)
                             }),
@@ -1241,6 +1248,7 @@ fn main() {
                             cx.observe_window_activation(window, |s, w, _| {
                                 if !w.is_window_active() {
                                     s.bars.hide();
+                                    s.dismiss_autocomplete();
                                 }
                             })
                             .detach();

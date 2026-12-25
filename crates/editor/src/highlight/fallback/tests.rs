@@ -26,7 +26,7 @@ fn embedded_c_and_cpp() {
         "board.c",
         "volatile uint32_t mask = readl(0x1FUL); // 寄存器",
         &[
-            ("volatile", KEYWORD),
+            ("volatile", STORAGE),
             ("uint32_t", TYPE),
             ("readl", FUNCTION),
             ("0x1FUL", NUMBER),
@@ -154,15 +154,15 @@ fn kernel_headers_macros_and_fdt_preprocessing() {
         check(
             file,
             "# define rk_gpio(x) ((u32)(x))",
-            &[("# define", KEYWORD), ("rk_gpio", TYPE), ("u32", TYPE)],
+            &[("# define", KEYWORD), ("rk_gpio", MACRO), ("u32", TYPE)],
         );
         check(
             file,
             "#if defined(CONFIG_ARCH_ROCKCHIP)",
             &[
                 ("#if", KEYWORD),
-                ("defined", KEYWORD),
-                ("CONFIG_ARCH_ROCKCHIP", TYPE),
+                ("defined", STORAGE),
+                ("CONFIG_ARCH_ROCKCHIP", MACRO),
             ],
         );
     }
@@ -170,6 +170,27 @@ fn kernel_headers_macros_and_fdt_preprocessing() {
         "board.c",
         "void __iomem *base = devm_ioremap_resource(dev, res);",
         &[("__iomem", TYPE), ("devm_ioremap_resource", FUNCTION)],
+    );
+    check(
+        "ali14xx.c",
+        "outReg(regTab[i].reg1, drive->name, ALI_NUM_PORTS, (__u32)val);",
+        &[
+            ("outReg", FUNCTION),
+            ("reg1", FIELD),
+            ("name", FIELD),
+            ("ALI_NUM_PORTS", MACRO),
+            ("__u32", TYPE),
+        ],
+    );
+    check(
+        "ali14xx.c",
+        " * Auto-detect the IDE controller port.",
+        &[("* Auto-detect the IDE controller port.", COMMENT)],
+    );
+    assert!(
+        !highlight_for_path(Path::new("ali14xx.c"), "*ptr = val;")
+            .iter()
+            .any(|(_, c)| *c == COMMENT)
     );
     for file in ["rk3566.dts", "rk356x.dtsi", "panel.DTSO"] {
         check(

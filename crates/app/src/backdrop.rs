@@ -65,6 +65,8 @@ pub struct Backdrop {
     hour: Option<crate::landscape::Hour>,
     pub chime: bool,
     pub minimal_tabs: bool,
+    /// Wallpaper text readability veil: 0 = 均衡 (default), 1 = 清透, 2 = 护眼.
+    pub scrim: u8,
 }
 
 #[cfg(windows)]
@@ -282,6 +284,26 @@ fn decode(
 }
 
 // Verify the complete record before touching the selected file. In particular,
+fn parse_with_scrim(bytes: &[u8]) -> Result<(Option<Source>, u8, bool, bool, u8), String> {
+    let body = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|s| s.strip_prefix(MAGIC))
+        .ok_or(INVALID)?;
+    let (flags, rest) = body.split_once('\n').ok_or(INVALID)?;
+    let (clean_flags, scrim) = if let Some(prefix) = flags.strip_suffix(":scrim=1") {
+        (prefix, 1)
+    } else if let Some(prefix) = flags.strip_suffix(":scrim=2") {
+        (prefix, 2)
+    } else if let Some(prefix) = flags.strip_suffix(":scrim=0") {
+        (prefix, 0)
+    } else {
+        (flags, 0)
+    };
+    let normalized = format!("{MAGIC}{clean_flags}\n{rest}");
+    let (source, opacity, chime, minimal_tabs) = parse(normalized.as_bytes())?;
+    Ok((source, opacity, chime, minimal_tabs, scrim))
+}
+
 // saving a replacement must never need to open the old (possibly missing) path.
 fn parse(bytes: &[u8]) -> Result<(Option<Source>, u8, bool, bool), String> {
     let body = std::str::from_utf8(bytes)
@@ -387,7 +409,7 @@ impl Backdrop {
         let Some(raw) = layout::read_bytes(&path)? else {
             return Ok(Self::default());
         };
-        let (source, opacity, chime, minimal_tabs) = parse(&raw)?;
+        let (source, opacity, chime, minimal_tabs, scrim) = parse_with_scrim(&raw)?;
         let mut background = match source {
             Some(Source::File(path)) => match Self::open(&path, opacity, &|| false) {
                 Ok(selected) => selected,
@@ -403,6 +425,7 @@ impl Backdrop {
         background.opacity = opacity;
         background.chime = chime;
         background.minimal_tabs = minimal_tabs;
+        background.scrim = scrim;
         Ok(background)
     }
 
@@ -415,22 +438,30 @@ impl Backdrop {
         let _guard = layout::lock(dir, true)?;
         let before = layout::read_bytes(&dir.join(FILE))?;
         if let Some(bytes) = &before {
-            parse(bytes)?;
-        } else if self.source.is_none() && !self.chime && !self.minimal_tabs {
+            parse_with_scrim(bytes)?;
+        } else if self.source.is_none() && !self.chime && !self.minimal_tabs && self.scrim == 0 {
             return Ok(());
         }
         let sound = u8::from(self.chime);
         let style = if self.minimal_tabs { ":minimal" } else { "" };
+        let veil = match self.scrim {
+            1 => ":scrim=1",
+            2 => ":scrim=2",
+            _ => "",
+        };
         let data = match &self.source {
             Some(Source::File(path)) => format!(
-                "{MAGIC}{sound}{style}\n{}\n{}",
+                "{MAGIC}{sound}{style}{veil}\n{}\n{}",
                 self.opacity,
                 path.to_str().ok_or(LOCAL)?
             ),
             Some(Source::Landscape(index)) => {
-                format!("{MAGIC}{sound}{style}\n{}\nlandscape:{index}", self.opacity)
+                format!(
+                    "{MAGIC}{sound}{style}{veil}\n{}\nlandscape:{index}",
+                    self.opacity
+                )
             }
-            None => format!("{MAGIC}{sound}{style}\noff"),
+            None => format!("{MAGIC}{sound}{style}{veil}\noff"),
         };
         if before.as_deref() == Some(data.as_bytes()) {
             return Ok(());

@@ -256,7 +256,7 @@ mod tests {
             right.grid(appearance::Typography::default().terminal),
             (90, 23)
         );
-        assert_eq!(right.grid(appearance::Face::default()), (80, 20));
+        assert_eq!(right.grid(appearance::Face::default()), (90, 21));
         assert_eq!(right.grid(appearance::Face::COMPACT), (102, 28));
         assert_eq!(right.divider, Some(box_at(748., 0., 1., 444.)));
         assert_eq!(

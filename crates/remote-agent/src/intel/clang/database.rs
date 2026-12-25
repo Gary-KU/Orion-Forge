@@ -30,25 +30,24 @@ struct Entry {
 
 impl Entry {
     fn rank(&self, root: &Path, source: &Path, lang: &str) -> u8 {
-        if !self.directory.starts_with(root) || !absolute(&self.directory) {
+        if !absolute(&self.directory) {
             return 0;
         }
-        let path = self.directory.join(&self.file);
+        let raw = if absolute(&self.file) {
+            self.file.clone()
+        } else {
+            self.directory.join(&self.file)
+        };
+        let path = normalize_lexical(&raw);
         if !path.starts_with(root) || !absolute(&path) {
             return 0;
         }
         if path == source {
             return 4;
         }
-        // Kernel headers usually have no entry. Borrow flags from a nearby
-        // translation unit of the same language, never another project's.
-        if !source.extension().is_some_and(|s| {
-            ["h", "hh", "hpp", "hxx"]
-                .iter()
-                .any(|ext| s.eq_ignore_ascii_case(ext))
-        }) {
-            return 0;
-        }
+        // Kernel headers AND uncompiled driver `.c` files (e.g. configs not
+        // built in the current defconfig) can borrow flags from a nearby
+        // translation unit of the same language inside the same project root.
         match (lang, path.extension().and_then(|s| s.to_str())) {
             ("c", Some("c")) | ("cpp", Some("cpp" | "cc" | "C" | "cxx")) => (),
             _ => return 0,
@@ -61,6 +60,20 @@ impl Entry {
             1
         }
     }
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 // A JSON stream decoder handles quoting, escaping and nested values. Only
@@ -650,6 +663,34 @@ pub(super) fn prepare(root: &Path, file: &Path, lang: &str) -> Result<tempfile::
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn matches_out_of_tree_entries_and_borrows_flags_for_uncompiled_c_drivers() {
+        let root = std::env::current_dir().unwrap();
+        let out_obj = root.parent().unwrap().join("out/KERNEL_OBJ");
+        let charger = root.join("drivers/power/supply/mtk_charger.c");
+        let sibling = root.join("drivers/power/supply/mtk_battery.c");
+        // Out-of-tree entry whose `directory` is outside `root` but `file` is inside `root`.
+        let exact = json!([{
+            "directory": out_obj,
+            "file": charger,
+            "arguments": ["cc", "-Iinclude", "-DCHARGER=1"]
+        }]);
+        let hit = select(exact.to_string().as_bytes(), &root, &charger, "c").unwrap();
+        assert_eq!(hit.file, charger);
+        // Uncompiled `.c` driver borrows flags from a sibling TU in the same directory.
+        let peer = json!([{
+            "directory": root,
+            "file": "drivers/other/foo.c",
+            "arguments": ["cc", "-DOTHER=1"]
+        }, {
+            "directory": root,
+            "file": sibling,
+            "arguments": ["cc", "-DSIBLING=1"]
+        }]);
+        let borrowed = select(peer.to_string().as_bytes(), &root, &charger, "c").unwrap();
+        assert_eq!(borrowed.file, sibling);
+    }
 
     #[test]
     fn bounded_window_selects_header_peer_and_rejects_bad_rows() {

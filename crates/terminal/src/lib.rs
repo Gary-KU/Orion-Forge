@@ -81,6 +81,13 @@ const MAX_INPUT: usize = 1024 * 1024;
 const MAX_HISTORY: usize = 50_000;
 
 /// Result and remaining directions for a vertical viewport movement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchHit {
+    pub raw: i32,
+    pub start_col: usize,
+    pub end_col: usize,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScrollState {
     pub moved: bool,
@@ -1067,6 +1074,202 @@ impl Terminal {
             can_down: revealed > 0 || after > 0,
         }
     }
+
+    /// Scroll scrollback to the previous (`up == true`) or next shell prompt
+    /// row using lightweight heuristics that require no remote shell integration.
+    pub fn scroll_to_prompt(&mut self, up: bool) -> bool {
+        let mut term = self.screen.term.lock().unwrap();
+        let (history, offset, target) = {
+            let grid = term.grid();
+            let history = grid.history_size() as i32;
+            if history == 0 {
+                return false;
+            }
+            let offset = grid.display_offset() as i32;
+            let current_top = -offset;
+            let is_prompt = |line: alacritty_terminal::index::Line| -> bool {
+                let mut s = String::new();
+                for cell in &grid[line] {
+                    if cell
+                        .flags
+                        .contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER)
+                    {
+                        continue;
+                    }
+                    s.push(cell.c);
+                    if s.len() >= 120 {
+                        break;
+                    }
+                }
+                looks_like_prompt(s.trim_end())
+            };
+            let target = if up {
+                (-history..current_top)
+                    .rev()
+                    .find(|&raw| is_prompt(alacritty_terminal::index::Line(raw)))
+            } else {
+                let limit = term.screen_lines() as i32;
+                ((current_top + 1)..limit)
+                    .find(|&raw| is_prompt(alacritty_terminal::index::Line(raw)))
+                    .map(|raw| raw.min(0))
+            };
+            (history, offset, target)
+        };
+        let Some(row) = target else {
+            return false;
+        };
+        let desired_offset = (-row).clamp(0, history);
+        let delta = desired_offset - offset;
+        if delta == 0 {
+            return false;
+        }
+        term.scroll_display(Scroll::Delta(delta));
+        self.screen.mark_changed();
+        true
+    }
+
+    /// Scan scrollback from newest to oldest for prompt lines containing a
+    /// non-empty command, returning `(raw_line_index, command_text)`.
+    /// Works on every SSH / Linux / PowerShell host without remote setup.
+    pub fn scan_commands(&self, limit: usize) -> Vec<(i32, String)> {
+        let term = self.screen.term.lock().unwrap();
+        let grid = term.grid();
+        let history = grid.history_size() as i32;
+        let screen = term.screen_lines() as i32;
+        let mut out = Vec::new();
+        let mut row_text = String::new();
+        for raw in (-history..screen).rev() {
+            row_text.clear();
+            for cell in &grid[alacritty_terminal::index::Line(raw)] {
+                if cell
+                    .flags
+                    .contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                row_text.push(cell.c);
+                if row_text.len() >= 200 {
+                    break;
+                }
+            }
+            if let Some(cmd) = extract_prompt_command(row_text.trim_end()) {
+                out.push((raw, cmd.to_owned()));
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// Scroll the terminal viewport so `raw` appears near the top of the screen.
+    pub fn scroll_to_raw_line(&mut self, raw: i32) -> bool {
+        let mut term = self.screen.term.lock().unwrap();
+        let (history, offset) = {
+            let grid = term.grid();
+            (grid.history_size() as i32, grid.display_offset() as i32)
+        };
+        let desired_offset = (1 - raw).clamp(0, history);
+        let delta = desired_offset - offset;
+        if delta == 0 {
+            return false;
+        }
+        term.scroll_display(Scroll::Delta(delta));
+        self.screen.mark_changed();
+        true
+    }
+
+    /// Search scrollback from newest to oldest for `query`, returning cell spans.
+    pub fn search_scrollback(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        limit: usize,
+    ) -> Vec<SearchHit> {
+        use unicode_width::UnicodeWidthChar;
+        if query.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let needle = if case_sensitive {
+            query.to_owned()
+        } else {
+            query.to_lowercase()
+        };
+        let term = self.screen.term.lock().unwrap();
+        let grid = term.grid();
+        let history = grid.history_size() as i32;
+        let screen = term.screen_lines() as i32;
+        let mut out = Vec::new();
+        let mut row_text = String::new();
+        let mut cols = Vec::new();
+        for raw in (-history..screen).rev() {
+            row_text.clear();
+            cols.clear();
+            let mut x = 0usize;
+            for cell in &grid[alacritty_terminal::index::Line(raw)] {
+                if cell
+                    .flags
+                    .contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                let w = cell.c.width().unwrap_or(1);
+                cols.push((row_text.len(), x, w));
+                row_text.push(cell.c);
+                x += w;
+            }
+            let total_cols = x;
+            let lower;
+            let hay = if case_sensitive {
+                row_text.as_str()
+            } else {
+                lower = row_text.to_lowercase();
+                lower.as_str()
+            };
+            let mut from = 0;
+            while from <= hay.len().saturating_sub(needle.len()) {
+                let Some(rel) = hay[from..].find(&needle) else {
+                    break;
+                };
+                let start_byte = from + rel;
+                let end_byte = start_byte + needle.len();
+                let sc = if case_sensitive {
+                    cols.binary_search_by_key(&start_byte, |c| c.0)
+                        .ok()
+                        .map(|i| cols[i].1)
+                } else {
+                    let char_idx = hay[..start_byte].chars().count();
+                    cols.get(char_idx).map(|c| c.1)
+                };
+                let ec = if case_sensitive {
+                    if end_byte == row_text.len() {
+                        Some(total_cols)
+                    } else {
+                        cols.binary_search_by_key(&end_byte, |c| c.0)
+                            .ok()
+                            .map(|i| cols[i].1)
+                    }
+                } else {
+                    let char_idx = hay[..end_byte].chars().count();
+                    cols.get(char_idx).map(|c| c.1).or(Some(total_cols))
+                };
+                if let (Some(start_col), Some(end_col)) = (sc, ec)
+                    && end_col > start_col
+                {
+                    out.push(SearchHit {
+                        raw,
+                        start_col,
+                        end_col,
+                    });
+                    if out.len() >= limit {
+                        return out;
+                    }
+                }
+                from = start_byte + needle.len().max(1);
+            }
+        }
+        out
+    }
     pub fn is_dirty(&self) -> bool {
         self.screen.dirty.load(Ordering::Acquire)
     }
@@ -1184,6 +1387,106 @@ impl Drop for Terminal {
         {
             let _ = killer.kill();
         }
+    }
+}
+
+/// Lightweight prompt detector for SSH/Linux/PowerShell scrollback jumps
+/// without requiring remote shell integration (OSC 133).
+fn looks_like_prompt(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with("$ ")
+        || trimmed.starts_with("# ")
+        || trimmed.starts_with("❯ ")
+        || trimmed.starts_with(">>> ")
+    {
+        return true;
+    }
+    if trimmed.starts_with("PS ") && trimmed.contains('>') {
+        return true;
+    }
+    if let (Some(at), Some(colon)) = (trimmed.find('@'), trimmed.find(':'))
+        && at > 0
+        && at < colon
+        && !trimmed[..at].contains(' ')
+    {
+        let after = &trimmed[colon + 1..];
+        if after.contains("$ ")
+            || after.contains("# ")
+            || after.ends_with('$')
+            || after.ends_with('#')
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Extract the command typed after a shell prompt, if any.
+fn extract_prompt_command(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let after = if let Some(rest) = trimmed.strip_prefix("$ ") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("# ") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("❯ ") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix(">>> ") {
+        rest
+    } else if trimmed.starts_with("PS ")
+        && let Some((_, rest)) = trimmed.split_once("> ")
+    {
+        rest
+    } else if let (Some(at), Some(colon)) = (trimmed.find('@'), trimmed.find(':'))
+        && at > 0
+        && at < colon
+        && !trimmed[..at].contains(' ')
+    {
+        let tail = &trimmed[colon + 1..];
+        if let Some((_, rest)) = tail.split_once("$ ") {
+            rest
+        } else if let Some((_, rest)) = tail.split_once("# ") {
+            rest
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    let cmd = after.trim();
+    (!cmd.is_empty()).then_some(cmd)
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::{extract_prompt_command, looks_like_prompt};
+
+    #[test]
+    fn recognizes_common_ssh_and_local_prompts() {
+        assert!(looks_like_prompt("guhuanfa@xx-113-PowerEdge-R740xd:~$ ls"));
+        assert!(looks_like_prompt("root@rk3566:/#"));
+        assert!(looks_like_prompt(r"PS C:\Users\11238> dir"));
+        assert!(looks_like_prompt("❯ git status"));
+        assert!(!looks_like_prompt("Cloning into 'operation'..."));
+        assert!(!looks_like_prompt("remote: Counting objects: 6, done."));
+        assert!(!looks_like_prompt(""));
+        assert_eq!(
+            extract_prompt_command("guhuanfa@xx-113-PowerEdge-R740xd:~$ git clone foo"),
+            Some("git clone foo")
+        );
+        assert_eq!(
+            extract_prompt_command("guhuanfa@xx-113-PowerEdge-R740xd:~$"),
+            None
+        );
+        assert_eq!(
+            extract_prompt_command(r"PS C:\Users\11238> cargo test"),
+            Some("cargo test")
+        );
     }
 }
 

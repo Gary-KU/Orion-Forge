@@ -39,6 +39,7 @@ impl Snapshot {
             && self.picture.opacity() == other.picture.opacity()
             && self.picture.chime == other.picture.chime
             && self.picture.minimal_tabs == other.picture.minimal_tabs
+            && self.picture.scrim == other.picture.scrim
             && self.keys == other.keys
             && self.prefs == other.prefs
             && self.audio == other.audio
@@ -65,7 +66,8 @@ impl Snapshot {
         if (!self.picture.same_image(&next.picture)
             || self.picture.opacity() != next.picture.opacity()
             || self.picture.chime != next.picture.chime
-            || self.picture.minimal_tabs != next.picture.minimal_tabs)
+            || self.picture.minimal_tabs != next.picture.minimal_tabs
+            || self.picture.scrim != next.picture.scrim)
             && check(next.picture.save())
         {
             self.picture = next.picture;
