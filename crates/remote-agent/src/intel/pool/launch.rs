@@ -1,6 +1,8 @@
 use super::{INVALID, Key, Session, clang};
 use forge_tools::lsp::LspClient;
 use serde_json::{Value, json};
+#[cfg(target_os = "linux")]
+use std::fs::File;
 use std::{
     env,
     path::Path,
