@@ -3,14 +3,20 @@
 use super::{Failure, absolute, canonical};
 use serde::Deserialize;
 use std::{
-    fs::File,
+    collections::VecDeque,
+    fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 const MAX_DB: u64 = 256 * 1024 * 1024;
 const MAX_ENTRY: usize = 256 * 1024;
 const DATABASE: &str = "compile_commands.json";
+const MAX_DIAG_BYTES: usize = 600;
+const SCAN_MAX_DIRS: usize = 400;
+const SCAN_MAX_DEPTH: usize = 6;
+const SCAN_BUDGET: Duration = Duration::from_millis(200);
 
 #[derive(Deserialize)]
 struct Entry {
@@ -240,6 +246,223 @@ pub(in crate::intel) fn path(root: &Path, file: &Path) -> Option<PathBuf> {
     }
 }
 
+fn clamp_diagnostic(raw: String) -> String {
+    let clean: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if clean.len() <= MAX_DIAG_BYTES {
+        return clean;
+    }
+    let mut end = MAX_DIAG_BYTES.saturating_sub(3);
+    while !clean.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &clean[..end])
+}
+
+fn rel_label(root: &Path, path: &Path) -> String {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    let text = rel.to_string_lossy().replace('\\', "/");
+    if text.is_empty() {
+        ".".to_owned()
+    } else {
+        text
+    }
+}
+
+fn is_empty_json_array(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut buf = Vec::with_capacity(32);
+    if file.by_ref().take(32).read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    let trimmed = buf.trim_ascii();
+    trimmed.is_empty() || trimmed == b"[]"
+}
+
+fn kernel_obj_root(root: &Path, dir: &Path) -> PathBuf {
+    let mut cur = dir;
+    while cur.starts_with(root) {
+        let name = cur.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if name == "KERNEL_OBJ"
+            || cur.join(".config").is_file()
+            || cur.join("modules.order").is_file()
+            || cur.join("include").join("generated").is_dir()
+        {
+            return cur.to_path_buf();
+        }
+        if cur == root {
+            break;
+        }
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        cur = parent;
+    }
+    dir.to_path_buf()
+}
+
+enum OutHint {
+    Db(PathBuf),
+    ObjDir(PathBuf),
+}
+
+fn find_out_of_tree_hint(root: &Path, file: &Path) -> Option<OutHint> {
+    let stem_cmd = file
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| format!(".{s}.o.cmd"));
+    let started = Instant::now();
+    let mut queue = VecDeque::new();
+    let mut cur = file.parent()?;
+    while cur.starts_with(root) {
+        for sub in ["out", "build"] {
+            let candidate = cur.join(sub);
+            if candidate
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_dir())
+                && canonical(&candidate).as_deref() == Some(candidate.as_path())
+            {
+                queue.push_back((candidate, 0usize));
+            }
+        }
+        if cur == root {
+            break;
+        }
+        cur = cur.parent()?;
+    }
+
+    let mut visited = 0usize;
+    let mut fallback_obj = None;
+    let mut found_db = None;
+    while let Some((dir, depth)) = queue.pop_front() {
+        if visited >= SCAN_MAX_DIRS || started.elapsed() >= SCAN_BUDGET {
+            break;
+        }
+        visited += 1;
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            let entry_path = entry.path();
+            let Ok(meta) = entry_path.symlink_metadata() else {
+                continue;
+            };
+            let ft = meta.file_type();
+            if ft.is_file() {
+                if name_str == DATABASE && meta.len() > 16 && meta.len() <= MAX_DB {
+                    if found_db.is_none() {
+                        found_db = Some(entry_path);
+                    }
+                    continue;
+                }
+                if stem_cmd.as_deref() == Some(name_str) {
+                    return Some(OutHint::ObjDir(kernel_obj_root(root, &dir)));
+                }
+                if fallback_obj.is_none()
+                    && name_str.ends_with(".o.cmd")
+                    && dir.components().any(|c| c.as_os_str() == "KERNEL_OBJ")
+                {
+                    fallback_obj = Some(kernel_obj_root(root, &dir));
+                }
+            } else if ft.is_dir() && depth < SCAN_MAX_DEPTH {
+                if matches!(name_str, ".git" | "host" | "soong" | "dexpreopt" | "dist") {
+                    continue;
+                }
+                if name_str == "KERNEL_OBJ" {
+                    queue.push_front((entry_path, depth + 1));
+                } else {
+                    queue.push_back((entry_path, depth + 1));
+                }
+            }
+        }
+    }
+    fallback_obj
+        .map(OutHint::ObjDir)
+        .or_else(|| found_db.map(OutHint::Db))
+}
+
+/// Produce a single-line, bounded, actionable Chinese diagnostic explaining
+/// why `compile_commands.json` could not be used for `file`.
+pub(in crate::intel) fn diagnose(root: &Path, file: &Path) -> String {
+    let message = (|| {
+        let mut dir = match file.parent() {
+            Some(d) if file.starts_with(root) && d.starts_with(root) => d,
+            _ => {
+                return "缺少 compile_commands.json：当前文件不在已授权项目根内".to_owned();
+            }
+        };
+        let mut empty_note = None;
+        loop {
+            let candidate = dir.join(DATABASE);
+            if let Ok(meta) = candidate.symlink_metadata() {
+                let rel = rel_label(root, &candidate);
+                if meta.file_type().is_symlink() {
+                    return format!(
+                        "{rel} 是符号链接，安全策略不允许跟随；请改为复制真实文件（cp -L 源路径 {rel}）"
+                    );
+                }
+                if !meta.is_file() {
+                    return format!("{rel} 不是普通文件，请重新生成 compile_commands.json");
+                }
+                if meta.len() > MAX_DB {
+                    let mb = meta.len() / (1024 * 1024);
+                    return format!(
+                        "{rel} 体积 {mb} MiB 超过 256 MiB 上限，请在子工程目录单独生成或裁剪 compile_commands.json"
+                    );
+                }
+                if canonical(&candidate).as_ref() != Some(&candidate) {
+                    return format!("{rel} 的上级路径包含符号链接，安全策略要求使用物理真实路径");
+                }
+                if meta.len() <= 16 && is_empty_json_array(&candidate) {
+                    empty_note = Some((rel, meta.len()));
+                    break;
+                }
+                return format!(
+                    "{rel} 无法解析或不包含当前文件编译条目，请重新生成 compile_commands.json"
+                );
+            }
+            if dir == root {
+                break;
+            }
+            let Some(parent) = dir.parent() else {
+                break;
+            };
+            dir = parent;
+        }
+
+        let hint = find_out_of_tree_hint(root, file).map(|found| match found {
+            OutHint::ObjDir(obj) => {
+                let rel = rel_label(root, &obj);
+                format!(
+                    "检测到编译产物 {rel}，请运行：python3 scripts/clang-tools/gen_compile_commands.py -d {rel} -o compile_commands.json"
+                )
+            }
+            OutHint::Db(db) => {
+                let rel = rel_label(root, &db);
+                format!("检测到已有编译库 {rel}，请复制到对应内核或项目根目录（cp -L）")
+            }
+        });
+
+        match (empty_note, hint) {
+            (Some((rel, len)), Some(h)) => format!("{rel} 为空（[]，{len} 字节）：{h}"),
+            (Some((rel, len)), None) => format!(
+                "{rel} 为空（[]，{len} 字节）：常见于 out-of-tree 编译，请带 -d <KERNEL_OBJ目录> 重新运行 scripts/clang-tools/gen_compile_commands.py"
+            ),
+            (None, Some(h)) => format!("缺少 compile_commands.json：{h}"),
+            (None, None) => "缺少 compile_commands.json：请放在项目根或子工程根目录（如 kernel-5.10）；内核若为 out-of-tree 编译请加 -d <KERNEL_OBJ目录>，AOSP 设置 SOONG_GEN_COMPDB=1".to_owned(),
+        }
+    })();
+    clamp_diagnostic(message)
+}
+
 pub(in crate::intel) fn arguments(
     root: &Path,
     file: &Path,
@@ -375,5 +598,74 @@ mod tests {
                 file.to_str().unwrap()
             ]
         );
+    }
+
+    #[test]
+    fn diagnoses_empty_db_and_discovers_out_of_tree_kernel_obj() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path()).unwrap();
+        let kernel = root.join("kernel-5.10");
+        let src_dir = kernel.join("drivers/android");
+        let obj_dir = root.join("out/target/product/demo/obj/KERNEL_OBJ/drivers/android");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&obj_dir).unwrap();
+        let src = src_dir.join("binder_alloc.c");
+        fs::write(&src, "int x;").unwrap();
+        fs::write(obj_dir.join(".binder_alloc.o.cmd"), "cmd_binder").unwrap();
+
+        // Missing DB still discovers KERNEL_OBJ.
+        let missing = diagnose(&root, &src);
+        assert!(missing.contains("compile_commands.json"), "{missing}");
+        assert!(missing.contains("KERNEL_OBJ"), "{missing}");
+        assert!(missing.contains("-d "), "{missing}");
+        assert!(missing.len() <= MAX_DIAG_BYTES);
+        assert!(!missing.chars().any(char::is_control));
+
+        // 2-byte empty [] DB reports empty + exact -d hint.
+        fs::write(kernel.join(DATABASE), "[]").unwrap();
+        let empty = diagnose(&root, &src);
+        assert!(empty.contains("为空"), "{empty}");
+        assert!(empty.contains("2 字节"), "{empty}");
+        assert!(empty.contains("KERNEL_OBJ"), "{empty}");
+        assert!(empty.contains("-d "), "{empty}");
+        assert!(empty.len() <= MAX_DIAG_BYTES);
+    }
+
+    #[test]
+    fn diagnoses_compile_db_inside_out_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path()).unwrap();
+        let kernel = root.join("kernel-5.10");
+        let src_dir = kernel.join("mm");
+        let out_db_dir = root.join("out/kernel");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&out_db_dir).unwrap();
+        let src = src_dir.join("page.c");
+        fs::write(&src, "int x;").unwrap();
+        fs::write(
+            out_db_dir.join(DATABASE),
+            r#"[{"directory":"/x","file":"page.c","arguments":["cc","-c","page.c"]}]"#,
+        )
+        .unwrap();
+        let msg = diagnose(&root, &src);
+        assert!(msg.contains("已有编译库"), "{msg}");
+        assert!(msg.contains("out/kernel/compile_commands.json"), "{msg}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn diagnoses_symlink_compile_db() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path()).unwrap();
+        let kernel = root.join("kernel-5.10");
+        fs::create_dir_all(&kernel).unwrap();
+        let real = root.join("real.json");
+        fs::write(&real, "[]").unwrap();
+        std::os::unix::fs::symlink(&real, kernel.join(DATABASE)).unwrap();
+        let src = kernel.join("main.c");
+        fs::write(&src, "int main(){}").unwrap();
+        let msg = diagnose(&root, &src);
+        assert!(msg.contains("符号链接"), "{msg}");
+        assert!(msg.contains("cp -L"), "{msg}");
     }
 }

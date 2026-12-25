@@ -1,7 +1,10 @@
 //! Desktop side of the opt-in Linux project index. A task holds one verified
 //! project and one SSH owner. No path or host comes from the displayed label.
 use super::*;
-use crate::picker::{Choices, Picker};
+use crate::{
+    picker::{Choices, Picker},
+    view::{R_SM, middle_ellipsis},
+};
 use forge_remote::{
     bootstrap,
     browser::ProjectRoot,
@@ -13,6 +16,8 @@ use forge_remote_agent::{
 };
 use std::sync::{Mutex, atomic::AtomicU64};
 mod run;
+
+pub(crate) const KERNEL_COMPDB_CMD: &str = r#"python3 scripts/clang-tools/gen_compile_commands.py -o compile_commands.json && ls -lh compile_commands.json && [ "$(wc -c < compile_commands.json)" -gt 10 ] || echo "WARN: compile_commands.json is empty ([]). For out-of-tree builds, rerun with: -d <KERNEL_OBJ_DIR> -o compile_commands.json""#;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Op {
@@ -89,6 +94,7 @@ pub(crate) struct State {
     suggested_tools: usize,
     pub(crate) offer_after_open: bool,
     module: String,
+    modules: Vec<String>,
     source: Option<Provider>,
     pub busy: Option<&'static str>,
     cancel: Option<Arc<AtomicBool>>,
@@ -139,6 +145,23 @@ impl State {
     }
     pub(crate) fn last_module(&self) -> Option<String> {
         (!self.module.is_empty()).then(|| self.module.clone())
+    }
+    pub(crate) fn record_module(&mut self, module: &str) {
+        if module.is_empty() {
+            return;
+        }
+        self.modules.retain(|m| m != module);
+        self.modules.insert(0, module.to_owned());
+        self.modules.truncate(12);
+    }
+    pub(crate) fn forget_module(&mut self, module: &str) {
+        self.modules.retain(|m| m != module);
+        if self.module == module {
+            self.module.clear();
+        }
+    }
+    pub(crate) fn modules(&self) -> &[String] {
+        &self.modules
     }
 }
 
@@ -584,6 +607,164 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn current_symbol(&self) -> Option<String> {
+        let Content::Code(editor) = &self.tabs.get(self.active)?.content else {
+            return None;
+        };
+        let file = editor.origin.remote()?;
+        let (row, col) = query_position(editor);
+        let dts = device_tree(&file.path);
+        symbol_at(
+            editor.doc.line_chars_from(row, col.saturating_sub(257)),
+            col.min(257),
+            dts,
+        )
+    }
+
+    pub(super) fn set_jump_hint(
+        &mut self,
+        message: impl Into<String>,
+        symbol: Option<String>,
+        show_compile_cmd: bool,
+        show_dev_tools: bool,
+    ) {
+        self.jump_hint = Some(JumpHint {
+            message: message.into(),
+            symbol,
+            show_compile_cmd,
+            show_dev_tools,
+        });
+    }
+
+    pub(crate) fn jump_hint_banner(
+        &self,
+        minimap_width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let hint = self.jump_hint.as_ref()?;
+        if self.prompt.is_some() || self.picker.is_some() {
+            return None;
+        }
+        let p = self.theme.palette();
+        let right = if minimap_width > 0. {
+            minimap_width + 16.
+        } else {
+            16.
+        };
+        let mut actions = div().flex().items_center().flex_wrap().gap(px(6.)).pt_1();
+        if let Some(sym) = hint.symbol.clone() {
+            let label = format!("远程搜索「{}」", middle_ellipsis(&sym, 16));
+            actions = actions.child(
+                div()
+                    .id("jump-hint-search")
+                    .px_2()
+                    .py(px(3.))
+                    .rounded(px(R_SM))
+                    .bg(rgba(p.soft))
+                    .text_color(rgb(p.accent))
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(rgb(p.hover)))
+                    .child(label)
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.jump_hint = None;
+                        w.focus(&s.focus);
+                        s.directory_search_prefill(sym.clone());
+                        cx.notify();
+                    })),
+            );
+        }
+        if hint.show_compile_cmd {
+            actions = actions.child(
+                div()
+                    .id("jump-hint-compile-cmd")
+                    .px_2()
+                    .py(px(3.))
+                    .rounded(px(R_SM))
+                    .bg(rgb(p.hover))
+                    .text_color(rgb(p.primary))
+                    .text_size(px(11.5))
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
+                    .child("复制生成命令（含自检）")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(KERNEL_COMPDB_CMD.into()));
+                        s.status =
+                            "已复制自检命令：若生成为 2 字节 []，请加 -d <KERNEL_OBJ目录>".into();
+                        s.jump_hint = None;
+                        cx.notify();
+                    })),
+            );
+        }
+        if hint.show_dev_tools {
+            actions = actions.child(
+                div()
+                    .id("jump-hint-devtools")
+                    .px_2()
+                    .py(px(3.))
+                    .rounded(px(R_SM))
+                    .bg(rgb(p.hover))
+                    .text_color(rgb(p.secondary))
+                    .text_size(px(11.5))
+                    .cursor_pointer()
+                    .hover(move |d| d.text_color(rgb(p.primary)))
+                    .child("远端开发工具")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.jump_hint = None;
+                        s.open_dev_tools(cx);
+                    })),
+            );
+        }
+        Some(
+            div()
+                .id("jump-hint-banner")
+                .absolute()
+                .top(px(12.))
+                .right(px(right))
+                .max_w(px(380.))
+                .px_3()
+                .py_2()
+                .rounded(px(R_SM))
+                .bg(rgb(p.elevated))
+                .border_1()
+                .border_color(rgba(p.edge))
+                .shadow_md()
+                .occlude()
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.))
+                                .line_height(px(17.))
+                                .text_color(rgb(p.primary))
+                                .child(hint.message.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("jump-hint-close")
+                                .flex_none()
+                                .px_1()
+                                .rounded(px(3.))
+                                .cursor_pointer()
+                                .text_color(rgb(p.muted))
+                                .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                                .child(crate::icons::icon("close", 12., p.muted))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.jump_hint = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(actions),
+        )
+    }
+
     pub(crate) fn ask_index(&mut self, op: Op, cx: &mut Context<Self>) {
         if matches!(op, Op::LocalDefinition) {
             if self.local_index_label().is_some() {
@@ -622,7 +803,14 @@ impl Workspace {
                 self.run_index(*req, value, cx);
             }
             Ok(prompt) => self.prompt = Some(prompt),
-            Err(error) => self.index_status(error.into(), true),
+            Err(error) => {
+                self.index_status(error.into(), true);
+                if matches!(op, Op::Definition) {
+                    let sym = self.current_symbol();
+                    let need_db = error.contains("compile_commands");
+                    self.set_jump_hint(error, sym, need_db, true);
+                }
+            }
         }
     }
 

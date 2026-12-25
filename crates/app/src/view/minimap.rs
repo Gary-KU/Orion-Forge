@@ -158,7 +158,7 @@ impl MinimapCache {
         self.pending_drop.borrow_mut().drain(..).collect()
     }
 
-    pub(super) fn clear(&self) {
+    pub(crate) fn clear(&self) {
         if let Some((_, old)) = self.inner.borrow_mut().take() {
             self.pending_drop.borrow_mut().push(old);
         }

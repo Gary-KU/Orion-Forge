@@ -68,15 +68,27 @@ impl Workspace {
             return;
         }
         if !intel::supported(&file.path) {
-            self.status = "远程语言服务支持 CSS、SCSS、Less 和 C/C++ 普通文档".into();
+            let msg = "远程语言服务支持 CSS、SCSS、Less 和 C/C++ 普通文档";
+            self.status = msg.into();
+            if definition {
+                self.set_jump_hint(msg, self.current_symbol(), false, true);
+            }
             return;
         }
         let Some(owner) = self.live_intel_owner() else {
-            self.status = "请从仍在线的原 SSH 标签打开文件后再使用远程语言服务".into();
+            let msg = "请从仍在线的原 SSH 标签打开文件后再使用远程语言服务";
+            self.status = msg.into();
+            if definition {
+                self.set_jump_hint(msg, self.current_symbol(), false, true);
+            }
             return;
         };
         if self.is_publishing() || e.doc.syntax_input().is_none() {
-            self.status = "请使用 1 MiB 以内的完整文档，并等待当前写入完成".into();
+            let msg = "当前文件超过 1 MiB 或正在写入，暂不支持 clangd 查询";
+            self.status = msg.into();
+            if definition {
+                self.set_jump_hint(msg, self.current_symbol(), false, false);
+            }
             return;
         }
         let (feature, label) = if definition {

@@ -511,7 +511,12 @@ impl Workspace {
         let message = match result {
             Err(e) => {
                 if visible {
-                    self.index_status(e, true);
+                    self.index_status(e.clone(), true);
+                    if definition {
+                        let sym = self.current_symbol();
+                        let need_db = e.contains("compile_commands") || e.contains("clangd");
+                        self.set_jump_hint(e, sym, need_db, true);
+                    }
                 }
                 return;
             }
@@ -596,6 +601,7 @@ impl Workspace {
                 }
             }
             Ok(Output::Indexed(module, summary)) => {
+                state.record_module(&module);
                 state.module = module;
                 state.source = Some(Provider::Ctags);
                 summary
@@ -657,8 +663,22 @@ impl Workspace {
                 let source = hits.source.label();
                 if count == 0 {
                     self.status = format!("{source} · 暂无匹配符号   {note}");
+                    if definition {
+                        let sym = self.current_symbol();
+                        let msg = if let Some(s) = &sym {
+                            format!(
+                                "未找到「{s}」的语义定义（可能缺少 compile_commands.json 或未建模块索引）"
+                            )
+                        } else {
+                            format!("{source} · 暂无匹配符号   {note}")
+                        };
+                        let need_db = source.eq_ignore_ascii_case("clangd")
+                            || note.contains("compile_commands");
+                        self.set_jump_hint(msg, sym, need_db, true);
+                    }
                     return;
                 }
+                self.jump_hint = None;
                 let results = Symbols { binding: key, hits };
                 if definition && count == 1 {
                     self.pick_symbol(results, 0, cx);

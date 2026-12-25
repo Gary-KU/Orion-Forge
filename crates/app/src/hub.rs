@@ -68,6 +68,7 @@ pub(crate) enum Menu {
     // Keep the original scalar hit inside a selection for symbol actions.
     // Copy, cut, paste and cancel must still see the entire selection.
     Surface(Option<(usize, usize)>),
+    Minimap,
     Bar(usize),
     Host(HostEntry),
     Device(devices::Device, bool),
@@ -99,6 +100,7 @@ pub(crate) enum Op {
     Field(bool),
     Search(SearchAction),
     Sidebar,
+    Minimap,
     Settings,
     Guide,
     Commands,
@@ -336,6 +338,7 @@ impl Workspace {
                     | Op::Settings
                     | Op::Guide
                     | Op::Sidebar
+                    | Op::Minimap
                     | Op::Cycle(_)
                     | Op::FocusPeer
                     | Op::Split(_)
@@ -543,6 +546,10 @@ impl Workspace {
             Op::Sidebar => {
                 self.close_hub();
                 self.toggle_sidebar(cx);
+            }
+            Op::Minimap => {
+                self.close_hub();
+                self.toggle_minimap(cx);
             }
             Op::Commands => {
                 self.close_hub();

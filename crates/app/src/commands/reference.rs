@@ -56,6 +56,7 @@ const EDITOR: Group = &[
     ("保存", "Ctrl+S"),
     ("另存副本", "Ctrl+Shift+S"),
     ("行号显示", "Ctrl+Shift+N"),
+    ("代码缩略图", "Ctrl+Shift+M"),
     ("下个报错", "F8"),
     ("上个报错", "Shift+F8"),
 ];

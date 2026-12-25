@@ -79,6 +79,21 @@ impl Workspace {
         let many = self.tabs.len() > 1;
         let key = |i| self.keys.label(i);
         match kind {
+            Menu::Minimap => vec![
+                I::new("隐藏代码缩略图", "sidebar", Op::Minimap)
+                    .key(self.keys.hint("Ctrl+Shift+M")),
+                I::new(
+                    if self.sidebar_hidden {
+                        "显示侧栏"
+                    } else {
+                        "隐藏侧栏"
+                    },
+                    "sidebar",
+                    Op::Sidebar,
+                )
+                .key(key(5))
+                .line(),
+            ],
             Menu::Surface(_) if code => {
                 use language::index::Op as Index;
                 let selection = matches!(tab.map(|t|&t.content),Some(Content::Code(e)) if e.doc.selection().is_some());
@@ -116,6 +131,17 @@ impl Workspace {
                     rows.push(item("查找引用", "link", Action::References).key("Shift+F12"));
                 }
                 rows.extend([
+                    I::new(
+                        if self.minimap_hidden {
+                            "显示代码缩略图"
+                        } else {
+                            "隐藏代码缩略图"
+                        },
+                        "panel",
+                        Op::Minimap,
+                    )
+                    .key(self.keys.hint("Ctrl+Shift+M"))
+                    .line(),
                     item("打开 Git Graph", "git", Action::GitGraph)
                         .key("Ctrl+Shift+G")
                         .line(),
@@ -288,6 +314,16 @@ impl Workspace {
                     Op::Sidebar,
                 )
                 .key(key(5)),
+                I::new(
+                    if self.minimap_hidden {
+                        "显示代码缩略图"
+                    } else {
+                        "隐藏代码缩略图"
+                    },
+                    "panel",
+                    Op::Minimap,
+                )
+                .key(self.keys.hint("Ctrl+Shift+M")),
                 item("切换标签", "copy", Action::Switch)
                     .when(tab.is_some())
                     .key(key(4)),

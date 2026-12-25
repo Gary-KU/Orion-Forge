@@ -3,6 +3,13 @@
 use super::*;
 use crate::{bindings::COMMANDS, icons::icon};
 
+const GROUPS: &[(&str, &[usize])] = &[
+    ("文件", &[1, 9, 10, 8]),
+    ("视图", &[5, 19, 6, 16, 17, 18]),
+    ("终端与远程", &[0, 2, 3, 4, 11, 12]),
+    ("编辑与跳转", &[7, 13, 14, 15]),
+];
+
 fn matches_query(query: &str, name: &str, binding: &str) -> bool {
     let keys = binding.to_ascii_lowercase();
     let name = name.to_ascii_lowercase();
@@ -353,17 +360,43 @@ impl Workspace {
 
         let defaults = crate::bindings::Bindings::default();
         let mut custom = 0;
-        let mut rows = Vec::with_capacity(COMMANDS.len());
-        for (i, &(name, _)) in COMMANDS.iter().enumerate() {
-            let label = self.keys.label(i);
-            let default = defaults.label(i);
-            custom += usize::from(label != default);
-            if current == Some(i) || matches_query(&query, name, &label) {
-                rows.push(self.shortcut_row(i, &label, &default, compact, cx));
+        for i in 0..COMMANDS.len() {
+            custom += usize::from(self.keys.label(i) != defaults.label(i));
+        }
+        let mut count = 0usize;
+        let mut children: Vec<AnyElement> = Vec::with_capacity(COMMANDS.len() + GROUPS.len());
+        for &(group, indices) in GROUPS {
+            let mut section_rows = Vec::new();
+            for &i in indices {
+                let Some(&(name, _)) = COMMANDS.get(i) else {
+                    continue;
+                };
+                let label = self.keys.label(i);
+                let default = defaults.label(i);
+                if current == Some(i) || matches_query(&query, name, &label) {
+                    section_rows.push(self.shortcut_row(i, &label, &default, compact, cx));
+                }
+            }
+            if !section_rows.is_empty() {
+                count += section_rows.len();
+                children.push(
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .pt(px(if children.is_empty() { 4. } else { 12. }))
+                        .pb(px(4.))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.muted))
+                        .child(group)
+                        .into_any_element(),
+                );
+                for row in section_rows {
+                    children.push(row.into_any_element());
+                }
             }
         }
         let toolbar = self.shortcut_toolbar(prompt, compact, custom, cx);
-        let count = rows.len();
         panel = panel.child(toolbar).child(
             div()
                 .flex_none()
@@ -404,7 +437,7 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .overflow_y_scroll()
-                .children(rows),
+                .children(children),
         )
     }
 }
@@ -425,5 +458,16 @@ mod tests {
         assert!(!matches_query("ctrl++", "缩小字号", "Ctrl+-"));
         assert!(!matches_query("+", "打开终端", "Ctrl+Shift+T"));
         assert!(matches_query("ctrl+slash", "切换行注释", "Ctrl+/"));
+    }
+
+    #[test]
+    fn groups_cover_every_command_once() {
+        let mut seen = vec![0usize; crate::bindings::COMMANDS.len()];
+        for &(_, indices) in super::GROUPS {
+            for &i in indices {
+                seen[i] += 1;
+            }
+        }
+        assert!(seen.iter().all(|&count| count == 1));
     }
 }

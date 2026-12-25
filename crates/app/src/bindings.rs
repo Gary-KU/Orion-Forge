@@ -3,8 +3,11 @@
 use crate::layout;
 use std::path::Path;
 
-const FILE: &str = "shortcuts-v2";
-const MAGIC: &str = "ForgeTerm/Shortcuts/2\n";
+const FILE: &str = "shortcuts-v3";
+const MAGIC: &str = "ForgeTerm/Shortcuts/3\n";
+const V2_FILE: &str = "shortcuts-v2";
+const V2_MAGIC: &str = "ForgeTerm/Shortcuts/2\n";
+const V2_COUNT: usize = 19;
 const LEGACY_FILE: &str = "shortcuts-v1";
 const LEGACY_MAGIC: &str = "ForgeTerm/Shortcuts/1\n";
 const LEGACY_COUNT: usize = 13;
@@ -48,6 +51,7 @@ commands![
     ("放大字号", "zoom-in", "=", false, "Ctrl++"),
     ("缩小字号", "zoom-out", "-", false, "Ctrl+-"),
     ("还原字号", "zoom-reset", "0", false, "Ctrl+0"),
+    ("代码缩略图", "minimap", "m", true, "Ctrl+Shift+M"),
 ];
 
 impl Chord {
@@ -235,15 +239,15 @@ impl Bindings {
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, String> {
-        Self::decode_map(bytes, false)
+        Self::decode_map(bytes, MAGIC, COMMANDS.len(), false)
     }
 
-    fn decode_map(bytes: &[u8], legacy: bool) -> Result<Self, String> {
-        let (magic, count) = if legacy {
-            (LEGACY_MAGIC, LEGACY_COUNT)
-        } else {
-            (MAGIC, COMMANDS.len())
-        };
+    fn decode_map(
+        bytes: &[u8],
+        magic: &str,
+        count: usize,
+        legacy_v1: bool,
+    ) -> Result<Self, String> {
         let text = std::str::from_utf8(bytes).map_err(|_| INVALID)?;
         let mut result = Self::default();
         let mut lines = text.strip_prefix(magic).ok_or(INVALID)?.lines();
@@ -265,13 +269,13 @@ impl Bindings {
             let alt = key.starts_with("Alt+");
             let key = key.strip_prefix("Alt+").unwrap_or(key);
             let chord = Chord::new(key, shift, alt).ok_or(INVALID)?;
-            if legacy && matches!(chord.key, "=" | "-" | "/") {
+            if legacy_v1 && matches!(chord.key, "=" | "-" | "/") {
                 return Err(INVALID.into());
             }
             result.0[i] = Some(chord);
         }
-        if legacy {
-            let (old, added) = result.0.split_at_mut(LEGACY_COUNT);
+        if count < COMMANDS.len() {
+            let (old, added) = result.0.split_at_mut(count);
             for chord in added {
                 if old.contains(chord) {
                     *chord = None;
@@ -294,16 +298,19 @@ impl Bindings {
     fn read_at(dir: &Path) -> Result<Self, String> {
         let path = dir.join(FILE);
         layout::inspect(&path, true, true)?;
-        match layout::read_bytes(&path)? {
-            Some(bytes) => Self::decode(&bytes),
-            None => {
-                let legacy = dir.join(LEGACY_FILE);
-                layout::inspect(&legacy, true, true)?;
-                match layout::read_bytes(&legacy)? {
-                    Some(bytes) => Self::decode_map(&bytes, true),
-                    None => Ok(Self::default()),
-                }
-            }
+        if let Some(bytes) = layout::read_bytes(&path)? {
+            return Self::decode(&bytes);
+        }
+        let v2 = dir.join(V2_FILE);
+        layout::inspect(&v2, true, true)?;
+        if let Some(bytes) = layout::read_bytes(&v2)? {
+            return Self::decode_map(&bytes, V2_MAGIC, V2_COUNT, false);
+        }
+        let legacy = dir.join(LEGACY_FILE);
+        layout::inspect(&legacy, true, true)?;
+        match layout::read_bytes(&legacy)? {
+            Some(bytes) => Self::decode_map(&bytes, LEGACY_MAGIC, LEGACY_COUNT, true),
+            None => Ok(Self::default()),
         }
     }
 
@@ -514,6 +521,40 @@ mod tests {
         assert!(!dir.join(FILE).exists());
         fs::remove_file(old).unwrap();
         fs::remove_file(dir.join("workspace.lock")).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn v2_migration_preserves_bindings_and_defaults_new_command() {
+        let base = std::env::temp_dir();
+        #[cfg(target_os = "macos")]
+        let base = base.canonicalize().unwrap();
+        let dir = base.join(format!(
+            "ft-bindings-v2-{}-{:016x}",
+            std::process::id(),
+            RandomState::new().hash_one(0)
+        ));
+        fs::create_dir(&dir).unwrap();
+        let minimap = IDS.iter().position(|v| *v == "minimap").unwrap();
+        let v2_path = dir.join(V2_FILE);
+        // Case 1: clean v2 migrates minimap to its default Ctrl+Shift+M.
+        let v2_clean = Bindings::default()
+            .encode_map(V2_MAGIC, V2_COUNT)
+            .replace("Ctrl+Shift+T", "Ctrl+Alt+N");
+        fs::write(&v2_path, &v2_clean).unwrap();
+        let loaded = Bindings::read_at(&dir).unwrap();
+        assert_eq!(loaded.label(0), "Ctrl+Alt+N");
+        assert_eq!(loaded.label(minimap), "Ctrl+Shift+M");
+        assert!(!dir.join(FILE).exists());
+        // Case 2: v2 that already used Ctrl+Shift+M keeps user choice and leaves minimap unbound.
+        let v2_conflict = Bindings::default()
+            .encode_map(V2_MAGIC, V2_COUNT)
+            .replace("Ctrl+Shift+T", "Ctrl+Shift+M");
+        fs::write(&v2_path, &v2_conflict).unwrap();
+        let loaded = Bindings::read_at(&dir).unwrap();
+        assert_eq!(loaded.label(0), "Ctrl+Shift+M");
+        assert_eq!(loaded.label(minimap), "未设置");
+        fs::remove_file(v2_path).unwrap();
         fs::remove_dir(dir).unwrap();
     }
 

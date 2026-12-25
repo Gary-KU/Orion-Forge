@@ -48,7 +48,7 @@ impl Workspace {
             .gap_3()
             .px_2()
             .flex_none()
-            .child(crate::icons::icon("code", 19., p.accent))
+            .child(crate::icons::icon("sliders", 19., p.accent))
             .child(
                 div()
                     .flex_1()
@@ -319,7 +319,7 @@ impl Workspace {
                     }),
             );
 
-        // 1. Account and side-by-side agent.
+        // 1. Account and side-by-side agent (action pinned inline with status).
         let summary = check
             .map(|a| format!("{}  ·  Linux {}", desk.host, a.arch))
             .or_else(|| catalog.map(|c| format!("{}  ·  Linux {}", desk.host, c.report.arch)))
@@ -348,21 +348,17 @@ impl Workspace {
                 a.home
             ),
             None if catalog.is_some() => "正在使用已单独安装并与当前桌面兼容的代理".into(),
-            None => "先检查环境，只需读取版本和目录，不安装任何工具".into(),
+            None => "先检查环境，只读取版本和目录，不安装任何工具".into(),
         };
         let s1 = group(p)
-            .child(section_title("1", "账号与配套代理", "工具管理通道"))
-            .child(row(h).child(note(p, summary)))
+            .child(section_title("1", "账号与环境检查", "工具管理通道"))
+            .child(row(32.).child(note(p, summary)))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .pb_2()
+                row(40.)
                     .child(div().size(px(8.)).rounded_full().bg(rgb(agent_state.1)))
                     .child(
                         div()
+                            .flex_none()
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.primary))
@@ -375,21 +371,21 @@ impl Workspace {
                             .text_size(px(12.))
                             .text_color(rgb(p.secondary))
                             .child(agent_detail),
-                    ),
-            )
-            .child(row(40.).justify_end().when(idle, |d| {
-                d.child(self.chip(
-                    6102,
-                    if check.is_some() || catalog.is_some() {
-                        "重新检查环境"
-                    } else {
-                        "检查环境"
-                    },
-                    false,
-                    Choice::Index(Op::Probe),
-                    cx,
-                ))
-            }));
+                    )
+                    .when(idle, |d| {
+                        d.child(self.chip(
+                            6102,
+                            if check.is_some() || catalog.is_some() {
+                                "重新检查环境"
+                            } else {
+                                "检查环境"
+                            },
+                            false,
+                            Choice::Index(Op::Probe),
+                            cx,
+                        ))
+                    }),
+            );
 
         // 2. Authorized project and permission.
         let mut s2 = group(p).child(section_title("2", "项目与查询权限", "授权与安装分离"));
@@ -437,18 +433,20 @@ impl Workspace {
             )));
         }
 
-        // 3. Language tools: status, deploy, path and project readiness.
-        let tools_heading = section_title("3", "语言工具", "各自独立安装");
-        let mut s3 = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(group(p).child(tools_heading));
+        // 3. Language tools & index: all three tools live inside one cohesive
+        // card, and Ctags module indexing sits right next to Ctags itself.
+        let module_hint = root
+            .and(desk.folder.as_ref())
+            .and_then(|f| f.path.strip_prefix("./"))
+            .filter(|p| crate::language::index::valid_module(p))
+            .map(str::to_owned)
+            .or_else(|| state.last_module());
+        let mut s3 = group(p).child(section_title("3", "语言工具与索引", "各自独立安装"));
         for tool in [Tool::Clangd, Tool::Jdtls, Tool::Ctags] {
             let title = match tool {
                 Tool::Clangd => "C/C++ · clangd",
                 Tool::Jdtls => "Java · JDT LS + JDK",
-                Tool::Ctags => "符号 · Universal Ctags",
+                Tool::Ctags => "符号索引 · Universal Ctags",
                 Tool::Java => unreachable!(),
             };
             let id = 6200 + tool as usize * 100;
@@ -471,24 +469,29 @@ impl Workspace {
                     "点击「检查环境」后显示版本与来源".into(),
                 ),
             };
-            let mut card = group(p).child(
-                row(36.)
-                    .child(div().size(px(8.)).rounded_full().bg(rgb(state_color)))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(p.primary))
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(state_color))
-                            .child(state_text),
-                    ),
-            );
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .border_t_1()
+                .border_color(rgba(p.hairline))
+                .child(
+                    row(34.)
+                        .child(div().size(px(8.)).rounded_full().bg(rgb(state_color)))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(p.primary))
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(state_color))
+                                .child(state_text),
+                        ),
+                );
             // Keep the semantic-clarity text on separate compact rows.
-            let mut actions = row(38.).child(
+            let mut actions = row(36.).child(
                 div()
                     .flex_1()
                     .min_w_0()
@@ -563,6 +566,120 @@ impl Workspace {
                 }
             }
             card = card.child(actions);
+            if tool == Tool::Ctags {
+                let mut idx_row = row(40.).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.secondary))
+                        .child(if !deployed {
+                            "完成 Ctags 部署后可按子目录构建模块索引（用于大纲与符号搜索）"
+                                .to_owned()
+                        } else {
+                            module_hint.as_ref().map_or_else(
+                                || "按子目录建立，只扫描所选模块".into(),
+                                |m| format!("当前模块：{m} · 仅扫描该子目录"),
+                            )
+                        }),
+                );
+                if idle && root.is_some() && deployed {
+                    idx_row = idx_row.child(self.chip(
+                        6101,
+                        if module_hint.is_some() {
+                            "构建模块索引…"
+                        } else {
+                            "选择模块并构建…"
+                        },
+                        false,
+                        Choice::Index(Op::Build),
+                        cx,
+                    ));
+                }
+                card = card.child(idx_row);
+                let saved_modules = state.modules();
+                if !saved_modules.is_empty() {
+                    let mut chips = div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(30.))
+                        .pb_2();
+                    for (idx, m) in saved_modules.iter().enumerate() {
+                        let name = m.clone();
+                        let remove_name = m.clone();
+                        chips = chips.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .pl_2()
+                                .pr_1()
+                                .py(px(2.))
+                                .rounded_full()
+                                .bg(rgb(p.hover))
+                                .border_1()
+                                .border_color(rgba(p.hairline))
+                                .font_family(fonts::mono())
+                                .text_size(px(11.))
+                                .text_color(rgb(p.primary))
+                                .child(
+                                    div()
+                                        .id(("ctags-mod-build", idx))
+                                        .cursor_pointer()
+                                        .hover(move |d| d.text_color(rgb(p.accent)))
+                                        .child(name.clone())
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            if let Some(i) = s.tool_desk_index()
+                                                && let Some(d) = s.tabs[i].desk_mut()
+                                            {
+                                                d.index.record_module(&name);
+                                            }
+                                            s.ask_index(Op::Build, cx);
+                                            if let Some(prompt) = s.prompt.as_mut() {
+                                                prompt.value = name.clone();
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id(("ctags-mod-rm", idx))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .w(px(16.))
+                                        .h(px(16.))
+                                        .rounded_full()
+                                        .cursor_pointer()
+                                        .text_color(rgb(p.muted))
+                                        .hover(move |d| {
+                                            d.bg(rgba(p.soft)).text_color(rgb(p.primary))
+                                        })
+                                        .child(crate::icons::icon("close", 10., p.muted))
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            if let Some(i) = s.tool_desk_index()
+                                                && let Some(d) = s.tabs[i].desk_mut()
+                                            {
+                                                d.index.forget_module(&remove_name);
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
+                        );
+                    }
+                    card = card.child(chips);
+                }
+                card = card.child(
+                    div()
+                        .px(px(30.))
+                        .pb_2()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.muted))
+                        .child("自动跳过：out、build、prebuilts、node_modules（也可在左侧文件栏浏览到目标目录直接点索引图标）"),
+                );
+            }
             if let Some(c) = catalog
                 && root.is_some()
             {
@@ -586,10 +703,50 @@ impl Workspace {
                         div()
                             .px(px(30.))
                             .pb_2()
-                            .text_size(px(11.))
-                            .line_height(px(17.))
-                            .text_color(rgb(p.secondary))
-                            .child(guidance),
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .line_height(px(17.))
+                                    .text_color(rgb(p.secondary))
+                                    .child(guidance),
+                            )
+                            .when(
+                                tool == Tool::Clangd && !c.report.hints.compile_commands,
+                                |d| {
+                                    d.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .pt_1()
+                                            .child(
+                                                div()
+                                                    .id("copy-kernel-compdb")
+                                                    .px_2()
+                                                    .py(px(3.))
+                                                    .rounded(px(R_SM))
+                                                    .bg(rgba(p.soft))
+                                                    .text_color(rgb(p.accent))
+                                                    .text_size(px(11.))
+                                                    .cursor_pointer()
+                                                    .hover(move |d| d.bg(rgb(p.hover)))
+                                                    .child("复制生成命令（含自检）")
+                                                    .on_click(cx.listener(|s, _, _, cx| {
+                                                        let cmd = crate::language::index::KERNEL_COMPDB_CMD;
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(cmd.into()),
+                                                        );
+                                                        s.status = "已复制自检命令：若生成为 2 字节 []，请加 -d <KERNEL_OBJ目录>；勿用 ln -s".into();
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(note(p, "外置 out/ 编译加 -d <KERNEL_OBJ>；CMake: -DCMAKE_EXPORT_COMPILE_COMMANDS=ON · Make: bear -- make")),
+                                    )
+                                },
+                            ),
                     );
                 }
                 if idle {
@@ -627,81 +784,37 @@ impl Workspace {
             s3 = s3.child(card);
         }
 
-        // 4. Usage: on-demand semantic jump vs explicit Ctags module index.
-        let mut s4 = group(p).child(section_title(
-            "4",
-            "跳转与符号索引",
-            "按需查询，无需先建全库",
-        ));
-        let module_hint = root
-            .and(desk.folder.as_ref())
-            .and_then(|f| f.path.strip_prefix("./"))
-            .filter(|p| crate::language::index::valid_module(p))
-            .map(str::to_owned)
-            .or_else(|| state.last_module());
-        let usage = row(40.)
+        // Pure shortcut cheat sheet & safety reminder (no mixed action buttons).
+        let footer = group(p)
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .px_3()
+                    .py_2()
+                    .text_size(px(11.5))
                     .line_height(px(18.))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child("语义跳转 · 按需查询，不要求构建模块索引"),
-                    )
-                    .child(note(p, "光标在符号上按 F12 定义；Shift+F12 引用、Alt+F12 预览、F2 重命名（C/C++ 或 Java）")),
-            );
-        s4 = s4.child(usage);
-        let mut ctags_row = row(46.)
+                    .text_color(rgb(p.secondary))
+                    .child("语义跳转（C/C++ · Java）：F12 定义 · Shift+F12 引用 · Alt+F12 预览 · F2 重命名"),
+            )
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .px_3()
+                    .pb_2()
+                    .text_size(px(11.5))
+                    .line_height(px(18.))
+                    .text_color(rgb(p.secondary))
+                    .child("符号索引（Ctags）：Ctrl+Shift+O 大纲 · Ctrl+T 搜索符号"),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(rgba(p.hairline))
+                    .text_size(px(11.))
                     .line_height(px(17.))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child("模块符号索引 · Universal Ctags"),
-                    )
-                    .child(note(
-                        p,
-                        module_hint.as_ref().map_or_else(
-                            || "按子目录建立，只扫描所选模块；用于 Ctrl+Shift+O 大纲与 Ctrl+T 搜符号".into(),
-                            |m| format!("当前模块：{m} · 只会扫描该子目录，可用于 Ctrl+Shift+O 大纲与 Ctrl+T 搜符号"),
-                        ),
-                    )),
+                    .text_color(rgb(p.muted))
+                    .child("每一步都需单独确认：检查环境不安装，部署代理/工具不授权源码，允许查询不修改远端项目。关闭面板不会中止正在进行的传输或索引。"),
             );
-        if idle && root.is_some() {
-            ctags_row = ctags_row.child(self.chip(
-                6101,
-                if module_hint.is_some() {
-                    "构建模块索引…"
-                } else {
-                    "选择模块并构建…"
-                },
-                false,
-                Choice::Index(Op::Build),
-                cx,
-            ));
-        }
-        s4 = s4.child(ctags_row);
-        if !found(Tool::Ctags) {
-            s4 = s4.child(row(30.).child(note(
-                p,
-                "提示：Ctags 尚未部署；请先在上方「符号 · Universal Ctags」完成安装。",
-            )));
-        }
-
-        let footer = group(p).child(
-            div()
-                .px_3()
-                .py_2()
-                .text_size(px(11.))
-                .line_height(px(17.))
-                .text_color(rgb(p.secondary))
-                .child("每一步都需单独确认：检查环境不安装，部署代理/工具不授权源码，允许查询不修改远端项目。关闭面板不会中止正在进行的传输或索引。"),
-        );
         div()
             .flex()
             .flex_col()
@@ -710,7 +823,6 @@ impl Workspace {
             .child(s1)
             .child(s2)
             .child(s3)
-            .child(s4)
             .child(footer)
     }
 }

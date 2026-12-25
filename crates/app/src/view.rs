@@ -179,7 +179,7 @@ fn box_at(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
 }
 
 /// Keep the drive/root and the current leaf visible when a status path overflows.
-fn middle_ellipsis(text: &str, max_chars: usize) -> String {
+pub(crate) fn middle_ellipsis(text: &str, max_chars: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= max_chars || max_chars < 10 {
         return text.to_owned();
@@ -827,12 +827,13 @@ impl Render for Workspace {
             Some(Content::Code(_))
         );
         let minimap_cols = ((minimap::WIDTH / face.cell()).ceil() as u16).max(1);
-        let minimap_width = if code_active && grid.0 > minimap_cols.saturating_add(30) {
-            grid.0 -= minimap_cols;
-            minimap::WIDTH
-        } else {
-            0.
-        };
+        let minimap_width =
+            if code_active && !self.minimap_hidden && grid.0 > minimap_cols.saturating_add(30) {
+                grid.0 -= minimap_cols;
+                minimap::WIDTH
+            } else {
+                0.
+            };
         let minimap_pane_h = (f32::from(active_bounds.size.height) - INSET_Y * 2.).max(1.);
         if self.grid != grid {
             self.selection = None;
@@ -1365,6 +1366,42 @@ impl Render for Workspace {
                                             .when_some(sky, |d, layer| d.child(layer))
                                             .child(body)
                                             .children(second)
+                                            .when_some(
+                                                self.jump_hint_banner(minimap_width, cx),
+                                                |d, el| d.child(el),
+                                            )
+                                            .when(code_active && self.minimap_hidden, |d| {
+                                                d.child(
+                                                    div()
+                                                        .id("minimap-restore")
+                                                        .absolute()
+                                                        .top(px(12.))
+                                                        .right(px(6.))
+                                                        .w(px(22.))
+                                                        .h(px(28.))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .rounded(px(R_SM))
+                                                        .bg(rgba((skin.elevated << 8) | 0xcc))
+                                                        .border_1()
+                                                        .border_color(rgba(skin.hairline))
+                                                        .cursor_pointer()
+                                                        .hover(move |h| {
+                                                            h.bg(rgb(skin.hover))
+                                                                .border_color(rgba(skin.edge))
+                                                        })
+                                                        .child(crate::icons::icon(
+                                                            "panel",
+                                                            13.,
+                                                            skin.secondary,
+                                                        ))
+                                                        .on_click(cx.listener(|s, _, w, cx| {
+                                                            w.focus(&s.focus);
+                                                            s.toggle_minimap(cx);
+                                                        })),
+                                                )
+                                            })
                                             .when(titles, |d| {
                                                 d.children(mosaic.panes.iter().enumerate().map(
                                                     |(slot, &(i, b))| {

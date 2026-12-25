@@ -540,6 +540,14 @@ impl Workspace {
         });
         self.ask(Mode::AgentSearch(Box::new(agent::Search::Files(panel))));
     }
+    pub(super) fn directory_search_prefill(&mut self, query: String) {
+        self.directory_search();
+        if let Some(prompt) = self.prompt.as_mut()
+            && matches!(prompt.mode, Mode::AgentSearch(_))
+        {
+            prompt.value = query;
+        }
+    }
 }
 
 #[cfg(test)]

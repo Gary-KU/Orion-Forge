@@ -167,7 +167,7 @@ impl Workspace {
             Action::Switch => "copy",
             Action::RemoteSearch => "search",
             Action::OpenRemote => "folder",
-            Action::DevTools => "code",
+            Action::DevTools => "sliders",
             Action::Cmd | Action::PreferredShell | Action::ShellDialog => "terminal",
             Action::PowerShell => "powershell",
             Action::Welcome => "sliders",

@@ -659,7 +659,11 @@ impl Server {
             return Err("文档不在可信工程内".into());
         }
         let db = crate::intel::pool::has_database(root, file);
-        let (server, java) = semantic_tools(source, db, metadata, |tool| self.tool(s, tool))?;
+        let (server, java) = if source == Provider::Clangd && !db {
+            return Err(crate::intel::pool::diagnose_database(root, file));
+        } else {
+            semantic_tools(source, db, metadata, |tool| self.tool(s, tool))?
+        };
         let outcome = self.pool.navigate(
             root,
             file,

@@ -32,6 +32,14 @@ pub(crate) fn has_database(root: &Path, relative: &str) -> bool {
     clang::database::path(root, &file).is_some()
 }
 
+/// Explain why no usable `compile_commands.json` was found for `relative`.
+pub(crate) fn diagnose_database(root: &Path, relative: &str) -> String {
+    match target::checked(root, relative) {
+        Some(file) => clang::database::diagnose(root, &file),
+        None => DB_GUIDE.to_owned(),
+    }
+}
+
 #[derive(PartialEq)]
 struct Key {
     root: PathBuf,
@@ -257,8 +265,8 @@ impl Pool {
                     clang::database::arguments(root, &file, language, &stop).map_err(|e| {
                         if stop() {
                             CANCELLED.to_owned()
-                        } else if matches!(e, super::Failure::Database) {
-                            DB_GUIDE.to_owned()
+                        } else if matches!(e, super::Failure::Database | super::Failure::NoEntry) {
+                            clang::database::diagnose(root, &file)
                         } else {
                             clang::diagnostic(e).message
                         }

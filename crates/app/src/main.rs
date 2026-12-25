@@ -173,6 +173,13 @@ impl PartialEq for Approval {
         Rc::ptr_eq(&self.0, &other.0)
     }
 }
+#[derive(Clone)]
+pub(crate) struct JumpHint {
+    pub message: String,
+    pub symbol: Option<String>,
+    pub show_compile_cmd: bool,
+    pub show_dev_tools: bool,
+}
 struct Prompt {
     mode: Mode,
     value: String,
@@ -255,10 +262,14 @@ struct Workspace {
     edit_drag: Option<input::EditDrag>,
     minimap_drag: bool,
     minimap_hover: bool,
+    minimap_hidden: bool,
     minimap_grab: Option<f32>,
     minimap_rect: Rc<std::cell::Cell<Option<[f32; 4]>>>,
     minimap_layout: Rc<std::cell::Cell<Option<view::minimap::Layout>>>,
     minimap_cache: Rc<view::minimap::MinimapCache>,
+    crumb_menu: bool,
+    copied_path: Option<String>,
+    jump_hint: Option<JumpHint>,
     selection: Option<((usize, usize), (usize, usize))>,
 }
 #[derive(Clone)]
@@ -373,6 +384,8 @@ impl Workspace {
         self.minimap_drag = false;
         self.minimap_hover = false;
         self.minimap_grab = None;
+        self.crumb_menu = false;
+        self.jump_hint = None;
         self.active = index;
         if !self.sidebar_hidden && self.active_git().is_some() {
             self.reveal_section(Section::Git);
@@ -600,6 +613,21 @@ impl Workspace {
         } else {
             self.select(self.active.min(self.tabs.len().saturating_sub(1)));
         }
+    }
+    pub(crate) fn toggle_minimap(&mut self, cx: &mut Context<Self>) {
+        self.minimap_hidden = !self.minimap_hidden;
+        if self.minimap_hidden {
+            self.minimap_drag = false;
+            self.minimap_hover = false;
+            self.minimap_grab = None;
+            self.minimap_rect.set(None);
+            self.minimap_layout.set(None);
+            self.minimap_cache.clear();
+            self.status = "已隐藏代码缩略图 · 按 Ctrl+Shift+M 或点右侧按钮恢复".into();
+        } else {
+            self.status = "已显示代码缩略图".into();
+        }
+        cx.notify();
     }
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
         if !matches!(action, Action::Welcome) {
@@ -1143,10 +1171,14 @@ fn main() {
                             edit_drag: None,
                             minimap_drag: false,
                             minimap_hover: false,
+                            minimap_hidden: false,
                             minimap_grab: None,
                             minimap_rect: Rc::new(std::cell::Cell::new(None)),
                             minimap_layout: Rc::new(std::cell::Cell::new(None)),
                             minimap_cache: Rc::new(view::minimap::MinimapCache::default()),
+                            crumb_menu: false,
+                            copied_path: None,
+                            jump_hint: None,
                             selection: None,
                         };
                         if let Some(mut first) = first {

@@ -284,6 +284,12 @@ impl Workspace {
             return;
         }
         w.focus(&self.focus);
+        if self.in_minimap(e.position) {
+            self.open_menu(hub::Menu::Minimap, e.position, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if matches!(&self.tabs[self.active].content, Content::Shell(_)) && self.prefs.right_paste {
             self.paste(cx);
         } else {
@@ -783,6 +789,7 @@ impl Workspace {
                 }
                 "pageup" | "pagedown" | "home" | "end" if editor => self.move_page(k, cx),
                 "b" if m.shift => self.toggle_sidebar(cx),
+                "m" if m.shift => self.toggle_minimap(cx),
                 "l" if m.shift => self.cycle_theme(cx),
                 "e" if m.shift => self.act(Action::OpenRemote, cx),
                 "j" if m.shift => self.act(Action::SwitchPeer, cx),
@@ -941,6 +948,11 @@ impl Workspace {
             return;
         }
         if self.in_minimap(e.position) {
+            if e.click_count == 3 {
+                self.toggle_minimap(cx);
+                cx.stop_propagation();
+                return;
+            }
             let grab = self
                 .minimap_rect
                 .get()
