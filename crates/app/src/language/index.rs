@@ -15,6 +15,7 @@ use forge_remote_agent::{
     install::{self, Bundle},
 };
 use std::sync::{Mutex, atomic::AtomicU64};
+pub(crate) mod agentless;
 pub(crate) mod compdb;
 mod run;
 
@@ -631,6 +632,7 @@ impl Workspace {
     ) {
         let raw = message.into();
         let legacy_agent = compdb::is_legacy_compdb_error(&raw);
+        let no_agent = raw.contains("索引代理不可用") || raw.contains("尚未部署配套工具代理");
         let (auth_root, file_path) = match self.tabs.get(self.active).and_then(Tab::remote_file) {
             Some(file) => (
                 self.project_for(file).map(|p| p.physical().to_owned()),
@@ -647,7 +649,9 @@ impl Workspace {
             .as_deref()
             .zip(file_path.as_deref())
             .and_then(|(root, file)| compdb::detect_module_dir(root, file));
-        let display_message = if legacy_agent {
+        let display_message = if no_agent {
+            "当前主机未部署代理（无需服务器权限）：点「无代理直找定义」可直接用自带 rg/grep 跳过 extern 直跳 .c 定义，零上传零写入。".into()
+        } else if legacy_agent {
             if let Some(k) = &kernel_sub {
                 let name = k.rsplit('/').next().unwrap_or("kernel");
                 format!(
@@ -662,7 +666,7 @@ impl Workspace {
         self.jump_hint = Some(JumpHint {
             message: display_message,
             symbol,
-            show_compile_cmd: show_compile_cmd || legacy_agent,
+            show_compile_cmd: !no_agent && (show_compile_cmd || legacy_agent),
             show_dev_tools,
             legacy_agent,
             ctags_module,
@@ -691,6 +695,29 @@ impl Workspace {
         let right = pane_right_gap + inset;
         let max_w = (f32::from(active_bounds.size.width) - inset - 16.).clamp(220., 380.);
         let mut actions = div().flex().items_center().flex_wrap().gap(px(6.)).pt_1();
+        if let Some(sym) = hint.symbol.clone().filter(|s| agentless::valid_symbol(s)) {
+            let primary = !hint.show_compile_cmd && hint.message.contains("无代理直找定义");
+            actions = actions.child(
+                div()
+                    .id("jump-hint-agentless")
+                    .px_2()
+                    .py(px(3.))
+                    .rounded(px(R_SM))
+                    .bg(if primary { rgba(p.soft) } else { rgb(p.hover) })
+                    .text_color(rgb(if primary { p.accent } else { p.primary }))
+                    .text_size(px(11.5))
+                    .when(primary, |d| d.font_weight(FontWeight::MEDIUM))
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
+                    .child("无代理直找定义")
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.jump_hint = None;
+                        w.focus(&s.focus);
+                        s.agentless_definition(sym.clone(), cx);
+                        cx.notify();
+                    })),
+            );
+        }
         if hint.show_compile_cmd {
             let sync = hint.legacy_agent;
             let primary_label = if sync {
