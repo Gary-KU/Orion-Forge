@@ -568,6 +568,31 @@ impl Workspace {
                             rgb(skin.accent),
                         ));
                     }
+                    if terminal
+                        && active
+                        && !exited
+                        && let Some((_, cur_row)) = cursor_at
+                    {
+                        let y = top + height * cur_row as f32;
+                        let band = if skin.canvas > 0x808080 {
+                            rgba(0x0000000a)
+                        } else {
+                            rgba(0xffffff0f)
+                        };
+                        w.paint_quad(fill(
+                            box_at(
+                                f32::from(bounds.left()),
+                                y,
+                                f32::from(bounds.size.width),
+                                height,
+                            ),
+                            band,
+                        ));
+                        w.paint_quad(fill(
+                            box_at(f32::from(bounds.left()), y, 2., height),
+                            rgba((skin.accent << 8) | 0xb0),
+                        ));
+                    }
                     let mut cache = shapes.borrow_mut();
                     cache.begin(w.scale_factor());
                     #[cfg(windows)]
@@ -626,11 +651,8 @@ impl Workspace {
                                         x + width
                                     };
                                     if end > start {
-                                        let alpha = if skin.canvas > 0x808080 {
-                                            0x48
-                                        } else {
-                                            0x6b
-                                        };
+                                        let alpha =
+                                            if skin.canvas > 0x808080 { 0x48 } else { 0x6b };
                                         w.paint_quad(fill(
                                             box_at(start, y, end - start, height),
                                             rgba((skin.accent << 8) | alpha),

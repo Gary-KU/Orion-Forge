@@ -135,10 +135,10 @@ impl Keywords {
         }
         if levels {
             colors.extend_from_slice(&builtin[..4]);
-            parts.push(r"(?P<error>(?i-u:\b(?:error|fail(?:ed|ure)?|kernel[ ]+panic|oops|panic|fatal|err|assert)\b)|失败|错误)".into());
-            parts.push(r"(?P<warn>(?i-u:\b(?:warn(?:ing)?|timed?out)\b)|警告|超时)".into());
-            parts.push(r"(?P<ok>(?i-u:\b(?:ok|success|passed|ready)\b)|成功)".into());
-            parts.push(r"(?P<info>(?i-u:\b(?:(?:rockchip|rk3566|rk3568)(?:_[a-z0-9_]*)?|info|debug|trace)\b))".into());
+            parts.push(r"(?P<error>(?i-u:\b(?:error|fail(?:ed|ure)?|kernel[ ]+panic|oops|panic|fatal|err|assert|denied|refused|invalid|unreachable|not[ ]+enabled|could[ ]+not)\b)|失败|错误)".into());
+            parts.push(r"(?P<warn>(?i-u:\b(?:warn(?:ing)?|timed?out|deprecated|retry(?:ing)?|skipped|conflict|mismatch|missing|untracked)\b|[0-9]+(?:\.[0-9]+)?[ ]*(?:KiB|MiB|GiB|TiB|KB|MB|GB)(?:/s)?\b)|警告|超时)".into());
+            parts.push(r"(?P<ok>(?i-u:\b(?:ok|success|passed|ready|completed|succeeded|enabled|connected|done)\b|100%|up[ ]+to[ ]+date|can[ ]+be[ ]+applied)|成功)".into());
+            parts.push(r#"(?P<info>(?i-u:https?://[a-z0-9._~:/?#\[\]@!$&*+,;=%-]+|\bGIT:[ ]+[a-z0-9_./:@-]+|\b(?:Cloning[ ]+into|Found[ ]+new[ ]+git[ ]+repository|Updating[ ]+files|(?:rockchip|rk3566|rk3568)(?:_[a-z0-9_]*)?|info|debug|trace)\b))"#.into());
         }
         let ip_group = ip.then_some(colors.len());
         if ip {
@@ -395,5 +395,22 @@ mod tests {
         };
         assert_eq!(plain(&frame), plain(&Frame::capture(&term, false)));
         assert_eq!(plain(&frame).trim_end(), "ERROR ERROR FAIL WARN");
+    }
+
+    #[test]
+    fn highlights_git_progress_rates_urls_and_ops_status_rails() {
+        let rules = Keywords::compile(true, true, true, &[]).unwrap().unwrap();
+        let text = "GIT: alps/cts.git 100% 76.98 MiB/s done. https://ubuntu.com/esm denied";
+        let hits: Vec<_> = rules.hits(text).map(|(r, c)| (&text[r], c)).collect();
+        let ansi = KeywordColor::BUILTINS;
+        assert!(hits.contains(&("GIT: alps/cts.git", ansi[3])), "{hits:?}");
+        assert!(hits.contains(&("100%", ansi[2])), "{hits:?}");
+        assert!(hits.contains(&("76.98 MiB/s", ansi[1])), "{hits:?}");
+        assert!(hits.contains(&("done", ansi[2])), "{hits:?}");
+        assert!(
+            hits.contains(&("https://ubuntu.com/esm", ansi[3])),
+            "{hits:?}"
+        );
+        assert!(hits.contains(&("denied", ansi[0])), "{hits:?}");
     }
 }
