@@ -15,9 +15,10 @@ use forge_remote_agent::{
     install::{self, Bundle},
 };
 use std::sync::{Mutex, atomic::AtomicU64};
+pub(crate) mod compdb;
 mod run;
 
-pub(crate) const KERNEL_COMPDB_CMD: &str = r#"python3 scripts/clang-tools/gen_compile_commands.py -o compile_commands.json && ls -lh compile_commands.json && [ "$(wc -c < compile_commands.json)" -gt 10 ] || echo "WARN: compile_commands.json is empty ([]). For out-of-tree builds, rerun with: -d <KERNEL_OBJ_DIR> -o compile_commands.json""#;
+pub(crate) const KERNEL_COMPDB_CMD: &str = r#"if [ ! -f scripts/clang-tools/gen_compile_commands.py ]; then echo "Please cd into kernel directory first (e.g. cd kernel-5.10)"; else python3 scripts/clang-tools/gen_compile_commands.py -o compile_commands.json && if [ "$(wc -c < compile_commands.json)" -le 10 ]; then OBJ=$(find ../out out -maxdepth 6 -type d -name KERNEL_OBJ 2>/dev/null | head -n 1); if [ -n "$OBJ" ]; then echo "Found out-of-tree: $OBJ"; python3 scripts/clang-tools/gen_compile_commands.py -d "$OBJ" -o compile_commands.json; else echo "WARN: compile_commands.json is empty ([]). Rerun with: -d <KERNEL_OBJ_DIR> -o compile_commands.json"; fi; fi; ls -lh compile_commands.json; fi"#;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Op {
@@ -628,16 +629,50 @@ impl Workspace {
         show_compile_cmd: bool,
         show_dev_tools: bool,
     ) {
+        let raw = message.into();
+        let legacy_agent = compdb::is_legacy_compdb_error(&raw);
+        let (auth_root, file_path) = match self.tabs.get(self.active).and_then(Tab::remote_file) {
+            Some(file) => (
+                self.project_for(file).map(|p| p.physical().to_owned()),
+                Some(file.path.clone()),
+            ),
+            None => (None, None),
+        };
+        let kernel_sub = auth_root
+            .as_deref()
+            .zip(file_path.as_deref())
+            .and_then(|(root, file)| compdb::detect_kernel_dir(root, Some(file)))
+            .filter(|k| auth_root.as_deref() != Some(k.as_str()));
+        let ctags_module = auth_root
+            .as_deref()
+            .zip(file_path.as_deref())
+            .and_then(|(root, file)| compdb::detect_module_dir(root, file));
+        let display_message = if legacy_agent {
+            if let Some(k) = &kernel_sub {
+                let name = k.rsplit('/').next().unwrap_or("kernel");
+                format!(
+                    "远端代理版本较旧，不会自动查找 {name}/compile_commands.json。可一键同步/生成编译库（已有则秒同步），或先索引当前模块。"
+                )
+            } else {
+                "远端代理版本较旧，请一键同步/生成编译库或升级配套代理。".into()
+            }
+        } else {
+            raw
+        };
         self.jump_hint = Some(JumpHint {
-            message: message.into(),
+            message: display_message,
             symbol,
-            show_compile_cmd,
+            show_compile_cmd: show_compile_cmd || legacy_agent,
             show_dev_tools,
+            legacy_agent,
+            ctags_module,
         });
     }
 
     pub(crate) fn jump_hint_banner(
         &self,
+        active_bounds: Bounds<Pixels>,
+        room: f32,
         minimap_width: f32,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
@@ -646,17 +681,26 @@ impl Workspace {
             return None;
         }
         let p = self.theme.palette();
-        let right = if minimap_width > 0. {
+        let top = f32::from(active_bounds.origin.y) + 12.;
+        let pane_right_gap = (room - f32::from(active_bounds.right())).max(0.);
+        let inset = if minimap_width > 0. {
             minimap_width + 16.
         } else {
             16.
         };
+        let right = pane_right_gap + inset;
+        let max_w = (f32::from(active_bounds.size.width) - inset - 16.).clamp(220., 380.);
         let mut actions = div().flex().items_center().flex_wrap().gap(px(6.)).pt_1();
-        if let Some(sym) = hint.symbol.clone() {
-            let label = format!("远程搜索「{}」", middle_ellipsis(&sym, 16));
+        if hint.show_compile_cmd {
+            let sync = hint.legacy_agent;
+            let primary_label = if sync {
+                "一键同步/生成编译库"
+            } else {
+                "一键生成编译库"
+            };
             actions = actions.child(
                 div()
-                    .id("jump-hint-search")
+                    .id("jump-hint-compile-run")
                     .px_2()
                     .py(px(3.))
                     .rounded(px(R_SM))
@@ -666,19 +710,43 @@ impl Workspace {
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
                     .hover(move |d| d.bg(rgb(p.hover)))
-                    .child(label)
+                    .child(primary_label)
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.jump_hint = None;
                         w.focus(&s.focus);
-                        s.directory_search_prefill(sym.clone());
+                        s.generate_compdb_one_click(true, sync, cx);
                         cx.notify();
                     })),
             );
         }
-        if hint.show_compile_cmd {
+        if let Some(module) = hint.ctags_module.clone() {
+            let primary = !hint.show_compile_cmd;
             actions = actions.child(
                 div()
-                    .id("jump-hint-compile-cmd")
+                    .id("jump-hint-ctags-module")
+                    .px_2()
+                    .py(px(3.))
+                    .rounded(px(R_SM))
+                    .bg(if primary { rgba(p.soft) } else { rgb(p.hover) })
+                    .text_color(rgb(if primary { p.accent } else { p.primary }))
+                    .text_size(px(11.5))
+                    .when(primary, |d| d.font_weight(FontWeight::MEDIUM))
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
+                    .child("快速索引此模块")
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.jump_hint = None;
+                        w.focus(&s.focus);
+                        s.quick_ctags_module(module.clone(), cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        if let Some(sym) = hint.symbol.clone() {
+            let label = format!("搜索「{}」", middle_ellipsis(&sym, 14));
+            actions = actions.child(
+                div()
+                    .id("jump-hint-search")
                     .px_2()
                     .py(px(3.))
                     .rounded(px(R_SM))
@@ -687,12 +755,11 @@ impl Workspace {
                     .text_size(px(11.5))
                     .cursor_pointer()
                     .hover(move |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
-                    .child("复制生成命令（含自检）")
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(KERNEL_COMPDB_CMD.into()));
-                        s.status =
-                            "已复制自检命令：若生成为 2 字节 []，请加 -d <KERNEL_OBJ目录>".into();
+                    .child(label)
+                    .on_click(cx.listener(move |s, _, w, cx| {
                         s.jump_hint = None;
+                        w.focus(&s.focus);
+                        s.directory_search_prefill(sym.clone());
                         cx.notify();
                     })),
             );
@@ -716,13 +783,35 @@ impl Workspace {
                     })),
             );
         }
+        if hint.show_compile_cmd {
+            actions = actions.child(
+                div()
+                    .id("jump-hint-compile-cmd")
+                    .px_2()
+                    .py(px(3.))
+                    .rounded(px(R_SM))
+                    .text_color(rgb(p.muted))
+                    .text_size(px(11.))
+                    .cursor_pointer()
+                    .hover(move |d| d.text_color(rgb(p.primary)))
+                    .child("复制命令")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(KERNEL_COMPDB_CMD.into()));
+                        s.status =
+                            "已复制自动探测命令：若产出 [] 会自动查找 ../out/KERNEL_OBJ 重跑"
+                                .into();
+                        s.jump_hint = None;
+                        cx.notify();
+                    })),
+            );
+        }
         Some(
             div()
                 .id("jump-hint-banner")
                 .absolute()
-                .top(px(12.))
+                .top(px(top))
                 .right(px(right))
-                .max_w(px(380.))
+                .max_w(px(max_w))
                 .px_3()
                 .py_2()
                 .rounded(px(R_SM))

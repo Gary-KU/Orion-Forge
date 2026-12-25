@@ -96,39 +96,88 @@ impl Workspace {
             ],
             Menu::Surface(_) if code => {
                 use language::index::Op as Index;
-                let selection = matches!(tab.map(|t|&t.content),Some(Content::Code(e)) if e.doc.selection().is_some());
-                let mut rows = vec![
-                    item("复制", "copy", Action::Copy)
-                        .key("Ctrl+C")
-                        .when(selection),
-                    I::new("剪切", "cut", Op::Cut).key("Ctrl+X").when(selection),
-                    I::new("粘贴", "clipboard", Op::Paste).key("Ctrl+V"),
-                    I::new("全选", "select", Op::SelectText)
-                        .key("Ctrl+A")
-                        .line(),
-                    I::new("跳转到行", "arrow", Op::GotoLine).key(self.keys.hint("Ctrl+G")),
-                    item("转到定义", "arrow", Action::Definition)
-                        .key("F12")
-                        .line(),
-                ];
-                if tab.and_then(Tab::remote_file).is_some() {
-                    let reason = self.semantic_unavailable();
-                    let semantic = |name, glyph, op, hint| {
-                        I::new(name, glyph, Op::Symbol(op))
-                            .key(reason.unwrap_or(hint))
-                            .when(reason.is_none())
-                    };
-                    rows.extend([
-                        semantic("转到声明", "code", Index::Declaration, ""),
-                        semantic("查找引用", "link", Index::References, "Shift+F12"),
-                        semantic("预览定义", "search", Index::Preview, "Alt+F12"),
-                        semantic("重命名符号…", "pencil", Index::Rename, "F2"),
-                    ]);
-                    if reason.is_some() {
-                        rows.push(I::new("检查远端索引…", "code", Op::IndexSettings));
+                let (selection, on_symbol) = match tab.map(|t| &t.content) {
+                    Some(Content::Code(e)) => {
+                        let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+                        if let Some((a, b)) = e.doc.selection() {
+                            let ident_sel = a.0 == b.0
+                                && b.1 > a.1
+                                && b.1 - a.1 <= 128
+                                && e.doc
+                                    .line_chars_from(a.0, a.1)
+                                    .take(b.1 - a.1)
+                                    .all(is_ident);
+                            (true, ident_sel)
+                        } else {
+                            let (row, col) = e.doc.cursor();
+                            let around = e
+                                .doc
+                                .line_chars_from(row, col.saturating_sub(1))
+                                .take(if col == 0 { 1 } else { 2 })
+                                .any(is_ident);
+                            (false, around)
+                        }
                     }
+                    _ => (false, false),
+                };
+                let mut rows = Vec::with_capacity(14);
+                let push_symbol_items = |rows: &mut Vec<I>| {
+                    rows.push(item("转到定义", "arrow", Action::Definition).key("F12"));
+                    if tab.and_then(Tab::remote_file).is_some() {
+                        let reason = self.semantic_unavailable();
+                        let semantic = |name, glyph, op, hint| {
+                            I::new(name, glyph, Op::Symbol(op))
+                                .key(reason.unwrap_or(hint))
+                                .when(reason.is_none())
+                        };
+                        rows.extend([
+                            semantic("转到声明", "code", Index::Declaration, ""),
+                            semantic("查找引用", "link", Index::References, "Shift+F12"),
+                            semantic("预览定义", "search", Index::Preview, "Alt+F12"),
+                            semantic("重命名符号…", "pencil", Index::Rename, "F2"),
+                        ]);
+                        if reason.is_some() {
+                            rows.push(I::new("检查远端索引…", "code", Op::IndexSettings));
+                        }
+                    } else {
+                        rows.push(item("查找引用", "link", Action::References).key("Shift+F12"));
+                    }
+                };
+                if selection {
+                    rows.extend([
+                        item("复制", "copy", Action::Copy).key("Ctrl+C"),
+                        I::new("剪切", "cut", Op::Cut).key("Ctrl+X"),
+                        I::new("粘贴", "clipboard", Op::Paste).key("Ctrl+V").line(),
+                    ]);
+                    if on_symbol {
+                        push_symbol_items(&mut rows);
+                        rows.last_mut().unwrap().separator = true;
+                    } else {
+                        rows.push(I::new("全选", "select", Op::SelectText).key("Ctrl+A"));
+                        rows.push(
+                            I::new("跳转到行", "arrow", Op::GotoLine)
+                                .key(self.keys.hint("Ctrl+G"))
+                                .line(),
+                        );
+                    }
+                } else if on_symbol {
+                    push_symbol_items(&mut rows);
+                    rows.last_mut().unwrap().separator = true;
+                    rows.extend([
+                        I::new("粘贴", "clipboard", Op::Paste).key("Ctrl+V"),
+                        I::new("全选", "select", Op::SelectText).key("Ctrl+A"),
+                        I::new("跳转到行", "arrow", Op::GotoLine)
+                            .key(self.keys.hint("Ctrl+G"))
+                            .line(),
+                    ]);
                 } else {
-                    rows.push(item("查找引用", "link", Action::References).key("Shift+F12"));
+                    rows.extend([
+                        I::new("粘贴", "clipboard", Op::Paste).key("Ctrl+V"),
+                        I::new("全选", "select", Op::SelectText).key("Ctrl+A"),
+                        I::new("跳转到行", "arrow", Op::GotoLine)
+                            .key(self.keys.hint("Ctrl+G"))
+                            .line(),
+                    ]);
                 }
                 rows.extend([
                     I::new(
@@ -142,14 +191,11 @@ impl Workspace {
                     )
                     .key(self.keys.hint("Ctrl+Shift+M"))
                     .line(),
-                    item("打开 Git Graph", "git", Action::GitGraph)
-                        .key("Ctrl+Shift+G")
-                        .line(),
+                    item("打开 Git Graph", "git", Action::GitGraph).key("Ctrl+Shift+G"),
                     item("查看当前文件提交历史", "git", Action::GitHistory).when(code),
                     item("在关联终端中定位", "terminal", Action::SwitchPeer)
                         .key(key(3))
-                        .when(self.peer_index().is_some())
-                        .line(),
+                        .when(self.peer_index().is_some()),
                 ]);
                 rows
             }

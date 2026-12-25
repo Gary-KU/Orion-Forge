@@ -10,7 +10,9 @@ mod session;
 mod tests;
 
 pub use config::{LaunchPlan, NativeConfig, StrictHostKey, plan_interactive};
-pub use mux::{MuxStreams, has_live_mux, open_exec_tool, open_sftp_streams, try_mux_ssh_command};
+pub use mux::{
+    MuxStreams, exec_stdout, has_live_mux, open_exec_tool, open_sftp_streams, try_mux_ssh_command,
+};
 
 /// Bound the lifetime of an idle, unconfirmed exec channel without a
 /// dedicated thread or a dependency on the desktop's repaint schedule.

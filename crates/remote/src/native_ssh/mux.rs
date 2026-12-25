@@ -428,3 +428,65 @@ fn build_destination_candidates(target: &str, port: Option<&str>) -> Vec<String>
     }
     out
 }
+
+/// Execute a bounded shell command over an already authenticated native SSH
+/// session and collect stdout/stderr up to `max_bytes`. Returns `None` if no
+/// live native session exists for `destination`.
+pub fn exec_stdout(
+    destination: &str,
+    command: &str,
+    timeout: Duration,
+    max_bytes: usize,
+    cancelled: impl Fn() -> bool + Send + 'static,
+) -> Option<Result<String, String>> {
+    let handle = lookup(destination)?;
+    let cmd_bytes = command.as_bytes().to_vec();
+    let res = runtime().block_on(async move {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut channel = tokio::time::timeout_at(deadline, handle.channel_open_session())
+            .await
+            .map_err(|_| "SSH 通道打开超时".to_owned())?
+            .map_err(|e| format!("无法复用 SSH 通道: {e}"))?;
+        tokio::time::timeout_at(deadline, channel.exec(true, cmd_bytes))
+            .await
+            .map_err(|_| "远端命令启动超时".to_owned())?
+            .map_err(|e| format!("无法启动远端命令: {e}"))?;
+        let mut out = Vec::with_capacity(4096.min(max_bytes));
+        let mut stderr = Vec::with_capacity(1024);
+        loop {
+            if cancelled() {
+                let _ = channel.close().await;
+                return Err("已取消".to_owned());
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                let _ = channel.close().await;
+                return Err("远端命令执行超时".to_owned());
+            }
+            let slice = remaining.min(Duration::from_millis(120));
+            match tokio::time::timeout(slice, channel.wait()).await {
+                Err(_) => continue,
+                Ok(Some(ChannelMsg::Data { data })) => {
+                    let room = max_bytes.saturating_sub(out.len());
+                    if room > 0 {
+                        out.extend_from_slice(&data[..data.len().min(room)]);
+                    }
+                }
+                Ok(Some(ChannelMsg::ExtendedData { data, ext: 1 })) => {
+                    let room = DIAGNOSTIC_LIMIT.saturating_sub(stderr.len());
+                    if room > 0 {
+                        stderr.extend_from_slice(&data[..data.len().min(room)]);
+                    }
+                }
+                Ok(Some(ChannelMsg::Eof | ChannelMsg::Close)) | Ok(None) => break,
+                Ok(Some(_)) => {}
+            }
+        }
+        let mut text = String::from_utf8_lossy(&out).into_owned();
+        if !stderr.is_empty() && text.trim().is_empty() {
+            text = String::from_utf8_lossy(&stderr).into_owned();
+        }
+        Ok(text)
+    });
+    Some(res)
+}

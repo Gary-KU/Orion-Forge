@@ -3,7 +3,6 @@ use forge_tools::lsp::LspClient;
 use serde_json::{Value, json};
 use std::{
     env,
-    fs::File,
     path::Path,
     process::Command,
     time::{Duration, Instant},
@@ -84,11 +83,26 @@ pub(super) fn start(
         let settings = java(&mut cmd, home, tmp)?;
         (settings, Duration::from_secs(24))
     } else {
-        // Background indexing and PCH storage only see this private,
-        // allowlisted database. Additional documents use the LSP overlay.
-        let db = File::create_new(tmp.join("compile_commands.json")).map_err(|e| key.error(e))?;
-        let record = json!([{"file":file,"directory":key.root,"arguments":args.ok_or(INVALID)?}]);
-        serde_json::to_writer(db, &record).map_err(|_| "无法生成私有编译库")?;
+        // Stream the entire project database through the strict allowlist into
+        // a private temp file so `clangd --background-index` resolves real
+        // cross-file `.c`/`.cpp` definitions and references safely.
+        let active_args = args.ok_or(INVALID)?;
+        let out_db = tmp.join("compile_commands.json");
+        clang::database::write_sanitized_db(
+            &key.metadata.0,
+            &key.root,
+            file,
+            active_args,
+            &out_db,
+            cancelled,
+        )
+        .map_err(|_| {
+            if cancelled() {
+                super::CANCELLED.to_owned()
+            } else {
+                "无法生成安全清洗的编译索引库".to_owned()
+            }
+        })?;
         cmd.args([
             "--enable-config=false",
             "--background-index",
@@ -103,7 +117,7 @@ pub(super) fn start(
             "--compile-commands-dir={}",
             tmp.to_str().ok_or(INVALID)?
         ));
-        (Value::Null, Duration::from_secs(10))
+        (Value::Null, Duration::from_secs(12))
     };
     let uri = Url::from_file_path(&key.root).map_err(|_| INVALID)?;
     let client = LspClient::start_isolated(&mut cmd, uri.as_str(), timeout, settings, cancelled)

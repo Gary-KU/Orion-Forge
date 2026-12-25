@@ -1,0 +1,63 @@
+name: release-with-agent
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  linux-agent:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.97.1
+          targets: x86_64-unknown-linux-musl
+      - name: Install musl toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - name: Build static Linux x86_64 forge-remote-agent
+        run: |
+          cargo build --release --locked --target x86_64-unknown-linux-musl -p forge-remote-agent
+          strip target/x86_64-unknown-linux-musl/release/forge-remote-agent
+          ls -lh target/x86_64-unknown-linux-musl/release/forge-remote-agent
+          sha256sum target/x86_64-unknown-linux-musl/release/forge-remote-agent
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forge-remote-agent-linux-x86_64
+          path: target/x86_64-unknown-linux-musl/release/forge-remote-agent
+          if-no-files-found: error
+
+  windows-app:
+    needs: linux-agent
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.97.1
+      - uses: actions/download-artifact@v4
+        with:
+          name: forge-remote-agent-linux-x86_64
+          path: .ci-agent
+      - name: Build Windows ForgeTerm.exe with embedded Linux agent
+        shell: pwsh
+        run: |
+          $agent = (Resolve-Path ".ci-agent/forge-remote-agent").Path
+          $env:FORGETERM_LINUX_AGENT = $agent
+          Write-Host "Embedding agent: $agent ($((Get-Item $agent).Length) bytes)"
+          cargo build --release --locked -p forgeterm
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -Force target/release/forgeterm.exe dist/ForgeTerm.exe
+          Get-FileHash -Algorithm SHA256 dist/ForgeTerm.exe | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ForgeTerm-windows-x86_64-with-agent
+          path: dist/ForgeTerm.exe
+          if-no-files-found: error

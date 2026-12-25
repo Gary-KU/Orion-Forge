@@ -8,6 +8,12 @@ impl Workspace {
             self.tabs.get(index).map(|t| &t.content),
             Some(Content::Code(_))
         );
+        if self.split.is_some()
+            && !self.maximized
+            && let Some(fitted) = self.split_faces[usize::from(editor)]
+        {
+            return fitted;
+        }
         fonts::pane(&self.prefs.ty, editor)
     }
 }
@@ -813,6 +819,30 @@ impl Render for Workspace {
         } else {
             slide
         };
+        if root.is_none() {
+            self.split_faces = [None, None];
+            self.split_zoom_manual = [false, false];
+        } else {
+            let mut next = [None; 2];
+            let mut narrowest = [f32::INFINITY; 2];
+            for &(i, b) in &mosaic.panes {
+                let w = f32::from(b.size.width);
+                if w >= room * 0.85 {
+                    continue;
+                }
+                let editor = matches!(self.tabs.get(i).map(|t| &t.content), Some(Content::Code(_)));
+                let role = usize::from(editor);
+                if !self.split_zoom_manual[role] && w < narrowest[role] {
+                    narrowest[role] = w;
+                    next[role] = Some(fonts::fit_split(
+                        fonts::pane(&self.prefs.ty, editor),
+                        w,
+                        editor,
+                    ));
+                }
+            }
+            self.split_faces = next;
+        }
         let face = self.face(self.active);
         let active_bounds = mosaic
             .panes
@@ -828,7 +858,7 @@ impl Render for Workspace {
         );
         let minimap_cols = ((minimap::WIDTH / face.cell()).ceil() as u16).max(1);
         let minimap_width =
-            if code_active && !self.minimap_hidden && grid.0 > minimap_cols.saturating_add(30) {
+            if code_active && !self.minimap_hidden && grid.0 > minimap_cols.saturating_add(44) {
                 grid.0 -= minimap_cols;
                 minimap::WIDTH
             } else {
@@ -1366,42 +1396,6 @@ impl Render for Workspace {
                                             .when_some(sky, |d, layer| d.child(layer))
                                             .child(body)
                                             .children(second)
-                                            .when_some(
-                                                self.jump_hint_banner(minimap_width, cx),
-                                                |d, el| d.child(el),
-                                            )
-                                            .when(code_active && self.minimap_hidden, |d| {
-                                                d.child(
-                                                    div()
-                                                        .id("minimap-restore")
-                                                        .absolute()
-                                                        .top(px(12.))
-                                                        .right(px(6.))
-                                                        .w(px(22.))
-                                                        .h(px(28.))
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .rounded(px(R_SM))
-                                                        .bg(rgba((skin.elevated << 8) | 0xcc))
-                                                        .border_1()
-                                                        .border_color(rgba(skin.hairline))
-                                                        .cursor_pointer()
-                                                        .hover(move |h| {
-                                                            h.bg(rgb(skin.hover))
-                                                                .border_color(rgba(skin.edge))
-                                                        })
-                                                        .child(crate::icons::icon(
-                                                            "panel",
-                                                            13.,
-                                                            skin.secondary,
-                                                        ))
-                                                        .on_click(cx.listener(|s, _, w, cx| {
-                                                            w.focus(&s.focus);
-                                                            s.toggle_minimap(cx);
-                                                        })),
-                                                )
-                                            })
                                             .when(titles, |d| {
                                                 d.children(mosaic.panes.iter().enumerate().map(
                                                     |(slot, &(i, b))| {
@@ -1447,6 +1441,52 @@ impl Render for Workspace {
                                                         )
                                                 },
                                             ))
+                                            .when_some(
+                                                self.jump_hint_banner(
+                                                    active_bounds,
+                                                    room,
+                                                    minimap_width,
+                                                    cx,
+                                                ),
+                                                |d, el| d.child(el),
+                                            )
+                                            .when(code_active && self.minimap_hidden, |d| {
+                                                let top = f32::from(active_bounds.origin.y) + 10.;
+                                                let right = (room
+                                                    - f32::from(active_bounds.right()))
+                                                .max(0.)
+                                                    + 6.;
+                                                d.child(
+                                                    div()
+                                                        .id("minimap-restore")
+                                                        .absolute()
+                                                        .top(px(top))
+                                                        .right(px(right))
+                                                        .w(px(22.))
+                                                        .h(px(28.))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .rounded(px(R_SM))
+                                                        .bg(rgba((skin.elevated << 8) | 0xcc))
+                                                        .border_1()
+                                                        .border_color(rgba(skin.hairline))
+                                                        .cursor_pointer()
+                                                        .hover(move |h| {
+                                                            h.bg(rgb(skin.hover))
+                                                                .border_color(rgba(skin.edge))
+                                                        })
+                                                        .child(crate::icons::icon(
+                                                            "panel",
+                                                            13.,
+                                                            skin.secondary,
+                                                        ))
+                                                        .on_click(cx.listener(|s, _, w, cx| {
+                                                            w.focus(&s.focus);
+                                                            s.toggle_minimap(cx);
+                                                        })),
+                                                )
+                                            })
                                             .when_some(self.divider_drag, |d, drag| {
                                                 d.child(
                                                     div()

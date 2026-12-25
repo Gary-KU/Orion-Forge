@@ -67,6 +67,20 @@ impl Face {
     }
 }
 
+/// Gently step a pane's font down while displayed in a narrow side-by-side
+/// split so ~80 columns fit comfortably without altering saved preferences.
+pub(crate) fn fit_split(base: Face, width: f32, editor: bool) -> Face {
+    let target_cols = if editor { 82.0 } else { 80.0 };
+    let floor = if editor { 12u8 } else { 11u8 };
+    let min_size = base.size.saturating_sub(3).max(floor).min(base.size);
+    let mut face = base;
+    let usable = (width - 28.0).max(0.0);
+    while face.size > min_size && usable / face.cell() < target_cols {
+        face.zoom(-1);
+    }
+    face
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,5 +187,20 @@ mod tests {
                 last = face.cell();
             }
         }
+    }
+
+    #[test]
+    fn fit_split_steps_down_only_when_narrow_and_respects_floor() {
+        let term = Face::TERMINAL; // Cascadia Mono 14px, cell 8px
+        assert_eq!(fit_split(term, 900., false), term);
+        let narrow = fit_split(term, 600., false);
+        assert!(narrow.size < term.size && narrow.size >= 11);
+        assert!((600. - 28.) / narrow.cell() >= 80.);
+        let tiny = fit_split(term, 240., false);
+        assert_eq!(tiny.size, 11);
+        let code = Face::default(); // 15px
+        assert_eq!(fit_split(code, 960., true), code);
+        let narrow_code = fit_split(code, 540., true);
+        assert!(narrow_code.size < code.size && narrow_code.size >= 12);
     }
 }

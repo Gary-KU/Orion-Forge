@@ -36,7 +36,8 @@ pub(super) fn dispatch() -> bool {
         }
         let db = fs::read_to_string(tmp.join("compile_commands.json")).unwrap();
         let record: Value = serde_json::from_str(&db).unwrap();
-        assert_eq!(record.as_array().unwrap().len(), 1);
+        assert_eq!(record.as_array().unwrap().len(), 2);
+        assert!(db.contains("a.c") && db.contains("b.c"));
         assert!(!db.contains("BLOCKED"));
         assert!(db.contains("-DBOARD=3566"));
     }

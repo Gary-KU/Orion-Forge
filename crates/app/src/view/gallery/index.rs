@@ -720,30 +720,49 @@ impl Workspace {
                                         div()
                                             .flex()
                                             .items_center()
+                                            .flex_wrap()
                                             .gap_2()
                                             .pt_1()
                                             .child(
                                                 div()
-                                                    .id("copy-kernel-compdb")
+                                                    .id("run-kernel-compdb")
                                                     .px_2()
                                                     .py(px(3.))
                                                     .rounded(px(R_SM))
                                                     .bg(rgba(p.soft))
                                                     .text_color(rgb(p.accent))
                                                     .text_size(px(11.))
+                                                    .font_weight(FontWeight::MEDIUM)
                                                     .cursor_pointer()
                                                     .hover(move |d| d.bg(rgb(p.hover)))
-                                                    .child("复制生成命令（含自检）")
+                                                    .child("一键生成编译库")
+                                                    .on_click(cx.listener(|s, _, _, cx| {
+                                                        s.generate_compdb_one_click(false, false, cx);
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("copy-kernel-compdb")
+                                                    .px_2()
+                                                    .py(px(3.))
+                                                    .rounded(px(R_SM))
+                                                    .bg(rgb(p.hover))
+                                                    .text_color(rgb(p.primary))
+                                                    .text_size(px(11.))
+                                                    .cursor_pointer()
+                                                    .hover(move |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
+                                                    .child("复制命令")
                                                     .on_click(cx.listener(|s, _, _, cx| {
                                                         let cmd = crate::language::index::KERNEL_COMPDB_CMD;
                                                         cx.write_to_clipboard(
                                                             ClipboardItem::new_string(cmd.into()),
                                                         );
-                                                        s.status = "已复制自检命令：若生成为 2 字节 []，请加 -d <KERNEL_OBJ目录>；勿用 ln -s".into();
+                                                        s.status = "已复制自动探测命令：若生成为 2 字节 []，会自动查找 ../out/KERNEL_OBJ 重跑".into();
                                                         cx.notify();
                                                     })),
                                             )
-                                            .child(note(p, "外置 out/ 编译加 -d <KERNEL_OBJ>；CMake: -DCMAKE_EXPORT_COMPILE_COMMANDS=ON · Make: bear -- make")),
+                                            .child(note(p, "自动探测 kernel-* 与 out/KERNEL_OBJ；CMake 加 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON")),
                                     )
                                 },
                             ),

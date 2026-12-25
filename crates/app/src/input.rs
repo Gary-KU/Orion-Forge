@@ -471,17 +471,11 @@ impl Workspace {
                 return;
             }
             if !alt && !shift && matches!(k, "=" | "-" | "0") {
-                let face = if editor {
-                    &mut self.prefs.ty.editor
-                } else {
-                    &mut self.prefs.ty.terminal
-                };
                 match k {
-                    "=" => face.zoom(1),
-                    "-" => face.zoom(-1),
-                    _ => face.reset_zoom(editor),
+                    "=" => self.zoom_pane(self.active, 1, false),
+                    "-" => self.zoom_pane(self.active, -1, false),
+                    _ => self.zoom_pane(self.active, 0, true),
                 }
-                self.reveal_layout = true;
                 cx.notify();
                 cx.stop_propagation();
                 return;
@@ -1124,6 +1118,12 @@ impl Workspace {
     ) {
         let d = f32::from(e.delta.pixel_delta(px(H_SCROLL)).y);
         if d == 0. || !d.is_finite() {
+            return;
+        }
+        if e.modifiers.control && !e.modifiers.platform && !e.modifiers.alt {
+            self.zoom_pane(index, if d > 0. { 1 } else { -1 }, false);
+            cx.notify();
+            cx.stop_propagation();
             return;
         }
         if self.prefs.reduce_motion {

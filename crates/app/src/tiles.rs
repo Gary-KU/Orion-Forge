@@ -237,8 +237,13 @@ impl Workspace {
             return;
         }
         self.maximized = false;
+        self.split_zoom_manual = [false, false];
+        let pct = match self.board.percent() {
+            50 => 54,
+            custom => custom,
+        };
         self.split = (!self.prefs.ft_tab && self.active != shell)
-            .then(|| Tree::pair(shell, self.active, false, self.board.percent()));
+            .then(|| Tree::pair(shell, self.active, false, pct));
         self.motion.enter_right = self.split.is_some();
     }
     pub(crate) fn single(&mut self) {

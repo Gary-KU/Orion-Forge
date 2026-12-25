@@ -211,6 +211,141 @@ fn execute(
 }
 
 impl Workspace {
+    /// One-click remote `compile_commands.json` generator/synchronizer over the
+    /// live native SSH session (zero terminal paste, auto-discovers KERNEL_OBJ,
+    /// and optionally auto-retries F12 on success).
+    pub(crate) fn generate_compdb_one_click(
+        &mut self,
+        retry_f12: bool,
+        sync_to_root: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.operation.is_some() || self.tool_change || self.is_publishing() {
+            self.index_status("请先等待当前远端操作结束".into(), true);
+            return;
+        }
+        let Some(desk_idx) = self.tool_desk_index() else {
+            self.index_status("未找到关联的 SSH 会话，请先连接服务器".into(), true);
+            return;
+        };
+        let Some(desk) = self.tabs[desk_idx].desk() else {
+            return;
+        };
+        let host = desk.host.clone();
+        let owner = desk.owner();
+        let Some(root) = desk.bound_project().map(|p| p.physical().to_owned()) else {
+            self.index_status("请先在原 SSH 标签按 Ctrl+Shift+E 确认项目目录".into(), true);
+            return;
+        };
+        let active_file = self
+            .tabs
+            .get(self.active)
+            .and_then(Tab::remote_file)
+            .map(|f| f.path.clone());
+        let Some(kernel_dir) = compdb::detect_kernel_dir(&root, active_file.as_deref()) else {
+            cx.write_to_clipboard(ClipboardItem::new_string(KERNEL_COMPDB_CMD.into()));
+            self.index_status(
+                "未从当前文件识别出内核目录（如 kernel-5.10）；已复制自动命令供手动在内核根目录执行"
+                    .into(),
+                true,
+            );
+            return;
+        };
+        let script = match compdb::build_script(&kernel_dir, sync_to_root.then_some(root.as_str()))
+        {
+            Ok(s) => s,
+            Err(err) => {
+                self.index_status(err.into(), true);
+                return;
+            }
+        };
+        if !forge_remote::native_ssh::has_live_mux(&host) {
+            cx.write_to_clipboard(ClipboardItem::new_string(KERNEL_COMPDB_CMD.into()));
+            self.index_status(
+                "当前不是内置原生 SSH 会话，已复制自动生成命令，请粘贴到内核终端执行".into(),
+                true,
+            );
+            return;
+        }
+        let name = kernel_dir.rsplit('/').next().unwrap_or("kernel").to_owned();
+        let ticket = self.ticket(&format!(
+            "正在为 {name} 自动检测并准备 compile_commands.json…   Esc 取消"
+        ));
+        let guard = ticket.clone();
+        let job = cx.background_executor().spawn(async move {
+            forge_remote::native_ssh::exec_stdout(
+                &host,
+                &script,
+                Duration::from_secs(180),
+                65536,
+                move || guard.upgrade().is_none(),
+            )
+            .ok_or_else(|| "SSH 会话已断开，未能执行自动生成".to_owned())?
+            .and_then(|out| compdb::parse_output(&out))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            if ticket.upgrade().is_none() {
+                return;
+            }
+            let _ = this.update(cx, |s, cx| {
+                s.operation = None;
+                let still_same_desk = s
+                    .tool_desk_index()
+                    .and_then(|i| s.tabs[i].desk())
+                    .is_some_and(|d| d.owner().ptr_eq(&owner));
+                match result {
+                    Ok(summary) => {
+                        s.index_status(summary.status_text(), false);
+                        if still_same_desk
+                            && retry_f12
+                            && s.prompt.is_none()
+                            && s.picker.is_none()
+                            && matches!(
+                                s.tabs.get(s.active).map(|t| &t.content),
+                                Some(Content::Code(_))
+                            )
+                        {
+                            s.ask_index(Op::Definition, cx);
+                        }
+                    }
+                    Err(err) => {
+                        s.index_status(err, true);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Open the Ctags module-build confirmation prefilled with `module`, or
+    /// open Remote Dev Tools if Ctags is not yet deployed.
+    pub(crate) fn quick_ctags_module(&mut self, module: String, cx: &mut Context<Self>) {
+        let ctags_ready = self
+            .tool_desk_index()
+            .and_then(|i| self.tabs[i].desk())
+            .and_then(|d| d.index.catalog.as_ref())
+            .is_some_and(|c| c.report.get(Tool::Ctags).found.is_ok());
+        if !ctags_ready {
+            self.open_dev_tools(cx);
+            self.index_status(
+                format!("请先在「语言工具与索引」部署 Ctags，然后即可一键索引 {module}"),
+                false,
+            );
+            return;
+        }
+        if let Some(i) = self.tool_desk_index()
+            && let Some(d) = self.tabs[i].desk_mut()
+        {
+            d.index.record_module(&module);
+        }
+        self.ask_index(Op::Build, cx);
+        if let Some(prompt) = self.prompt.as_mut() {
+            prompt.value = module;
+        }
+    }
+
     /// A welcome preference can only bring up the existing, owner-bound
     /// read prompt. Executing an install still requires its own confirmation.
     pub(crate) fn offer_project_tools(&mut self, cx: &mut Context<Self>) {
@@ -514,7 +649,9 @@ impl Workspace {
                     self.index_status(e.clone(), true);
                     if definition {
                         let sym = self.current_symbol();
-                        let need_db = e.contains("compile_commands") || e.contains("clangd");
+                        let missing_entry = e.contains("没有此文件的编译条目");
+                        let need_db = !missing_entry
+                            && (e.contains("compile_commands") || e.contains("clangd"));
                         self.set_jump_hint(e, sym, need_db, true);
                     }
                 }

@@ -97,6 +97,49 @@ impl Workspace {
         true
     }
 
+    /// Merge a newly opened `ft` code tab into `shell`'s group so code files
+    /// opened from a terminal always stay grouped with that terminal.
+    pub(crate) fn group_with_terminal(&mut self, shell: usize, code: usize) {
+        if shell == code || shell >= self.tabs.len() || code >= self.tabs.len() {
+            return;
+        }
+        let total = self.tabs.len();
+        let tabs = &self.tabs;
+        let kind_of = |i: usize| match &tabs[i].content {
+            Content::Code(_) => Kind::Editor,
+            Content::Shell(sh) if sh.term.serial_log().is_some() => Kind::Serial,
+            Content::Shell(sh) if sh.desk.is_some() => Kind::Ssh,
+            _ => Kind::Other,
+        };
+        let groups = &mut self.tab_names.groups;
+        groups.remember(self.active, self.split.as_ref());
+        groups.sync(total);
+        if groups.slot(shell) == groups.slot(code) && groups.group(shell).is_some() {
+            groups.focus(code);
+            self.split = groups.group(code).cloned();
+            self.maximized = false;
+            return;
+        }
+        // If shell's group is already at the 4-pane cap, detach its oldest code
+        // pane as a standalone tab so the newly requested file joins the group.
+        if let Some(tree) = groups.group(shell)
+            && tree.leaves().iter().flatten().count() >= 4
+            && let Some(evict) =
+                tree.leaves().into_iter().flatten().find(|&i| {
+                    i != shell && i != code && matches!(tabs[i].content, Content::Code(_))
+                })
+        {
+            let _ = groups.arrange(evict, true, None, Place::After, total, kind_of);
+        }
+        if let Ok(Some(focus)) =
+            groups.arrange(code, false, Some(shell), Place::Merge, total, kind_of)
+        {
+            self.split_zoom_manual = [false, false];
+            self.split = self.tab_names.groups.group(focus).cloned();
+            self.maximized = false;
+        }
+    }
+
     pub(super) fn tab_drag(&self, index: usize, child: bool) -> Drag {
         let groups = &self.tab_names.groups;
         let size = if child {
@@ -157,6 +200,7 @@ impl Workspace {
             }
             Ok(Some(focus)) => {
                 self.forget_ft_pair();
+                self.split_zoom_manual = [false, false];
                 self.split = self.tab_names.groups.group(focus).cloned();
                 self.maximized = false;
                 self.select(focus);

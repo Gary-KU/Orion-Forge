@@ -179,6 +179,8 @@ pub(crate) struct JumpHint {
     pub symbol: Option<String>,
     pub show_compile_cmd: bool,
     pub show_dev_tools: bool,
+    pub legacy_agent: bool,
+    pub ctags_module: Option<String>,
 }
 struct Prompt {
     mode: Mode,
@@ -263,6 +265,8 @@ struct Workspace {
     minimap_drag: bool,
     minimap_hover: bool,
     minimap_hidden: bool,
+    split_faces: [Option<appearance::Face>; 2],
+    split_zoom_manual: [bool; 2],
     minimap_grab: Option<f32>,
     minimap_rect: Rc<std::cell::Cell<Option<[f32; 4]>>>,
     minimap_layout: Rc<std::cell::Cell<Option<view::minimap::Layout>>>,
@@ -614,6 +618,42 @@ impl Workspace {
             self.select(self.active.min(self.tabs.len().saturating_sub(1)));
         }
     }
+    pub(crate) fn zoom_pane(&mut self, index: usize, delta: i8, reset: bool) {
+        let editor = matches!(
+            self.tabs.get(index).map(|t| &t.content),
+            Some(Content::Code(_))
+        );
+        let role = usize::from(editor);
+        let base = if reset { None } else { self.split_faces[role] };
+        let target = if editor {
+            &mut self.prefs.ty.editor
+        } else {
+            &mut self.prefs.ty.terminal
+        };
+        if reset {
+            target.reset_zoom(editor);
+        } else {
+            if let Some(fitted) = base {
+                *target = fitted;
+            }
+            target.zoom(delta);
+        }
+        let size = target.size;
+        if self.split.is_some() && !self.maximized {
+            self.split_zoom_manual[role] = true;
+            self.split_faces[role] = None;
+        }
+        self.reveal_layout = true;
+        self.status = if reset {
+            format!(
+                "{}字号已还原 ({size})",
+                if editor { "代码" } else { "终端" }
+            )
+        } else {
+            format!("{}字号 {size}", if editor { "代码" } else { "终端" })
+        };
+    }
+
     pub(crate) fn toggle_minimap(&mut self, cx: &mut Context<Self>) {
         self.minimap_hidden = !self.minimap_hidden;
         if self.minimap_hidden {
@@ -1172,6 +1212,8 @@ fn main() {
                             minimap_drag: false,
                             minimap_hover: false,
                             minimap_hidden: false,
+                            split_faces: [None, None],
+                            split_zoom_manual: [false, false],
                             minimap_grab: None,
                             minimap_rect: Rc::new(std::cell::Cell::new(None)),
                             minimap_layout: Rc::new(std::cell::Cell::new(None)),

@@ -470,22 +470,13 @@ impl Workspace {
     }
     fn show_code(&mut self, index: usize, target: &OpenTarget) {
         let shell = self.active;
-        let temporary = self.split.is_none() || self.is_ft_pair(shell);
         self.forget_ft_pair();
         self.remember_location();
-        self.select(index);
-        // Selecting a tab already places it in the current layout. Never
-        // replace an existing user split just to implement an ft round trip.
-        if temporary {
-            self.show_pair(shell);
-            if self.split.is_some()
-                && let Content::Code(e) = &self.tabs[index].content
-            {
-                let pair = (Rc::downgrade(&e.read_id), self.split_ratio());
-                if let Some(d) = self.tabs[shell].desk_mut() {
-                    d.ft_pair = Some(pair);
-                }
-            }
+        if !self.prefs.ft_tab && index != shell {
+            self.group_with_terminal(shell, index);
+            self.select(index);
+        } else {
+            self.select(index);
         }
         if let Content::Code(ed) = &mut self.tabs[index].content
             && let Some(line) = target.line

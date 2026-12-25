@@ -3,15 +3,17 @@
 use super::{Failure, absolute, canonical};
 use serde::Deserialize;
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, HashSet, VecDeque},
     fs::{self, File},
-    io::Read,
-    path::{Path, PathBuf},
+    io::{BufWriter, Read, Write},
+    path::{Component, Path, PathBuf},
     time::{Duration, Instant},
 };
 
 const MAX_DB: u64 = 256 * 1024 * 1024;
 const MAX_ENTRY: usize = 256 * 1024;
+const MAX_INDEX_ENTRIES: usize = 60_000;
+const INDEX_BUILD_BUDGET: Duration = Duration::from_secs(8);
 const DATABASE: &str = "compile_commands.json";
 const MAX_DIAG_BYTES: usize = 600;
 const SCAN_MAX_DIRS: usize = 400;
@@ -130,7 +132,13 @@ fn select_while(
     best.ok_or(Failure::NoEntry)
 }
 
-fn include(root: &Path, dir: &Path, value: &str, file: bool) -> Option<String> {
+fn include_cached(
+    root: &Path,
+    dir: &Path,
+    value: &str,
+    file: bool,
+    cache: &mut HashMap<PathBuf, Option<PathBuf>>,
+) -> Option<String> {
     if value.is_empty() || value.starts_with(['-', '@']) {
         return None;
     }
@@ -138,31 +146,58 @@ fn include(root: &Path, dir: &Path, value: &str, file: bool) -> Option<String> {
     if !absolute(&path) || !path.starts_with(root) {
         return None;
     }
-    let resolved = canonical(&path)?;
-    if resolved.starts_with(root)
-        && (if file {
-            resolved.is_file()
-        } else {
-            resolved.is_dir()
-        })
-    {
-        Some(resolved.to_str()?.to_owned())
+    let resolved = if let Some(hit) = cache.get(&path) {
+        hit.as_ref()?
     } else {
-        None
-    }
+        let found = canonical(&path)
+            .filter(|r| r.starts_with(root) && if file { r.is_file() } else { r.is_dir() });
+        cache.insert(path.clone(), found);
+        cache.get(&path).and_then(Option::as_ref)?
+    };
+    Some(resolved.to_str()?.to_owned())
 }
 
-fn flags(entry: Entry, root: &Path, file: &Path, lang: &str) -> Result<Vec<String>, Failure> {
+fn is_source_unit(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|s| s.to_str()),
+        Some("c" | "cc" | "cpp" | "cxx" | "C")
+    )
+}
+
+fn no_parent_dir(path: &Path) -> bool {
+    path.components()
+        .all(|c| !matches!(c, Component::ParentDir))
+}
+
+fn flags_cached(
+    entry: Entry,
+    root: &Path,
+    file: &Path,
+    lang: &str,
+    dir_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
+    inc_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
+) -> Result<Vec<String>, Failure> {
     let args = match (entry.arguments, entry.command) {
         (Some(args), None) => args,
         (None, Some(command)) => shlex::split(&command).ok_or(Failure::Database)?,
         _ => return Err(Failure::Database),
     };
-    if args.len() < 2
-        || args.len() > 4096
-        || !entry.directory.is_dir()
-        || canonical(&entry.directory).as_ref() != Some(&entry.directory)
-    {
+    if args.len() < 2 || args.len() > 4096 || !entry.directory.starts_with(root) {
+        return Err(Failure::Database);
+    }
+    let dir_ok = if let Some(cached) = dir_cache.get(&entry.directory) {
+        cached.as_deref() == Some(entry.directory.as_path())
+    } else {
+        let resolved = entry
+            .directory
+            .is_dir()
+            .then(|| canonical(&entry.directory))
+            .flatten();
+        let ok = resolved.as_deref() == Some(entry.directory.as_path());
+        dir_cache.insert(entry.directory.clone(), resolved);
+        ok
+    };
+    if !dir_ok {
         return Err(Failure::Database);
     }
     let mut result = vec!["clang".to_owned(), "-fsyntax-only".to_owned()];
@@ -193,11 +228,12 @@ fn flags(entry: Entry, root: &Path, file: &Path, lang: &str) -> Result<Vec<Strin
                 {
                     result.push(format!("{flag}{value}"));
                 }
-            } else if let Some(path) = include(
+            } else if let Some(path) = include_cached(
                 root,
                 &entry.directory,
                 value,
                 matches!(flag, "-include" | "-imacros"),
+                inc_cache,
             ) {
                 result.push(flag.into());
                 result.push(path);
@@ -219,6 +255,121 @@ fn flags(entry: Entry, root: &Path, file: &Path, lang: &str) -> Result<Vec<Strin
         file.to_str().ok_or(Failure::Root)?.into(),
     ]);
     Ok(result)
+}
+
+fn flags(entry: Entry, root: &Path, file: &Path, lang: &str) -> Result<Vec<String>, Failure> {
+    let mut dir_cache = HashMap::new();
+    let mut inc_cache = HashMap::new();
+    flags_cached(entry, root, file, lang, &mut dir_cache, &mut inc_cache)
+}
+
+/// Stream the project's `compile_commands.json` through the strict argument
+/// allowlist into a private temporary database so `clangd --background-index`
+/// can resolve cross-file `.c`/`.cpp` definitions and references across the
+/// entire kernel without ever seeing untrusted driver/plugin/response flags.
+pub(in crate::intel) fn write_sanitized_db(
+    db_path: &Path,
+    root: &Path,
+    active_file: &Path,
+    active_args: &[String],
+    output_path: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<usize, Failure> {
+    let mut output =
+        BufWriter::new(File::create_new(output_path).map_err(|_| Failure::Unavailable)?);
+    output.write_all(b"[").map_err(|_| Failure::Unavailable)?;
+    let mut write_record =
+        |first: &mut bool, file: &Path, args: &[String]| -> Result<(), Failure> {
+            if !*first {
+                output.write_all(b",").map_err(|_| Failure::Unavailable)?;
+            }
+            *first = false;
+            let record = serde_json::json!({"directory": root, "file": file, "arguments": args});
+            serde_json::to_writer(&mut output, &record).map_err(|_| Failure::Unavailable)
+        };
+    let mut first = true;
+    write_record(&mut first, active_file, active_args)?;
+    let mut count = 1usize;
+
+    let mut seen = HashSet::new();
+    seen.insert(active_file.to_path_buf());
+    let mut dir_cache = HashMap::new();
+    let mut inc_cache = HashMap::new();
+    let started = Instant::now();
+
+    if let Ok(input) = File::open(db_path) {
+        let mut reader = input.take(MAX_DB);
+        let mut buf = Vec::with_capacity(2 * MAX_ENTRY);
+        let mut cursor = 0usize;
+        let mut at_start = true;
+        let mut eof = false;
+        loop {
+            if count >= MAX_INDEX_ENTRIES || started.elapsed() >= INDEX_BUILD_BUDGET {
+                break;
+            }
+            if cancelled() {
+                return Err(Failure::Unavailable);
+            }
+            if !eof && buf.len() - cursor < MAX_ENTRY {
+                buf.drain(..cursor);
+                cursor = 0;
+                let space = 2 * MAX_ENTRY - buf.len();
+                let Ok(read_n) = reader.by_ref().take(space as u64).read_to_end(&mut buf) else {
+                    break;
+                };
+                eof = read_n < space;
+            }
+            let bytes = buf[cursor..].trim_ascii_start();
+            if !at_start && bytes.starts_with(b"]") {
+                break;
+            }
+            let Some(bytes) = bytes.strip_prefix(if at_start { b"[" } else { b"," }) else {
+                break;
+            };
+            let bytes = bytes.trim_ascii_start();
+            if at_start && bytes.starts_with(b"]") {
+                break;
+            }
+            at_start = false;
+            if !bytes.starts_with(b"{") {
+                break;
+            }
+            let mut iter = serde_json::Deserializer::from_slice(bytes).into_iter::<Entry>();
+            let Some(Ok(entry)) = iter.next() else {
+                break;
+            };
+            let len = iter.byte_offset();
+            if len > MAX_ENTRY {
+                break;
+            }
+            cursor = buf.len() - bytes.len() + len;
+            let source = entry.directory.join(&entry.file);
+            if !absolute(&entry.directory)
+                || !entry.directory.starts_with(root)
+                || !source.starts_with(root)
+                || !no_parent_dir(&source)
+                || !is_source_unit(&source)
+                || seen.contains(&source)
+            {
+                continue;
+            }
+            let lang = match source.extension().and_then(|s| s.to_str()) {
+                Some("c") => "c",
+                _ => "cpp",
+            };
+            let Ok(rebuilt) =
+                flags_cached(entry, root, &source, lang, &mut dir_cache, &mut inc_cache)
+            else {
+                continue;
+            };
+            seen.insert(source.clone());
+            write_record(&mut first, &source, &rebuilt)?;
+            count += 1;
+        }
+    }
+    output.write_all(b"]").map_err(|_| Failure::Unavailable)?;
+    output.flush().map_err(|_| Failure::Unavailable)?;
+    Ok(count)
 }
 
 /// Locate a project-owned database at the file's own directory or nearest
@@ -276,7 +427,11 @@ fn is_empty_json_array(path: &Path) -> bool {
         return false;
     };
     let mut buf = Vec::with_capacity(32);
-    if file.by_ref().take(32).read_to_end(&mut buf).is_err() {
+    if Read::by_ref(&mut file)
+        .take(32)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
         return false;
     }
     let trimmed = buf.trim_ascii();
@@ -667,5 +822,57 @@ mod tests {
         let msg = diagnose(&root, &src);
         assert!(msg.contains("符号链接"), "{msg}");
         assert!(msg.contains("cp -L"), "{msg}");
+    }
+
+    #[test]
+    fn writes_sanitized_full_project_database_for_background_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path()).unwrap();
+        let kernel = root.join("kernel-5.10");
+        let inc = kernel.join("include");
+        let drv = kernel.join("drivers/base");
+        let kdir = kernel.join("kernel");
+        fs::create_dir_all(&inc).unwrap();
+        fs::create_dir_all(&drv).unwrap();
+        fs::create_dir_all(&kdir).unwrap();
+        let bus = drv.join("bus.c");
+        let params = kdir.join("params.c");
+        fs::write(&bus, "int param_set_int(void);").unwrap();
+        fs::write(&params, "int param_set_int(void) { return 0; }").unwrap();
+        let db = kernel.join(DATABASE);
+        let rows = json!([
+            {
+                "directory": kernel,
+                "file": "drivers/base/bus.c",
+                "arguments": ["cc", "-Iinclude", "-fplugin=evil.so", "@rsp", "-c", "drivers/base/bus.c"]
+            },
+            {
+                "directory": kernel,
+                "file": "kernel/params.c",
+                "arguments": ["cc", "-Iinclude", "-isystem", "../outside", "-DFOO=1", "-Xclang", "-load", "x.so", "-c", "kernel/params.c"]
+            },
+            {
+                "directory": root.parent().unwrap(),
+                "file": "escape.c",
+                "arguments": ["cc", "-c", "escape.c"]
+            }
+        ]);
+        fs::write(&db, serde_json::to_vec(&rows).unwrap()).unwrap();
+        let active_args = arguments(&root, &bus, "c", &|| false).unwrap();
+        let out_dir = tempfile::tempdir().unwrap();
+        let out_db = out_dir.path().join(DATABASE);
+        let count = write_sanitized_db(&db, &root, &bus, &active_args, &out_db, &|| false).unwrap();
+        assert_eq!(count, 2);
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&fs::read(&out_db).unwrap()).unwrap();
+        let arr = parsed.as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        let text = serde_json::to_string(&parsed).unwrap();
+        assert!(text.contains("params.c"), "{text}");
+        assert!(!text.contains("evil.so"), "{text}");
+        assert!(!text.contains("@rsp"), "{text}");
+        assert!(!text.contains("outside"), "{text}");
+        assert!(!text.contains("escape.c"), "{text}");
+        assert!(text.contains("-DFOO=1"), "{text}");
     }
 }

@@ -79,7 +79,8 @@ impl Card {
             return;
         }
         self.tree = match n {
-            2 if kind(b) == Kind::Editor && kind(a) != Kind::Editor => Tree::pair(b, a, false, 50),
+            2 if kind(b) == Kind::Editor && kind(a) != Kind::Editor => Tree::pair(b, a, false, 46),
+            2 if kind(a) == Kind::Editor && kind(b) != Kind::Editor => Tree::pair(a, b, false, 46),
             2 => Tree::pair(a, b, false, 50),
             3 => {
                 let mut order = [a, b, c];
