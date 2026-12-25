@@ -1120,12 +1120,6 @@ impl Workspace {
         if d == 0. || !d.is_finite() {
             return;
         }
-        if e.modifiers.control && !e.modifiers.platform && !e.modifiers.alt {
-            self.zoom_pane(index, if d > 0. { 1 } else { -1 }, false);
-            cx.notify();
-            cx.stop_propagation();
-            return;
-        }
         if self.prefs.reduce_motion {
             let lines = (d / H_SCROLL).abs().ceil() as i32 * d.signum() as i32;
             let moving = self.board.scroll.take().is_some();
