@@ -490,11 +490,11 @@ impl Workspace {
             Menu::Bar(i) => Some(*i),
             _ => None,
         };
-        let h = items.len() as f32 * 32.
-            + items.iter().filter(|x| x.separator).count() as f32 * 9.
-            + 14.
+        let h = items.len() as f32 * 26.
+            + items.iter().filter(|x| x.separator).count() as f32 * 7.
+            + 10.
             + if head { 52. } else { 0. }
-            + if bar.is_some() { 44. } else { 0. };
+            + if bar.is_some() { 40. } else { 0. };
         let mut list = div()
             .id("menu-scroll")
             .overflow_y_scroll()
@@ -589,7 +589,7 @@ impl Workspace {
         }
         for (i, item) in items.into_iter().enumerate() {
             if item.separator {
-                list = list.child(div().mx_2().my(px(4.)).h(px(1.)).bg(rgba(p.hairline)));
+                list = list.child(div().mx_2().my(px(3.)).h(px(1.)).bg(rgba(p.hairline)));
             }
             let ink = if !item.enabled {
                 p.muted
@@ -601,15 +601,16 @@ impl Workspace {
             let mut row = div()
                 .id(("menu-op", i))
                 .flex()
-                .h(px(32.))
+                .h(px(26.))
                 .items_center()
-                .rounded(px(crate::view::R_SM + 2.))
-                .px_2()
-                .gap_2()
+                .rounded(px(crate::view::R_SM))
+                .px(px(8.))
+                .gap(px(7.))
+                .text_size(px(12.5))
                 .text_color(rgb(ink))
                 .child(icon(
                     item.glyph,
-                    15.,
+                    13.5,
                     if item.enabled && !item.danger {
                         p.secondary
                     } else {
@@ -620,7 +621,7 @@ impl Workspace {
                 .child(
                     div()
                         .text_size(px(11.))
-                        .text_color(rgb(if item.enabled { p.secondary } else { p.muted }))
+                        .text_color(rgb(p.muted))
                         .child(item.hint),
                 );
             if item.enabled {
@@ -642,12 +643,12 @@ impl Workspace {
             .absolute()
             .top(px(f32::from(at.y).min(height - h - 6.).max(6.)))
             .left(px(f32::from(at.x)
-                .min(width - if bar.is_some() { 308. } else { 268. })
+                .min(width - if bar.is_some() { 288. } else { 240. })
                 .max(6.)))
-            .w(px(if bar.is_some() { 300. } else { 260. }))
-            .p(px(6.))
+            .w(px(if bar.is_some() { 280. } else { 232. }))
+            .p(px(4.))
             .occlude()
-            .rounded(px(crate::view::R_LG))
+            .rounded(px(crate::view::R_MD))
             .bg(rgb(p.elevated))
             .border_1()
             .border_color(rgba(p.hairline))

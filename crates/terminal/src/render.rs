@@ -148,6 +148,62 @@ impl Frame {
         text
     }
 
+    /// Return the viewport cell span of the word (or whitespace/symbol run)
+    /// at `(row, col)` for terminal double-click selection.
+    pub fn word_bounds(&self, row: usize, col: usize) -> Option<((usize, usize), (usize, usize))> {
+        let runs = self.lines.get(row)?;
+        let mut cells: Vec<(char, usize, usize)> = Vec::new();
+        let mut x = 0usize;
+        for ch in runs.iter().flat_map(|run| run.text.chars()) {
+            let width = ch.width().unwrap_or(1);
+            if width == 0 {
+                continue;
+            }
+            cells.push((ch, x, x + width));
+            x += width;
+        }
+        let target = cells
+            .iter()
+            .position(|&(_, start, end)| start <= col && col < end)?;
+        let class = |ch: char| {
+            if ch.is_alphanumeric() || ch == '_' {
+                1u8
+            } else if ch.is_whitespace() {
+                2u8
+            } else {
+                3u8
+            }
+        };
+        let kind = class(cells[target].0);
+        let mut left = target;
+        while left > 0 && class(cells[left - 1].0) == kind {
+            left -= 1;
+        }
+        let mut right = target + 1;
+        while right < cells.len() && class(cells[right].0) == kind {
+            right += 1;
+        }
+        Some(((row, cells[left].1), (row, cells[right - 1].2)))
+    }
+
+    /// Return the viewport cell span covering all non-trailing-space content
+    /// on `row` for terminal triple-click selection.
+    pub fn line_bounds(&self, row: usize) -> Option<((usize, usize), (usize, usize))> {
+        let runs = self.lines.get(row)?;
+        let mut x = 0usize;
+        let mut occupied = 0usize;
+        for ch in runs.iter().flat_map(|run| run.text.chars()) {
+            let width = ch.width().unwrap_or(1);
+            if width != 0 {
+                x += width;
+                if ch != ' ' {
+                    occupied = x;
+                }
+            }
+        }
+        (occupied > 0).then_some(((row, 0), (row, occupied)))
+    }
+
     /// Read all visible rows without changing the terminal's damage history.
     pub fn capture<T: EventListener>(term: &Term<T>, exited: bool) -> Self {
         let mut frame = Self::default();
@@ -399,5 +455,25 @@ mod copy_tests {
         frame.paint(&term, false, None, &Default::default(), 1, None);
         assert_eq!(frame.selected_text((0, 0), (1, 2)), "ef\r\ngh");
         assert_eq!(frame.wrap_columns, [0, 0, 0]);
+    }
+
+    #[test]
+    fn word_and_line_bounds_select_shell_tokens_cleanly() {
+        let frame = Frame {
+            lines: vec![vec![super::Run {
+                text: "R   MTK/AIOT/MT8362_8365/AN10   ".to_owned(),
+                fg: 0xffffff,
+                bg: 0,
+            }]],
+            wrap_columns: vec![0],
+            ..Frame::default()
+        };
+        let w = frame.word_bounds(0, 15).unwrap();
+        assert_eq!(frame.selected_text(w.0, w.1), "MT8362_8365");
+        let l = frame.line_bounds(0).unwrap();
+        assert_eq!(
+            frame.selected_text(l.0, l.1),
+            "R   MTK/AIOT/MT8362_8365/AN10"
+        );
     }
 }

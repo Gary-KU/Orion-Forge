@@ -173,6 +173,82 @@ impl Document {
         self.extend_cursor(row, end);
     }
 
+    /// Move (or extend selection) by one word, matching standard desktop
+    /// editor `Ctrl+Left` / `Ctrl+Right` / `Ctrl+Shift+Left` / `Ctrl+Shift+Right`.
+    pub fn move_word(&mut self, forward: bool, extend: bool) {
+        let anchor = if extend {
+            Some(self.state.anchor.unwrap_or(self.cursor()))
+        } else {
+            None
+        };
+        let (mut row, mut col) = self.cursor();
+        let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let lines = self.line_count();
+        if forward {
+            let width = self.width(row);
+            if col >= width {
+                if row + 1 < lines {
+                    row += 1;
+                    col = 0;
+                }
+            } else {
+                let line = self.state.text.line(row).slice(..width);
+                while col < width && line.char(col).is_whitespace() {
+                    col += 1;
+                }
+                if col < width {
+                    let is_w = word(line.char(col));
+                    col += 1;
+                    while col < width
+                        && !line.char(col).is_whitespace()
+                        && word(line.char(col)) == is_w
+                    {
+                        col += 1;
+                    }
+                }
+            }
+        } else if col == 0 {
+            if row > 0 {
+                row -= 1;
+                col = self.width(row);
+            }
+        } else {
+            let width = self.width(row);
+            let line = self.state.text.line(row).slice(..width);
+            col = col.min(width);
+            while col > 0 && line.char(col - 1).is_whitespace() {
+                col -= 1;
+            }
+            if col > 0 {
+                let is_w = word(line.char(col - 1));
+                col -= 1;
+                while col > 0
+                    && !line.char(col - 1).is_whitespace()
+                    && word(line.char(col - 1)) == is_w
+                {
+                    col -= 1;
+                }
+            }
+        }
+        self.set_cursor(row, col);
+        if let Some(a) = anchor {
+            self.state.anchor = Some(a);
+        }
+    }
+
+    /// Delete the active selection, or erase one word backwards (`Ctrl+Backspace`).
+    pub fn delete_word_backward(&mut self) {
+        if self.selection().is_some() {
+            self.backspace();
+            return;
+        }
+        let end = self.cursor();
+        self.move_word(false, true);
+        if self.cursor() != end {
+            self.backspace();
+        }
+    }
+
     /// The UI takes one-based line[:column]. Invalid input leaves the old selection intact.
     pub fn goto_position(&mut self, value: &str) -> bool {
         fn index(text: &str) -> Option<usize> {

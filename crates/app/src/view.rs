@@ -626,9 +626,14 @@ impl Workspace {
                                         x + width
                                     };
                                     if end > start {
+                                        let alpha = if skin.canvas > 0x808080 {
+                                            0x48
+                                        } else {
+                                            0x6b
+                                        };
                                         w.paint_quad(fill(
                                             box_at(start, y, end - start, height),
-                                            rgba(skin.soft),
+                                            rgba((skin.accent << 8) | alpha),
                                         ));
                                     }
                                 }

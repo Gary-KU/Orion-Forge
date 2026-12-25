@@ -819,6 +819,18 @@ impl Workspace {
                     }
                 }
                 "tab" if !self.tabs.is_empty() => self.cycle_tab(m.shift),
+                "left" | "right" if editor && !m.alt => {
+                    if let Content::Code(e) = &mut self.tabs[self.active].content {
+                        e.doc.move_word(k == "right", m.shift);
+                        e.reveal(self.grid, &self.prefs);
+                    }
+                }
+                "backspace" if editor && !m.shift && !m.alt => {
+                    if let Content::Code(e) = &mut self.tabs[self.active].content {
+                        e.doc.delete_word_backward();
+                        e.reveal(self.grid, &self.prefs);
+                    }
+                }
                 "z" | "y" if editor => {
                     if let Content::Code(e) = &mut self.tabs[self.active].content {
                         if k == "y" || m.shift {
@@ -836,8 +848,17 @@ impl Workspace {
                 Content::Graph(_) => return,
                 Content::Shell(s) => {
                     let ctrl;
-                    let data = if m.control && k.len() == 1 && k.as_bytes()[0].is_ascii_alphabetic()
-                    {
+                    let data = if m.control && k == "right" {
+                        b"\x1b[1;5C".as_slice()
+                    } else if m.control && k == "left" {
+                        b"\x1b[1;5D".as_slice()
+                    } else if m.control && k == "backspace" {
+                        b"\x17".as_slice()
+                    } else if m.alt && k == "right" {
+                        b"\x1bf".as_slice()
+                    } else if m.alt && k == "left" {
+                        b"\x1bb".as_slice()
+                    } else if m.control && k.len() == 1 && k.as_bytes()[0].is_ascii_alphabetic() {
                         ctrl = [k.as_bytes()[0] & 31];
                         &ctrl[..]
                     } else if let Some(bytes) = special(k) {
@@ -995,10 +1016,18 @@ impl Workspace {
                     self.edit_drag =
                         Some(EditDrag::start(&mut ed.doc, pos, unit, e.modifiers.shift));
                 }
-                Content::Shell(_) => {
-                    let pos = (y, x.round() as usize);
-                    self.terminal_drag = true;
-                    self.selection = Some((pos, pos));
+                Content::Shell(s) => {
+                    if e.click_count == 2 {
+                        self.terminal_drag = false;
+                        self.selection = s.frame.word_bounds(y, x.floor() as usize);
+                    } else if e.click_count >= 3 {
+                        self.terminal_drag = false;
+                        self.selection = s.frame.line_bounds(y);
+                    } else {
+                        let pos = (y, x.round() as usize);
+                        self.terminal_drag = true;
+                        self.selection = Some((pos, pos));
+                    }
                 }
             }
             cx.notify();
@@ -1057,7 +1086,14 @@ impl Workspace {
         } else if self.terminal_drag
             && let Some((a, b)) = self.selection
         {
-            let end = (y, x.round() as usize);
+            // Slightly generous forward rounding prevents dropping the trailing
+            // letter (e.g. `n` in `operation`) when dragging right to copy.
+            let col = if y > a.0 || (y == a.0 && x >= a.1 as f32) {
+                (x + 0.65).floor() as usize
+            } else {
+                x.round() as usize
+            };
+            let end = (y, col);
             if end != b {
                 self.selection = Some((a, end));
                 cx.notify();

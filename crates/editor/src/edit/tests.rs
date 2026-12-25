@@ -479,3 +479,18 @@ fn paged_selection_is_copyable_but_every_edit_is_blocked() {
     assert_eq!(d.selected_text().as_deref(), Some("a\r\nb"));
     assert!(!d.dirty());
 }
+
+#[test]
+fn move_word_and_delete_word_backward_follow_editor_boundaries() {
+    let mut doc = Document::from_remote("int param_set_int(int a)").unwrap();
+    doc.set_cursor(0, 0);
+    doc.move_word(true, false);
+    assert_eq!(doc.cursor(), (0, 3));
+    doc.move_word(true, true);
+    assert_eq!(doc.selected_text().as_deref(), Some(" param_set_int"));
+    doc.move_word(false, false);
+    assert_eq!(doc.cursor(), (0, 4));
+    doc.set_cursor(0, 17);
+    doc.delete_word_backward();
+    assert_eq!(doc.line(0), "int (int a)");
+}
