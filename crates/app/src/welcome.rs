@@ -74,7 +74,9 @@ impl Draft {
         let at = self.selected();
         Some(match key {
             "2" | "3" if self.page == Page::Shell => Intent::Columns(key == "3"),
-            "c" | "j" if self.page == Page::Start => Intent::Kit(usize::from(key == "j")),
+            "c" if self.page == Page::Start => Intent::Kit(0),
+            "j" if self.page == Page::Start => Intent::Kit(1),
+            "t" if self.page == Page::Start => Intent::Kit(2),
             "enter" | "space" => Intent::Next,
             "backspace" => Intent::Back,
             "escape" => Intent::Cancel,
@@ -361,7 +363,10 @@ impl Guide {
         let (title, detail) = if first {
             ("终端与布局", "方向键选终端，按 2 或 3 切换布局")
         } else {
-            ("启动方式与远端工具", "F1 查看远程编辑指南")
+            (
+                "启动方式与远端工具",
+                "F1 查看指南 · SSH 内也可按 Ctrl+Shift+I 管理工具",
+            )
         };
         let (secondary, back) = match (first, self.draft.reopened) {
             (false, _) => ("上一步", Intent::Back),
@@ -473,13 +478,7 @@ impl Guide {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(if compact {
-                13.
-            } else if first {
-                20.
-            } else {
-                28.
-            }))
+            .gap(px(if compact { 13. } else { 20. }))
             .child(header)
             .child(div().flex().gap(px(4.)).children((0..2).map(|i| {
                 let active = i == usize::from(!first);
@@ -584,6 +583,25 @@ mod tests {
         assert_eq!(draft.apply(Intent::Cancel), Some(Finish::Return));
         assert_eq!(draft.apply(Intent::Next), None);
         assert_eq!(draft.apply(Intent::Next), Some(Finish::Start(3)));
+    }
+
+    #[test]
+    fn kit_keys_only_apply_on_start_and_keep_the_launch_selection() {
+        let mut draft = Draft {
+            page: Page::Shell,
+            powershell: false,
+            right: false,
+            start: 1,
+            reopened: false,
+        };
+        assert!(draft.key("t", false).is_none());
+        draft.apply(Intent::Next);
+        for (index, key) in ["c", "j", "t"].into_iter().enumerate() {
+            let intent = draft.key(key, false).unwrap();
+            assert!(matches!(intent, Intent::Kit(i) if i == index));
+            assert_eq!(draft.apply(intent), None);
+        }
+        assert_eq!(draft.apply(Intent::Next), Some(Finish::Start(1)));
     }
 
     #[test]

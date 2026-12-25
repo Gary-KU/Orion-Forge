@@ -73,6 +73,8 @@ function Get-ForgeToolInventory {
                 }
             } elseif ($relative -ceq $license) {
                 $hasNotice = $item.Length -gt 0
+            } elseif ($Name -ceq 'ctags' -and $relative -ceq 'SOURCES.tar' -and $item.Length -gt 0) {
+                # Opaque source archive (including distribution patches), never extracted by ForgeTerm.
             } elseif ($Name -ceq 'clangd' -and $major -cmatch '^[0-9]{1,3}$' -and
                       $relative.StartsWith("lib/clang/$major/include/", [StringComparison]::Ordinal)) {
                 if ($relative.EndsWith('.h') -and $item.Length) { $hasHeader = $true }

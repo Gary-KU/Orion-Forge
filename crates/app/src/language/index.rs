@@ -3,6 +3,7 @@
 use super::*;
 use crate::picker::{Choices, Picker};
 use forge_remote::{
+    bootstrap,
     browser::ProjectRoot,
     toolchain::{Paths, Report, Tool},
 };
@@ -10,7 +11,7 @@ use forge_remote_agent::{
     index::{self as rpc, Action as Query, Client, Matches, Provider, ResultSet},
     install::{self, Bundle},
 };
-use std::sync::Mutex;
+use std::sync::{Mutex, atomic::AtomicU64};
 mod run;
 
 #[derive(Clone, Copy)]
@@ -19,6 +20,7 @@ pub(crate) enum Op {
     Authorize,
     Revoke,
     Probe,
+    InstallAgent,
     Path(Tool),
     Suggest(Tool, usize),
     Deploy(Tool),
@@ -35,6 +37,12 @@ pub(crate) enum Op {
     Outline,
 }
 impl Op {
+    fn account(self) -> bool {
+        matches!(
+            self,
+            Self::Probe | Self::InstallAgent | Self::Deploy(_) | Self::Remove(..)
+        )
+    }
     fn lookup(self) -> bool {
         matches!(
             self,
@@ -76,6 +84,8 @@ pub(crate) struct State {
     client: Arc<Mutex<Client>>,
     pub paths: Paths,
     pub catalog: Option<Catalog>,
+    pub agent: Option<bootstrap::Check>,
+    transfer: Option<(Arc<AtomicU64>, u64)>,
     suggested_tools: usize,
     pub(crate) offer_after_open: bool,
     module: String,
@@ -105,9 +115,35 @@ impl State {
         let s = self.for_root(project)?;
         s.busy.or(s.source.map(Provider::label))
     }
+    pub fn activity(&self) -> Option<String> {
+        let label = self.busy?;
+        let Some((counter, total)) = &self.transfer else {
+            return Some(label.to_owned());
+        };
+        let n = counter.load(Ordering::Relaxed);
+        Some(if n == u64::MAX {
+            "正在校验本地包…".into()
+        } else if n >= *total {
+            "已传输 · 正在远端校验并发布…".into()
+        } else {
+            format!(
+                "上传 {}% · {:.1} / {:.1} MiB",
+                n * 100 / total,
+                n as f64 / 1048576.,
+                *total as f64 / 1048576.
+            )
+        })
+    }
     pub fn building(&self) -> bool {
         self.cancel.is_some()
     }
+    pub(crate) fn last_module(&self) -> Option<String> {
+        (!self.module.is_empty()).then(|| self.module.clone())
+    }
+}
+
+pub(crate) fn valid_module(path: &str) -> bool {
+    rpc::valid_module(path)
 }
 impl Drop for State {
     fn drop(&mut self) {
@@ -120,7 +156,9 @@ impl Drop for State {
 struct Binding {
     owner: Weak<()>,
     generation: Weak<()>,
-    root: ProjectRoot,
+    host: String,
+    // None permits account management only, never a query rooted at HOME.
+    root: Option<ProjectRoot>,
     origin: Option<Place>,
 }
 impl Binding {
@@ -129,13 +167,15 @@ impl Binding {
             matches!(&tab.content,Content::Shell(sh) if !sh.term.exited())
                 && tab.desk().is_some_and(|d| {
                     self.owner.ptr_eq(&d.owner())
-                        && d.bound_project() == Some(&self.root)
+                        && d.host == self.host
+                        && d.bound_project() == self.root.as_ref()
                         && d.index.current(&self.generation)
                 })
         })
     }
     fn valid(&self, s: &Workspace) -> bool {
-        self.locate(s).is_some_and(|i| Some(i) == s.desk_index())
+        self.locate(s)
+            .is_some_and(|i| Some(i) == s.tool_desk_index())
             && self
                 .origin
                 .as_ref()
@@ -143,8 +183,11 @@ impl Binding {
     }
 }
 pub(crate) struct Request {
+    pub(crate) approval: Approval,
     binding: Binding,
     return_settings: bool,
+    return_tools: bool,
+    agent: Option<bootstrap::Check>,
     op: Op,
     authorized: bool,
     file: String,
@@ -154,11 +197,17 @@ pub(crate) struct Request {
     rename: Option<rpc::RenamePlan>,
 }
 impl Request {
+    pub(crate) fn installs_agent(&self) -> bool {
+        matches!(self.op, Op::InstallAgent)
+    }
     pub fn changes_tools(&self) -> bool {
-        matches!(self.op, Op::Deploy(_) | Op::Remove(..))
+        matches!(self.op, Op::InstallAgent | Op::Deploy(_) | Op::Remove(..))
     }
     pub fn requires_click(&self) -> bool {
         self.changes_tools() || matches!(self.op, Op::ApplyRename)
+    }
+    pub fn tools(&self) -> bool {
+        self.return_tools && !self.op.lookup()
     }
     pub fn settings(&self) -> bool {
         self.return_settings && !self.op.lookup()
@@ -170,6 +219,7 @@ impl Request {
         match self.op {
             Op::Build => ("folder", "构建模块索引？", "如 drivers/gpu/drm", "开始索引"),
             Op::Probe => ("code", "检查远端开发工具？", "", "探测"),
+            Op::InstallAgent => ("server", "为当前账号部署配套代理？", "", "确认部署"),
             Op::Path(t) => ("code", t.label(), "远端绝对路径，留空自动查找", "设置路径"),
             Op::Deploy(_) => ("code", "部署此离线包到当前账号？", "", "确认部署"),
             Op::Remove(..) => ("code", "移除此托管版本？", "", "确认卸载"),
@@ -198,26 +248,36 @@ impl Request {
         }
     }
     pub fn target(&self) -> String {
+        let root = self.binding.root.as_ref();
+        if self.op.account() {
+            let login = self
+                .agent
+                .as_ref()
+                .map(|c| c.home.as_str())
+                .or_else(|| root.map(ProjectRoot::login))
+                .unwrap_or("当前登录账号");
+            return format!("SSH   {}   ·   {}", self.binding.host, login);
+        }
+        let Some(root) = root else {
+            return self.binding.host.clone();
+        };
         if matches!(self.op, Op::Rename | Op::ApplyRename) {
             return format!(
                 "{}   ·   {}/{}   ·   {}",
-                self.binding.root.host(),
-                self.binding.root.physical(),
+                self.binding.host,
+                root.physical(),
                 self.file,
                 self.symbol
             );
         }
-        format!(
-            "{}   ·   {}",
-            self.binding.root.host(),
-            self.binding.root.physical()
-        )
+        format!("{}   ·   {}", self.binding.host, root.physical())
     }
     pub fn note(&self) -> &'static str {
         match self.op {
             Op::Build => "读取子目录源码并替换该模块旧索引",
             Op::Path(_) => "本次会话可执行该工具，请核实路径",
             Op::Probe => "检查版本，未确认的候选工具不运行",
+            Op::InstallAgent => "在私有目录并排安装，不改原代理、PATH 或项目授权。完成后复查。",
             Op::Deploy(_) => "校验、安装并复查远端工具，请核实来源",
             Op::Remove(..) => "仅删除下方托管版本",
             Op::ApplyRename => "仅修改当前缓冲区，可撤销。保存仍需单独确认",
@@ -385,9 +445,9 @@ impl Workspace {
         let report = &desk.index.for_root(Some(root))?.catalog.as_ref()?.report;
         match provider {
             Provider::Clangd if report.get(Tool::Clangd).found.is_err() => Some("缺 clangd"),
-            Provider::Clangd if !report.hints.compile_commands => Some("缺编译数据库"),
             Provider::Jdtls if report.get(Tool::Java).found.is_err() => Some("缺 JDK"),
             Provider::Jdtls if report.get(Tool::Jdtls).found.is_err() => Some("缺 jdtls"),
+            Provider::Jdtls if report.hints.java_project == Some(false) => Some("缺 Java 项目配置"),
             _ => None,
         }
     }
@@ -466,11 +526,11 @@ impl Workspace {
         if let Some(c) = &state.catalog {
             let found = |tool| c.report.get(tool).found.is_ok();
             match provider {
-                Some(Provider::Clangd) if !c.report.hints.compile_commands => {
-                    return Some("clangd · 缺编译库".into());
-                }
                 Some(Provider::Clangd) if found(Tool::Clangd) => {
                     return Some("clangd · 已探测".into());
+                }
+                Some(Provider::Jdtls) if c.report.hints.java_project == Some(false) => {
+                    return Some("Java · 缺项目配置".into());
                 }
                 Some(Provider::Jdtls) if found(Tool::Jdtls) && found(Tool::Java) => {
                     return Some("jdtls · 已探测".into());
@@ -492,6 +552,38 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn dev_tools_open(&self) -> bool {
+        matches!(self.prompt.as_ref().map(|p| &p.mode), Some(Mode::DevTools))
+    }
+
+    pub(crate) fn release_agent_offer(&mut self) {
+        if let Some(i) = self.tool_desk_index()
+            && let Some(desk) = self.tabs[i].desk_mut()
+            && desk
+                .index
+                .agent
+                .as_ref()
+                .is_some_and(bootstrap::Check::can_install)
+        {
+            desk.index.agent = None;
+            self.status = "已关闭代理部署通道，可重新检查环境".into();
+        }
+    }
+
+    pub(crate) fn open_dev_tools(&mut self, cx: &mut Context<Self>) {
+        if self.tool_desk_index().is_some()
+            && self.operation.is_none()
+            && self.picker.is_none()
+            && self.prompt.is_none()
+        {
+            self.status.clear();
+            self.ask(Mode::DevTools);
+        } else {
+            self.status = "请切换到已连接的 SSH 标签，完成当前操作后再试".into();
+        }
+        cx.notify();
+    }
+
     pub(crate) fn ask_index(&mut self, op: Op, cx: &mut Context<Self>) {
         if matches!(op, Op::LocalDefinition) {
             if self.local_index_label().is_some() {
@@ -501,7 +593,7 @@ impl Workspace {
             return;
         }
         if matches!(op, Op::Revoke) {
-            if let Some(i) = self.desk_index()
+            if let Some(i) = self.tool_desk_index()
                 && let Some(d) = self.tabs[i].desk_mut()
             {
                 d.index.revoke();
@@ -510,7 +602,11 @@ impl Workspace {
             return;
         }
         if matches!(op, Op::Cancel) {
-            if let Some(cancel) = self.desk().and_then(|d| d.index.cancel.as_ref()) {
+            if let Some(cancel) = self
+                .tool_desk_index()
+                .and_then(|i| self.tabs[i].desk())
+                .and_then(|d| d.index.cancel.as_ref())
+            {
                 cancel.store(true, Ordering::Release);
                 self.index_status("正在取消索引…".into(), false);
             }
@@ -520,7 +616,9 @@ impl Workspace {
             Ok(Prompt {
                 mode: Mode::Index(req),
                 value,
-            }) if req.op.immediate(req.authorized, &value) => {
+            }) if req.op.immediate(req.authorized, &value)
+                || (req.tools() && matches!(op, Op::Probe)) =>
+            {
                 self.run_index(*req, value, cx);
             }
             Ok(prompt) => self.prompt = Some(prompt),
@@ -529,23 +627,37 @@ impl Workspace {
     }
 
     fn index_prompt(&self, op: Op) -> Result<Prompt, &'static str> {
-        const PROJECT: &str = "请在原 SSH 标签按 Ctrl+Shift+E 确认具体项目目录，再使用远端工具";
-        let owner = self.live_intel_owner().ok_or(PROJECT)?;
-        let desk = self.desk().ok_or(PROJECT)?;
-        let root = desk.bound_project().ok_or(PROJECT)?;
-        let state = desk.index.for_root(Some(root));
+        const PROJECT: &str = "请在原 SSH 标签按 Ctrl+Shift+E 确认具体项目目录，再查询代码";
+        let i = self.tool_desk_index().ok_or(PROJECT)?;
+        let Content::Shell(sh) = &self.tabs[i].content else {
+            return Err(PROJECT);
+        };
+        if sh.term.exited() {
+            return Err("SSH 会话已结束，请重新连接");
+        }
+        let desk = self.tabs[i].desk().ok_or(PROJECT)?;
+        let owner = desk.owner();
+        let root = desk.bound_project();
+        if root.is_none() && !op.account() {
+            return Err(PROJECT);
+        }
+        let state = (desk.index.project.as_ref() == root).then_some(&desk.index);
         if self.is_publishing() || self.tool_change || desk.index.busy.is_some() {
             return Err("请先等待当前远端操作结束");
         }
         let catalog = state.and_then(|s| s.catalog.as_ref());
         let mut request = Request {
+            approval: Approval::new(),
             op,
             return_settings: self.appearance_open(),
+            return_tools: self.dev_tools_open(),
+            agent: state.and_then(|s| s.agent.clone()).filter(|_| op.account()),
             authorized: state.is_some_and(|s| s.authorized(&owner)),
             binding: Binding {
                 owner,
                 generation: Rc::downgrade(&desk.index.generation),
-                root: root.clone(),
+                host: desk.host.clone(),
+                root: root.cloned(),
                 origin: None,
             },
             file: String::new(),
@@ -556,7 +668,19 @@ impl Workspace {
         };
         let value = match op {
             Op::Authorize => "F12 定义    Ctrl+Shift+O 大纲    Ctrl+T 符号".into(),
-            Op::Probe => "forge-remote-agent · clangd · Universal Ctags · jdtls · JDK".into(),
+            Op::Probe => "forge-remote-agent · clangd · Universal Ctags · JDT LS + JDK".into(),
+            Op::InstallAgent => {
+                let check = request
+                    .agent
+                    .as_ref()
+                    .filter(|c| c.can_install() && c.for_host(&desk.host))
+                    .ok_or("请重新检查代理状态")?;
+                let hash = bootstrap::digest().ok_or("本机未内置 Linux 代理")?;
+                format!(
+                    "Linux {}   ·   forge-remote-agent\n{}/.local/share/forgeterm/agents/{hash}\nSHA-256  {hash}",
+                    check.arch, check.home
+                )
+            }
             Op::Path(t) => state
                 .map(|s| s.paths.entry(t).to_owned())
                 .unwrap_or_default(),
@@ -565,16 +689,20 @@ impl Workspace {
                     .and_then(|c| c.report.hints.for_tool(t).get(n))
                     .ok_or("请重新探测项目预置工具")?;
                 request.op = Op::Path(t);
-                format!("{}/{relative}", root.physical())
+                format!("{}/{relative}", root.ok_or(PROJECT)?.physical())
             }
             Op::Deploy(t) => {
                 let b = catalog
                     .and_then(|c| c.bundle(t))
                     .ok_or("请先探测匹配的工具包")?;
+                if catalog.is_some_and(|c| c.report.get(t).managed.contains(&b.version)) {
+                    return Err("该版本已托管，不会覆盖");
+                }
                 request.package = Some(b.clone());
                 format!(
-                    "Linux {}   ~/.local/share/forgeterm/tools/{}/{}/\n{}  {}",
+                    "Linux {}   ·   {:.1} MiB   ·   ~/.local/share/forgeterm/tools/{}/{}/\n{}  {}",
                     b.arch,
+                    b.bytes() as f64 / 1048576.,
                     b.name,
                     b.version,
                     if matches!(t, Tool::Jdtls) {
@@ -596,7 +724,7 @@ impl Workspace {
                 let selected = desk
                     .folder
                     .as_ref()
-                    .and_then(|f| relative(root, &f.path))
+                    .and_then(|f| relative(root?, &f.path))
                     .filter(|p| rpc::valid_module(p));
                 selected
                     .or_else(|| state.map(|s| s.module.as_str()))
@@ -615,7 +743,9 @@ impl Workspace {
                 };
                 let file = editor.origin.remote().ok_or(PROJECT)?;
                 request.binding.origin = Some(Place::at(editor));
-                request.file = relative(root, &file.path).ok_or(PROJECT)?.to_owned();
+                request.file = relative(root.ok_or(PROJECT)?, &file.path)
+                    .ok_or(PROJECT)?
+                    .to_owned();
                 if matches!(op, Op::Outline) {
                     request.file.clone()
                 } else {
@@ -669,11 +799,12 @@ impl Workspace {
             self.status = "会话或文档已变化，已忽略旧结果".into();
             return;
         }
+        let Some(root) = &key.root else { return };
         let file = RemoteFile {
-            host: key.root.host().into(),
-            path: format!("{}/{}", key.root.path(), hit.path),
+            host: root.host().into(),
+            path: format!("{}/{}", root.path(), hit.path),
         };
-        if self.project_for(&file).as_ref() != Some(&key.root) {
+        if self.project_for(&file).as_ref() != Some(root) {
             self.status = "跳转目标超出已确认项目".into();
             return;
         }

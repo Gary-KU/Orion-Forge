@@ -70,7 +70,7 @@ impl Cache {
         shape: impl FnOnce() -> ShapedLine,
     ) -> &ShapedLine {
         let mut hasher = DefaultHasher::new();
-        (text, face.family, face.size, face.height, fg).hash(&mut hasher);
+        (text, face.family, face.custom, face.size, face.height, fg).hash(&mut hasher);
         let set = &mut self.sets[hasher.finish() as usize % SETS];
         self.lookups += 1;
         let mut victim = 0;

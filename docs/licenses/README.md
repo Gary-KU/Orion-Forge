@@ -64,6 +64,10 @@
 | unicode-ident 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | AND |
 | unicode-properties 0.1.5 | (MIT OR Apache-2.0) AND Unicode-3.0 | AND |
 
+## 随安装包附带的运行库安装程序
+
+0.14.4 起，Windows 安装包内含未修改的微软官方 Visual C++ v14 Redistributable (x64) 离线安装程序，版本 `14.51.36247.0`，SHA-256 为 `843068991DAAA1F73AD9F6239BCE4D0F6A07A51F18C37EA2A867E9BECA71295C`，发布者签名为 `Microsoft Corporation`。构建时核对摘要和 Authenticode，运行前再次核对摘要。目标机器已有合适运行库时不提取，缺少时仅以微软自己的交互安装程序安装；不随产品目录释放该 EXE，也不作为 Cargo 依赖列入下表。其许可和再分发条件以微软发布包及适用条款为准，公开再分发前应复核，未将其视为已通过法律审查。
+
 ## 可选的远程开发工具
 
 这些工具作为独立的外部程序运行，默认安装包不包含其二进制。下列核对项独立于 Cargo 清单。分发附带工具的安装包前，应核实所用版本、构建依赖及二进制来源，保留对应的源代码、版权和许可证记录。
@@ -81,5 +85,5 @@
 
 脚本调用 `cargo metadata --locked --filter-platform x86_64-pc-windows-msvc --format-version 1 --offline`，使用默认功能，排除工作区成员，纳入依赖图中的构建、开发和传递依赖。按包名、版本和来源去重，不保证所有清单项都进入最终 EXE。只匹配 crate 顶层普通文件 LICENSE*、COPYING* 和 NOTICE*，忽略大小写。未递归扫描内嵌第三方源码、资源、字体、工具链和外部程序。若随包分发这些内容，应另做清点。
 
-- Cargo.lock SHA-256 为 `d9f0747e56df9efd4818735659f6a7a249a3d143f8a8f547c0a2d28adf5e33c9`。
-- notices.zip SHA-256 为 `140677e834f36b3c3735d269399852a74edd04ae3d3a22c1543c2fcd2a12ee4c`。
+- Cargo.lock SHA-256 为 `1ccfa4afe20c295896fb1b77cb0eb7b6da874970e56b45af2d468d695c4dbfdb`。
+- notices.zip SHA-256 为 `a09ecf41e086dec222d406d6a06a52b455fd255b5f0d3666a745b19cb718bb1b`。

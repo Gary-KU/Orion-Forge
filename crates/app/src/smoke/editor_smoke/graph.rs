@@ -82,7 +82,15 @@ pub(super) async fn run(
         dir,
         &["commit", "-qam", "driver update", "-m", "Rockchip probe"]
     ));
-    std::fs::write(dir.join("board.dts"), "test\n").unwrap();
+    let long = format!(
+        "\tvalue = \"{}\"; /* 中文注释 */\n",
+        "extcon_usb_".repeat(32)
+    );
+    let mut board = String::from("test\n");
+    for i in 0..240 {
+        board.push_str(if i % 17 == 0 { &long } else { "\tshort;\n" });
+    }
+    std::fs::write(dir.join("board.dts"), board).unwrap();
     press(window, view, cx, "k", true, false);
     draw(window, cx);
     view.update(cx, |s, _| assert!(s.hub_open())).unwrap();
@@ -155,6 +163,91 @@ pub(super) async fn run(
             .is_some_and(|p| p.lines.iter().any(|l| l == "+test"))
     })
     .await;
+    #[cfg(windows)]
+    {
+        draw(window, cx);
+        let list = view
+            .update(cx, |s, _| {
+                let repo = s.active_git().unwrap();
+                let m = repo.model.borrow();
+                m.patch
+                    .as_ref()
+                    .unwrap()
+                    .scroll
+                    .0
+                    .borrow()
+                    .base_handle
+                    .clone()
+            })
+            .unwrap();
+        use crate::smoke::edges::{Mouse, mouse};
+        let viewport = list.bounds();
+        let pos = viewport.center();
+        for _ in 0..8 {
+            mouse(window, cx, pos, Mouse::Vertical(-120));
+            assert_eq!(list.bounds(), viewport);
+            assert_eq!(list.offset().x, px(0.), "vertical wheel moved the gutter");
+        }
+        eprintln!(
+            "diff wheel offset={:?} max={:?} bounds={:?}",
+            list.offset(),
+            list.max_offset(),
+            list.bounds()
+        );
+        assert!(list.offset().y < px(0.) && list.max_offset().width > px(1000.));
+        let y = list.offset().y;
+        mouse(window, cx, pos, Mouse::Horizontal(120));
+        let x = list.offset().x;
+        assert!(x < px(0.) && list.offset().y == y);
+        for _ in 0..16 {
+            mouse(window, cx, pos, Mouse::Vertical(-30000));
+            assert_eq!(list.offset(), point(x, -list.max_offset().height));
+        }
+        let right = viewport.right() - px(9.);
+        let base = viewport.bottom() - px(9.);
+        let bar = point(right, viewport.bottom() - px(30.));
+        mouse(window, cx, bar, Mouse::Move(false));
+        Timer::after(Duration::from_millis(5200)).await;
+        draw(window, cx);
+        mouse(window, cx, bar, Mouse::Down);
+        let mid = point(right - px(40.), pos.y);
+        mouse(window, cx, mid, Mouse::Move(true));
+        assert!(list.offset().y > -list.max_offset().height && list.offset().y < px(-1.));
+        mouse(
+            window,
+            cx,
+            point(right, viewport.top() - px(10.)),
+            Mouse::Up,
+        );
+        assert_eq!(list.offset(), point(x, px(0.)));
+        mouse(window, cx, point(pos.x, base), Mouse::Down);
+        mouse(window, cx, point(viewport.right(), base), Mouse::Move(true));
+        mouse(window, cx, point(viewport.right(), base), Mouse::Up);
+        assert_eq!(list.offset(), point(-list.max_offset().width, px(0.)));
+        mouse(
+            window,
+            cx,
+            point(viewport.left() + px(12.), base),
+            Mouse::Down,
+        );
+        mouse(window, cx, point(viewport.left(), base), Mouse::Up);
+        assert_eq!(list.offset(), Point::default());
+        assert_eq!(list.bounds(), viewport, "thumb stole a sidebar resize");
+        mouse(window, cx, pos, Mouse::Move(false));
+        Timer::after(Duration::from_millis(5250)).await;
+        draw(window, cx);
+        let hidden = point(right, pos.y);
+        mouse(window, cx, hidden, Mouse::Down);
+        mouse(window, cx, hidden, Mouse::Up);
+        assert_eq!(
+            list.offset(),
+            Point::default(),
+            "hidden scrollbar still intercepts clicks"
+        );
+        eprintln!(
+            "diff bars: axes=independent hover=held drag=xy track=ok idle=hidden edges=stable"
+        );
+    }
     press(window, view, cx, "w", true, true);
     draw(window, cx);
     view.update(cx, |s, _| assert!(s.active_git().is_none()))

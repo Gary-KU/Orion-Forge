@@ -5,7 +5,10 @@ use forge_remote::toolchain::Tool;
 
 impl Workspace {
     pub(crate) fn index_chip(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let label = self.index_label()?;
+        let remote = self.tool_desk_index().is_some();
+        let label = self
+            .index_label()
+            .or_else(|| remote.then(|| "远端开发工具".into()))?;
         let p = self.theme.palette();
         Some(
             div()
@@ -19,13 +22,17 @@ impl Workspace {
                 .text_color(rgb(p.primary))
                 .hover(move |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
                 .child(middle_ellipsis(&label, 25))
-                .on_click(cx.listener(|s, _, w, cx| {
+                .on_click(cx.listener(move |s, _, w, cx| {
                     if s.prompt.is_none() && s.picker.is_none() && s.operation.is_none() {
                         w.focus(&s.focus);
-                        s.open_appearance(cx);
-                        if s.appearance_open() {
-                            s.style_choice(Choice::Page(5), cx);
-                            s.appearance.search = "代码索引".into();
+                        if remote {
+                            s.open_dev_tools(cx);
+                        } else {
+                            s.open_appearance(cx);
+                            if s.appearance_open() {
+                                s.style_choice(Choice::Page(5), cx);
+                                s.appearance.search = "代码索引".into();
+                            }
                         }
                     }
                     cx.stop_propagation();
@@ -33,15 +40,89 @@ impl Workspace {
         )
     }
 
+    pub(crate) fn dev_tools_panel(&self, room: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        let p = self.theme.palette();
+        let title = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_2()
+            .flex_none()
+            .child(crate::icons::icon("code", 19., p.accent))
+            .child(
+                div()
+                    .flex_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(16.))
+                    .child("远端开发工具"),
+            )
+            .child(
+                div()
+                    .id("tools-dismiss")
+                    .cursor_pointer()
+                    .p_2()
+                    .text_color(rgb(p.secondary))
+                    .hover(move |d| d.text_color(rgb(p.accent)))
+                    .child("关闭   Esc")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if s.dev_tools_open() {
+                            s.prompt_key("escape", cx);
+                        }
+                    })),
+            );
+        let content = self.index_preferences(42., cx);
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .shadow_md()
+            .rounded(px(R_LG))
+            .border_1()
+            .border_color(rgba(p.edge))
+            .bg(rgb(p.elevated))
+            .text_size(px(13.))
+            .text_color(rgb(p.primary))
+            .w(px((room - 22.).clamp(240., 760.)))
+            .max_h(px((height - 26.).max(100.)))
+            .child(title)
+            .child(
+                div()
+                    .id("tools-body")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(content),
+            )
+            .when(!self.status.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("tools-note")
+                        .max_h(px(68.))
+                        .overflow_y_scroll()
+                        .px_2()
+                        .text_color(rgb(p.secondary))
+                        .child(self.status.clone()),
+                )
+            });
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .justify_center()
+            .items_center()
+            .occlude()
+            .bg(rgba((p.canvas << 8) | 0x80))
+            .child(body)
+    }
+
     pub(super) fn index_preferences(&self, h: f32, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
-        let label = |name: &'static str| div().w(px(118.)).flex_none().child(name);
-        let Some((desk, root)) = self.desk().and_then(|d| Some((d, d.bound_project()?))) else {
+        let Some(desk) = self.tool_desk_index().and_then(|i| self.tabs[i].desk()) else {
             if let Some(local) = self.local_index_label() {
                 return group(p)
                     .child(
                         row(h)
-                            .child(label("本地代码索引"))
+                            .child(div().w(px(112.)).flex_none().child("本地代码索引"))
                             .child(note(p, local))
                             .child(self.chip(
                                 6105,
@@ -54,151 +135,582 @@ impl Workspace {
                     .child(row(h).child(note(p, "首次启用需确认项目和程序路径")));
             }
             return group(p).child(
-                row(h).child(label("远端代码索引")).child(
-                    div()
-                        .flex_1()
-                        .text_size(px(12.))
-                        .text_color(rgb(p.secondary))
-                        .child("Ctrl+Shift+E 确认项目"),
-                ),
+                row(h)
+                    .child(div().w(px(112.)).flex_none().child("远端开发工具"))
+                    .child(note(p, "连接 SSH 后按 Ctrl+Shift+I")),
             );
         };
-        let state = desk.index.for_root(Some(root));
-        let catalog = state.and_then(|s| s.catalog.as_ref());
-        let status = desk
-            .index
-            .busy
-            .map(str::to_owned)
-            .unwrap_or_else(|| match catalog {
-                Some(c) => format!("已连接 · Linux {} · {}", c.report.arch, root.host()),
-                None => format!("待探测 · {}", root.host()),
-            });
-        let mut first = row(h)
-            .child(label("远端代码索引"))
-            .child(note(p, "F12 定义    Ctrl+Shift+O 大纲    Ctrl+T 符号"));
-        if desk.index.building() {
-            first = first.child(self.chip(6100, "取消索引", false, Choice::Index(Op::Cancel), cx));
-        } else if desk.index.busy.is_none() {
-            first =
-                first.child(self.chip(6101, "构建模块索引", false, Choice::Index(Op::Build), cx));
-        }
-        let mut agent = row(h)
-            .child(label("forge-remote-agent"))
-            .child(note(p, status));
-        if desk.index.busy.is_none() {
-            agent = agent.child(self.chip(6102, "探测工具", false, Choice::Index(Op::Probe), cx));
-        }
-        let granted = state.is_some_and(|s| s.authorized(&desk.owner()));
-        let mut access = row(h).child(label("会话授权")).child(note(
-            p,
-            if granted {
-                "已授权，切换主机或重绑后失效"
-            } else {
-                "首次确认后仅本次项目会话有效"
-            },
-        ));
-        if desk.index.busy.is_none() {
-            access = access.child(self.chip(
-                6103,
-                if granted {
-                    "撤销查询"
-                } else {
-                    "启用查询"
-                },
-                granted,
-                Choice::Index(if granted { Op::Revoke } else { Op::Authorize }),
-                cx,
-            ));
-        }
-        let mut group = group(p).child(first).child(access).child(agent);
-        if let Some(c) = catalog
-            && !c.report.hints.compile_commands
+        let root = desk.bound_project();
+        let state = &desk.index;
+        let idle = state.busy.is_none() && !self.tool_change;
+        let catalog = state.catalog.as_ref();
+        let check = state.agent.as_ref();
+        let granted = root.is_some_and(|r| {
+            state
+                .for_root(Some(r))
+                .is_some_and(|s| s.authorized(&desk.owner()))
+        });
+        let found = |tool: Tool| catalog.is_some_and(|c| c.report.get(tool).found.is_ok());
+        let clang_missing = catalog.is_some_and(|c| c.report.get(Tool::Clangd).found.is_err());
+        let clang_bundle = catalog.and_then(|c| c.bundle(Tool::Clangd));
+        let agent_missing = check.is_some_and(|a| a.installed.is_none());
+        let agent_ready = check.is_some_and(|a| a.installed.is_some());
+
+        let section_title = |step: &'static str, title: &'static str, hint: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .pt_3()
+                .pb_1()
+                .child(
+                    div()
+                        .size(px(21.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(rgba(p.soft))
+                        .text_color(rgb(p.accent))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(step.to_owned()),
+                )
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.primary))
+                        .child(title),
+                )
+                .when(!hint.is_empty(), |d| d.child(note(p, hint)))
+        };
+
+        // One explicit next step. Detailed state remains visible below, so a
+        // person can tell what is installed, authorized and still missing.
+        let (headline, detail, action): (&str, String, Option<(usize, String, Op)>) = if let Some(
+            activity,
+        ) =
+            state.activity()
         {
-            group = group.child(
+            (
+                "正在执行远端操作",
+                format!("{activity}。完成后会自动刷新；可以等待，关闭面板不会中止传输。"),
+                state
+                    .building()
+                    .then(|| (7001, "取消索引".into(), Op::Cancel)),
+            )
+        } else if agent_missing && check.is_some_and(|a| a.can_install()) {
+            (
+                "下一步：为当前账号部署配套代理",
+                format!(
+                    "检测到可并排安装到 {}。不会替换 ~/.local/bin 旧代理、不改 PATH、不影响其他 Linux 账号；部署后还需重新检查。",
+                    check.map_or("/home", |a| a.home.as_str())
+                ),
+                Some((7003, "部署代理…".into(), Op::InstallAgent)),
+            )
+        } else if check.is_none() {
+            (
+                "先检查当前 SSH 账号的环境",
+                "只读取账号架构、工具版本和项目元数据；不会安装、启动索引或修改远端文件。".into(),
+                Some((7002, "检查环境".into(), Op::Probe)),
+            )
+        } else if agent_missing {
+            (
+                "当前账号未部署配套代理",
+                "内置代理仅支持非 root Linux x86_64。请确认 SSH 登录目录与权限，或部署后重新检查。"
+                    .into(),
+                Some((7004, "重新检查".into(), Op::Probe)),
+            )
+        } else if catalog.is_none() {
+            (
+                "检查当前项目可用的语言工具",
+                "尚未取得工具与项目状态，或上次检查失败。请点击检查环境；此操作不会安装工具或启动索引。"
+                    .into(),
+                Some((7008, "检查环境".into(), Op::Probe)),
+            )
+        } else if agent_ready && root.is_none() {
+            (
+                    "下一步：在 SSH 终端确认具体项目",
+                    "在终端 cd 到项目根目录（例如 kernel 或 operation/alps），按 Ctrl+Shift+E 选择该目录。授权工具不会自动读取源码。".into(),
+                    None,
+                )
+        } else if root.is_some() && !granted {
+            (
+                "下一步：允许本次项目会话查询源码",
+                "授权只绑定当前 SSH 会话与项目目录；可随时撤销，安装工具本身不包含源码读取权限。"
+                    .into(),
+                Some((7005, "允许查询…".into(), Op::Authorize)),
+            )
+        } else if clang_missing && let Some(b) = clang_bundle {
+            (
+                "下一步：部署 C/C++ 语言服务 clangd",
+                format!(
+                    "将上传并校验离线包 {}（{:.1} MiB），安装到当前账号的托管目录；不会修改原代理或工程文件。",
+                    b.version,
+                    b.bytes() as f64 / 1048576.
+                ),
+                Some((7006, "部署 clangd…".into(), Op::Deploy(Tool::Clangd))),
+            )
+        } else if clang_missing {
+            (
+                    "C/C++ 尚未找到可用的 clangd",
+                    "可在下方为 clangd 指定远端可信路径，或改用含 Linux 工具包的安装包重新安装后检查环境。".into(),
+                    Some((7007, "重新检查".into(), Op::Probe)),
+                )
+        } else if found(Tool::Clangd) {
+            (
+                    "clangd 已可用，按需跳转定义",
+                    "打开 C/C++ 文件，将光标放在符号上按 F12（声明可用右键菜单或 Shift+F12 查引用）。语义跳转还需要 compile_commands.json：项目根或当前文件所属子工程目录（如 kernel-5.10）均可；没有编译库时请使用下方 Ctags 模块索引。".into(),
+                    None,
+                )
+        } else {
+            (
+                "工具已检查，请在下方完成部署",
+                "语言工具、项目查询和 Ctags 模块索引是三个独立步骤；按各卡片状态操作即可。".into(),
+                Some((7008, "重新检查".into(), Op::Probe)),
+            )
+        };
+        let banner = group(p)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_3()
+                    .py_2()
+                    .bg(rgba(p.soft))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(p.accent))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("推荐下一步"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.primary))
+                            .child(headline),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .text_color(rgb(p.secondary))
+                            .child(detail),
+                    ),
+            )
+            .child(
                 row(h)
-                    .child(label("clangd · 缺配置"))
-                    .child(note(p, "项目根目录缺少 compile_commands.json")),
+                    .justify_end()
+                    .when_some(action.filter(|_| idle), |d, (id, label, op)| {
+                        d.child(self.chip(id, &label, true, Choice::Index(op), cx))
+                    })
+                    .when(state.building(), |d| {
+                        d.child(self.chip(
+                            7009,
+                            "取消当前操作",
+                            false,
+                            Choice::Index(Op::Cancel),
+                            cx,
+                        ))
+                    }),
             );
+
+        // 1. Account and side-by-side agent.
+        let summary = check
+            .map(|a| format!("{}  ·  Linux {}", desk.host, a.arch))
+            .or_else(|| catalog.map(|c| format!("{}  ·  Linux {}", desk.host, c.report.arch)))
+            .unwrap_or_else(|| format!("{}  ·  待检查", desk.host));
+        let agent_state = match check {
+            Some(a) if a.installed.is_some() => ("已部署", p.ok),
+            Some(a) if a.can_install() => ("未部署 · 可并排安装", p.warn),
+            Some(a) if a.arch != "x86_64" => ("当前架构不支持内置代理", p.error),
+            Some(_) => ("暂不可部署", p.error),
+            None if catalog.is_some() => ("使用独立安装的代理", p.ok),
+            None => ("尚未检查", p.secondary),
+        };
+        let agent_detail = match check {
+            Some(a) if let Some(hash) = &a.installed => format!(
+                "当前账号 {} · 已校验 {}/.local/share/forgeterm/agents/{hash}",
+                a.home,
+                a.home.trim_end_matches('/')
+            ),
+            Some(a) if a.can_install() => format!(
+                "当前 Linux 账号 {} 尚无配套代理；点击上方「部署代理…」安装，其他账号互不影响",
+                a.home
+            ),
+            Some(a) if a.arch != "x86_64" => format!("检测到 {}；内置代理仅支持 x86_64", a.arch),
+            Some(a) => format!(
+                "账号 {} 当前不满足并排安装条件，请检查登录目录、写入权限或暂存目录",
+                a.home
+            ),
+            None if catalog.is_some() => "正在使用已单独安装并与当前桌面兼容的代理".into(),
+            None => "先检查环境，只需读取版本和目录，不安装任何工具".into(),
+        };
+        let s1 = group(p)
+            .child(section_title("1", "账号与配套代理", "工具管理通道"))
+            .child(row(h).child(note(p, summary)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .pb_2()
+                    .child(div().size(px(8.)).rounded_full().bg(rgb(agent_state.1)))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.primary))
+                            .child(agent_state.0),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.secondary))
+                            .child(agent_detail),
+                    ),
+            )
+            .child(row(40.).justify_end().when(idle, |d| {
+                d.child(self.chip(
+                    6102,
+                    if check.is_some() || catalog.is_some() {
+                        "重新检查环境"
+                    } else {
+                        "检查环境"
+                    },
+                    false,
+                    Choice::Index(Op::Probe),
+                    cx,
+                ))
+            }));
+
+        // 2. Authorized project and permission.
+        let mut s2 = group(p).child(section_title("2", "项目与查询权限", "授权与安装分离"));
+        if let Some(root) = root {
+            let mut line = row(h)
+                .child(div().size(px(8.)).rounded_full().bg(rgb(if granted {
+                    p.ok
+                } else {
+                    p.secondary
+                })))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(fonts::mono())
+                        .text_size(px(12.))
+                        .text_color(rgb(p.primary))
+                        .child(root.physical().to_owned()),
+                );
+            if idle {
+                line = line.child(self.chip(
+                    6103,
+                    if granted {
+                        "撤销查询"
+                    } else {
+                        "允许查询…"
+                    },
+                    granted,
+                    Choice::Index(if granted { Op::Revoke } else { Op::Authorize }),
+                    cx,
+                ));
+            }
+            s2 = s2.child(line).child(row(34.).child(note(
+                p,
+                if granted {
+                    "已允许当前 SSH 会话查询此项目；切换主机、会话或重新绑定后自动失效"
+                } else {
+                    "尚未允许查询源码；安装工具不会自动获得源码读取权限"
+                },
+            )));
+        } else {
+            s2 = s2.child(row(38.).child(note(
+                p,
+                "未绑定项目：在原 SSH 终端进入项目目录，按 Ctrl+Shift+E 确认目录后再授权查询",
+            )));
         }
-        for tool in Tool::ALL {
+
+        // 3. Language tools: status, deploy, path and project readiness.
+        let tools_heading = section_title("3", "语言工具", "各自独立安装");
+        let mut s3 = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(group(p).child(tools_heading));
+        for tool in [Tool::Clangd, Tool::Jdtls, Tool::Ctags] {
+            let title = match tool {
+                Tool::Clangd => "C/C++ · clangd",
+                Tool::Jdtls => "Java · JDT LS + JDK",
+                Tool::Ctags => "符号 · Universal Ctags",
+                Tool::Java => unreachable!(),
+            };
             let id = 6200 + tool as usize * 100;
             let status = catalog.map(|c| c.report.get(tool));
-            let custom = state.map(|s| s.paths.entry(tool)).unwrap_or_default();
-            let detail = match status.map(|s| &s.found) {
-                Some(Ok(f)) => format!("{} · {} · {}", f.source.label(), f.version, f.path),
-                Some(Err(e)) => e.clone(),
-                None if !custom.is_empty() => custom.to_owned(),
-                None if matches!(tool, Tool::Jdtls | Tool::Java) => {
-                    "探测远端及随身 Java 包".to_owned()
+            let custom = state.paths.entry(tool);
+            let deployed = status.is_some_and(|s| s.found.is_ok());
+            let (state_text, state_color, detail) = match status.map(|s| &s.found) {
+                Some(Ok(f)) => (
+                    "已可用",
+                    p.ok,
+                    format!("{}  ·  {}  ·  {}", f.source.label(), f.version, f.path),
+                ),
+                Some(Err(e)) => ("未安装或未找到", p.warn, e.clone()),
+                None if !custom.is_empty() => {
+                    ("等待重新检查", p.secondary, format!("自定义路径：{custom}"))
                 }
-                None => "未探测".to_owned(),
+                None => (
+                    "未检查",
+                    p.secondary,
+                    "点击「检查环境」后显示版本与来源".into(),
+                ),
             };
-            let mut line = row(h).child(label(tool.label())).child(note(p, detail));
-            if desk.index.busy.is_none() {
-                line = line.child(self.chip(
+            let mut card = group(p).child(
+                row(36.)
+                    .child(div().size(px(8.)).rounded_full().bg(rgb(state_color)))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.primary))
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(state_color))
+                            .child(state_text),
+                    ),
+            );
+            // Keep the semantic-clarity text on separate compact rows.
+            let mut actions = row(38.).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.secondary))
+                    .child(detail),
+            );
+            if idle && root.is_some() {
+                actions = actions.child(self.chip(
                     id,
-                    "路径",
+                    if custom.is_empty() {
+                        "指定路径…"
+                    } else {
+                        "更换路径…"
+                    },
                     !custom.is_empty(),
                     Choice::Index(Op::Path(tool)),
                     cx,
                 ));
-                if catalog.and_then(|c| c.bundle(tool)).is_some() {
-                    line = line.child(self.chip(
-                        id + 1,
-                        "部署",
-                        true,
-                        Choice::Index(Op::Deploy(tool)),
-                        cx,
-                    ));
+            }
+            if tool == Tool::Jdtls {
+                let java = catalog.map(|c| c.report.get(Tool::Java));
+                let java_custom = state.paths.entry(Tool::Java);
+                let java_text = match java.map(|s| &s.found) {
+                    Some(Ok(f)) => {
+                        format!("JDK：{}  ·  {}  ·  {}", f.source.label(), f.version, f.path)
+                    }
+                    Some(Err(e)) => format!("JDK：{e}"),
+                    None if !java_custom.is_empty() => format!("JDK：自定义路径 {java_custom}"),
+                    None => "JDK：随 JDT LS 一起部署".into(),
+                };
+                card = card.child(row(32.).child(note(p, java_text)).when(
+                    idle && root.is_some(),
+                    |d| {
+                        d.child(self.chip(
+                            6390,
+                            "JDK 路径…",
+                            !java_custom.is_empty(),
+                            Choice::Index(Op::Path(Tool::Java)),
+                            cx,
+                        ))
+                    },
+                ));
+            }
+            if idle
+                && root.is_some()
+                && !deployed
+                && let Some(c) = catalog
+            {
+                match c.bundle(tool) {
+                    Some(b) if !c.report.get(tool).managed.contains(&b.version) => {
+                        actions = actions.child(self.chip(
+                            id + 1,
+                            &format!("部署 {:.1} MiB", b.bytes() as f64 / 1048576.),
+                            true,
+                            Choice::Index(Op::Deploy(tool)),
+                            cx,
+                        ));
+                    }
+                    None => {
+                        actions = actions.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(p.warn))
+                                .child("无匹配离线包"),
+                        );
+                    }
+                    _ => {}
                 }
             }
-            group = group.child(line);
+            card = card.child(actions);
             if let Some(c) = catalog
-                && desk.index.busy.is_none()
+                && root.is_some()
             {
-                for (n, path) in c.report.hints.for_tool(tool).iter().enumerate() {
-                    group = group.child(
-                        row(h)
-                            .child(label("AOSP 候选"))
-                            .child(note(p, path.to_owned()))
-                            .child(self.chip(
-                                id + 50 + n,
-                                "填入路径",
-                                false,
-                                Choice::Index(Op::Suggest(tool, n)),
-                                cx,
-                            )),
+                let guidance = match tool {
+                    Tool::Clangd if c.report.hints.compile_commands => {
+                        "已在授权项目根发现 compile_commands.json，可按 F12 验证语义跳转".to_owned()
+                    }
+                    Tool::Clangd => {
+                        "F12 语义跳转需要 compile_commands.json：放在授权项目根或当前文件所属子目录（如 kernel-5.10）均可，查询时会自动向上查找。没有编译库时可用下方 Ctags 搜索符号/大纲".to_owned()
+                    }
+                    Tool::Jdtls => match c.report.hints.java_project {
+                        Some(true) => "已发现 Java 项目配置；首次 F12 会启动语言服务并自动查询".into(),
+                        Some(false) => "缺 pom.xml、build.gradle 或 .classpath；纯 Android.bp 项目请用 Ctags".into(),
+                        None => "旧代理未报告 Java 项目配置状态，请更新配套代理".into(),
+                    },
+                    Tool::Ctags => "用于 Ctrl+Shift+O 大纲和 Ctrl+T 搜索符号；不负责 F12 语义定义".into(),
+                    Tool::Java => String::new(),
+                };
+                if !guidance.is_empty() {
+                    card = card.child(
+                        div()
+                            .px(px(30.))
+                            .pb_2()
+                            .text_size(px(11.))
+                            .line_height(px(17.))
+                            .text_color(rgb(p.secondary))
+                            .child(guidance),
                     );
                 }
+                if idle {
+                    for (n, path) in c.report.hints.for_tool(tool).iter().enumerate() {
+                        card = card.child(
+                            row(32.)
+                                .child(note(p, format!("AOSP 候选：{path}")))
+                                .child(self.chip(
+                                    id + 50 + n,
+                                    "填入路径",
+                                    false,
+                                    Choice::Index(Op::Suggest(tool, n)),
+                                    cx,
+                                )),
+                        );
+                    }
+                }
             }
-            if matches!(tool, Tool::Clangd | Tool::Ctags | Tool::Jdtls)
-                && let Some(status) = status
-            {
+            if let Some(status) = status {
                 for (n, version) in status.managed.iter().enumerate() {
-                    let mut managed = row(h)
-                        .child(label("托管版本"))
-                        .child(note(p, format!("{}   {version}", tool.name())));
-                    if desk.index.busy.is_none() {
+                    let mut managed =
+                        row(34.).child(note(p, format!("已托管 {}   {version}", tool.name())));
+                    if idle {
                         managed = managed.child(self.chip(
                             id + 2 + n,
-                            "卸载",
+                            "卸载…",
                             false,
                             Choice::Index(Op::Remove(tool, n)),
                             cx,
                         ));
                     }
-                    group = group.child(managed);
+                    card = card.child(managed);
                 }
             }
+            s3 = s3.child(card);
         }
-        group.child(
-            row(h).child(
+
+        // 4. Usage: on-demand semantic jump vs explicit Ctags module index.
+        let mut s4 = group(p).child(section_title(
+            "4",
+            "跳转与符号索引",
+            "按需查询，无需先建全库",
+        ));
+        let module_hint = root
+            .and(desk.folder.as_ref())
+            .and_then(|f| f.path.strip_prefix("./"))
+            .filter(|p| crate::language::index::valid_module(p))
+            .map(str::to_owned)
+            .or_else(|| state.last_module());
+        let usage = row(40.)
+            .child(
                 div()
                     .flex_1()
-                    .text_size(px(12.))
-                    .text_color(rgb(p.secondary))
-                    .child("关闭设置不会撤销部署或索引操作"),
-            ),
-        )
+                    .min_w_0()
+                    .line_height(px(18.))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("语义跳转 · 按需查询，不要求构建模块索引"),
+                    )
+                    .child(note(p, "光标在符号上按 F12 定义；Shift+F12 引用、Alt+F12 预览、F2 重命名（C/C++ 或 Java）")),
+            );
+        s4 = s4.child(usage);
+        let mut ctags_row = row(46.)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_height(px(17.))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("模块符号索引 · Universal Ctags"),
+                    )
+                    .child(note(
+                        p,
+                        module_hint.as_ref().map_or_else(
+                            || "按子目录建立，只扫描所选模块；用于 Ctrl+Shift+O 大纲与 Ctrl+T 搜符号".into(),
+                            |m| format!("当前模块：{m} · 只会扫描该子目录，可用于 Ctrl+Shift+O 大纲与 Ctrl+T 搜符号"),
+                        ),
+                    )),
+            );
+        if idle && root.is_some() {
+            ctags_row = ctags_row.child(self.chip(
+                6101,
+                if module_hint.is_some() {
+                    "构建模块索引…"
+                } else {
+                    "选择模块并构建…"
+                },
+                false,
+                Choice::Index(Op::Build),
+                cx,
+            ));
+        }
+        s4 = s4.child(ctags_row);
+        if !found(Tool::Ctags) {
+            s4 = s4.child(row(30.).child(note(
+                p,
+                "提示：Ctags 尚未部署；请先在上方「符号 · Universal Ctags」完成安装。",
+            )));
+        }
+
+        let footer = group(p).child(
+            div()
+                .px_3()
+                .py_2()
+                .text_size(px(11.))
+                .line_height(px(17.))
+                .text_color(rgb(p.secondary))
+                .child("每一步都需单独确认：检查环境不安装，部署代理/工具不授权源码，允许查询不修改远端项目。关闭面板不会中止正在进行的传输或索引。"),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(banner)
+            .child(s1)
+            .child(s2)
+            .child(s3)
+            .child(s4)
+            .child(footer)
     }
 }

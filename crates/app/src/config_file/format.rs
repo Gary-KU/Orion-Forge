@@ -25,6 +25,14 @@ struct Appearance {
     motion: Option<MotionLevel>,
     dense: Option<bool>,
     show_status_bar: Option<bool>,
+    selection: Option<SelectionConfig>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectionConfig {
+    background: Option<String>,
+    foreground: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -35,12 +43,17 @@ struct Font {
     line_height: u8,
 }
 impl Font {
-    fn face(self) -> Result<Face, String> {
-        let Some(index) = Face::FAMILIES.iter().position(|&name| name == self.family) else {
-            return Err("font.family 不在内置字体列表".into());
+    fn face(self, editor: bool) -> Result<Face, String> {
+        let (family, custom) = match Face::FAMILIES.iter().position(|&name| name == self.family) {
+            Some(index) => (index as u8, None),
+            None => (
+                usize::from(editor) as u8,
+                Some(Face::custom_font(&self.family)?),
+            ),
         };
         let face = Face {
-            family: index as u8,
+            family,
+            custom,
             size: self.size,
             height: self.line_height,
         };
@@ -64,6 +77,7 @@ enum Cursor {
 struct Terminal {
     cursor: Option<Cursor>,
     font: Option<Font>,
+    line_numbers: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -73,6 +87,7 @@ struct Editor {
     line_numbers: Option<bool>,
     word_wrap: Option<bool>,
     indent: Option<Indent>,
+    terminal_numbers: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -93,9 +108,19 @@ pub(super) struct Layer {
     cursor: Option<u8>,
     terminal_font: Option<Face>,
     editor_font: Option<Face>,
+    selection_bg: Option<Option<u32>>,
+    selection_fg: Option<Option<u32>>,
     line_numbers: Option<bool>,
     word_wrap: Option<bool>,
     indent: Option<Indent>,
+    terminal_numbers: Option<bool>,
+}
+
+fn selection_color(raw: &str) -> Result<Option<u32>, String> {
+    if raw.eq_ignore_ascii_case("auto") {
+        return Ok(None);
+    }
+    crate::appearance::hex_color(raw).map(Some)
 }
 
 impl Layer {
@@ -142,11 +167,24 @@ impl Layer {
                 Cursor::Block => 1,
                 Cursor::Underline => 2,
             }),
-            terminal_font: doc.terminal.font.map(Font::face).transpose()?,
-            editor_font: doc.editor.font.map(Font::face).transpose()?,
+            terminal_font: doc.terminal.font.map(|f| f.face(false)).transpose()?,
+            editor_font: doc.editor.font.map(|f| f.face(true)).transpose()?,
+            selection_bg: a
+                .selection
+                .as_ref()
+                .and_then(|s| s.background.as_deref())
+                .map(selection_color)
+                .transpose()?,
+            selection_fg: a
+                .selection
+                .as_ref()
+                .and_then(|s| s.foreground.as_deref())
+                .map(selection_color)
+                .transpose()?,
             line_numbers: doc.editor.line_numbers,
             word_wrap: doc.editor.word_wrap,
             indent: doc.editor.indent,
+            terminal_numbers: doc.terminal.line_numbers.or(doc.editor.terminal_numbers),
         })
     }
 
@@ -157,10 +195,27 @@ impl Layer {
             Choice::Option(1) => self.show_status_bar.is_some(),
             Choice::Option(3) => self.dense.is_some(),
             Choice::Cursor(_) => self.cursor.is_some(),
-            Choice::Face(false, _) => self.terminal_font.is_some(),
-            Choice::Face(true, _) => self.editor_font.is_some(),
+            Choice::Face(false, _)
+            | Choice::FontEdit(false)
+            | Choice::FontCommit(false)
+            | Choice::FontReset(false) => self.terminal_font.is_some(),
+            Choice::Face(true, _)
+            | Choice::FontEdit(true)
+            | Choice::FontCommit(true)
+            | Choice::FontReset(true) => self.editor_font.is_some(),
+            Choice::SelectionEdit(crate::appearance::SelectionPart::Background)
+            | Choice::SelectionCommit(crate::appearance::SelectionPart::Background)
+            | Choice::SelectionSet(crate::appearance::SelectionPart::Background, _) => {
+                self.selection_bg.is_some()
+            }
+            Choice::SelectionEdit(crate::appearance::SelectionPart::Foreground)
+            | Choice::SelectionCommit(crate::appearance::SelectionPart::Foreground)
+            | Choice::SelectionSet(crate::appearance::SelectionPart::Foreground, _) => {
+                self.selection_fg.is_some()
+            }
             Choice::Wrap => self.word_wrap.is_some(),
             Choice::Numbers => self.line_numbers.is_some(),
+            Choice::TerminalNumbers => self.terminal_numbers.is_some(),
             Choice::AutoIndent | Choice::Spaces | Choice::TabWidth(_) => self.indent.is_some(),
             _ => false,
         }
@@ -187,8 +242,17 @@ impl Layer {
         if let Some(v) = self.editor_font {
             p.ty.editor = base.map_or(v, |b| b.ty.editor);
         }
+        if let Some(v) = self.selection_bg {
+            p.selection.bg = base.map_or(v, |b| b.selection.bg);
+        }
+        if let Some(v) = self.selection_fg {
+            p.selection.fg = base.map_or(v, |b| b.selection.fg);
+        }
         if let Some(v) = self.line_numbers {
             p.ty.numbers = base.map_or(v, |b| b.ty.numbers);
+        }
+        if let Some(v) = self.terminal_numbers {
+            p.terminal_numbers = base.map_or(v, |b| b.terminal_numbers);
         }
         if let Some(v) = self.word_wrap {
             p.wrap = base.map_or(v, |b| b.wrap);

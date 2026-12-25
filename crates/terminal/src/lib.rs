@@ -175,6 +175,7 @@ struct Screen {
     completions: OnceLock<async_channel::Sender<CommandResult>>,
     serial: OnceLock<serial::Link>,
     ssh_log: OnceLock<SerialLog>,
+    timestamps: AtomicBool,
     keywords: Mutex<Option<Arc<Keywords>>>,
     term: Mutex<Term<Replies>>,
     palette: Arc<Mutex<Palette>>,
@@ -200,6 +201,7 @@ impl Screen {
             completions: OnceLock::new(),
             serial: OnceLock::new(),
             ssh_log: OnceLock::new(),
+            timestamps: AtomicBool::new(false),
             keywords: Mutex::default(),
             palette,
             repaint: AtomicBool::new(false),
@@ -986,6 +988,42 @@ impl Terminal {
     }
     pub fn scroll(&mut self, lines: i32) {
         self.scroll_with_edges(lines);
+    }
+
+    /// Top row and last possible top row for a transient scrollback thumb.
+    /// Match scroll_with_edges, including the locally cleared area.
+    pub fn scroll_position(&self) -> (usize, usize) {
+        let term = self.screen.term.lock().unwrap();
+        let anchor = self.screen.anchor(&term);
+        let shown = self.screen.revealed.load(Ordering::Relaxed).min(anchor);
+        let last = term.history_size() + anchor;
+        (
+            last.saturating_sub(term.grid().display_offset() + shown),
+            last,
+        )
+    }
+
+    /// First 1-based terminal line and visible row count for the line-number
+    /// gutter. Scrollback line numbers stay stable while scrolling; full-screen
+    /// applications simply draw their own cells into the same numbered rows.
+    pub fn line_number_range(&self) -> (usize, usize) {
+        let term = self.screen.term.lock().unwrap();
+        let anchor = self.screen.anchor(&term);
+        let shown = self.screen.revealed.load(Ordering::Relaxed).min(anchor);
+        let last = term.history_size() + anchor;
+        let top = last.saturating_sub(term.grid().display_offset() + shown);
+        (top + 1, term.screen_lines())
+    }
+
+    /// Width in decimal digits for the current scrollback capacity.
+    pub fn line_number_digits(&self) -> usize {
+        let term = self.screen.term.lock().unwrap();
+        let anchor = self.screen.anchor(&term);
+        (term.history_size() + anchor + term.screen_lines())
+            .max(1)
+            .to_string()
+            .len()
+            .clamp(3, 6)
     }
 
     /// Query with zero rows, or move and report the edges under the same

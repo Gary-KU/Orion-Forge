@@ -32,6 +32,7 @@ pub(super) struct Desk {
     pub clangd: forge_remote_agent::intel::ClangdState,
     pub index: language::index::State,
     pub git_binding: Weak<()>,
+    pub git_link: Option<crate::git::SessionLink>,
     pub host: String,
     pub folder: Option<Rc<Folder>>,
     revision_read: Option<std::sync::Arc<()>>,
@@ -55,6 +56,7 @@ impl Desk {
             clangd: Default::default(),
             index: Default::default(),
             git_binding: Weak::new(),
+            git_link: None,
             folder: None,
             revision_read: None,
             last: Weak::new(),
@@ -322,7 +324,45 @@ impl Workspace {
         });
         self.prompt = Some(Prompt { mode, value });
     }
+    /// Going above the remote tree's project floor is an explicit click on
+    /// the Up control, so verify and re-authorize that parent immediately
+    /// without adding another confirmation dialog.
+    pub(super) fn authorize_parent_directory(
+        &mut self,
+        host: String,
+        parent: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.authorize_project_ancestor(host, parent, cx);
+    }
+
+    /// Breadcrumb clicks can jump several levels at once. The click itself is
+    /// the explicit consent to resolve and authorize that ancestor directory.
+    pub(super) fn authorize_project_ancestor(
+        &mut self,
+        host: String,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.desk_index()
+            && index != self.active
+        {
+            self.select(index);
+        }
+        self.select_directory_with(host, path, true, cx);
+    }
+
     pub(super) fn select_directory(&mut self, host: String, value: String, cx: &mut Context<Self>) {
+        self.select_directory_with(host, value, false, cx);
+    }
+
+    fn select_directory_with(
+        &mut self,
+        host: String,
+        value: String,
+        explicit_parent: bool,
+        cx: &mut Context<Self>,
+    ) {
         let hint = value.trim_end_matches('/').to_owned();
         if matches!(value.as_str(), "" | "." | "~" | "~/") {
             self.open_directory(host, ".".into(), cx);
@@ -360,7 +400,7 @@ impl Workspace {
                         {
                             s.select(index)
                         }
-                        let exact = reported && root.physical() == manual;
+                        let exact = explicit_parent || (reported && root.physical() == manual);
                         s.offer_resolved_project(root, exact, cx);
                     }
                 }
@@ -486,7 +526,11 @@ impl Workspace {
             return;
         }
         if f.path.starts_with('/') {
-            self.status = "挂载项目暂不支持代理全文搜索，可用 Ctrl+P 筛选当前目录".into();
+            if let Some(request) = agent::Search::mounted(d, f) {
+                self.ask(Mode::AgentSearch(Box::new(request)));
+            } else {
+                self.status = "请先按 Ctrl+Shift+E 确认此挂载项目再搜索".into();
+            }
             return;
         }
         let panel = Picker::new(Choices::Files {
@@ -494,7 +538,7 @@ impl Workspace {
             dir: f.path.clone(),
             entries: f.entries.clone(),
         });
-        self.ask(Mode::AgentSearch(Box::new(panel)));
+        self.ask(Mode::AgentSearch(Box::new(agent::Search::Files(panel))));
     }
 }
 

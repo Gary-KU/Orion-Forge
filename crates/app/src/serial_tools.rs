@@ -250,16 +250,28 @@ impl Workspace {
         }
     }
 
-    pub(super) fn serial_grid(&self, index: usize, full: (u16, u16)) -> ((u16, u16), f32) {
-        let enabled = matches!(self.tabs.get(index).map(|t| &t.content),
-            Some(Content::Shell(sh)) if sh.term.serial_timestamps());
-        let (cols, margin) = split_width(full.0, enabled);
-        let pixels = if margin == 0 {
-            0.
-        } else {
-            self.face(index).cell() * f32::from(margin)
+    pub(super) fn serial_grid(&self, index: usize, full: (u16, u16)) -> ((u16, u16), f32, f32) {
+        let (timestamps, line_numbers, digits) = match self.tabs.get(index).map(|t| &t.content) {
+            Some(Content::Shell(sh)) => (
+                sh.term.serial_timestamps(),
+                self.prefs.terminal_numbers,
+                sh.term.line_number_digits(),
+            ),
+            _ => (false, false, 0),
         };
-        ((cols, full.1), pixels)
+        let (mut cols, timestamps) = split_width(full.0, timestamps);
+        let mut number_cols = 0u16;
+        if line_numbers {
+            let gutter = digits as u16 + 1;
+            if cols >= gutter + 2 {
+                cols -= gutter;
+                number_cols = gutter;
+            }
+        }
+        let cell = self.face(index).cell();
+        let prefix = cell * f32::from(number_cols);
+        let pixels = cell * f32::from(number_cols + timestamps);
+        ((cols, full.1), pixels, prefix)
     }
 
     fn serial_action(&mut self, owner: &Weak<()>, panel: bool, op: Tool, cx: &mut Context<Self>) {

@@ -1,7 +1,10 @@
 //! One bounded Git process at a time. All argv is assembled here. Paths are
 //! literal after --, transport/environment hooks and external converters are off.
-use super::{BAD, DIFF, LARGE, Query, Reply, parse};
+use super::{BAD, DIFF, External, LARGE, Query, Reply, Target, parse};
+#[cfg(target_os = "linux")]
+mod landlock;
 mod metadata;
+pub(super) mod ssh;
 use std::{
     fs::{self, File, Metadata},
     io::Read,
@@ -14,6 +17,9 @@ use std::{
 
 const UNSAFE: &str = "不允许不安全或越界的仓库元数据，请检查 .git 链接、过滤器和外部配置";
 const FAILED: &str = "Git 查询失败，请检查仓库读取权限、所有权、引用及 Git 版本";
+const SYSTEM_GIT: &str = "/usr/bin/git";
+const ISOLATION: &str =
+    "外置 Git 元数据需要 Linux Landlock ABI ≥3 和 openat2，无法安全隔离 Git 查询";
 const PERMISSION: &str = "无权读取 Git 仓库，请检查当前账号的目录访问权和元数据读权限";
 
 fn access_error(err: std::io::Error) -> &'static str {
@@ -129,7 +135,7 @@ struct Repository {
     relative: String,
 }
 
-fn repository(root: &Path, target: &super::Target) -> Result<Repository, String> {
+fn nearest<'a>(root: &Path, target: &'a Target) -> Result<(PathBuf, &'a str, Metadata), String> {
     if !root.is_absolute() {
         return Err(UNSAFE.into());
     }
@@ -142,7 +148,7 @@ fn repository(root: &Path, target: &super::Target) -> Result<Repository, String>
         return Err("当前 SSH 目录不可用，请核对终端路径".into());
     }
     let mut relative = target.cwd.as_str();
-    let (worktree, metadata) = loop {
+    loop {
         let dir = root.join(relative);
         let git = dir.join(".git");
         match git.symlink_metadata() {
@@ -151,8 +157,7 @@ fn repository(root: &Path, target: &super::Target) -> Result<Repository, String>
                     return Err("仓库位置已变化，请重新打开 Git Graph".into());
                 }
                 // An invalid nearer repository must never reveal the outer one.
-                let metadata = metadata::resolve(&root, &dir, &m)?;
-                break (dir, metadata);
+                return Ok((root, relative, m));
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if relative.is_empty() {
@@ -162,6 +167,47 @@ fn repository(root: &Path, target: &super::Target) -> Result<Repository, String>
             }
             Err(error) => return Err(access_error(error).into()),
         }
+    }
+}
+
+pub(crate) fn inspect(root: &Path, login: &str, target: &Target) -> Result<External, String> {
+    if !cfg!(target_os = "linux") {
+        return Err(ISOLATION.into());
+    }
+    if !target.valid() {
+        return Err(BAD.into());
+    }
+    let (physical, relative, marker) = nearest(root, target)?;
+    if physical != root || !marker.is_symlink() {
+        return Err(UNSAFE.into());
+    }
+    let raw = fs::read_link(physical.join(relative).join(".git")).map_err(access_error)?;
+    External::from_literal(
+        root.to_str().ok_or(UNSAFE)?,
+        login,
+        target,
+        relative,
+        raw.to_str().ok_or(UNSAFE)?,
+    )
+    .ok_or_else(|| UNSAFE.into())
+}
+
+fn repository(
+    root: &Path,
+    target: &Target,
+    external: Option<&External>,
+) -> Result<Repository, String> {
+    let (worktree, relative, metadata) = if let Some(grant) = external {
+        if inspect(root, grant.login(), target)? != *grant {
+            return Err("Git 元数据链接已变化，请重新确认工作树与元数据目录".into());
+        }
+        let dirs = metadata::external(Path::new(&grant.metadata))?;
+        (root.join(&grant.repo), grant.repo.as_str(), dirs)
+    } else {
+        let (root, relative, marker) = nearest(root, target)?;
+        let dir = root.join(relative);
+        let dirs = metadata::resolve(&root, &dir, &marker)?;
+        (dir, relative, dirs)
     };
     validate_metadata(&metadata.private)?;
     if metadata.common != metadata.private {
@@ -213,8 +259,8 @@ fn validate_metadata(metadata: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn command(root: &Path, metadata: &metadata::Dirs) -> Result<Command, String> {
-    let mut cmd = Command::new("git");
+fn command(root: &Path, metadata: &metadata::Dirs, external: bool) -> Result<Command, String> {
+    let mut cmd = Command::new(if external { SYSTEM_GIT } else { "git" });
     cmd.current_dir(root)
         .env_clear()
         .env("LC_ALL", "C")
@@ -251,6 +297,18 @@ fn command(root: &Path, metadata: &metadata::Dirs) -> Result<Command, String> {
     }
     #[cfg(not(windows))]
     cmd.env("PATH", "/usr/bin:/bin");
+    if external {
+        #[cfg(not(target_os = "linux"))]
+        return Err(ISOLATION.into());
+        #[cfg(target_os = "linux")]
+        {
+            cmd.env("PATH", "/dev/null")
+                .env("GIT_EXEC_PATH", "/dev/null")
+                .env("GIT_ASKPASS", "/dev/null")
+                .env("GIT_SSH_COMMAND", "/dev/null");
+            landlock::restrict(&mut cmd, root, &metadata.private)?;
+        }
+    }
     cmd.args(["--no-optional-locks", "--no-pager", "--literal-pathspecs"]);
     let mut git_dir = std::ffi::OsString::from("--git-dir=");
     // Git for Windows cannot consume the verbatim prefix of a canonical path.
@@ -283,6 +341,7 @@ fn command(root: &Path, metadata: &metadata::Dirs) -> Result<Command, String> {
 struct Run<'a> {
     root: &'a Path,
     metadata: &'a metadata::Dirs,
+    external: bool,
     tracked_only: bool,
     cancelled: &'a dyn Fn() -> bool,
     end: Instant,
@@ -298,12 +357,34 @@ impl Run<'_> {
             Ok(())
         }
     }
+}
+
+impl Reader for Run<'_> {
+    fn tracked_only(&self) -> bool {
+        self.tracked_only
+    }
+    fn check_path(&self, path: &str, file: bool, addition: bool) -> Result<(), String> {
+        let m = checked(self.root, path)?;
+        if file && m.as_ref().is_some_and(|m| !m.is_file()) {
+            return Err(BAD.into());
+        }
+        if addition && !m.is_some_and(|m| m.is_file() && m.len() <= DIFF as u64) {
+            return Err(LARGE.into());
+        }
+        Ok(())
+    }
     fn output(&self, args: &[&str], limit: usize, no_index: bool) -> Result<String, String> {
         self.check()?;
-        let mut child = command(self.root, self.metadata)?
+        let mut child = command(self.root, self.metadata, self.external)?
             .args(args)
             .spawn()
-            .map_err(git_launch_error)?;
+            .map_err(|err| {
+                #[cfg(target_os = "linux")]
+                if self.external && err.raw_os_error() == Some(libc::EOPNOTSUPP) {
+                    return ISOLATION;
+                }
+                git_launch_error(err)
+            })?;
         let result = (|| {
             let pipe = child.stdout.take().ok_or(FAILED)?;
             let (sender, receiver) = mpsc::sync_channel(1);
@@ -332,6 +413,11 @@ impl Run<'_> {
             loop {
                 self.check()?;
                 if let Some(status) = child.try_wait().map_err(|_| FAILED)? {
+                    if self.external && status.code() == Some(127) {
+                        return Err(
+                            "隔离环境无法运行 /usr/bin/git，请检查系统 Git 及其动态库".into()
+                        );
+                    }
                     if !status.success() && !(no_index && status.code() == Some(1)) {
                         return Err(FAILED.into());
                     }
@@ -347,6 +433,14 @@ impl Run<'_> {
         }
         result
     }
+}
+
+// A local process and a one-shot SSH channel use the same argument builder,
+// eligibility checks for a diff, output limits and NUL-delimited parsers.
+trait Reader {
+    fn tracked_only(&self) -> bool;
+    fn check_path(&self, path: &str, file: bool, addition: bool) -> Result<(), String>;
+    fn output(&self, args: &[&str], limit: usize, no_index: bool) -> Result<String, String>;
 
     fn status(&self) -> Result<super::Status, String> {
         let raw = self.output(
@@ -356,7 +450,7 @@ impl Run<'_> {
                 "--branch",
                 "--no-ahead-behind",
                 "--ignore-submodules=all",
-                if self.tracked_only {
+                if self.tracked_only() {
                     "--untracked-files=no"
                 } else {
                     "--untracked-files=all"
@@ -395,10 +489,7 @@ impl Run<'_> {
     }
 
     fn diff(&self, sha: Option<&str>, path: &str) -> Result<String, String> {
-        let metadata = checked(self.root, path)?;
-        if metadata.as_ref().is_some_and(|m| !m.is_file()) {
-            return Err(BAD.into());
-        }
+        self.check_path(path, true, false)?;
         let (files, baseline) = if let Some(sha) = sha {
             let detail = self.detail(sha)?;
             (detail.files, Some(detail.commit.sha))
@@ -424,19 +515,22 @@ impl Run<'_> {
             ]
         };
         if let Some(oid) = baseline.as_deref() {
+            // A remote status or detail reply is data, never an option for
+            // the next Git invocation. Only a full verified object ID goes in.
+            if !super::oid(oid) {
+                return Err(BAD.into());
+            }
             args.push(oid);
         }
         args.push("--");
         if let Some(old) = change.old_path.as_deref() {
-            checked(self.root, old)?;
+            self.check_path(old, false, false)?;
             args.push(old);
         }
         args.push(path);
         let addition = sha.is_none() && (change.status == 'A' || baseline.is_none());
         let body = if addition {
-            if !metadata.is_some_and(|m| m.is_file() && m.len() <= DIFF as u64) {
-                return Err(LARGE.into());
-            }
+            self.check_path(path, true, true)?;
             self.output(
                 &[
                     "diff",
@@ -455,73 +549,77 @@ impl Run<'_> {
         };
         Ok(body.replace("\r\n", "\n"))
     }
+
+    fn query(&self, query: &Query) -> Result<Reply, String> {
+        match query {
+            Query::Status => self.status().map(Reply::Status),
+            Query::Detail { sha } => self.detail(sha).map(Reply::Detail),
+            Query::Diff { sha, path } => self.diff(sha.as_deref(), path).map(Reply::Diff),
+            Query::Log {
+                reference,
+                path,
+                skip,
+                limit,
+            }
+            | Query::Search {
+                reference,
+                path,
+                skip,
+                limit,
+                ..
+            } => {
+                let search = match query {
+                    Query::Search { search, .. } => Some(search.trim()),
+                    _ => None,
+                };
+                let skip = format!("--skip={skip}");
+                let count = format!("--max-count={limit}");
+                let mut args = vec![
+                    "log",
+                    "--topo-order",
+                    "--parents",
+                    "--decorate=full",
+                    "--ignore-submodules=all",
+                    "--no-show-signature",
+                    "--no-textconv",
+                    "--no-ext-diff",
+                    "-z",
+                    if search.is_some() { DETAIL } else { LOG },
+                    &skip,
+                    &count,
+                    reference.as_deref().unwrap_or("--all"),
+                    "--",
+                ];
+                if let Some(path) = path {
+                    self.check_path(path, false, false)?;
+                    args.push(path);
+                }
+                parse::log(&self.output(&args, IO_LIMIT, false)?, *limit, search)
+            }
+        }
+    }
 }
 
 pub(super) fn execute(
     root: &Path,
-    target: &super::Target,
+    target: &Target,
     query: &Query,
+    external: Option<&External>,
     cancel: impl Fn() -> bool,
 ) -> Result<(String, Reply), String> {
     if cancel() {
         return Err("Git 查询已取消".into());
     }
-    let repo = repository(root, target)?;
-    let root = repo.worktree;
+    let repo = repository(root, target, external)?;
     let run = Run {
-        root: &root,
+        root: &repo.worktree,
         metadata: &repo.metadata,
+        external: external.is_some(),
         tracked_only: target.tracked_only,
         cancelled: &cancel,
         end: Instant::now() + Duration::from_secs(14),
     };
-    let reply = match query {
-        Query::Status => run.status().map(Reply::Status),
-        Query::Detail { sha } => run.detail(sha).map(Reply::Detail),
-        Query::Diff { sha, path } => run.diff(sha.as_deref(), path).map(Reply::Diff),
-        Query::Log {
-            reference,
-            path,
-            skip,
-            limit,
-        }
-        | Query::Search {
-            reference,
-            path,
-            skip,
-            limit,
-            ..
-        } => {
-            let search = match query {
-                Query::Search { search, .. } => Some(search.trim()),
-                _ => None,
-            };
-            let skip = format!("--skip={skip}");
-            let count = format!("--max-count={limit}");
-            let mut args = vec![
-                "log",
-                "--topo-order",
-                "--parents",
-                "--decorate=full",
-                "--ignore-submodules=all",
-                "--no-show-signature",
-                "--no-textconv",
-                "--no-ext-diff",
-                "-z",
-                if search.is_some() { DETAIL } else { LOG },
-                &skip,
-                &count,
-                reference.as_deref().unwrap_or("--all"),
-                "--",
-            ];
-            if let Some(path) = path {
-                checked(&root, path)?;
-                args.push(path);
-            }
-            parse::log(&run.output(&args, IO_LIMIT, false)?, *limit, search)
-        }
-    }?;
-    Ok((repo.relative, reply))
+    Ok((repo.relative, run.query(query)?))
 }
 
 #[cfg(test)]
@@ -544,7 +642,7 @@ mod tests {
             private: temp.path().join(".git"),
             common: temp.path().join(".git"),
         };
-        let cmd = command(temp.path(), &metadata).unwrap();
+        let cmd = command(temp.path(), &metadata, false).unwrap();
         assert_eq!(cmd.get_program(), "git");
         let args: Vec<_> = cmd.get_args().collect();
         for arg in [

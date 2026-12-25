@@ -436,6 +436,8 @@ fn repeated_edge_scroll_never_changes_the_frame_or_schedules_a_wake() {
             for lines in [0, delta] {
                 let edge = term.scroll_with_edges(lines);
                 assert_eq!((edge.moved, edge.can_up, edge.can_down), (false, up, down));
+                let (top, end) = term.scroll_position();
+                assert_eq!((top > 0, top < end), (up, down));
                 assert!(!term.changed());
             }
         }
@@ -447,6 +449,26 @@ fn repeated_edge_scroll_never_changes_the_frame_or_schedules_a_wake() {
         assert_eq!(term.scroll_with_edges(delta), ScrollState::default());
     }
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn terminal_line_numbers_follow_scrollback_and_hide_in_alt_screen() {
+    let (mut terminal, _rx) = memory_terminal();
+    let mut parser: Processor = Processor::default();
+    parser.advance(
+        &mut *terminal.screen.term.lock().unwrap(),
+        &b"line\r\n".repeat(12),
+    );
+    terminal.changed();
+    let (top, rows) = terminal.line_number_range();
+    assert!(top >= 1 && rows == 4);
+    assert!(terminal.line_number_digits() >= 3);
+    terminal.scroll(3);
+    let (scrolled, _) = terminal.line_number_range();
+    assert!(scrolled < top);
+    parser.advance(&mut *terminal.screen.term.lock().unwrap(), b"\x1b[?1049h");
+    let (_, rows) = terminal.line_number_range();
+    assert_eq!(rows, 4);
 }
 
 #[test]
@@ -470,8 +492,12 @@ fn clear_view_retains_scrollback_and_never_writes_to_a_child() {
             .all(|run| run.text.trim().is_empty())
     );
     assert!(terminal.scroll_with_edges(0).can_up);
+    // The in-memory terminal has no PTY: clearing moves both occupied
+    // lines into scrollback, rather than retaining a live prompt line.
+    assert_eq!(terminal.scroll_position(), (2, 2));
     assert!(!terminal.scroll_with_edges(-3).moved);
     assert!(terminal.scroll_with_edges(3).moved);
+    assert_eq!(terminal.scroll_position(), (0, 2));
     assert!(terminal.snapshot().lines[0][0].text.starts_with("first"));
     parser.advance(
         &mut *terminal.screen.term.lock().unwrap(),

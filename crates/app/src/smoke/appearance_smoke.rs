@@ -5,7 +5,7 @@ use appearance::{Choice, MotionLevel};
 mod shortcuts;
 mod weather;
 
-/// Run against an extracted installer with both optional Linux bundles.
+/// Requires the clangd and JDT LS bundles; Ctags is optional.
 /// The normal smoke launcher supplies a private, throwaway configuration.
 pub(super) fn check_tools(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
     use welcome::kits;
@@ -17,8 +17,9 @@ pub(super) fn check_tools(window: AnyWindowHandle, view: &Entity<Workspace>, cx:
     })
     .unwrap();
     draw(window, cx);
-    // Finish on the SSH form without submitting a connection.
-    for key in ["enter", "c", "j", "right", "enter"] {
+    // Exercise the Ctags toggle (or missing-bundle notice) without changing
+    // the legacy selection. Finish on the SSH form without submitting it.
+    for key in ["enter", "t", "t", "c", "j", "right", "enter"] {
         cx.update_window(window, |_, w, cx| {
             view.update(cx, |s, cx| {
                 s.guide_key(
@@ -33,6 +34,10 @@ pub(super) fn check_tools(window: AnyWindowHandle, view: &Entity<Workspace>, cx:
                     w,
                     cx,
                 );
+                if key == "t" {
+                    assert!(s.welcome.is_some() && !s.tool_change);
+                    assert_eq!(kits::preferred().unwrap(), 0);
+                }
             })
         })
         .unwrap();
@@ -517,6 +522,7 @@ pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, 
                 false,
                 appearance::Face {
                     family: 0,
+                    custom: None,
                     size: 18,
                     height: 25,
                 },
@@ -594,13 +600,24 @@ pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, 
                     true,
                     appearance::Face {
                         family: 0,
+                        custom: None,
                         size: 20,
                         height: 27,
                     },
                 ),
+                Choice::SelectionSet(appearance::SelectionPart::Background, Some(0x123456)),
+                Choice::SelectionSet(appearance::SelectionPart::Foreground, Some(0xABCDEF)),
                 Choice::History(2_000),
             ] {
                 s.style_choice(choice, cx)
+            }
+            #[cfg(windows)]
+            {
+                s.style_choice(Choice::FontEdit(true), cx);
+                s.prompt.as_mut().unwrap().value = "Consolas".into();
+                s.style_choice(Choice::FontCommit(true), cx);
+                assert!(s.appearance.error.is_empty(), "{}", s.appearance.error);
+                assert_eq!(s.prefs.ty.editor.custom, Some("Consolas"));
             }
             s.appearance_key("escape", cx);
             assert!(!s.appearance_open());
@@ -616,6 +633,10 @@ pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, 
         (expected.ty.editor.size, expected.ty.editor.height),
         (20, 27)
     );
+    assert_eq!(expected.selection.bg, Some(0x123456));
+    assert_eq!(expected.selection.fg, Some(0xABCDEF));
+    #[cfg(windows)]
+    assert_eq!(expected.ty.editor.custom, Some("Consolas"));
     eprintln!(
         "fonts: terminal=Consolas:13/15 cell=7x15 editor=Consolas:20/27 independent=true reload=true"
     );
@@ -643,12 +664,17 @@ pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, 
         s.open_appearance(cx);
         s.style_choice(Choice::Theme(theme::Theme::Pine), cx);
         s.style_choice(Choice::Face(false, appearance::Face::TERMINAL), cx);
+        s.style_choice(
+            Choice::SelectionSet(appearance::SelectionPart::Background, None),
+            cx,
+        );
         s.close_settings(cx);
     })
     .unwrap();
     wait_settings(view, cx).await;
     let mut updated = expected;
     updated.ty.terminal = appearance::Face::TERMINAL;
+    updated.selection.bg = None;
     assert_eq!(appearance::Options::read().unwrap(), updated);
     assert_eq!(ambience::Preferences::read().unwrap(), audio);
     assert_eq!(theme::Theme::read(), theme::Theme::Pine);

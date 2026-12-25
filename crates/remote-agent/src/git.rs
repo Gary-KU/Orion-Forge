@@ -10,7 +10,11 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 mod command;
+mod external;
 mod parse;
+pub(crate) use command::inspect;
+pub use command::ssh::{ssh_at, ssh_discover, ssh_inspect};
+pub use external::{External, inspect_link, remote_at_with_link};
 #[cfg(test)]
 mod tests;
 
@@ -285,10 +289,27 @@ pub(crate) fn scoped(
     query: &Query,
     cancel: impl Fn() -> bool,
 ) -> Result<(String, Reply), String> {
+    run(root, target, query, None, cancel)
+}
+
+pub(crate) fn run(
+    root: &Path,
+    target: &Target,
+    query: &Query,
+    external: Option<&External>,
+    cancel: impl Fn() -> bool,
+) -> Result<(String, Reply), String> {
     if !query.valid() || !target.valid() {
         return Err(BAD.into());
     }
-    let (dir, result) = command::execute(root, target, query, cancel)?;
+    let (dir, result) = command::execute(root, target, query, external, cancel)?;
+    // A longer query may span a checkout switch. Never publish a stale
+    // result under a replacement marker or a newly nested repository.
+    if let Some(grant) = external
+        && inspect(root, grant.login(), target)? != *grant
+    {
+        return Err("Git 元数据链接已变化，请重新确认工作树与元数据目录".into());
+    }
     if !result.valid_for(query) {
         return Err(BAD.into());
     }

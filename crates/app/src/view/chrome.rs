@@ -167,6 +167,7 @@ impl Workspace {
             Action::Switch => "copy",
             Action::RemoteSearch => "search",
             Action::OpenRemote => "folder",
+            Action::DevTools => "code",
             Action::Cmd | Action::PreferredShell | Action::ShellDialog => "terminal",
             Action::PowerShell => "powershell",
             Action::Welcome => "sliders",
@@ -398,6 +399,17 @@ impl Workspace {
             top += self.command_height();
         }
 
+        if remote && self.drawer_matches(&["远端开发工具", "clangd", "Java", "Ctags", "代理"])
+        {
+            side = side.child(self.button(
+                97,
+                "远端开发工具".into(),
+                "Ctrl+Shift+I",
+                Action::DevTools,
+                cx,
+            ));
+            top += self.command_height();
+        }
         side = self.host_rows(side, &mut top, self.command_height(), cx);
         side = self.device_rows(side, &mut top, self.command_height(), cx);
         side = self.profile_rows(side, &mut top, self.command_height(), cx);

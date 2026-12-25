@@ -76,7 +76,7 @@ impl ProjectUpload {
             let handle = wire.create_private_file(&item)?;
             created = true;
             self.root.verify_target(wire, &item)?;
-            wire.write_payload(&handle, &mut payload, source.size())?;
+            wire.write_payload(&handle, &mut payload, source.size(), |_| {})?;
             wire.close_handle(handle)?;
             self.verify_absent(wire)?;
             self.verify_directory(wire, &stage)?;
@@ -126,6 +126,19 @@ impl ReadSession {
         reader: &mut impl Read,
         size: u64,
     ) -> std::result::Result<(), String> {
+        self.upload_tool_stage_with_progress(host, login, token, reader, size, |_| {})
+    }
+
+    /// Reports only bytes acknowledged by SFTP, not stage verification or publication.
+    pub fn upload_tool_stage_with_progress(
+        &mut self,
+        host: &str,
+        login: &str,
+        token: &str,
+        reader: &mut impl Read,
+        size: u64,
+        progress: impl Fn(u64),
+    ) -> std::result::Result<(), String> {
         if token.len() != 24
             || !token.bytes().all(|v| v.is_ascii_alphanumeric())
             || !(1..=crate::bundle::MAX_BYTES).contains(&size)
@@ -154,7 +167,7 @@ impl ReadSession {
             let path = format!("{dir}/payload");
             let handle = wire.create_private_file(&path)?;
             verify(wire)?;
-            wire.write_payload(&handle, reader, size)?;
+            wire.write_payload(&handle, reader, size, progress)?;
             wire.close_handle(handle)?;
             verify(wire)?;
             let attrs = wire.lstat(&path)?;
@@ -224,32 +237,89 @@ impl Channel {
         Ok(handle)
     }
 
-    fn write_payload(&mut self, handle: &[u8], local: &mut impl Read, size: u64) -> Result<()> {
-        let mut offset = 0u64;
-        const BLOCK: usize = 64 * 1024;
-        let mut buf = vec![0; BLOCK];
-        while offset < size {
-            let len = (size - offset).min(BLOCK as u64) as usize;
-            local
-                .read_exact(&mut buf[..len])
-                .map_err(|_| "本地快照读取失败")?;
-            let mut body = Vec::with_capacity(handle.len() + 12 + len);
+    fn write_payload(
+        &mut self,
+        handle: &[u8],
+        local: &mut impl Read,
+        size: u64,
+        progress: impl Fn(u64),
+    ) -> Result<()> {
+        transfer_blocks(local, size, progress, |offset, block| {
+            let mut body = Vec::with_capacity(handle.len() + 12 + block.len());
             body.extend_from_slice(handle);
             body.extend_from_slice(&offset.to_be_bytes());
-            packet::put(&mut body, &buf[..len]);
-            self.upload_status(packet::WRITE, body)?;
-            offset += len as u64;
-        }
-        if local.read(&mut buf[..1]).ok() != Some(0) {
-            return Err(CHANGED.into());
-        }
-        Ok(())
+            packet::put(&mut body, block);
+            self.upload_status(packet::WRITE, body)
+        })
     }
+}
+
+const BLOCK: usize = 64 * 1024;
+
+fn transfer_blocks(
+    local: &mut impl Read,
+    size: u64,
+    progress: impl Fn(u64),
+    mut write: impl FnMut(u64, &[u8]) -> Result<()>,
+) -> Result<()> {
+    let mut offset = 0u64;
+    let mut buf = vec![0; BLOCK];
+    progress(0);
+    while offset < size {
+        let len = (size - offset).min(BLOCK as u64) as usize;
+        local
+            .read_exact(&mut buf[..len])
+            .map_err(|_| "本地快照读取失败")?;
+        write(offset, &buf[..len])?;
+        offset += len as u64;
+        progress(offset);
+    }
+    if local.read(&mut buf[..1]).ok() != Some(0) {
+        return Err(CHANGED.into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn progress_counts_only_acknowledged_blocks_including_the_short_tail() {
+        let bytes = vec![42; BLOCK + 7];
+        let size = bytes.len() as u64;
+        for fail_tail in [false, true] {
+            let reports = RefCell::new(Vec::new());
+            let result = transfer_blocks(
+                &mut bytes.as_slice(),
+                size,
+                |n| reports.borrow_mut().push(n),
+                |offset, block| {
+                    assert_eq!(reports.borrow().last(), Some(&offset));
+                    assert_eq!(block.len(), BLOCK.min(bytes.len() - offset as usize));
+                    if fail_tail && offset != 0 {
+                        return Err(BAD.into());
+                    }
+                    Ok(())
+                },
+            );
+            assert_eq!(result.is_err(), fail_tail);
+            let mut expected = vec![0, BLOCK as u64];
+            if !fail_tail {
+                expected.push(size);
+            }
+            assert_eq!(reports.into_inner(), expected);
+        }
+    }
+
+    #[test]
+    fn transfer_rejects_short_and_trailing_snapshot_data() {
+        for size in [2, 4] {
+            let mut data = &b"abc"[..];
+            assert!(transfer_blocks(&mut data, size, |_| {}, |_, _| Ok(())).is_err());
+        }
+    }
 
     #[test]
     fn mount_upload_is_bound_to_the_physical_project_and_one_safe_leaf() {

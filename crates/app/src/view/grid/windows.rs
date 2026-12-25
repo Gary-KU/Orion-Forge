@@ -160,6 +160,7 @@ impl Grid {
             face: p.face,
             active: p.active,
             left: p.stamp,
+            prefix: p.prefix,
         };
         let store = self.panes[p.slot].get_or_insert_with(Default::default);
         let prepared = store.borrow_mut().update(&p, key);
@@ -171,6 +172,7 @@ impl Grid {
             shift: p.shift,
             glide: p.glide,
             selection: p.selection,
+            selection_style: p.selection_style,
         }
     }
 }
@@ -181,6 +183,7 @@ pub(in crate::view) struct Draw {
     shift: f32,
     glide: f32,
     selection: Selection,
+    selection_style: crate::appearance::SelectionColors,
 }
 
 impl Draw {
@@ -189,6 +192,7 @@ impl Draw {
         bounds: Bounds<Pixels>,
         cache: &mut shapes::Cache,
         w: &mut Window,
+        cx: &mut App,
     ) {
         let clip = w.content_mask().bounds;
         if !bounds.intersects(&clip) {
@@ -219,10 +223,11 @@ impl Draw {
                     let start = a as f32 * cell;
                     let end = (b as f32 * cell).min(row.list.width);
                     if end > start {
-                        w.paint_quad(fill(
-                            box_at(left + start, y, end - start, height),
-                            rgba(soft),
-                        ))
+                        let paint = match self.selection_style.bg {
+                            Some(bg) => rgb(bg),
+                            None => rgba(soft),
+                        };
+                        w.paint_quad(fill(box_at(left + start, y, end - start, height), paint))
                     }
                 }
             }
@@ -230,7 +235,13 @@ impl Draw {
         w.paint_layer(bounds, |w| {
             for (i, &idx) in order.iter().enumerate() {
                 let origin = point(px(left), px(top + i as f32 * height));
+                let selected = highlight(self.selection, i);
                 for glyph in &rows[idx].list.glyphs {
+                    if self.selection_style.fg.is_some()
+                        && super::glyph_selected(glyph.offset.x, cell, selected)
+                    {
+                        continue;
+                    }
                     let at = origin + glyph.offset;
                     if at.x >= clip.right() || at.x + size * 2. < clip.left() {
                         continue;
@@ -243,5 +254,25 @@ impl Draw {
                 }
             }
         });
+        if let Some(fg) = self.selection_style.fg {
+            w.paint_layer(bounds, |w| {
+                for (i, &idx) in order.iter().enumerate() {
+                    if let Some(selected) = highlight(self.selection, i) {
+                        super::paint_selected_text(
+                            &rows[idx].runs,
+                            selected,
+                            left,
+                            top + i as f32 * height,
+                            cell,
+                            key.face,
+                            fg,
+                            cache,
+                            w,
+                            cx,
+                        );
+                    }
+                }
+            });
+        }
     }
 }

@@ -91,6 +91,23 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         let scroll = stats(cx);
         assert_eq!((scroll.0 - selection.0, scroll.1 - selection.1), (1, 23));
         assert_eq!(scroll.2, selection.2, "ASCII line reached shaping cache");
+        let before_colors = stats(cx);
+        view.update(cx, |s, _| {
+            s.prefs.selection = crate::appearance::SelectionColors {
+                bg: Some(0x123456),
+                fg: Some(0xABCDEF),
+            };
+        })
+        .unwrap();
+        draw(window, cx);
+        let colored = stats(cx);
+        assert_eq!(
+            (colored.0, colored.1 - before_colors.1),
+            (before_colors.0, 24)
+        );
+        view.update(cx, |s, _| s.prefs.selection = Default::default())
+            .unwrap();
+        draw(window, cx);
     }
     let before_theme = stats(cx);
     view.update(cx, |s, _| {

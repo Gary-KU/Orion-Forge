@@ -92,6 +92,7 @@ pub(crate) enum Op {
     Cancel,
     Paste,
     Clear,
+    Timestamps,
     Cut,
     SelectText,
     GotoLine,
@@ -478,8 +479,7 @@ impl Workspace {
             }
             Op::IndexSettings => {
                 self.close_hub();
-                self.open_appearance(cx);
-                self.style_choice(appearance::Choice::Page(5), cx);
+                self.open_dev_tools(cx);
             }
             Op::GotoLine => {
                 self.close_hub();
@@ -509,6 +509,24 @@ impl Workspace {
                         "全屏终端程序运行中，未清屏"
                     }
                     .into();
+                }
+            }
+            Op::Timestamps => {
+                self.close_hub();
+                self.terminal_drag = false;
+                if let Some(Tab {
+                    content: Content::Shell(sh),
+                    ..
+                }) = self.tabs.get(self.active)
+                {
+                    let enabled = !sh.term.serial_timestamps();
+                    sh.term.set_serial_timestamps(enabled);
+                    self.selection = None;
+                    self.status = if enabled {
+                        "行首显示 UTC 接收时间".into()
+                    } else {
+                        String::new()
+                    };
                 }
             }
             Op::Paste => {

@@ -27,9 +27,11 @@ const TERMINAL: Group = &[
     ("复制", "Ctrl+Shift+C"),
     ("粘贴", "Ctrl+Shift+V"),
     ("快捷命令", "Ctrl+Shift+K"),
+    ("行号显示", "Ctrl+Shift+N"),
 ];
 const SSH: Group = &[
     ("远程项目", "Ctrl+Shift+E"),
+    ("远端开发工具", "Ctrl+Shift+I"),
     ("终端与代码", "Ctrl+Shift+J"),
     ("远程指南", "Ctrl+F1"),
 ];
@@ -53,6 +55,7 @@ const EDITOR: Group = &[
     ("行注释", "Ctrl+/"),
     ("保存", "Ctrl+S"),
     ("另存副本", "Ctrl+Shift+S"),
+    ("行号显示", "Ctrl+Shift+N"),
     ("下个报错", "F8"),
     ("上个报错", "Shift+F8"),
 ];
@@ -147,6 +150,7 @@ fn resolved(keys: &Bindings, default: &'static str, editor: bool) -> Option<Cow<
         "Ctrl+T" => Some(("t", false)),
         "Ctrl+Shift+K" => Some(("k", true)),
         "Ctrl+Shift+G" => Some(("g", true)),
+        "Ctrl+Shift+I" => Some(("i", true)),
         "Ctrl+Shift+O" => Some(("o", true)),
         "Ctrl+Shift+R" => Some(("r", true)),
         _ => None,
@@ -425,6 +429,7 @@ mod tests {
                     .any(|(_, rows)| rows.iter().any(|row| row.1 == key))
             };
             assert_eq!(has("Ctrl+Shift+E"), remote);
+            assert_eq!(has("Ctrl+Shift+I"), remote);
             assert_eq!(has("Ctrl+Alt+L"), logs);
             assert_eq!(has("F8"), build);
         }

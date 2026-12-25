@@ -127,20 +127,43 @@ impl Workspace {
                 ]);
                 rows
             }
-            Menu::Surface(_) => vec![
-                item("复制", "copy", Action::Copy).key("Ctrl+Shift+C"),
-                I::new("粘贴", "clipboard", Op::Paste).key("Ctrl+Shift+V"),
-                I::new("清屏", "panel", Op::Clear).line(),
-                item("会话日志", "panel", Action::SerialLog)
-                    .key("Ctrl+Alt+L")
-                    .when(self.can_session_log()),
-                I::new("左右分屏", "split", Op::Split(false)),
-                I::new("上下分屏", "stack", Op::Split(true)),
-                item("打开远程目录", "folder", Action::OpenRemote)
-                    .key(key(2))
-                    .line()
-                    .when(self.desk().is_some()),
-            ],
+            Menu::Surface(_) => {
+                let shell = self.tabs.get(self.active).and_then(|t| match &t.content {
+                    Content::Shell(sh) => Some(sh),
+                    _ => None,
+                });
+                let stamped = shell.is_some_and(|sh| sh.term.serial_timestamps());
+                vec![
+                    item("复制", "copy", Action::Copy).key("Ctrl+Shift+C"),
+                    I::new("粘贴", "clipboard", Op::Paste).key("Ctrl+Shift+V"),
+                    I::new("清屏", "panel", Op::Clear).line(),
+                    I::new(
+                        if stamped {
+                            "隐藏时间戳"
+                        } else {
+                            "显示时间戳"
+                        },
+                        "clock",
+                        Op::Timestamps,
+                    )
+                    .when(shell.is_some()),
+                    item("会话日志", "panel", Action::SerialLog)
+                        .key("Ctrl+Alt+L")
+                        .when(self.can_session_log()),
+                    I::new("左右分屏", "split", Op::Split(false)),
+                    I::new("上下分屏", "stack", Op::Split(true)),
+                    item("打开远程目录", "folder", Action::OpenRemote)
+                        .key(key(2))
+                        .line()
+                        .when(self.desk().is_some()),
+                    item("Git Graph · 当前目录", "git", Action::GitGraph)
+                        .key("Ctrl+Shift+G")
+                        .when(self.desk().is_some()),
+                    item("远端开发工具", "code", Action::DevTools)
+                        .key("Ctrl+Shift+I")
+                        .when(self.desk().is_some()),
+                ]
+            }
             Menu::Device(d, false) => vec![
                 I::new("编辑参数", "pencil", Op::EditDevice(d.clone()))
                     .when(self.can_edit_device()),
@@ -341,6 +364,9 @@ impl Workspace {
                 item("打开 Git Graph", "git", Action::GitGraph).key("Ctrl+Shift+G"),
                 item("查看当前文件提交历史", "git", Action::GitHistory).when(code),
                 item("Git 状态", "git", Action::Git),
+                item("远端开发工具", "code", Action::DevTools)
+                    .key("Ctrl+Shift+I")
+                    .when(self.tool_desk_index().is_some()),
                 item("ADB Shell", "bolt", Action::Adb),
                 item("十六进制发送", "code", Action::Hex).when(shell),
                 I::new("远程编辑指南", "code", Op::Guide)

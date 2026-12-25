@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, fs, net::Ipv6Addr};
 
+pub mod bootstrap;
 pub mod bundle;
 pub mod toolchain;
 
@@ -169,7 +170,7 @@ pub enum AgentOperation {
     Index,
 }
 
-pub fn agent_command(destination: &str, operation: AgentOperation) -> Result<CommandSpec, String> {
+fn batch_ssh(destination: &str) -> Result<CommandSpec, String> {
     let mut spec = connection(Protocol::BatchSftp, destination)?;
     let ssh = ssh(destination)?;
     #[cfg(windows)]
@@ -186,16 +187,34 @@ pub fn agent_command(destination: &str, operation: AgentOperation) -> Result<Com
         ["-T", "-x", "-o", "RemoteCommand=none"].map(str::to_owned),
     );
     spec.args.push(ssh.args.last().ok_or("无效主机")?.clone());
-    spec.args.push(
-        match operation {
-            AgentOperation::Search => "./.local/bin/forge-remote-agent --stdio",
-            AgentOperation::Save => "./.local/bin/forge-remote-agent --save-stdio",
-            AgentOperation::Language => "./.local/bin/forge-remote-agent --intel-stdio",
-            AgentOperation::Install => "./.local/bin/forge-remote-agent --install-stdio",
-            AgentOperation::Index => "./.local/bin/forge-remote-agent --index-stdio",
-        }
-        .into(),
-    );
+    Ok(spec)
+}
+
+/// A single read-only invocation of system Git, independent of the index
+/// service. No repository, revision, query or path is part of the SSH command.
+pub fn git_read(destination: &str) -> Result<CommandSpec, String> {
+    const SCRIPT: &str = include_str!("git_read.sh");
+    let mut spec = batch_ssh(destination)?;
+    let script = SCRIPT.replace("\r\n", "\n").replace('\'', "'\\''");
+    spec.args.push(format!(
+        "/usr/bin/env -i HOME=\"$HOME\" LC_ALL=C PATH=/usr/bin:/bin /bin/bash --noprofile --norc -c '{script}' ft-git"
+    ));
+    Ok(spec)
+}
+
+pub fn agent_command(destination: &str, operation: AgentOperation) -> Result<CommandSpec, String> {
+    let mut spec = batch_ssh(destination)?;
+    spec.args
+        .push(bootstrap::launch(operation).unwrap_or_else(|| {
+            match operation {
+                AgentOperation::Search => "./.local/bin/forge-remote-agent --stdio",
+                AgentOperation::Save => "./.local/bin/forge-remote-agent --save-stdio",
+                AgentOperation::Language => "./.local/bin/forge-remote-agent --intel-stdio",
+                AgentOperation::Install => "./.local/bin/forge-remote-agent --install-stdio",
+                AgentOperation::Index => "./.local/bin/forge-remote-agent --index-stdio",
+            }
+            .into()
+        }));
     Ok(spec)
 }
 
@@ -358,6 +377,22 @@ mod tests {
         let config = "\u{feff}Host foo BAR !skip wild* # comment\r\n  HostName secret\n\
             hOsT = foo bar \"Z-test\"\nhost=qa_dev\nHost * ? -oBad\nMatch host do-not-list\n";
         assert_eq!(parse_aliases(config), ["BAR", "foo", "qa_dev", "Z-test"]);
+    }
+
+    #[test]
+    fn git_read_is_a_fixed_command_not_an_agent_launch() {
+        let a = git_read("alice@build:2222").unwrap();
+        let b = git_read("second").unwrap();
+        assert_eq!(a.args.last(), b.args.last());
+        let command = a.args.last().unwrap();
+        assert!(command.contains("tool git"));
+        // Hosts with an old split /bin layout must not require /usr/bin/grep.
+        assert!(command.contains("tool grep") && !command.contains("/usr/bin/grep"));
+        assert!(command.contains("tool readlink") && command.contains("tool uname"));
+        assert!(!command.contains("forge-remote-agent") && !command.contains("alice"));
+        assert!(!command.contains(['\r', '\0']) && command.len() < 24 * 1024);
+        assert!(a.args.iter().any(|v| v == "StrictHostKeyChecking=yes"));
+        assert!(git_read("-V").is_err());
     }
 
     #[test]

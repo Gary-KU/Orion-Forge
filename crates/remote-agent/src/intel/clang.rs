@@ -30,7 +30,7 @@ pub(super) fn diagnostic(failure: Failure) -> QueryError {
         ),
         Failure::Database => (
             DatabaseMissing,
-            "远端工程根缺少有效的 compile_commands.json，请重新生成并检查大小和权限",
+            "远端项目根及当前文件所属子工程缺少有效的 compile_commands.json，请重新生成并检查大小和权限",
         ),
         Failure::NoEntry => (
             NoEntry,

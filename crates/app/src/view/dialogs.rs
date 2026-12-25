@@ -313,6 +313,8 @@ impl Workspace {
             ),
             Mode::Intel(_) => ("code", "发送当前全文、路径和光标到远端？", "", "本次允许"),
             Mode::Index(req) => req.labels(),
+            Mode::DevTools => unreachable!("handled by dev_tools_panel"),
+            Mode::GitLink(_) => ("git", "允许 Git Graph 读取这个仓库？", "", "本次只读"),
             Mode::Upload(..) => ("upload", "上传到私有目录？若目标存在将停止", "", "上传"),
             Mode::DropUpload(offer) if offer.authorizing() => {
                 ("upload", "允许写入挂载项目？", "", "仅本次上传")
@@ -363,6 +365,9 @@ impl Workspace {
             Mode::Search => ("search", "全文搜索", "输入关键词，留空列出文件", "搜索"),
             Mode::Hex { .. } => ("code", "发送原始字节", "41 42 0D", "发送"),
             Mode::EnableFt(_) => ("terminal", "仅在可信 Bash 的空提示符下启用", "", "发送命令"),
+            Mode::ConfirmFtProject(req) if req.for_git() => {
+                ("git", "信任并记住当前 SSH 项目？", "", "打开 Git Graph")
+            }
             Mode::ConfirmFtProject(_) => ("folder", "信任并记住这个远程项目？", "", "授权并打开"),
             Mode::Paste(_) if p.raw_paste() => {
                 ("terminal", "换行可能立即执行命令", "", "按原文发送")
@@ -374,6 +379,12 @@ impl Workspace {
         let note = match &p.mode {
             Mode::ReloadLocal(_) => Some("将丢弃未保存的修改和撤销记录"),
             Mode::DropUpload(offer) => Some(offer.note()),
+            Mode::GitLink(_) => {
+                Some("请核对 .git 链接指向的目录。文件浏览、搜索、索引均不会获得额外权限。")
+            }
+            Mode::ConfirmFtProject(req) if req.for_git() => {
+                Some("允许读取以下项目文件和 Git 历史，不包含父目录或外置 Git 目录。")
+            }
             Mode::ConfirmFtProject(_) => Some("仅读取此主机上的指定项目目录"),
             Mode::EnableFt(_) => Some("仅本次会话生效，不改启动文件"),
             Mode::Paste(_) if p.raw_paste() => Some("未启用括号粘贴，原文可能逐行执行"),
@@ -381,7 +392,9 @@ impl Workspace {
             Mode::Replace(_) => Some("仅限可信私有项目，复核后原子替换"),
             Mode::Intel(req) => Some(req.consent()),
             Mode::Index(req) => Some(req.note()),
-            Mode::AgentSearch(_) => Some("通过 SSH 启动远端代理"),
+            Mode::AgentSearch(_) => {
+                Some("仅搜索当前目录 · 最多 100 项、32 MiB，建议在模块目录中搜索")
+            }
             Mode::ConfirmFollow => Some("仅跟随下方目录及子目录，越界停止"),
             Mode::RemoteDirectory { reported: true, .. } => {
                 Some("记住项目读取权限，登录目录仅浏览")
@@ -405,9 +418,13 @@ impl Workspace {
                 .get(self.active)
                 .map(|t| format!("发送到   {}", t.name)),
             Mode::Replace(review) => Some(review.file.label()),
+            Mode::GitLink(req) => Some(format!("SSH    {}", req.target())),
             Mode::Index(req) => Some(req.target()),
             Mode::RemoteDirectory { host, .. } => Some(format!("SFTP    {host}")),
-            Mode::Mkdir(panel) | Mode::AgentSearch(panel) => match &panel.items {
+            Mode::AgentSearch(origin) => origin
+                .target()
+                .map(|(host, dir)| format!("目标   {host}   ·   {dir}")),
+            Mode::Mkdir(panel) => match &panel.items {
                 picker::Choices::Files { host, dir, .. } => {
                     Some(format!("目标   {host}   ·   {dir}"))
                 }
@@ -426,13 +443,14 @@ impl Workspace {
             div().bg(rgb(skin.canvas)).rounded(px(6.)).p_3().child(
                 div()
                     .id("prompt-summary")
-                    .max_h(px(88.))
+                    .max_h(px(if p.tool_confirmation() { 180. } else { 88. }))
                     .overflow_y_scroll()
                     .child(div().w_full().whitespace_normal().child(value)),
             )
         };
         let mount_consent = p.mount_consent();
         let tool_confirmation = p.tool_confirmation();
+        let approval = p.approval();
         let reload = matches!(p.mode, Mode::ReloadLocal(_));
         let paste = matches!(p.mode, Mode::Paste(_));
         let raw_paste = p.raw_paste();
@@ -455,6 +473,7 @@ impl Workspace {
             ("escape", "取消", "Esc", false),
             ("enter", submit, shortcut, true),
         ] {
+            let approval = approval.clone();
             actions = actions.child(
                 div()
                     .id(key)
@@ -491,6 +510,7 @@ impl Workspace {
                                 != s.prompt.as_ref().is_some_and(Prompt::mount_consent)
                                 || tool_confirmation
                                     != s.prompt.as_ref().is_some_and(Prompt::tool_confirmation)
+                                || approval != s.prompt.as_ref().and_then(Prompt::approval)
                                 || reload
                                     != matches!(
                                         s.prompt.as_ref().map(|p| &p.mode),

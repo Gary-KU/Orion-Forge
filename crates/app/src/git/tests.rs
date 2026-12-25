@@ -127,17 +127,13 @@ fn paging_error_survives_selection_and_retries_from_last_successful_offset() {
 
 #[test]
 fn ssh_guidance_does_not_blame_credentials_for_other_git_errors() {
-    let hint = remote_git_error("索引代理不可用，请核对 SSH 公钥".into());
-    for part in ["后台 SSH", "公钥", "不复用终端密码", "--index-stdio v2"] {
-        assert!(hint.contains(part));
-    }
-    let timeout = remote_git_error("索引代理响应超时，请缩小模块范围或检查工具".into());
+    let timeout = remote_git_error("Git 查询超时，请缩小查询范围".into());
     assert!(timeout.contains("Git 查询超时") && !timeout.contains("公钥"));
-    assert!(remote_git_error("索引请求或响应无效".into()).contains("v2"));
     let denied = "仅支持项目根下的普通 .git 目录";
     assert_eq!(remote_git_error(denied.into()), denied);
     let outside = remote_git_error("Git 元数据超出项目授权。需自行确认".into());
-    assert!(outside.contains("Ctrl+Shift+E") && outside.contains("最小公共目录"));
+    assert!(outside.contains("核对此仓库"));
+    assert!(!outside.contains("Ctrl+Shift+E") && !outside.contains("公共目录"));
     assert!(!outside.contains("公钥"));
     for msg in [
         "找不到系统 Git",
@@ -146,7 +142,11 @@ fn ssh_guidance_does_not_blame_credentials_for_other_git_errors() {
     ] {
         assert_eq!(remote_git_error(msg.into()), msg);
     }
-    assert!(remote_git_error("不受支持或越界的 .git 链接".into()).contains("旧版代理"));
+    for old in ["不受支持或越界的 .git 链接", "不支持或越界的 .git 链接"] {
+        let hint = remote_git_error(old.into());
+        assert!(hint.contains("越界"));
+        assert!(!hint.contains("代理") && !hint.contains("Ctrl+Shift+I"));
+    }
 }
 
 #[test]
@@ -189,6 +189,23 @@ fn newest_request_owns_its_slot_and_closed_views_cancel_all_work() {
     drop(slot);
     assert!(waiting.load(Ordering::Acquire));
 }
+#[test]
+fn ordinary_retry_cancels_inspection_and_invalidates_confirmation() {
+    let mut m = Model {
+        blocked: true,
+        ..Default::default()
+    };
+    let pending = m.inspection.start();
+    let review = std::rc::Rc::new(());
+    let weak = std::rc::Rc::downgrade(&review);
+    m.review = Some(review);
+    m.start(STATUS);
+    assert!(!m.blocked && !m.inspecting());
+    assert!(pending.load(Ordering::Acquire));
+    assert!(!m.inspection.finish(&pending));
+    assert!(weak.upgrade().is_none());
+}
+
 #[test]
 fn sparse_message_search_advances_by_scanned_count_and_stops_after_five_pages() {
     let mut m = Model {

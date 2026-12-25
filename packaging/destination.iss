@@ -305,12 +305,8 @@ begin
   end;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  Dir: String;
+function InstallProblem(const Dir: String): String;
 begin
-  RegisteredUpgrade := False;
-  Dir := Clean(ExpandConstant('{app}'));
   Result := Problem(Dir);
   if (Result <> '') or ExtractOnly then Exit;
 #ifdef ClangdBundle
@@ -337,9 +333,29 @@ begin
     Exit;
   end;
 #endif
-  if not FileExists(ExpandConstant('{sys}\vcruntime140.dll')) then begin
-    Result := CustomMessage('Runtime');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Dir: String;
+begin
+  RegisteredUpgrade := False;
+  Dir := Clean(ExpandConstant('{app}'));
+  Result := InstallProblem(Dir);
+  if Result <> '' then Exit;
+  if ExtractOnly then begin
+    { Integrity only. Never run a prerequisite during isolated verification. }
+    if ExpandConstant('{param:VERIFYRUNTIME|0}') = '1' then
+      Result := VerifyRuntimeInstaller;
     Exit;
+  end;
+  if not RuntimeReady then begin
+    Result := InstallRuntime(NeedsRestart);
+    if Result <> '' then Exit;
+    { Re-check registration, the folder and all selected tool destinations
+      after the user has spent time in the separate Microsoft installer. }
+    Result := InstallProblem(Dir);
+    if Result <> '' then Exit;
   end;
   RegisteredUpgrade := Same(Dir, MainDir) or Same(Dir, OtherDir);
 end;

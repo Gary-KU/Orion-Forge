@@ -104,6 +104,7 @@ impl Chord {
             ("c" | "v" | "z" | "y", _, _) => Some("复制、粘贴、撤销或重做"),
             ("a" | "x" | "f", false, false) => Some("编辑器操作"),
             ("d" | "u" | "r", false, false) => Some("终端或输入框操作"),
+            ("n", true, false) => Some("显示或隐藏行号"),
             (key, false, false) if matches!(key.as_bytes(), [b'1'..=b'9']) => {
                 Some("切换到指定标签")
             }

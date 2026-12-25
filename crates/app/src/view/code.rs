@@ -2,7 +2,7 @@
 //! so document coordinates are stable across highlighting and tab expansion.
 use super::*;
 use crate::{
-    appearance::Typography,
+    appearance::{SelectionColors, Typography},
     input::{edit_width, gutter},
     wrapped::Row,
 };
@@ -19,26 +19,9 @@ fn mix(a: u32, b: u32, weight: u32) -> u32 {
 
 /// Find the faintest accent tint distinguishable from this canvas. Use the
 /// normal text ink whenever it still contrasts with the selected background.
+#[cfg(test)]
 fn selection_colors(p: Palette) -> (u32, u32) {
-    let tint = |weight| mix(p.canvas, p.accent, weight);
-    let (mut low, mut high) = (0, 256);
-    while high - low > 1 {
-        let middle = (low + high) / 2;
-        if theme::ratio(tint(middle), p.canvas) < 3. {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    let bg = tint(high);
-    let fg = if theme::ratio(p.primary, bg) >= 4.5 {
-        p.primary
-    } else if p.primary > p.canvas {
-        0xf8f7f4
-    } else {
-        0x191817
-    };
-    (fg, bg)
+    p.selection_colors(SelectionColors::default())
 }
 
 /// Keep partially visible characters in the scalar range. The painter clips
@@ -70,6 +53,7 @@ fn unwrapped(doc: &Document, line: usize, left: usize, room: usize, tab: usize) 
 }
 
 impl Editor {
+    #[cfg(test)]
     pub(super) fn frame(
         &self,
         grid: (u16, u16),
@@ -77,6 +61,25 @@ impl Editor {
         skin: Palette,
         ty: Typography,
         wrap: bool,
+    ) -> Frame {
+        self.frame_with_selection(
+            grid,
+            breakpoints,
+            skin,
+            ty,
+            wrap,
+            SelectionColors::default(),
+        )
+    }
+
+    pub(super) fn frame_with_selection(
+        &self,
+        grid: (u16, u16),
+        breakpoints: &[u32],
+        skin: Palette,
+        ty: Typography,
+        wrap: bool,
+        selection_style: SelectionColors,
     ) -> Frame {
         let ty = self.typography(ty);
         let (row, col) = self.doc.cursor();
@@ -106,7 +109,7 @@ impl Editor {
             }
             (a, b)
         });
-        let selected = selection.map(|_| selection_colors(skin));
+        let selected = selection.map(|_| skin.selection_colors(selection_style));
         // Walk the sorted secondary ranges in lockstep with visible glyphs.
         // A collapsed range paints a faint block, not a replacement selection.
         let mut secondary = self.doc.secondary_selections().peekable();
@@ -498,6 +501,31 @@ mod tests {
             assert!(frame.cursor.is_some());
         }
         assert_eq!(ed.doc.cursor(), (30, 15));
+    }
+
+    #[test]
+    fn custom_selection_colors_apply_to_runs_and_keep_readable_auto_ink() {
+        let p = theme::Theme::Obsidian.palette();
+        let mut ed = editor("abc\ndef");
+        ed.doc.set_cursor(0, 0);
+        ed.doc.extend_cursor(0, 2);
+        let custom = crate::appearance::SelectionColors {
+            bg: Some(0xfff4c2),
+            fg: Some(0x112233),
+        };
+        let frame = ed.frame_with_selection((10, 2), &[], p, four(), false, custom);
+        let run = frame.lines[0]
+            .iter()
+            .find(|run| run.bg == 0xfff4c2)
+            .unwrap();
+        assert_eq!((run.text.as_str(), run.fg), ("ab", 0x112233));
+        let auto = crate::appearance::SelectionColors {
+            bg: Some(0xffee66),
+            fg: None,
+        };
+        let (fg, bg) = p.selection_colors(auto);
+        assert_eq!(bg, 0xffee66);
+        assert!(crate::theme::ratio(fg, bg) >= 4.5);
     }
 
     #[test]

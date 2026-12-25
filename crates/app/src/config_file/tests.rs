@@ -33,7 +33,7 @@ fn strictly_rejects_unknown_keys_untrusted_text_and_out_of_range_faces() {
         "version=1\n[terminal]\ncommand='NEVER_PRINT'",
         "version=1\n[terminal]\nright_paste=true",
         "version=1\n[terminal]\nfont={family='Consolas', size=30, line_height=31}",
-        "version=1\n[terminal]\nfont={family='NEVER_PRINT',size=10,line_height=15}",
+        "version=1\n[terminal]\nfont={family='',size=10,line_height=15}",
         "version=1\n[editor]\nfont={family='Consolas',size=10}",
         "version=1\n[editor]\nfont={family='Consolas',size=8,line_height=15}",
         "version=1\n[editor]\nindent={tab_width=3,spaces=true}",
@@ -47,6 +47,45 @@ fn strictly_rejects_unknown_keys_untrusted_text_and_out_of_range_faces() {
         Layer::parse(b"\xef\xbb\xbfversion = 1\r\n").unwrap(),
         Layer::default()
     );
+}
+
+#[test]
+fn custom_font_and_selection_colors_parse_merge_and_restore() {
+    let layer = Layer::parse(
+        b"version=1\n[appearance]\nselection={background='#123456',foreground='auto'}\n[terminal]\nline_numbers=true\nfont={family='Fira Code',size=14,line_height=18}\n[editor]\nfont={family='JetBrains Mono NL',size=16,line_height=22}",
+    )
+    .unwrap();
+    let mut prefs = Options::default();
+    layer.merge(&mut prefs, None);
+    assert_eq!(prefs.ty.terminal.name(), "Fira Code");
+    assert_eq!(prefs.ty.terminal.custom, Some("Fira Code"));
+    assert_eq!(prefs.ty.editor.name(), "JetBrains Mono NL");
+    assert_eq!(prefs.selection.bg, Some(0x123456));
+    assert_eq!(prefs.selection.fg, None);
+    assert!(prefs.terminal_numbers);
+    assert!(layer.manages(Choice::TerminalNumbers));
+    assert!(
+        layer.manages(Choice::FontCommit(true))
+            && layer.manages(Choice::SelectionEdit(
+                crate::appearance::SelectionPart::Background
+            ))
+            && layer.manages(Choice::SelectionEdit(
+                crate::appearance::SelectionPart::Foreground
+            ))
+    );
+    layer.merge(&mut prefs, Some(Options::default()));
+    assert_eq!(prefs.ty.terminal.name(), "Cascadia Mono");
+    assert_eq!(prefs.ty.editor.name(), "Consolas");
+    assert_eq!(prefs.selection, Default::default());
+    assert!(!prefs.terminal_numbers);
+    for bad in [
+        "version=1\n[appearance]\nselection={background='bad'}",
+        "version=1\n[appearance]\nselection={background='#12345'}",
+        "version=1\n[appearance]\nselection={background='#123456',extra='x'}",
+        "version=1\n[terminal]\nfont={family='-',size=14,line_height=18}",
+    ] {
+        assert!(Layer::parse(bad.as_bytes()).is_err(), "{bad}");
+    }
 }
 
 #[test]

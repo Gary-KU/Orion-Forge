@@ -107,6 +107,34 @@ impl Snapshot {
 }
 
 impl Workspace {
+    /// Persist a shortcut-only preference without opening Settings. Temporary
+    /// Ctrl+/- zoom remains transient, and TOML-owned keys stay untouched.
+    pub(crate) fn persist_options_toggle(&mut self, cx: &mut Context<Self>) {
+        if self.appearance.original.is_some() {
+            self.save_settings(cx);
+            return;
+        }
+        let next = self
+            .config_file
+            .for_disk(self.prefs, self.appearance.disk_options);
+        let expected = self.appearance.disk_options;
+        let baseline = Some(self.prefs.ty);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { next.save(baseline, expected) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                match result {
+                    Ok(saved) => s.appearance.disk_options = saved,
+                    Err(error) => s.status = format!("偏好未保存 · {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn save_settings(&mut self, cx: &mut Context<Self>) {
         if self.appearance.original.is_none() {
             return;
@@ -208,6 +236,8 @@ impl Workspace {
         self.appearance.log_picker = None;
         self.appearance.recording = None;
         self.appearance.rule_editor = Default::default();
+        self.appearance.font_editor = None;
+        self.appearance.color_editor = None;
         self.appearance.error.clear();
         self.marked.clear();
         if self.appearance.log_editor
@@ -246,6 +276,8 @@ impl Workspace {
         }
         self.appearance.log_picker = None;
         self.appearance.log_editor = false;
+        self.appearance.font_editor = None;
+        self.appearance.color_editor = None;
         self.appearance.search.clear();
         self.appearance.search_focused = false;
         self.prompt = None;

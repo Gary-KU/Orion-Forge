@@ -4,13 +4,11 @@ use crate::appearance::Face;
 use std::sync::OnceLock;
 
 fn has_family(face: Face, cx: &App) -> bool {
-    // Font enumeration may involve the OS. Cache a flag per preset, not the font list.
-    static PRESENT: OnceLock<[bool; Face::FAMILIES.len()]> = OnceLock::new();
-    let present = PRESENT.get_or_init(|| {
-        let fonts = cx.text_system().all_font_names();
-        Face::FAMILIES.map(|name| fonts.iter().any(|f| f.eq_ignore_ascii_case(name)))
-    });
-    present.get(face.family as usize).copied().unwrap_or(false)
+    // Font enumeration may involve the OS. Cache the names once per process.
+    static PRESENT: OnceLock<Vec<String>> = OnceLock::new();
+    let fonts = PRESENT.get_or_init(|| cx.text_system().all_font_names());
+    let name = face.name();
+    fonts.iter().any(|font| font.eq_ignore_ascii_case(name))
 }
 
 fn step(mut face: Face, line_height: bool, delta: i8) -> Face {
@@ -217,24 +215,58 @@ impl Workspace {
             .flex_wrap()
             .child(self.metric(face, editor, false, cx))
             .child(self.metric(face, editor, true, cx));
+        let mut custom = row(h).flex_wrap().child(
+            self.chip(
+                offset + 12,
+                &face
+                    .custom
+                    .map_or_else(|| "自定义字体…".to_owned(), |n| format!("自定义：{n}")),
+                face.custom.is_some(),
+                Choice::FontEdit(editor),
+                cx,
+            ),
+        );
+        if face.custom.is_some() {
+            custom = custom.child(self.chip(
+                offset + 13,
+                "清除自定义",
+                false,
+                Choice::FontReset(editor),
+                cx,
+            ));
+        }
+        if self.appearance.font_editor == Some(editor)
+            && let Some(prompt) = self.prompt.as_ref()
+        {
+            custom = custom
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(180.))
+                        .child(self.nested_settings_input(prompt, "输入已安装的字体名称", cx)),
+                )
+                .child(self.chip(offset + 14, "应用", false, Choice::FontCommit(editor), cx))
+                .child(self.chip(offset + 15, "取消", false, Choice::FontCancel, cx));
+        }
         let presets = row(h)
             .child(self.chip(
                 offset + 11,
                 "紧凑 · 13/15",
-                face == Face::COMPACT,
+                face == Face::COMPACT && face.custom.is_none(),
                 Choice::Face(editor, Face::COMPACT),
                 cx,
             ))
             .child(self.chip(
                 offset + 10,
                 "还原字体",
-                face == Face::for_pane(editor),
+                face == Face::for_pane(editor) && face.custom.is_none(),
                 Choice::Face(editor, Face::for_pane(editor)),
                 cx,
             ));
         group(p)
             .child(preview)
             .child(families)
+            .child(custom)
             .child(metrics)
             .child(presets)
     }

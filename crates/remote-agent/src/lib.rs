@@ -153,18 +153,64 @@ fn decode(root: &str, raw: &[u8]) -> Result<Report, String> {
         Failure::Unavailable => "远端项目目录不可访问、超限或不符合路径限制",
         Failure::Cancelled => "远程代理已停止搜索",
     })?;
-    if result.hits.len() > LIMIT
-        || result.hits.iter().any(|hit| {
-            hit.line == 0
-                || hit.line > 1_048_576
-                || hit.preview.chars().count() > 160
-                || hit.preview.chars().any(forbidden)
-                || !visible_path(&format!("{}/{}", &root[2..], hit.path))
-        })
-    {
+    if !valid_hits(&root[2..], &result) {
         return Err(INVALID.into());
     }
     Ok(result)
+}
+
+fn valid_hits(dir: &str, report: &Report) -> bool {
+    report.hits.len() <= LIMIT
+        && report.hits.iter().all(|hit| {
+            (1..=1_048_576).contains(&hit.line)
+                && hit.preview.chars().count() <= 160
+                && !hit.preview.chars().any(forbidden)
+                && if dir.is_empty() {
+                    visible_path(&hit.path)
+                } else {
+                    visible_path(&format!("{dir}/{}", hit.path))
+                }
+        })
+}
+
+/// A mounted path must come from the live SFTP grant. Use a dedicated pipe
+/// so a scan never occupies the interactive Git or language-service client.
+pub fn search_project(
+    project: &forge_remote::browser::ProjectRoot,
+    folder: &str,
+    query: &str,
+    cancelled: impl Fn() -> bool,
+) -> Result<Report, String> {
+    if !project.contains(folder) {
+        return Err(INVALID.into());
+    }
+    let dir = if folder == project.path() {
+        ""
+    } else {
+        folder
+            .strip_prefix(project.path())
+            .and_then(|s| s.strip_prefix('/'))
+            .ok_or(INVALID)?
+    };
+    let action = index::Action::TextSearch {
+        dir: dir.into(),
+        query: query.into(),
+    };
+    match index::Client::default().request(project, &Default::default(), action, cancelled) {
+        Ok(index::ResultSet::TextSearch(report))
+            if report
+                .hits
+                .iter()
+                .all(|hit| project.contains(&format!("{folder}/{}", hit.path))) =>
+        {
+            Ok(report)
+        }
+        Err(e) if e.starts_with("索引代理不可用") => {
+            Err("挂载目录搜索需要新版代理，请按 Ctrl+Shift+I 检查配套代理和连接".into())
+        }
+        Err(e) => Err(e),
+        _ => Err(INVALID.into()),
+    }
 }
 
 /// Handle exactly one versioned search. The response carries no raw OS errors.

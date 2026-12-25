@@ -101,7 +101,7 @@ fn request() -> Result<Request> {
     serde_json::from_slice(json).map_err(|_| Fault::Restricted)
 }
 
-pub(super) fn dispatch() -> Result<()> {
+pub(super) fn dispatch() -> Result<Reply> {
     if uid() == 0 || uid() != rustix::process::getuid().as_raw() {
         return Err(Fault::Restricted);
     }
@@ -116,7 +116,18 @@ pub(super) fn dispatch() -> Result<()> {
         return Err(Fault::Restricted);
     }
     let req = request()?;
+    let mut tools = File::open(".").map_err(|_| Fault::Restricted)?;
+    owned(&tools, true)?;
     let (name, make) = match &req {
+        Request::ProbeAccount { login } if Some(login.as_str()) == home.to_str() => {
+            super::check_login(login).map_err(|_| Fault::Restricted)?;
+            // No lock or mkdir: even a first probe is a read-only operation.
+            let report = forge_remote::toolchain::probe_account(&home);
+            if !super::valid_account_report(login, &report) {
+                return Err(Fault::Changed);
+            }
+            return Ok(Reply::Account(Box::new(report)));
+        }
         Request::Stage { login, manifest: m } if Some(login.as_str()) == home.to_str() => {
             m.require(&m.name, ARCH).map_err(|_| Fault::Arch)?;
             (m.name.as_str(), true)
@@ -130,8 +141,6 @@ pub(super) fn dispatch() -> Result<()> {
         }
         _ => return Err(Fault::Restricted),
     };
-    let mut tools = File::open(".").map_err(|_| Fault::Restricted)?;
-    owned(&tools, true)?;
     for part in MANAGED.split('/') {
         tools = folder(&tools, part, make)?;
     }
@@ -141,7 +150,8 @@ pub(super) fn dispatch() -> Result<()> {
         Request::Stage { manifest: m, .. } => stage(&home, &tools, &parent, &m),
         Request::Remove { tool, version, .. } => remove(&tools, &parent, &tool, &version),
         _ => Err(Fault::Restricted),
-    }
+    }?;
+    Ok(Reply::Complete)
 }
 
 fn scratch(dir: &File) -> Result<tempfile::TempDir> {

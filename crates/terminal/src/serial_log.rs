@@ -459,7 +459,7 @@ impl crate::Terminal {
         if !self.serial_timestamps() || term.mode().contains(TermMode::ALT_SCREEN) {
             return;
         }
-        let Some(link) = self.screen.serial.get() else {
+        let Some(log) = self.screen.log() else {
             return;
         };
         let grid = term.grid();
@@ -468,7 +468,7 @@ impl crate::Terminal {
         let mut bottom = grid.cursor.point.line.0;
         let mut text = String::new();
         frame.serial_timestamps.resize(frame.lines.len(), None);
-        let state = link.log.0.history.lock().unwrap();
+        let state = log.0.history.lock().unwrap();
         let pending = state.decoder.pending(state.latest + 1);
         let mut visual_line = state.visual_line;
         // A trailing LF leaves a blank cursor row with no received text.

@@ -5,14 +5,25 @@ use std::path::Path;
 
 const NAME: &str = "tool-preferences-v1";
 const BAD: &str = "开发工具偏好无效，已保留原文件";
-const OPTIONS: [&[u8]; 4] = [
+// The v1 wire format is indexed by the preference mask, including the original 0..=3.
+const OPTIONS: [&[u8]; 8] = [
     b"ForgeTerm/Tools/1\nnone\n",
     b"ForgeTerm/Tools/1\nclangd\n",
     b"ForgeTerm/Tools/1\njdtls\n",
     b"ForgeTerm/Tools/1\nclangd,jdtls\n",
+    b"ForgeTerm/Tools/1\nctags\n",
+    b"ForgeTerm/Tools/1\nclangd,ctags\n",
+    b"ForgeTerm/Tools/1\njdtls,ctags\n",
+    b"ForgeTerm/Tools/1\nclangd,jdtls,ctags\n",
 ];
 pub(crate) const CLANG: usize = 1;
 pub(crate) const JAVA: usize = 2;
+pub(crate) const CTAGS: usize = 4;
+const TOOLS: [(&str, &str, usize); 3] = [
+    ("clangd", "C/C++    clangd   [C]", CLANG),
+    ("jdtls", "Java    JDT LS + JDK   [J]", JAVA),
+    ("ctags", "Universal Ctags   [T]", CTAGS),
+];
 
 fn read(dir: &Path) -> Result<Option<usize>, String> {
     layout::check_config_path(dir)?;
@@ -44,13 +55,13 @@ fn save_at(dir: &Path, old: usize, new: usize) -> Result<(), String> {
 pub(super) struct Choices {
     initial: usize,
     selected: usize,
-    versions: [Result<String, String>; 2],
+    versions: [Result<String, String>; TOOLS.len()],
 }
 
 impl Choices {
     pub(super) fn load() -> Self {
         let initial = preferred().unwrap_or_default();
-        let versions = ["clangd", "jdtls"].map(|name| {
+        let versions = TOOLS.map(|(name, _, _)| {
             let dir = layout::config_directory()?;
             let mut found = Vec::new();
             for arch in ["x86_64", "aarch64"] {
@@ -72,12 +83,13 @@ impl Choices {
     }
     pub(super) fn toggle(&mut self, i: usize) -> Result<(), String> {
         let status = self.versions.get(i).ok_or(BAD)?;
-        if self.selected & (1 << i) == 0
+        let bit = TOOLS[i].2;
+        if self.selected & bit == 0
             && let Err(e) = status
         {
             return Err(e.clone());
         }
-        self.selected ^= 1 << i;
+        self.selected ^= bit;
         Ok(())
     }
     pub(super) fn save(&mut self) -> Result<(), String> {
@@ -97,13 +109,10 @@ impl Choices {
             .child(
                 div()
                     .text_color(rgb(p.secondary))
-                    .child("Linux 随身语言服务 · 绑定 SSH 项目后询问部署"),
+                    .child("Linux 随身工具 · 仅保存偏好，不授权部署或索引"),
             );
-        for (i, title) in ["C/C++    clangd   [C]", "Java    JDT LS + JDK   [J]"]
-            .into_iter()
-            .enumerate()
-        {
-            let selected = self.selected & (1 << i) != 0;
+        for (i, (_, title, bit)) in TOOLS.into_iter().enumerate() {
+            let selected = self.selected & bit != 0;
             let info = self.versions[i]
                 .as_deref()
                 .unwrap_or("未安装 · 查看说明")
@@ -126,13 +135,21 @@ impl Choices {
                     .hover(move |d| d.bg(rgb(p.hover)))
                     .child(
                         div()
+                            .flex_none()
                             .size(px(16.))
                             .border_1()
                             .border_color(rgba(p.edge))
                             .rounded(px(4.))
                             .when(selected, |d| d.child(icon("check", 14., p.accent))),
                     )
-                    .child(title)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(title),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -147,13 +164,44 @@ impl Choices {
                     .on_click(cx.listener(move |s, _, _, cx| s.guide_action(Intent::Kit(i), cx))),
             );
         }
-        panel
+        panel.child(
+            div()
+                .text_color(rgb(p.secondary))
+                .child("Ctags 适用于一般代码、Kotlin 和 DTS，也可在缺少编译数据库时查找符号。"),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CLANG, Choices, JAVA, NAME, read, save_at};
+    use super::{CLANG, CTAGS, Choices, JAVA, NAME, read, save_at};
+
+    #[test]
+    fn ctags_round_trips_without_changing_legacy_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        assert_eq!((CLANG, JAVA, CTAGS), (1, 2, 4));
+        let legacy = ["none", "clangd", "jdtls", "clangd,jdtls"];
+        for (mask, names) in legacy.into_iter().enumerate() {
+            let original = format!("ForgeTerm/Tools/1\n{names}\n");
+            std::fs::write(dir.join(NAME), &original).unwrap();
+            assert_eq!(read(dir).unwrap(), Some(mask));
+            save_at(dir, mask, mask | CTAGS).unwrap();
+            assert_eq!(read(dir).unwrap(), Some(mask | CTAGS));
+            let prefix = if mask == 0 {
+                String::new()
+            } else {
+                format!("{names},")
+            };
+            assert_eq!(
+                std::fs::read_to_string(dir.join(NAME)).unwrap(),
+                format!("ForgeTerm/Tools/1\n{prefix}ctags\n")
+            );
+            save_at(dir, mask | CTAGS, mask).unwrap();
+            assert_eq!(std::fs::read(dir.join(NAME)).unwrap(), original.as_bytes());
+        }
+    }
+
     #[test]
     fn choice_is_not_consent_and_corrupt_or_concurrent_settings_survive() {
         let tmp = tempfile::tempdir().unwrap();
@@ -171,11 +219,23 @@ mod tests {
         let mut choices = Choices {
             initial: 0,
             selected: 0,
-            versions: [Ok("20".into()), Err("missing".into())],
+            versions: [
+                Ok("20".into()),
+                Err("missing".into()),
+                Err("missing".into()),
+            ],
         };
         assert!(choices.toggle(1).is_err());
+        assert!(choices.toggle(2).is_err());
+        assert!(choices.toggle(3).is_err());
         assert_eq!(choices.selected, 0);
         choices.toggle(0).unwrap();
+        assert_eq!(choices.selected, CLANG);
+        choices.versions[2] = Ok("6.1".into());
+        choices.toggle(2).unwrap();
+        assert_eq!(choices.selected, CLANG | CTAGS);
+        choices.versions[2] = Err("missing".into());
+        choices.toggle(2).unwrap();
         assert_eq!(choices.selected, CLANG);
         assert_eq!(choices.initial, 0);
     }

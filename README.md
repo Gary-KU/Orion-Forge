@@ -1,6 +1,6 @@
 # ForgeTerm
 
-**Windows x64 · 0.14.2 预览版**
+**Windows x64 · 0.14.13 开发版**　[可拖动代码缩略图 Minimap](docs/phases/14-13-minimap-drag.md) · [编辑器代码缩略图 Minimap](docs/phases/14-12-minimap.md) · [远程项目快开与路径面包屑](docs/phases/14-11-navigation.md) · [认证重试、ft 目录与色盘](docs/phases/14-10-auth-picker.md) · [项目根目录授权与上级仓库发现](docs/phases/14-9-project-roots.md) · [Git 元数据兼容修复](docs/phases/14-8-git-paths.md) · [全终端实时时间戳](docs/phases/14-7-timestamps.md) · [编辑器与终端行号](docs/phases/14-6-line-numbers.md) · [0.14.5 字体与选区颜色](docs/phases/14-5-fonts.md) · [0.14.4 Diff、临时滚动条与自动运行库](docs/phases/14-4-scroll.md) · [0.14.3 SSH Git Graph](docs/phases/14-3-ssh.md) · 下方公开下载仍为 0.14.2，不含这些新版功能。
 
 在同一个工作区里连接 SSH、打开远端源码、跟踪编译错误和查看开发板串口。ForgeTerm 使用 Rust、GPUI 和 Alacritty 终端内核，安装后无需 Python、Qt 或 Rust 环境。
 
@@ -21,7 +21,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath '.\ForgeTerm-Setup-0.14.2-x64.exe'
 
 1. 升级前先保存编辑内容，等传输和录制结束，再退出要升级的实例。关闭终端会结束其中的进程。
 2. 双击安装包，在「选择安装位置」确认目标目录。默认安装到当前用户的 `%LOCALAPPDATA%\Programs\ForgeTerm`，安装后从开始菜单启动。
-3. 系统需支持 ConPTY、Direct3D 11 和 DirectWrite。若提示缺少 `VCRUNTIME140.dll`，请安装 [Microsoft Visual C++ x64 运行库](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
+3. 系统需支持 ConPTY、Direct3D 11 和 DirectWrite。0.14.4 起的安装包已附带微软官方 VC++ x64 离线安装程序，检查到缺少 `vcruntime140.dll` 时会自动启动它；当前公开下载的 0.14.2 仍需按提示手动安装 [Microsoft Visual C++ x64 运行库](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
 
 [安装与卸载说明](packaging/README.md)
 
@@ -80,13 +80,21 @@ Windows 串口列表在打开期间自动刷新，在线端口靠前。历史设
 | 终端 | **Ctrl+Shift+T** 新建本地终端，**Ctrl+Shift+K** 打开快捷命令，**Ctrl+Shift+C / V** 复制或粘贴 |
 | 多标签与分屏 | **Ctrl+Shift+P** 按名称、主机或路径筛选标签，输入 `#12` 定位第 12 项。**Ctrl+Shift+J** 切换窗格焦点 |
 | 编辑 | **Ctrl+P** 快开文件，**Ctrl+F** 查找，**Ctrl+H** 替换，**Ctrl+G** 跳行，**Ctrl+Shift+F** 搜索项目 |
+| 行号显示 | **Ctrl+Shift+N** 切换当前窗格行号；编辑器控制左侧代码行号，终端控制滚动缓冲行号栏 |
 | 代码导航 | **Ctrl+单击** 或 **F12** 跳定义，**Alt+← / →** 后退或前进。索引能力取决于项目与语言工具 |
 | Git Graph | **Ctrl+Shift+G** 打开只读提交图，**Ctrl+F** 查提交消息、作者或 SHA。编辑器右键可查看当前文件历史 |
+| 远端开发工具 | **Ctrl+Shift+I** 打开工具管理；与查看 Git 提交图无关 |
 | 设置 | **Ctrl+,** 打开设置，**Ctrl+F** 搜索主题、背景、字体、缩进、动效或快捷键。偏好自动保存，**Esc** 关闭，**Ctrl+Z** 在面板内撤销修改 |
 
 拖动顶栏空白处或抽屉标题移动窗口。拖动左侧栏边界调整宽度，双击恢复默认宽度。通过「窗口」菜单选择分屏布局。
 
-**从 SSH 终端看当前仓库**。在项目根运行 `ft .` 确认只读范围，然后按 **Ctrl+Shift+G**。此后同一 SSH 会话中执行 `cd`，图形页会跟随授权范围内最近的 Git 仓库。大型工程默认先显示已跟踪的变更和最近 30 条提交。需要查看新文件时，在 Git 侧栏点「加载未跟踪」。[代理要求与复测步骤](docs/phases/14-2-ssh-graph.md)
+**行号显示（0.14.6）**。编辑器复用原有左侧代码行号；终端左侧新增随滚动缓冲变化的行号栏。按 **Ctrl+Shift+N** 切换当前窗格：编辑器焦点切换代码行号，终端焦点切换终端行号栏；也可在「设置 → 终端」打开「显示终端行号」。终端里的 vi/vim 等内容来自 SSH 原样终端输出，行号栏照常可见，但不读取或替代 Vim 自己的文件行号。
+
+**字体与选区颜色（0.14.5）**。修复了 JetBrains Mono 在 16px 等尺寸下前几个字符与后续字距不一致的网格偏移；终端与编辑器预览、光标和命中测试使用同一等宽步进。设置中「终端 / 编辑器 → 字体」可选择系统已安装的任意字体（不再限定八个预设），或通过 `forgeterm.toml` 的 `font.family` 指定；未安装字体仍会提示并回退。「外观 → 框选颜色」可分别自定义选区背景和文字颜色、输入 `#RRGGBB`、恢复跟随主题自动对比。详见[本轮说明](docs/phases/14-5-fonts.md)。
+
+**Diff 与滚动条（0.14.4）**。Git Graph 的修改文件 Diff 可独立横向滚动，左侧行号固定；向下滚动不会再带动整段代码向右偏移。代码、终端和 Git Graph 的提交／Diff 列表在滚动时显示双轴可拖动滚动条，停止约 5 秒后隐藏；悬停或拖动时保持显示，不改变原有行宽和布局。详见[本轮说明](docs/phases/14-4-scroll.md)。
+
+**从 SSH 终端看当前仓库（0.14.3）**。`cd` 到仓库，等提示符返回，按 **Ctrl+Shift+G**。不必先运行 `ft .`、打开文件管理或部署代理。首次核对项目；若 `.git` 链接指向授权外的独立存储，另行核对确切目录并点「本次只读」。确认后自动打开，同一会话进入子目录不重复询问。先读 30 条提交，默认只查已跟踪文件，需要时点「加载未跟踪」。[适用条件与复测步骤](docs/phases/14-3-ssh.md)
 
 **用文本管理偏好**。在设置中打开配置目录，复制 [forgeterm.toml 示例](examples/forgeterm.toml)，按需保留主题、字体、光标和缩进等字段。保存后自动重载。[配置说明](docs/architecture/forgeterm-toml.md) · [Linux 构建](docs/architecture/linux-run.md) · [Windows 终端基线](docs/performance/terminal-comparison.md)
 
@@ -94,8 +102,8 @@ Windows 串口列表在打开期间自动刷新，在线端口靠前。历史设
 
 ## 权限与数据
 
-- SSH 登录通过系统 OpenSSH，密钥由 OpenSSH 管理。会话收藏不保存密码或私钥。Telnet 明文传输，只适合可信环境。
-- `ft` 读取授权限于相同 SSH 目标、SFTP 登录目录和物理工程。项目内的链接不能自动扩大范围。基本浏览和发布新修订无需代理。远端 Git Graph 和索引需要支持 v2 协议的配套 Linux 代理及独立 SSH 公钥通道，仅在可信项目中启用工具探测和语义服务。
+- 后台读取优先复用已验证的原生 SSH 连接。没有可复用通道时，系统 OpenSSH 后台连接要求已核验的主机密钥和公钥登录。会话收藏不保存密码或私钥。Telnet 明文传输，只适合可信环境。
+- `ft` 读取授权限于相同 SSH 目标、SFTP 登录目录和物理工程。项目内的链接不能自动扩大范围。基本浏览、发布新修订和 0.14.3 的 Git Graph 无需代理。索引与语义服务仍需配套 Linux 代理，仅在可信项目中启用。
 - 远端可编辑文件限 1 MiB 以内的 UTF-8 文本。快速原位保存须为当前 SSH 会话单独开启，仍会核对基线并备份。连接中断、写入结果未知时，先检查目标和备份，再决定是否重试。
 - 上传前核对主机和路径。仅向自己独占写入的目录及父目录上传，远端需支持 OpenSSH 硬链接扩展。遇到同名文件会停止。挂载工程的单文件上传需要单独授权。
 - 多行粘贴请先阅读预览。未启用括号粘贴时，发送换行可能立即执行命令。按 **Esc** 可取消。布局文件可含明文路径，录制日志前请留意终端中的敏感信息。

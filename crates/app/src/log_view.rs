@@ -484,6 +484,7 @@ impl Workspace {
                 e.wrap_start = 0;
                 e.colors = Default::default();
                 e.reveal(grid, &prefs);
+                self.bars.reset_grid(self.active);
                 if !read.follow {
                     self.status = if read.scan.is_some() {
                         "F3 下一项 · Shift+F3 上一项 · F8 错误".into()

@@ -39,11 +39,13 @@ impl Face {
     /// Keep the requested family in the file, use the same resolved face for
     /// drawing, the caret, IME and hit testing.
     pub(crate) fn render_family(self) -> &'static str {
-        #[cfg(target_os = "linux")]
-        if let Some(f) = linux::SYSTEM.get()
-            && let Some(&family) = f.grid.get(self.family as usize)
-        {
-            return family;
+        if self.custom.is_none() {
+            #[cfg(target_os = "linux")]
+            if let Some(f) = linux::SYSTEM.get()
+                && let Some(&family) = f.grid.get(self.family as usize)
+            {
+                return family;
+            }
         }
         self.name()
     }
@@ -55,6 +57,7 @@ impl Face {
         let advance = match self.render_family() {
             "Consolas" => 1126. / 2048.,
             "Cascadia Mono" => 1200. / 2048.,
+            "JetBrains Mono" => 600. / 1000.,
             "Lucida Console" => 1234. / 2048.,
             "DejaVu Sans Mono" | "Menlo" => 1233. / 2048.,
             "Courier New" => 1229. / 2048.,
@@ -74,11 +77,13 @@ mod tests {
         let mut ty = Typography {
             editor: Face {
                 family: 1,
+                custom: None,
                 size: 19,
                 height: 26,
             },
             terminal: Face {
                 family: 2,
+                custom: None,
                 size: 14,
                 height: 19,
             },
@@ -109,6 +114,33 @@ mod tests {
         ty.terminal.reset_zoom(false);
         assert_eq!(ty.terminal, Face { family: 0, ..f });
         assert_eq!(ty.editor, Face::default());
+    }
+
+    #[test]
+    fn jetbrains_and_custom_families_use_a_stable_integer_grid() {
+        let jetbrains = Face {
+            family: 2,
+            custom: None,
+            size: 16,
+            height: 21,
+        };
+        assert_eq!(
+            (jetbrains.name(), jetbrains.cell()),
+            ("JetBrains Mono", 10.)
+        );
+        let custom = Face {
+            family: 0,
+            custom: Some(Face::custom_font("JetBrains Mono NL").unwrap()),
+            size: 16,
+            height: 21,
+        };
+        assert_eq!(custom.render_family(), "JetBrains Mono NL");
+        assert_eq!(custom.bounded(), custom);
+        let invalid = Face {
+            custom: Some("\n"),
+            ..custom
+        };
+        assert_eq!(invalid.bounded().custom, None);
     }
 
     #[test]

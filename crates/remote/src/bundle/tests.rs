@@ -60,6 +60,18 @@ fn manifests_are_bounded_and_legacy_jdtls_descriptors_cannot_be_installed() {
     assert!(m.validate().is_err());
 }
 #[test]
+fn ctags_can_carry_non_executable_corresponding_source() {
+    let mut m = sample("ctags");
+    m.files.push(member("SOURCES.tar", b"opaque archive"));
+    assert!(m.require("ctags", "x86_64").is_ok());
+    assert!(!m.executable("SOURCES.tar"));
+    for name in ["SOURCES.tar.sh", "bin/SOURCES.tar", "SOURCES.tar/other"] {
+        m.files[2].path = name.into();
+        assert!(m.validate().is_err());
+    }
+}
+
+#[test]
 fn path_injection_and_mismatched_content_are_rejected() {
     for leaf in [
         "lib/clang/19/include/../x.h",

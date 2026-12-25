@@ -182,6 +182,14 @@ impl Workspace {
             .child(history)
             .child(self.setting_toggle(
                 h,
+                "显示终端行号",
+                "左侧行号随滚动缓冲变化；快捷键 Ctrl+Shift+N",
+                prefs.terminal_numbers,
+                Choice::TerminalNumbers,
+                cx,
+            ))
+            .child(self.setting_toggle(
+                h,
                 "选中自动复制",
                 "松开鼠标时复制",
                 prefs.auto_copy,

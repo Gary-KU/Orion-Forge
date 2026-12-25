@@ -2,6 +2,28 @@
 
 [使用说明](../../README.md) · [0.4 真实验收](../performance/0.4-windows.md) · [0.4 工作区决策](../adr/0004-workspace.md) · [0.3 历史记录](../performance/0.3-windows.md) · [0.2 验收记录](../performance/0.2-windows.md) · [0.1 历史结果](../performance/windows.md)
 
+**[0.14.13 · 可拖动代码缩略图 Minimap](14-13-minimap-drag.md)**
+
+**[0.14.12 · 编辑器代码缩略图 Minimap](14-12-minimap.md)**
+
+**[0.14.11 · 远程项目快开与路径面包屑](14-11-navigation.md)**
+
+**[0.14.10 · 认证重试、ft 目录与色盘](14-10-auth-picker.md)**
+
+**[0.14.9 · 项目根目录授权与上级仓库发现](14-9-project-roots.md)**
+
+**[0.14.8 · Git 元数据兼容修复](14-8-git-paths.md)**
+
+**[0.14.7 · 全终端实时时间戳](14-7-timestamps.md)**
+
+**[0.14.6 · 编辑器与终端行号显示](14-6-line-numbers.md)**
+
+**[0.14.5 · JetBrains Mono 网格修复、自定义字体与选区颜色](14-5-fonts.md)**
+
+**[0.14.4 · 运行库自动安装、Diff 偏移修复与临时滚动条](14-4-scroll.md)**
+
+**[0.14.3 · SSH 直接看提交图、可选开发工具与挂载搜索](14-3-ssh.md)**
+
 **[0.14.2 · DevTools 交付与验收](14-2-devtools.md)** · [SSH 工作目录与 Git Graph](14-2-ssh-graph.md) · [离线工具打包](../../packaging/README.md)
 
 **[0.14.1 · Windows 窗口、编辑器定位与终端复制粘贴](14-1-window.md)**

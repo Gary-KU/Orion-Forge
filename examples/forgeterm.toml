@@ -6,9 +6,13 @@ theme = "Modern Dark"
 motion = "standard"  # reduced, standard, rich
 dense = true
 show_status_bar = true
+# Optional selection colors; "auto" follows the theme.
+# selection = { background = "#3A566B", foreground = "#FFFFFF" }
 
 [terminal]
 cursor = "bar"      # bar, block, underline
+# line_numbers = true  # optional: show scrollback line numbers in the terminal gutter
+# Built-in names work out of the box. Any other installed family is allowed too.
 font = { family = "Cascadia Mono", size = 14, line_height = 18 }
 
 [editor]

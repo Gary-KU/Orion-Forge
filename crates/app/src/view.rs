@@ -20,9 +20,12 @@ pub(crate) mod gallery;
 mod graph;
 pub(crate) mod labels;
 pub(crate) mod lanes;
+pub(crate) mod minimap;
 mod pane_titles;
 mod panes;
 mod rail;
+mod scrollbars;
+pub(crate) use scrollbars::Scrollbars;
 mod weather_preview;
 use panes::{INSET_X, INSET_Y, Panes, pane_at, text_origin};
 pub(crate) use rail::Rail;
@@ -437,13 +440,17 @@ impl Workspace {
     }
 }
 impl Workspace {
+    #[allow(clippy::too_many_arguments)]
     fn surface(
         &self,
         frame: Rc<Frame>,
         index: usize,
         shift: f32,
         stamp_width: f32,
+        prefix_width: f32,
         symbol: Option<input::SymbolMark>,
+        minimap: Option<Rc<minimap::DrawnMinimap>>,
+        minimap_width: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let skin = self.theme.palette();
@@ -487,14 +494,22 @@ impl Workspace {
                 slot,
                 frame: &frame,
                 selection,
+                selection_style: self.prefs.selection,
                 theme: self.theme,
                 face,
                 active,
                 stamp: stamp_width,
+                prefix: prefix_width,
                 shift,
                 glide,
             }
         });
+        let minimap_rect = self.minimap_rect.clone();
+        let minimap_layout = self.minimap_layout.clone();
+        let minimap_cache = self.minimap_cache.clone();
+        let minimap_hover = active && self.minimap_hover;
+        let minimap_drag = active && self.minimap_drag;
+        let has_minimap = minimap.is_some();
         let layer = div().size_full().relative();
         #[cfg(not(windows))]
         let layer = layer.children(pane_grid.map_or_else(Vec::new, |p| {
@@ -507,13 +522,35 @@ impl Workspace {
         // The paint callback needs only these two terminal fields. Release
         // the snapshot now so the next render can update it in place.
         let (cursor_at, exited) = (frame.cursor, frame.exited);
+        let number_rows = frame.lines.len();
+        let number_range = if terminal && self.prefs.terminal_numbers && prefix_width > 0. {
+            match self.tabs.get(index).map(|tab| &tab.content) {
+                Some(Content::Shell(sh)) => Some(sh.term.line_number_range()),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let code = (!terminal).then_some(frame);
         let marked = self.marked.clone();
         let prompt = self.prompt.is_some() || self.picker.is_some() || self.drawer_focused();
         layer.child(
             canvas(
-                |_, _, _| (),
-                move |bounds, _, w, cx| {
+                move |bounds, w, _| {
+                    has_minimap.then(|| {
+                        let right = f32::from(bounds.right()) - INSET_X;
+                        let m_left = right - minimap_width;
+                        let m_top = f32::from(bounds.top()) + INSET_Y;
+                        let m_h =
+                            (f32::from(bounds.bottom()) - f32::from(bounds.top()) - INSET_Y * 2.)
+                                .max(1.);
+                        w.insert_hitbox(
+                            box_at(m_left, m_top, minimap_width, m_h),
+                            HitboxBehavior::Normal,
+                        )
+                    })
+                },
+                move |bounds, minimap_hit, w, cx| {
                     if active && !prompt {
                         w.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
                     }
@@ -530,7 +567,22 @@ impl Workspace {
                     #[cfg(windows)]
                     if let Some(draw) = draw {
                         crate::timing::paint(timing);
-                        draw.paint(bounds, &mut cache, w);
+                        draw.paint(bounds, &mut cache, w, cx);
+                    }
+                    if let Some((first, _)) = number_range {
+                        let cols = (prefix_width / cell).round() as usize;
+                        let digits = cols.saturating_sub(1);
+                        for i in 0..number_rows {
+                            let text = format!("{:>digits$}", first + i);
+                            cache.paint_text(
+                                &text,
+                                skin.secondary,
+                                point(px(left - stamp_width), px(top + height * i as f32)),
+                                face,
+                                w,
+                                cx,
+                            );
+                        }
                     }
                     if let Some(frame) = code {
                         for (i, line) in frame.lines.iter().enumerate() {
@@ -588,6 +640,37 @@ impl Workspace {
                                 );
                                 x += width;
                             }
+                        }
+                    }
+                    for old in minimap_cache.take_dropped() {
+                        let _ = w.drop_image(old);
+                    }
+                    if active && !has_minimap {
+                        minimap_rect.set(None);
+                        minimap_layout.set(None);
+                    }
+                    if let Some(mini) = minimap {
+                        let right = f32::from(bounds.right()) - INSET_X;
+                        let m_left = right - minimap_width;
+                        let m_top = f32::from(bounds.top()) + INSET_Y;
+                        let m_h = mini.layout.pane_height;
+                        if active {
+                            minimap_rect.set(Some([m_left, m_top, minimap_width, m_h]));
+                            minimap_layout.set(Some(mini.layout));
+                        }
+                        minimap::paint(
+                            &mini,
+                            right,
+                            m_top,
+                            minimap_width,
+                            skin,
+                            minimap_hover,
+                            minimap_drag,
+                            active,
+                            w,
+                        );
+                        if let Some(hit) = minimap_hit {
+                            w.set_cursor_style(CursorStyle::Arrow, &hit);
                         }
                     }
                     if let Some(mark) = symbol {
@@ -653,6 +736,7 @@ impl Render for Workspace {
             self.visible().iter().flatten().count(),
         );
         self.sync_git(cx);
+        self.sync_bars(window, cx);
         self.sync_drafts(window, cx);
         self.sync_profile_query();
         let viewport = window.viewport_size();
@@ -736,8 +820,20 @@ impl Render for Workspace {
             .find(|(i, _)| *i == self.active)
             .unwrap()
             .1;
-        let (grid, stamp_width) =
+        let (mut grid, stamp_width, prefix_width) =
             self.serial_grid(self.active, Panes::extent(active_bounds.size, face));
+        let code_active = matches!(
+            self.tabs.get(self.active).map(|t| &t.content),
+            Some(Content::Code(_))
+        );
+        let minimap_cols = ((minimap::WIDTH / face.cell()).ceil() as u16).max(1);
+        let minimap_width = if code_active && grid.0 > minimap_cols.saturating_add(30) {
+            grid.0 -= minimap_cols;
+            minimap::WIDTH
+        } else {
+            0.
+        };
+        let minimap_pane_h = (f32::from(active_bounds.size.height) - INSET_Y * 2.).max(1.);
         if self.grid != grid {
             self.selection = None;
             self.grid = grid;
@@ -770,6 +866,9 @@ impl Render for Workspace {
         }
         self.schedule_syntax(cx);
         let mut label = "就绪".to_string();
+        let code_grid = self.grid;
+        let code_ty = self.prefs.ty;
+        let mut minimap = None;
         let frame = match self.tabs.get_mut(self.active).map(|t| &mut t.content) {
             Some(Content::Shell(s)) => {
                 s.term.resize(self.grid.0, self.grid.1);
@@ -822,12 +921,36 @@ impl Render for Workspace {
                         n
                     );
                 }
-                Rc::new(ed.frame(
+                if minimap_width > 0. {
+                    let frac_override = if self.prefs.wrap {
+                        let wrap = wrapped::Wrap::new(code_grid, ed.typography(code_ty));
+                        let end = wrap.last_page(&ed.doc, code_grid.1 as usize);
+                        Some(if end <= 0. {
+                            0.
+                        } else {
+                            (wrapped::Wrap::position(&ed.doc, ed.top, ed.wrap_start) / end) as f32
+                        })
+                    } else {
+                        None
+                    };
+                    minimap = Some(Rc::new(ed.minimap_image(
+                        &self.minimap_cache,
+                        code_grid,
+                        minimap_pane_h,
+                        self.theme,
+                        code_ty,
+                        frac_override,
+                    )));
+                } else {
+                    self.minimap_cache.clear();
+                }
+                Rc::new(ed.frame_with_selection(
                     self.grid,
                     self.debugger.lines(ed),
                     skin,
                     self.prefs.ty,
                     self.prefs.wrap,
+                    self.prefs.selection,
                 ))
             }
             Some(Content::Graph(repo)) => {
@@ -849,7 +972,17 @@ impl Render for Workspace {
         }
         let mut symbols = input::Symbols::new(window);
         let mark = symbols.track(self, self.active, self.origin, self.grid);
-        let screen = self.surface(frame, self.active, slide, stamp_width, mark, cx);
+        let screen = self.surface(
+            frame,
+            self.active,
+            slide,
+            stamp_width,
+            prefix_width,
+            mark,
+            minimap,
+            minimap_width,
+            cx,
+        );
         let active = self.active;
         let second: Vec<_> = mosaic
             .panes
@@ -862,7 +995,7 @@ impl Render for Workspace {
                         .child(self.git_preview(repo, index, cx))
                         .into_any_element();
                 }
-                let (peer_grid, stamp_width) =
+                let (peer_grid, stamp_width, prefix_width) =
                     self.serial_grid(index, Panes::extent(bounds.size, self.face(index)));
                 let frame = match &mut self.tabs[index].content {
                     Content::Graph(_) => unreachable!(),
@@ -881,12 +1014,13 @@ impl Render for Workspace {
                         }
                         s.frame.clone()
                     }
-                    Content::Code(ed) => Rc::new(ed.frame(
+                    Content::Code(ed) => Rc::new(ed.frame_with_selection(
                         peer_grid,
                         self.debugger.lines(ed),
                         skin,
                         self.prefs.ty,
                         self.prefs.wrap,
+                        self.prefs.selection,
                     )),
                 };
                 let mut origin = text_origin(bounds, rail, stamp_width);
@@ -895,7 +1029,18 @@ impl Render for Workspace {
                 pane_at(bounds)
                     .on_drop(self.upload_drop(index, cx))
                     .when_else(mark.is_some(), |d| d.cursor_pointer(), |d| d.cursor_text())
-                    .child(self.surface(frame, index, 0., stamp_width, mark, cx))
+                    .child(self.surface(
+                        frame,
+                        index,
+                        0.,
+                        stamp_width,
+                        prefix_width,
+                        mark,
+                        None,
+                        0.,
+                        cx,
+                    ))
+                    .children(self.grid_bars(index, peer_grid, cx))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, e, w, cx| {
@@ -942,6 +1087,7 @@ impl Render for Workspace {
                 d.when_else(mark.is_some(), |d| d.cursor_pointer(), |d| d.cursor_text())
             })
             .child(screen)
+            .children(self.grid_bars(active, self.grid, cx))
             .when(
                 self.tabs.is_empty()
                     && (self.prompt.is_none() || self.appearance_open())
@@ -984,6 +1130,9 @@ impl Render for Workspace {
                 }
                 if let Mode::SerialLog(panel) = &prompt.mode {
                     return self.serial_log_panel(prompt, panel, room, height, cx);
+                }
+                if let Mode::DevTools = &prompt.mode {
+                    return self.dev_tools_panel(room, height, cx);
                 }
                 if let Mode::SerialTools(owner) = &prompt.mode {
                     return self.serial_tool_panel(owner, room, height, cx);

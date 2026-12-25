@@ -1,5 +1,5 @@
-//! Remote Linux tool resolution. Only a verified project and explicitly
-//! configured paths feed this registry. No shell, interpolation or PATH edits.
+//! Remote Linux tool resolution. Account inventory is passive; only verified
+//! projects can supply custom paths or request executable version checks.
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -270,12 +270,14 @@ const MAX_SUGGESTIONS: usize = 4;
 
 /// Relative paths only. Discovery inspects metadata, never invokes a binary.
 /// The client reconstructs paths using its own verified physical root.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hints {
     clangd: Vec<String>,
     java: Vec<String>,
     pub compile_commands: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub java_project: Option<bool>,
 }
 impl Hints {
     pub fn for_tool(&self, tool: Tool) -> &[String] {
@@ -294,8 +296,10 @@ impl Hints {
         })
     }
     fn discover(root: &Path) -> Self {
-        let regular =
-            |path: PathBuf| path.canonicalize().is_ok_and(|p| p == path) && path.is_file();
+        let regular = |path: PathBuf| {
+            fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+                && path.canonicalize().is_ok_and(|p| p == path)
+        };
         let scan = |tool, parent: &str, suffix: &str| {
             let dir = root.join(parent);
             let mut paths = Vec::new();
@@ -331,6 +335,11 @@ impl Hints {
             clangd: scan(Tool::Clangd, CLANG_DIR, "bin/clangd"),
             java: scan(Tool::Java, JDK_DIR, "linux-x86"),
             compile_commands: regular(root.join("compile_commands.json")),
+            java_project: Some(
+                ["pom.xml", "build.gradle", ".classpath"]
+                    .iter()
+                    .any(|name| regular(root.join(name))),
+            ),
         }
     }
 }
@@ -371,8 +380,15 @@ fn allowed_project_tool(tool: Tool, path: &Path, root: &Path) -> bool {
     }
 }
 
-fn trusted(candidate: &Path, root: &Path, source: Source, t: Tool) -> Option<PathBuf> {
+fn trusted(candidate: &Path, root: Option<&Path>, source: Source, t: Tool) -> Option<PathBuf> {
+    if root.is_none() && !matches!(source, Source::Path | Source::Managed) {
+        return None;
+    }
     let path = candidate.canonicalize().ok()?;
+    let system = root.is_none() && source == Source::Path;
+    if system && !path.starts_with("/usr") && !path.starts_with("/bin") {
+        return None;
+    }
     if !absolute(path.to_str()?) || !path.is_file() {
         return None;
     }
@@ -381,7 +397,8 @@ fn trusted(candidate: &Path, root: &Path, source: Source, t: Tool) -> Option<Pat
     }
     // A project executable can only originate in an explicitly set path.
     // Reject aliases into/out of the project via PATH or environment defaults.
-    if (candidate.starts_with(root) || path.starts_with(root) || source == Source::Project)
+    if let Some(root) = root
+        && (candidate.starts_with(root) || path.starts_with(root) || source == Source::Project)
         && !(source == Source::Project && allowed_project_tool(t, &path, root))
     {
         return None;
@@ -396,7 +413,7 @@ fn trusted(candidate: &Path, root: &Path, source: Source, t: Tool) -> Option<Pat
         for (i, p) in path.ancestors().enumerate() {
             let m = fs::symlink_metadata(p).ok()?;
             if m.file_type().is_symlink()
-                || (m.uid() != 0 && m.uid() != uid)
+                || (m.uid() != 0 && (system || m.uid() != uid))
                 || m.mode() & 0o022 != 0
                 || i == 0 && (m.mode() & 0o111 == 0 || m.mode() & 0o6000 != 0)
             {
@@ -409,7 +426,7 @@ fn trusted(candidate: &Path, root: &Path, source: Source, t: Tool) -> Option<Pat
 
 pub fn still_trusted(tool: Tool, root: &Path, found: &Found) -> bool {
     let path = Path::new(&found.path);
-    trusted(path, root, found.source, tool).as_deref() == Some(path)
+    trusted(path, Some(root), found.source, tool).as_deref() == Some(path)
 }
 
 fn candidates(
@@ -498,6 +515,16 @@ fn source_matches(source: Source, path: &Path, managed_dir: &Path) -> bool {
 
 pub fn resolve(tool: Tool, home: &Path, root: &Path, custom: &Paths) -> Status {
     let (list, managed) = candidates(tool, home, root, custom);
+    resolve_candidates(tool, home, Some(root), list, managed)
+}
+
+fn resolve_candidates(
+    tool: Tool,
+    home: &Path,
+    root: Option<&Path>,
+    list: Vec<(Source, PathBuf)>,
+    managed: Vec<String>,
+) -> Status {
     let managed_dir = home.join(crate::bundle::MANAGED);
     let mut checked = std::collections::HashSet::new();
     let found = choose(list, |source, candidate| {
@@ -526,7 +553,12 @@ pub fn resolve(tool: Tool, home: &Path, root: &Path, custom: &Paths) -> Status {
                 }));
             }
         }
-        Some(inspect(tool, &path).map(|version| Found {
+        let version = if root.is_some() {
+            inspect(tool, &path)
+        } else {
+            Ok("仅检查路径，未执行版本自检".into())
+        };
+        Some(version.map(|version| Found {
             source,
             path: path.to_string_lossy().into_owned(),
             version,
@@ -544,6 +576,39 @@ fn check_java_pair(tools: &mut [Status; 4]) {
     {
         tools[Tool::Jdtls as usize].found =
             Err("托管 JDT LS 请使用配套 JDK，请清空自定义 JAVA_HOME 后重试".into());
+    }
+}
+
+/// Passive inventory for the install channel after it verifies the login.
+/// Never consult PATH, FORGETERM_CLANGD, custom paths or a project root.
+#[cfg(target_os = "linux")]
+pub fn probe_account(home: &Path) -> Report {
+    let mut tools = Tool::ALL.map(|tool| {
+        let java = matches!(tool, Tool::Java | Tool::Jdtls);
+        let name = if java { "jdtls" } else { tool.name() };
+        let mut list = Vec::new();
+        let mut managed = Vec::new();
+        for (version, path) in crate::bundle::managed(home, name).into_iter().take(32) {
+            if tool != Tool::Java {
+                managed.push(version);
+            }
+            list.push((Source::Managed, path));
+        }
+        let count = list.len();
+        for dir in ["/usr/local/bin", "/usr/bin", "/bin"] {
+            list.push((Source::Path, Path::new(dir).join(tool.name())));
+        }
+        // As in project resolution, only the paired Java kit precedes system tools.
+        if !java {
+            list.rotate_left(count);
+        }
+        resolve_candidates(tool, home, None, list, managed)
+    });
+    check_java_pair(&mut tools);
+    Report {
+        arch: std::env::consts::ARCH.into(),
+        tools,
+        hints: Hints::default(),
     }
 }
 
@@ -632,8 +697,17 @@ mod tests {
         assert_eq!(before.clangd[0], format!("{CLANG_DIR}/clang-r6/bin/clangd"));
         assert!(before.java.is_empty());
         assert!(!before.compile_commands);
+        assert_eq!(before.java_project, Some(false));
+        for name in ["pom.xml", "build.gradle", ".classpath"] {
+            file(name);
+            assert_eq!(Hints::discover(&root).java_project, Some(true));
+            fs::remove_file(root.join(name)).unwrap();
+        }
         file("prebuilts/jdk/jdk17/linux-x86/bin/javac");
         file("compile_commands.json");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("compile_commands.json"), root.join("pom.xml"))
+            .unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(
             root.join("prebuilts/jdk/jdk17"),
@@ -642,6 +716,7 @@ mod tests {
         .unwrap();
         let mut after = Hints::discover(&root);
         assert!(after.valid() && after.compile_commands);
+        assert_eq!(after.java_project, Some(false));
         assert_eq!(after.java, ["prebuilts/jdk/jdk17/linux-x86"]);
         for tool in [Tool::Java, Tool::Clangd] {
             let (list, _) = candidates(tool, &root, &root, &Paths::default());
@@ -650,6 +725,39 @@ mod tests {
         after.java[0] = "prebuilts/jdk/jdk/../../outside/linux-x86".into();
         assert!(!after.valid());
         fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn legacy_and_account_hints_leave_java_metadata_unknown() {
+        let legacy = r#"{"clangd":[],"java":[],"compile_commands":false}"#;
+        let hints: Hints = serde_json::from_str(legacy).unwrap();
+        assert_eq!(hints, Hints::default());
+        assert_eq!(serde_json::to_string(&hints).unwrap(), legacy);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn account_inventory_does_not_discover_projects_or_create_tool_directories() {
+        let home = tempfile::tempdir().unwrap();
+        for name in ["compile_commands.json", "pom.xml"] {
+            fs::write(home.path().join(name), b"fixture").unwrap();
+        }
+        let report = probe_account(home.path());
+        if matches!(std::env::consts::ARCH, "x86_64" | "aarch64") {
+            assert!(report.valid());
+        }
+        assert_eq!(report.hints, Hints::default());
+        assert!(!home.path().join(".local").exists());
+        for status in &report.tools {
+            assert!(status.managed.is_empty());
+            if let Ok(found) = &status.found {
+                assert_eq!(found.source, Source::Path);
+                assert!(found.version.contains("未执行"));
+            }
+        }
+        for source in [Source::Project, Source::Custom] {
+            assert!(trusted(Path::new("/usr/bin/true"), None, source, Tool::Ctags).is_none());
+        }
     }
 
     #[test]

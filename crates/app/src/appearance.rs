@@ -1,7 +1,7 @@
 //! Live settings with an opening snapshot and a single background writer.
 use super::*;
 use backdrop::Backdrop;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 mod keyboard;
 mod logs;
 mod persist;
@@ -16,6 +16,8 @@ pub(super) struct Settings {
     pub audio: ambience::Preferences,
     pub focus_change: Option<bool>,
     pub page: usize,
+    pub font_editor: Option<bool>,
+    pub color_editor: Option<SelectionPart>,
     pub log_editor: bool,
     pub rule_editor: logs::RuleEditor,
     pub log_draft: serial_log::Preferences,
@@ -62,6 +64,14 @@ pub(crate) enum Choice {
     Motion(MotionLevel),
     Minimal(bool),
     Theme(theme::Theme),
+    FontEdit(bool),
+    FontCommit(bool),
+    FontReset(bool),
+    FontCancel,
+    SelectionEdit(SelectionPart),
+    SelectionCommit(SelectionPart),
+    SelectionSet(SelectionPart, Option<u32>),
+    SelectionCancel,
     Picture,
     Original,
     StopPreview,
@@ -83,6 +93,7 @@ pub(crate) enum Choice {
     AutoIndent,
     Spaces,
     Numbers,
+    TerminalNumbers,
     FtTab,
     CopyIntegration,
     OpenConfig,
@@ -158,6 +169,8 @@ impl Workspace {
             self.appearance.focus_change = None;
             self.appearance.log_draft = self.logging.prefs.clone();
             self.appearance.log_editor = false;
+            self.appearance.font_editor = None;
+            self.appearance.color_editor = None;
             self.appearance.fast_save = self.desk_index().and_then(|i| {
                 if let Content::Shell(sh) = &self.tabs[i].content
                     && !sh.term.exited()
@@ -271,6 +284,13 @@ impl Workspace {
         }
     }
     pub(crate) fn style_choice(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        if self.dev_tools_open()
+            && let Choice::Index(op) = choice
+        {
+            self.ask_index(op, cx);
+            cx.notify();
+            return;
+        }
         if !self.appearance_open() {
             return;
         }
@@ -279,7 +299,22 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if !matches!(choice, Choice::Sky(_)) {
+        if (self.appearance.font_editor.is_some() || self.appearance.color_editor.is_some())
+            && !matches!(
+                choice,
+                Choice::FontEdit(_)
+                    | Choice::FontCommit(_)
+                    | Choice::FontReset(_)
+                    | Choice::FontCancel
+                    | Choice::SelectionEdit(_)
+                    | Choice::SelectionCommit(_)
+                    | Choice::SelectionSet(_, _)
+                    | Choice::SelectionCancel
+            )
+        {
+            self.close_nested_editor();
+        }
+        if !matches!(choice, Choice::Sky(_) | Choice::SelectionSet(_, _)) {
             self.appearance.error.clear();
             self.appearance.notice.clear();
         }
@@ -296,6 +331,8 @@ impl Workspace {
                     self.audio.update(self.appearance.audio, None);
                 }
                 self.appearance.log_editor = false;
+                self.appearance.font_editor = None;
+                self.appearance.color_editor = None;
                 self.appearance.log_picker = None;
                 self.appearance.page = page;
                 self.marked.clear();
@@ -318,6 +355,72 @@ impl Workspace {
                 } else {
                     self.prefs.ty.terminal = next;
                 }
+                self.close_nested_editor();
+            }
+            Choice::FontEdit(editor) => {
+                self.open_font_editor(editor);
+                cx.notify();
+                return;
+            }
+            Choice::FontCommit(editor) => {
+                if let Err(error) = self.commit_font(editor, cx) {
+                    self.appearance.error = error;
+                    cx.notify();
+                    return;
+                }
+                self.appearance.notice = if editor {
+                    "已应用自定义编辑器字体".into()
+                } else {
+                    "已应用自定义终端字体".into()
+                };
+            }
+            Choice::FontReset(editor) => {
+                let face = if editor {
+                    &mut self.prefs.ty.editor
+                } else {
+                    &mut self.prefs.ty.terminal
+                };
+                face.family = Face::for_pane(editor).family;
+                face.custom = None;
+                self.close_nested_editor();
+                self.appearance.notice = "已恢复默认字体".into();
+            }
+            Choice::FontCancel => {
+                self.close_nested_editor();
+                cx.notify();
+                return;
+            }
+            Choice::SelectionEdit(part) => {
+                self.open_selection_editor(part);
+                cx.notify();
+                return;
+            }
+            Choice::SelectionCommit(part) => {
+                let raw = self
+                    .prompt
+                    .as_ref()
+                    .map(|prompt| prompt.value.as_str())
+                    .unwrap_or_default();
+                match hex_color(raw) {
+                    Ok(color) => {
+                        self.set_selection_color(part, Some(color));
+                        self.close_nested_editor();
+                    }
+                    Err(error) => {
+                        self.appearance.error = error;
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+            Choice::SelectionSet(part, color) => {
+                self.set_selection_color(part, color);
+                self.close_nested_editor();
+            }
+            Choice::SelectionCancel => {
+                self.close_nested_editor();
+                cx.notify();
+                return;
             }
             Choice::Wrap => self.prefs.wrap = !self.prefs.wrap,
             Choice::Restore => self.prefs.restore = !self.prefs.restore,
@@ -336,6 +439,7 @@ impl Workspace {
                 self.prefs.ty.spaces = !self.prefs.ty.spaces;
             }
             Choice::Numbers => self.prefs.ty.numbers = !self.prefs.ty.numbers,
+            Choice::TerminalNumbers => self.prefs.terminal_numbers = !self.prefs.terminal_numbers,
             Choice::FtTab => self.prefs.ft_tab = !self.prefs.ft_tab,
             Choice::Cursor(value @ 0..=2) => self.prefs.cursor = value,
             Choice::History(value @ (2_000 | 10_000 | 50_000)) => self.prefs.history = value,
@@ -434,6 +538,8 @@ impl Workspace {
                 choice,
                 Choice::Page(_)
                     | Choice::Index(_)
+                    | Choice::FontCancel
+                    | Choice::SelectionCancel
                     | Choice::OpenConfig
                     | Choice::CopyIntegration
                     | Choice::Picture
@@ -448,6 +554,92 @@ impl Workspace {
         }
         cx.notify();
     }
+    pub(super) fn close_nested_editor(&mut self) {
+        self.appearance.font_editor = None;
+        self.appearance.color_editor = None;
+        self.appearance.search_focused = false;
+        self.marked.clear();
+        self.ask(Mode::Appearance);
+    }
+
+    fn open_font_editor(&mut self, editor: bool) {
+        self.appearance.font_editor = Some(editor);
+        self.appearance.color_editor = None;
+        self.appearance.log_editor = false;
+        self.appearance.search_focused = false;
+        self.marked.clear();
+        self.ask(Mode::Keys);
+        if let Some(prompt) = &mut self.prompt {
+            let face = if editor {
+                self.prefs.ty.editor
+            } else {
+                self.prefs.ty.terminal
+            };
+            if let Some(name) = face.custom {
+                prompt.value.push_str(name);
+            }
+        }
+    }
+
+    fn commit_font(&mut self, editor: bool, cx: &mut Context<Self>) -> Result<(), String> {
+        let raw = self
+            .prompt
+            .as_ref()
+            .map(|prompt| prompt.value.as_str())
+            .unwrap_or_default();
+        let name = Face::custom_font(raw)?;
+        if !cx
+            .text_system()
+            .all_font_names()
+            .iter()
+            .any(|font| font.eq_ignore_ascii_case(name))
+        {
+            return Err(format!("系统未找到字体“{name}”，请确认已安装或核对名称"));
+        }
+        let face = if editor {
+            &mut self.prefs.ty.editor
+        } else {
+            &mut self.prefs.ty.terminal
+        };
+        face.family = 0;
+        face.custom = Some(name);
+        self.close_nested_editor();
+        Ok(())
+    }
+
+    fn open_selection_editor(&mut self, part: SelectionPart) {
+        self.appearance.color_editor = Some(part);
+        self.appearance.font_editor = None;
+        self.appearance.log_editor = false;
+        self.appearance.search_focused = false;
+        self.marked.clear();
+        self.ask(Mode::Keys);
+        let (fg, bg) = self.theme.palette().selection_colors(self.prefs.selection);
+        let color = match part {
+            SelectionPart::Background => self.prefs.selection.bg.unwrap_or(bg),
+            SelectionPart::Foreground => self.prefs.selection.fg.unwrap_or(fg),
+        };
+        if let Some(prompt) = &mut self.prompt {
+            prompt.value = format!("#{color:06X}");
+        }
+    }
+
+    fn set_selection_color(&mut self, part: SelectionPart, color: Option<u32>) {
+        match part {
+            SelectionPart::Background => self.prefs.selection.bg = color,
+            SelectionPart::Foreground => self.prefs.selection.fg = color,
+        }
+        let label = if part == SelectionPart::Background {
+            "背景"
+        } else {
+            "文字"
+        };
+        self.appearance.notice = match color {
+            Some(color) => format!("已更新选区{label} #{color:06X}"),
+            None => "选区颜色已恢复跟随主题".into(),
+        };
+    }
+
     fn swap_picture(&mut self, mut next: Backdrop, cx: &mut Context<Self>) {
         let a = &mut self.appearance;
         if next.has_source() {
@@ -471,6 +663,27 @@ pub(crate) enum MotionLevel {
     Rich,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SelectionColors {
+    pub bg: Option<u32>,
+    pub fg: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SelectionPart {
+    Background,
+    Foreground,
+}
+
+pub(crate) fn hex_color(input: &str) -> Result<u32, String> {
+    let input = input.trim();
+    let digits = input.strip_prefix('#').unwrap_or(input);
+    if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("请输入六位十六进制颜色，如 #C98E52".into());
+    }
+    u32::from_str_radix(digits, 16).map_err(|_| "颜色无效".to_owned())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Options {
     pub hide_numbers: bool,
@@ -489,6 +702,8 @@ pub(crate) struct Options {
     pub history: usize,
     pub shell: u8,
     pub crlf: bool,
+    pub selection: SelectionColors,
+    pub terminal_numbers: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -509,12 +724,15 @@ impl Default for Options {
             history: 10_000,
             shell: 0,
             crlf: false,
+            selection: SelectionColors::default(),
+            terminal_numbers: false,
         }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Face {
     pub family: u8,
+    pub custom: Option<&'static str>,
     pub size: u8,
     pub height: u8,
 }
@@ -522,11 +740,16 @@ impl Default for Face {
     fn default() -> Self {
         Self {
             family: 0,
+            custom: None,
             size: 16,
             height: 21,
         }
     }
 }
+// A custom family is kept separately from the stable numeric preset list.
+// Copyable, interned names let Options stay Copy for the async snapshot writer.
+static FONT_NAMES: OnceLock<Mutex<Vec<&'static str>>> = OnceLock::new();
+
 impl Face {
     // Persisted by position in workbench preferences. Append only.
     pub const FAMILIES: [&'static str; 8] = [
@@ -539,8 +762,25 @@ impl Face {
         "Menlo",
         "DejaVu Sans Mono",
     ];
+    pub(crate) fn custom_font(input: &str) -> Result<&'static str, String> {
+        let name = input.trim();
+        if name.is_empty() || name == "-" || name.len() > 128 || name.chars().any(char::is_control)
+        {
+            return Err("字体名称无效，最多 128 字节且不能含控制字符".into());
+        }
+        let names = FONT_NAMES.get_or_init(|| Mutex::new(Vec::new()));
+        let mut names = names.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&known) = names.iter().find(|&&known| known == name) {
+            return Ok(known);
+        }
+        let name: &'static str = Box::leak(name.to_owned().into_boxed_str());
+        names.push(name);
+        Ok(name)
+    }
+
     pub(crate) const TERMINAL: Self = Self {
         family: 1,
+        custom: None,
         size: 14,
         height: 18,
     };
@@ -553,10 +793,14 @@ impl Face {
     }
     pub(crate) const COMPACT: Self = Self {
         family: 0,
+        custom: None,
         size: 13,
         height: 15,
     };
     pub fn name(self) -> &'static str {
+        if let Some(custom) = self.custom {
+            return custom;
+        }
         Self::FAMILIES
             .get(self.family as usize)
             .copied()
@@ -564,12 +808,16 @@ impl Face {
     }
     pub(crate) fn bounded(self) -> Self {
         let size = self.size.clamp(10, 30);
+        let custom = self.custom.filter(|name| {
+            !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
+        });
         Self {
             family: if (self.family as usize) < Self::FAMILIES.len() {
                 self.family
             } else {
                 0
             },
+            custom,
             size,
             height: self.height.clamp(size + 2, 48),
         }
@@ -577,6 +825,7 @@ impl Face {
     pub(crate) fn reset_zoom(&mut self, editor: bool) {
         *self = Self {
             family: self.family,
+            custom: self.custom,
             ..Self::for_pane(editor)
         };
     }

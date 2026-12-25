@@ -136,7 +136,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let p = self.theme.palette();
         let g = g.clone();
-        uniform_list(
+        let list = uniform_list(
             ("git-graph", Rc::as_ptr(&g) as usize),
             m.rows.len(),
             cx.processor(move |_, range: Range<usize>, win, cx| {
@@ -158,11 +158,8 @@ impl Workspace {
                     .filter_map(|i| commit_row(&g, &m, i, w, p, cx))
                     .collect::<Vec<_>>()
             }),
-        )
-        .track_scroll(m.scroll.clone())
-        .w_full()
-        .flex_1()
-        .min_h_0()
+        );
+        self.git_list(list, &m.scroll, cx)
     }
 
     pub(super) fn git_detail(

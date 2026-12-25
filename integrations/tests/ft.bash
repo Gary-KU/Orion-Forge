@@ -107,7 +107,8 @@ reject "$wide/$wide"
 trace=$( { ft main.c:120:5 && __forgeterm_prompt && __forgeterm_prompt; } 2>&1) ||
     fail 'ConPTY command'
 cwd=$'\033]2;ForgeTerm-Cwd;file://localhost'
-[[ $trace == "${title}F;120;5;$base/main.c$end$cwd$base$end" ]] || fail 'ConPTY title ordering'
+osc7=$'\033]7;file://localhost'
+[[ $trace == "${title}F;120;5;$base/main.c$end${osc7}$base$end$cwd$base$end" ]] || fail 'ConPTY title ordering'
 source "$integration" --conpty-cwd
 source "$integration" --conpty-cwd
 [[ $PROMPT_COMMAND == __forgeterm_prompt ]] || fail 'duplicate v2 hook'
@@ -115,7 +116,7 @@ __forgeterm_open_bit=0
 v2=$'\033]2;ForgeTerm-Open;v2;'
 trace=$( { ft subdir/ && __forgeterm_prompt && __forgeterm_prompt; } 2>&1) ||
     fail 'ConPTY v2 directory'
-[[ $trace == "${v2}D;0;0;1;$base;$base/subdir$end$cwd$base$end" ]] || fail 'ConPTY bundled pwd'
+[[ $trace == "${v2}D;0;0;1;$base;$base/subdir$end${osc7}$base$end$cwd$base$end" ]] || fail 'ConPTY bundled pwd'
 trace=$(ft "$special:120:5" 2>&1) || fail 'ConPTY v2 encoded filename'
 [[ $trace == "${v2}F;120;5;1;$base;$base/%E4%B8%AD%E6%96%87%20%23%25%3B.c$end" ]] ||
     fail 'ConPTY v2 position'

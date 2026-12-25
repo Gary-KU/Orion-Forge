@@ -118,7 +118,7 @@ enum Mode {
     Switch(usize),
     Quick(quick::Files),
     SerialLog(Box<serial_log::Panel>),
-    AgentSearch(Box<picker::Picker>),
+    AgentSearch(Box<agent::Search>),
     Mkdir(Box<picker::Picker>),
     Restore(Box<layout::Layout>),
     Upload(RemoteFile, Upload, Box<picker::Picker>),
@@ -127,6 +127,8 @@ enum Mode {
     Replace(Box<review::Review>),
     Intel(Box<language::RemoteRequest>),
     Index(Box<language::index::Request>),
+    DevTools,
+    GitLink(Box<git::LinkRequest>),
     AddSftp,
     DeleteProfile,
     FilterProfiles,
@@ -152,6 +154,25 @@ enum Mode {
     ReloadLocal(Box<reload::Target>),
     Discard,
 }
+// A rendered button may outlive its prompt. Compare the identity of the
+// concrete request, not its kind, label, address or a recycled widget ID.
+#[derive(Clone)]
+struct Approval(Rc<std::time::Instant>);
+impl Approval {
+    fn new() -> Self {
+        Self(Rc::new(
+            std::time::Instant::now() + std::time::Duration::from_secs(120),
+        ))
+    }
+    fn fresh(&self) -> bool {
+        std::time::Instant::now() < *self.0
+    }
+}
+impl PartialEq for Approval {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
 struct Prompt {
     mode: Mode,
     value: String,
@@ -175,6 +196,7 @@ struct Workspace {
     weather: weather::Weather,
     drafts: drafts::Drafts,
     board: board::Board,
+    bars: view::Scrollbars,
     ft_hosts: ft_hosts::Hosts,
     motion: motion::Motion,
     tab_names: view::Captions,
@@ -231,6 +253,12 @@ struct Workspace {
     link_hover: Option<links::Link>,
     terminal_drag: bool,
     edit_drag: Option<input::EditDrag>,
+    minimap_drag: bool,
+    minimap_hover: bool,
+    minimap_grab: Option<f32>,
+    minimap_rect: Rc<std::cell::Cell<Option<[f32; 4]>>>,
+    minimap_layout: Rc<std::cell::Cell<Option<view::minimap::Layout>>>,
+    minimap_cache: Rc<view::minimap::MinimapCache>,
     selection: Option<((usize, usize), (usize, usize))>,
 }
 #[derive(Clone)]
@@ -275,6 +303,7 @@ enum Action {
     Adb,
     Git,
     GitGraph,
+    DevTools,
     GitHistory,
     Folder,
     Search,
@@ -327,6 +356,7 @@ impl Workspace {
             self.stop_tail();
         }
         self.board.scroll = None;
+        self.bars.hide();
         self.pick_tile(index);
         if index != self.active
             && let Some(Tab {
@@ -340,6 +370,9 @@ impl Workspace {
         self.link_hover = None;
         self.terminal_drag = false;
         self.edit_drag = None;
+        self.minimap_drag = false;
+        self.minimap_hover = false;
+        self.minimap_grab = None;
         self.active = index;
         if !self.sidebar_hidden && self.active_git().is_some() {
             self.reveal_section(Section::Git);
@@ -516,6 +549,8 @@ impl Workspace {
             }
             Mode::Intel(request) => self.request_intel(*request, cx),
             Mode::Index(request) => self.run_index(*request, value, cx),
+            Mode::GitLink(request) => self.confirm_git_link(*request, cx),
+            Mode::DevTools => self.ask(Mode::DevTools),
             Mode::DropUpload(offer) => self.confirm_drop(offer, value, cx),
             Mode::Upload(file, source, picker) => {
                 self.picker = Some(*picker);
@@ -751,7 +786,8 @@ impl Workspace {
                 Some((host, bridge::Protocol::Ssh)),
                 cx,
             ),
-            Action::GitGraph => self.open_git(false, cx),
+            Action::GitGraph => self.open_current_git(cx),
+            Action::DevTools => self.open_dev_tools(cx),
             Action::GitHistory => self.open_git(true, cx),
             Action::Git => self.launch("Git status".into(), Ok(remote::git_status()), cx),
             Action::Adb => self.launch("ADB".into(), Ok(remote::adb_shell()), cx),
@@ -900,6 +936,10 @@ impl Workspace {
 }
 fn main() {
     let started = std::time::Instant::now();
+    remote::bootstrap::register(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/forge-remote-agent"
+    )));
     let arg = std::env::args_os().nth(1);
     if matches!(
         arg.as_ref().and_then(|arg| arg.to_str()),
@@ -1036,6 +1076,7 @@ fn main() {
                             weather: Default::default(),
                             drafts: Default::default(),
                             board: Default::default(),
+                            bars: Default::default(),
                             ft_hosts: ft_hosts::Hosts::load().unwrap_or_default(),
                             motion: Default::default(),
                             tab_names: Default::default(),
@@ -1100,6 +1141,12 @@ fn main() {
                             git_drawer: None,
                             terminal_drag: false,
                             edit_drag: None,
+                            minimap_drag: false,
+                            minimap_hover: false,
+                            minimap_grab: None,
+                            minimap_rect: Rc::new(std::cell::Cell::new(None)),
+                            minimap_layout: Rc::new(std::cell::Cell::new(None)),
+                            minimap_cache: Rc::new(view::minimap::MinimapCache::default()),
                             selection: None,
                         };
                         if let Some(mut first) = first {
@@ -1117,6 +1164,12 @@ fn main() {
                                     s.status = e;
                                 }
                             }
+                            cx.observe_window_activation(window, |s, w, _| {
+                                if !w.is_window_active() {
+                                    s.bars.hide();
+                                }
+                            })
+                            .detach();
                             Workspace::observe_local_changes(window, cx);
                             s.start_drafts(cx);
                             s.start_updates(cx);

@@ -16,10 +16,29 @@ impl Grid {
                 direct.span(text, 0xffffff, 0., face, &mut cache, window);
                 let mut expected = Vec::new();
                 grid_runs(text, |col, run| {
+                    let start = px(face.cell() * col as f32);
+                    if run.is_ascii() {
+                        // ASCII uses the fixed-pitch table with one integer anchor
+                        // per column; do not inherit GPUI's partial fractional snap.
+                        let table = cache.ascii(run, face, window).unwrap();
+                        let mut next = 0usize;
+                        table.each(run, |offset, font, id| {
+                            while run.as_bytes().get(next) == Some(&b' ') {
+                                next += 1;
+                            }
+                            let grid_x = px(face.cell() * next as f32);
+                            assert!(
+                                (offset.x - grid_x).abs() < px(0.001),
+                                "ASCII glyph left the fixed grid: {offset:?} vs {grid_x:?}"
+                            );
+                            expected.push((font, id, point(start + grid_x, offset.y), false));
+                            next += 1;
+                        });
+                        return;
+                    }
                     cache.with_span(run, 0xffffff, face, window, |line, _| {
                         let base = (px(f32::from(face.height)) - line.ascent - line.descent) / 2.
                             + line.ascent;
-                        let start = px(face.cell() * col as f32);
                         for group in &line.runs {
                             for glyph in &group.glyphs {
                                 if run.as_bytes().get(glyph.index) != Some(&b' ') {

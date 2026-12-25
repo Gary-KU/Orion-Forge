@@ -6,12 +6,28 @@ use super::*;
 const REPEATS: usize = 16;
 
 #[cfg(windows)]
-fn native_wheel(window: AnyWindowHandle, cx: &mut AsyncApp, position: Point<Pixels>, ticks: i16) {
+pub(super) enum Mouse {
+    Vertical(i16),
+    Horizontal(i16),
+    Down,
+    Move(bool),
+    Up,
+}
+
+#[cfg(windows)]
+pub(super) fn mouse(
+    window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+    position: Point<Pixels>,
+    event: Mouse,
+) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::{
         Foundation::POINT,
         Graphics::Gdi::ClientToScreen,
-        UI::WindowsAndMessaging::{SendMessageW, WM_MOUSEWHEEL},
+        UI::WindowsAndMessaging::{
+            SendMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+        },
     };
     let (hwnd, scale) = cx
         .update_window(window, |_, w, _| {
@@ -30,15 +46,20 @@ fn native_wheel(window: AnyWindowHandle, cx: &mut AsyncApp, position: Point<Pixe
     // thread. Send outside update_window so GPUI can borrow it for dispatch.
     // No global cursor movement, focus changes or input to foreground apps.
     unsafe {
-        assert_ne!(ClientToScreen(hwnd as _, &mut screen), 0);
+        let (msg, flags) = match event {
+            Mouse::Vertical(ticks) => (WM_MOUSEWHEEL, (ticks as u16 as usize) << 16),
+            Mouse::Horizontal(ticks) => (WM_MOUSEHWHEEL, (ticks as u16 as usize) << 16),
+            Mouse::Down => (WM_LBUTTONDOWN, 1),
+            Mouse::Move(held) => (WM_MOUSEMOVE, usize::from(held)),
+            Mouse::Up => (WM_LBUTTONUP, 0),
+        };
+        if matches!(msg, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
+            assert_ne!(ClientToScreen(hwnd as _, &mut screen), 0);
+        }
         let coords = (screen.x as u16 as isize) | ((screen.y as u16 as isize) << 16);
-        SendMessageW(
-            hwnd as _,
-            WM_MOUSEWHEEL,
-            (ticks as u16 as usize) << 16,
-            coords,
-        );
+        SendMessageW(hwnd as _, msg, flags, coords);
     }
+    draw(window, cx);
 }
 
 fn wheel(
@@ -61,8 +82,7 @@ fn wheel(
         } else {
             -30000
         };
-        native_wheel(window, cx, position, ticks);
-        draw(window, cx);
+        mouse(window, cx, position, Mouse::Vertical(ticks));
         return;
     }
     // WM_MOUSEWHEEL never carries pixel deltas. Drive the same handlers
@@ -101,6 +121,17 @@ fn at_top(s: &mut Workspace) -> bool {
     match &mut s.tabs[s.active].content {
         Content::Shell(sh) => !sh.term.scroll_with_edges(0).can_up,
         Content::Code(ed) => (ed.top, ed.wrap_start, ed.wrap_column) == (0, 0, 0),
+        _ => panic!("smoke fixture changed"),
+    }
+}
+
+fn position(s: &mut Workspace) -> (usize, usize, usize) {
+    match &mut s.tabs[s.active].content {
+        Content::Shell(sh) => {
+            let (at, _) = sh.term.scroll_position();
+            (at, 0, 0)
+        }
+        Content::Code(ed) => (ed.top, ed.wrap_start, ed.wrap_column),
         _ => panic!("smoke fixture changed"),
     }
 }
@@ -188,6 +219,79 @@ fn check_grid(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncA
     }
     wheel(window, view, cx, position, lines(-250.));
     view.update(cx, |s, _| assert!(!at_top(s))).unwrap();
+}
+
+#[cfg(windows)]
+fn check_thumb(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
+    let screen = cx
+        .update_window(window, |_, w, _| w.viewport_size())
+        .unwrap();
+    // Both narrow fixture windows have a 32px right tool tab and a 28px
+    // footer. Tracks are inset 5px from the pane edges. Let go over the
+    // footer, well outside the thumb, and ensure no text gets selected.
+    let pane_right = screen.width - px(32.);
+    let pane_bottom = screen.height - px(28.);
+    let x = pane_right - px(9.);
+    let middle = point(x, screen.height / 2.);
+    let low = point(x, screen.height - px(4.));
+    let high = point(x, px(20.));
+    let track_bottom = pane_bottom - px(18.);
+    mouse(window, cx, middle, Mouse::Down);
+    mouse(window, cx, low, Mouse::Move(true));
+    mouse(window, cx, low, Mouse::Up);
+    view.update(cx, |s, _| {
+        bottom(s);
+        assert!(!s.scroll_rows(s.active, 0, s.grid).can_down);
+        assert!(s.edit_drag.is_none() && s.selection.is_none() && s.board.scroll.is_none());
+    })
+    .unwrap();
+    mouse(window, cx, point(x, track_bottom - px(4.)), Mouse::Down);
+    mouse(window, cx, high, Mouse::Up);
+    let wrapped = view.update(cx, |s, _| s.prefs.wrap).unwrap();
+    let code = view
+        .update(cx, |s, _| {
+            matches!(s.tabs[s.active].content, Content::Code(_))
+        })
+        .unwrap();
+    if code && !wrapped {
+        // The bottom track is inset from the pane and the vertical thumb.
+        // Grab the thumb near its left end, drag it to the right edge and back.
+        let y = pane_bottom - px(10.);
+        let left = px(300.) + px(10.);
+        let right = pane_right - px(23.);
+        let vertical = view.update(cx, |s, _| position(s)).unwrap();
+        mouse(window, cx, point(left, y), Mouse::Down);
+        mouse(window, cx, point(right, y), Mouse::Move(true));
+        mouse(window, cx, point(right, y), Mouse::Up);
+        view.update(cx, |s, _| {
+            let Content::Code(ed) = &s.tabs[s.active].content else {
+                unreachable!();
+            };
+            assert!(ed.left > 0);
+            assert_eq!(position(s), vertical, "horizontal drag moved vertically");
+            assert!(s.selection.is_none() && s.edit_drag.is_none());
+        })
+        .unwrap();
+        mouse(window, cx, point(right, y), Mouse::Down);
+        mouse(window, cx, point(left, y), Mouse::Move(true));
+        mouse(window, cx, point(left, y), Mouse::Up);
+        view.update(cx, |s, _| {
+            let Content::Code(ed) = &s.tabs[s.active].content else {
+                unreachable!();
+            };
+            assert_eq!(ed.left, 0);
+        })
+        .unwrap();
+    }
+    view.update(cx, |s, _| {
+        assert!(at_top(s));
+        assert!(s.selection.is_none() && !s.terminal_drag);
+        if let Content::Code(e) = &s.tabs[s.active].content {
+            assert_eq!(e.doc.cursor(), (0, 0));
+            assert!(e.doc.selection().is_none());
+        }
+    })
+    .unwrap();
 }
 
 fn check_sidebar(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
@@ -282,10 +386,42 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
             })
             .unwrap();
             check_grid(window, view, cx);
+            // check_grid ends at the bottom and leaves the overlay visible.
+            // Drag the bottom thumb back to the top, then exercise horizontal drag.
+            #[cfg(windows)]
+            check_thumb(window, view, cx);
         }
         check_sidebar(window, view, cx);
+        view.update(cx, |s, _| {
+            s.prefs.terminal_numbers = false;
+            s.select(1);
+            s.reveal_layout = true;
+        })
+        .unwrap();
+        draw(window, cx);
+        let plain = view.update(cx, |s, _| s.grid.0).unwrap();
+        view.update(cx, |s, _| {
+            s.prefs.terminal_numbers = true;
+            s.reveal_layout = true;
+        })
+        .unwrap();
+        draw(window, cx);
+        view.update(cx, |s, _| {
+            assert!(
+                s.grid.0 < plain,
+                "terminal line gutter did not reserve columns"
+            );
+            let Content::Shell(sh) = &s.tabs[s.active].content else {
+                panic!("expected terminal");
+            };
+            let (first, rows) = sh.term.line_number_range();
+            assert!(first >= 1 && rows == usize::from(s.grid.1));
+            s.prefs.terminal_numbers = false;
+        })
+        .unwrap();
+        draw(window, cx);
         eprintln!(
-            "edges: {actual:?} scale={scale} zoom=+{zoom} terminal/editor/wrap/sidebar top+bottom {REPEATS} draws per edge reverse=OK"
+            "edges: {actual:?} scale={scale} zoom=+{zoom} terminal/editor/wrap/sidebar top+bottom {REPEATS} draws per edge reverse=OK; transient scrollbars vertical+hover/drag/wrap and horizontal drag=OK"
         );
     }
 }

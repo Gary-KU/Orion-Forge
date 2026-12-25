@@ -21,8 +21,16 @@ pub(crate) enum Outcome {
     Hits(Vec<Symbol>),
     Rename(RenamePlan),
 }
-const DB_GUIDE: &str = "缺少可用的 compile_commands.json，内核运行 ./scripts/clang-tools/gen_compile_commands.py，AOSP 设置 SOONG_GEN_COMPDB=1 后生成编译库";
+const DB_GUIDE: &str = "缺少可用的 compile_commands.json：请放在项目根或当前文件所属子工程根目录（如 kernel-5.10）；内核运行 ./scripts/clang-tools/gen_compile_commands.py，AOSP 设置 SOONG_GEN_COMPDB=1 后生成编译库";
 const JAVA_GUIDE: &str = "jdtls 需要 pom.xml、build.gradle 或 .classpath，只有 Android.bp 的 AOSP 模块请生成 .classpath 或使用 ctags";
+
+/// Desktop-side availability check only: never launches a server.
+pub(crate) fn has_database(root: &Path, relative: &str) -> bool {
+    let Some(file) = target::checked(root, relative) else {
+        return false;
+    };
+    clang::database::path(root, &file).is_some()
+}
 
 #[derive(PartialEq)]
 struct Key {
@@ -30,7 +38,7 @@ struct Key {
     server: PathBuf,
     java_home: Option<PathBuf>,
     executable: (SystemTime, u64),
-    metadata: (&'static str, SystemTime, u64),
+    metadata: (PathBuf, SystemTime, u64),
 }
 
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
@@ -42,7 +50,12 @@ fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
 }
 
 impl Key {
-    fn checked(root: &Path, server: &Path, java_home: Option<&Path>) -> Result<Self, String> {
+    fn checked(
+        root: &Path,
+        server: &Path,
+        java_home: Option<&Path>,
+        database: Option<&Path>,
+    ) -> Result<Self, String> {
         // The caller resolves trusted executables, including an explicitly
         // approved AOSP prebuilt. Never discover or execute a project command.
         if !clang::absolute(server)
@@ -81,17 +94,29 @@ impl Key {
             }
             (&["compile_commands.json"], DB_GUIDE)
         };
-        let metadata = markers
-            .iter()
-            .find_map(|&name| {
-                let path = root.join(name);
-                if !path.symlink_metadata().ok()?.is_file() {
-                    return None;
-                }
-                let (time, size) = stamp(&path)?;
-                Some((name, time, size))
-            })
-            .ok_or(missing)?;
+        let metadata = if java_home.is_none() {
+            let path = database.ok_or(DB_GUIDE)?;
+            if !path.starts_with(root)
+                || clang::canonical(path).as_deref() != Some(path)
+                || !path.symlink_metadata().is_ok_and(|m| m.is_file())
+            {
+                return Err(DB_GUIDE.into());
+            }
+            let (time, size) = stamp(path).ok_or(DB_GUIDE)?;
+            (path.to_owned(), time, size)
+        } else {
+            markers
+                .iter()
+                .find_map(|&name| {
+                    let path = root.join(name);
+                    if !path.symlink_metadata().ok()?.is_file() {
+                        return None;
+                    }
+                    let (time, size) = stamp(&path)?;
+                    Some((path, time, size))
+                })
+                .ok_or(missing)?
+        };
         Ok(Self {
             root: root.into(),
             server: server.into(),
@@ -212,8 +237,14 @@ impl Pool {
             self.slots = Default::default();
         }
         let slot = &mut self.slots[usize::from(java_home.is_some())];
-        let key = Key::checked(root, server, java_home).inspect_err(|_| *slot = None)?;
         let file = target::checked(root, relative).ok_or(INVALID)?;
+        let database = if java_home.is_none() {
+            clang::database::path(root, &file)
+        } else {
+            None
+        };
+        let key = Key::checked(root, server, java_home, database.as_deref())
+            .inspect_err(|_| *slot = None)?;
         let uri = Url::from_file_path(&file).map_err(|_| INVALID)?;
         if slot.as_ref().is_some_and(|s| {
             s.key != key || (s.commands.len() >= MAX_COMMANDS && !s.commands.contains(&file))

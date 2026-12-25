@@ -20,19 +20,22 @@ impl Workspace {
                 .child(label(format!("{} / {count}", patch.current + 1), p.secondary).flex_none())
                 .child(control("git-next", "↓", p, g, Op::Hunk(true), cx).flex_none());
         }
-        let d = div().size_full().flex().flex_col().child(bar);
+        let d = div().size_full().min_w_0().flex().flex_col().child(bar);
         if patch.lines.is_empty() {
             return d.child(label("没有可显示的文本差异", p.secondary).p_3());
         }
         let g = g.clone();
         let list = uniform_list(
-            ("git-diff", patch.lines.as_ptr() as usize),
+            ("git-diff", Rc::as_ptr(&patch.scroll.0) as usize),
             patch.lines.len(),
             cx.processor(move |s, range: Range<usize>, _, _| {
                 let m = g.model.borrow();
                 let Some(patch) = &m.patch else {
                     return Vec::new();
                 };
+                // GPUI shifts the whole virtual row horizontally. Keep its gutter
+                // pinned and clip the translated code to the right of the gutter.
+                let x = patch.scroll.0.borrow().base_handle.offset().x;
                 range
                     .filter_map(|i| {
                         let line = patch.lines.get(i)?;
@@ -44,6 +47,8 @@ impl Workspace {
                         };
                         Some(
                             div()
+                                .w(px(patch.width))
+                                .min_w_full()
                                 .h(px(24.))
                                 .flex()
                                 .items_center()
@@ -55,27 +60,36 @@ impl Workspace {
                                 .whitespace_nowrap()
                                 .child(
                                     label(format!("{:>5}", i + 1), p.secondary)
+                                        .relative()
+                                        .left(-x)
                                         .w(px(54.))
                                         .flex_none()
                                         .text_size(px(11.)),
                                 )
-                                .child(div().flex_none().child(line.replace('\t', "    "))),
+                                .child(
+                                    div()
+                                        .relative()
+                                        .left(-x)
+                                        .flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .relative()
+                                                .left(x)
+                                                .child(line.replace('\t', "    ")),
+                                        ),
+                                ),
                         )
                     })
                     .collect::<Vec<_>>()
             }),
         )
-        .track_scroll(patch.scroll.clone())
-        .h_full()
-        .min_w_full()
-        .w(px(patch.width));
-        d.child(
-            div()
-                .id("diff-x")
-                .overflow_x_scroll()
-                .flex_1()
-                .min_h_0()
-                .child(list),
-        )
+        // A nested x-only div maps unhandled wheel Y to X, even at a Y edge.
+        // One two-axis list consumes the dominant axis exactly once.
+        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained);
+        d.child(self.git_list(list, &patch.scroll, cx))
     }
 }

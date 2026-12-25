@@ -91,7 +91,7 @@ impl Workspace {
         };
         assert_eq!(req.file, "msm/msm_drv.c");
         assert_eq!(req.symbol, "isolated");
-        assert_eq!(req.binding.root.host(), "fixture");
+        assert_eq!(req.binding.root.as_ref().unwrap().host(), "fixture");
         let i = self.desk_index().unwrap();
         self.tabs[i].desk_mut().unwrap().index.grant = Some(req.binding.owner.clone());
         let items = [2, 1]

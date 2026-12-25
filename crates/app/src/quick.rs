@@ -1,6 +1,8 @@
 //! A capped, cancellable local walk or the exact remote folder already displayed.
 //! Never feed a typed path to a filesystem or an SSH command.
 use super::*;
+use crate::files::Request;
+use forge_remote::browser::{ProjectRoot, ReadSession};
 use std::{
     collections::VecDeque,
     rc::Weak,
@@ -12,9 +14,17 @@ use std::{
 const CAP: usize = 4096;
 const LIMIT: usize = 80;
 type Remote = (Weak<()>, Rc<bridge::Folder>);
+struct RemoteTree {
+    host: String,
+    owner: Weak<()>,
+    generation: Weak<()>,
+    project: ProjectRoot,
+    paths: Vec<String>,
+}
 pub(crate) struct Files {
     root: PathBuf,
     remote: Option<Remote>,
+    remote_tree: Option<RemoteTree>,
     items: Vec<(String, usize)>,
     selected: usize,
     pending: bool,
@@ -89,6 +99,84 @@ fn rank(query: &str, label: &str) -> Option<(usize, usize, usize)> {
     }
     None
 }
+type ScanResult = (Vec<(String, usize)>, Vec<String>, bool);
+
+fn scan_project(
+    session: &mut ReadSession,
+    project: &ProjectRoot,
+    start: &str,
+    stop: &AtomicBool,
+) -> Result<ScanResult, String> {
+    // Keep this bounded like the local quick-open walk. Prefer depth-first
+    // order from the displayed directory so neighboring driver files appear
+    // before unrelated top-level Android trees.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut pending = VecDeque::from([start.to_owned()]);
+    let mut visited = 0usize;
+    let mut partial = false;
+    let mut items = Vec::new();
+    let mut paths = Vec::new();
+    let root = project.path();
+    while let Some(dir) = pending.pop_back() {
+        if stop.load(Ordering::Acquire) || std::time::Instant::now() >= deadline {
+            partial = true;
+            break;
+        }
+        if visited >= 192 {
+            partial = true;
+            break;
+        }
+        visited += 1;
+        let entries = match session.project_list(project, &dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                if dir == start {
+                    return Err(error);
+                }
+                partial = true;
+                continue;
+            }
+        };
+        let mut children = Vec::new();
+        for entry in entries {
+            let path = if dir == "/" {
+                format!("/{}", entry.name)
+            } else {
+                format!("{dir}/{}", entry.name)
+            };
+            if entry.is_dir {
+                let name = entry.name.as_str();
+                if matches!(name, "out" | "prebuilts" | "node_modules" | "build")
+                    || name.starts_with("out_")
+                {
+                    partial = true;
+                    continue;
+                }
+                children.push(path);
+            } else if paths.len() < 4096 {
+                let label = path
+                    .strip_prefix(root)
+                    .map(|tail| tail.trim_start_matches('/').to_owned())
+                    .filter(|tail| !tail.is_empty())
+                    .unwrap_or_else(|| path.clone());
+                let index = paths.len();
+                paths.push(path);
+                items.push((label, index));
+            } else {
+                partial = true;
+            }
+        }
+        for child in children.into_iter().rev() {
+            if pending.len() < 192 {
+                pending.push_back(child);
+            } else {
+                partial = true;
+            }
+        }
+    }
+    Ok((items, paths, partial))
+}
+
 impl Files {
     pub(crate) fn reset(&mut self) {
         self.selected = 0;
@@ -117,6 +205,7 @@ impl Workspace {
         let mut files = Files {
             root: self.cwd.clone(),
             remote: None,
+            remote_tree: None,
             items: vec![],
             selected: 0,
             pending: false,
@@ -151,7 +240,71 @@ impl Workspace {
                     )
                 })
                 .collect();
-            files.remote = Some((d.owner(), folder));
+            files.remote = Some((d.owner(), folder.clone()));
+            let project = d.bound_project().cloned();
+            let host = d.host.clone();
+            let owner = d.owner();
+            let generation = d.index.binding_id();
+            let start = folder.path.clone();
+            let stop = files.stop.clone();
+            self.ask(Mode::Quick(files));
+            if let Some(project) = project
+                && project.contains(&start)
+            {
+                let project_scan = project.clone();
+                let stop_scan = stop.clone();
+                self.file_request_with_context(
+                    Request::Read,
+                    "正在列出远程项目…   Esc 取消",
+                    move |session| scan_project(session, &project_scan, &start, &stop_scan),
+                    move |s, result, cx| {
+                        let mut message = None;
+                        if let Some(Prompt {
+                            mode: Mode::Quick(files),
+                            ..
+                        }) = &mut s.prompt
+                            && Arc::ptr_eq(&files.stop, &stop)
+                        {
+                            match result {
+                                Ok((items, paths, partial)) => {
+                                    let count = items.len();
+                                    files.remote = None;
+                                    files.remote_tree = Some(RemoteTree {
+                                        host,
+                                        owner,
+                                        generation,
+                                        project,
+                                        paths,
+                                    });
+                                    files.items = items;
+                                    files.limited = partial;
+                                    files.selected = 0;
+                                    message = Some(format!(
+                                        "远程项目快开：{count} 个文件{}",
+                                        if partial {
+                                            " · 结果已截断，可缩小当前目录"
+                                        } else {
+                                            ""
+                                        }
+                                    ));
+                                }
+                                Err(error) => {
+                                    message = Some(format!("远程项目列表失败：{error}"));
+                                }
+                            }
+                        }
+                        if let Some(message) = message {
+                            s.status = message;
+                        }
+                        cx.notify();
+                    },
+                    cx,
+                );
+                cx.notify();
+                return;
+            }
+            cx.notify();
+            return;
         } else {
             let root = files.root.clone();
             files.pending = true;
@@ -212,7 +365,26 @@ impl Workspace {
             return;
         };
         let (label, index) = &files.items[idx];
-        if let Some((owner, folder)) = &files.remote {
+        if let Some(tree) = &files.remote_tree {
+            let Some(path) = tree.paths.get(*index).cloned() else {
+                return;
+            };
+            let current = self.desk().is_some_and(|d| {
+                d.host == tree.host
+                    && d.owner().ptr_eq(&tree.owner)
+                    && d.index.binding_id().ptr_eq(&tree.generation)
+                    && d.bound_project() == Some(&tree.project)
+            });
+            if current {
+                let file = RemoteFile {
+                    host: tree.host.clone(),
+                    path,
+                };
+                self.read_remote(file, None, cx);
+            } else {
+                self.status = "远程项目或会话已变化，请重新打开快开面板".into();
+            }
+        } else if let Some((owner, folder)) = &files.remote {
             if self.desk().is_some_and(|d| {
                 d.owner().ptr_eq(owner)
                     && d.folder
@@ -248,6 +420,8 @@ impl Workspace {
             "正在读取本地项目…"
         } else if hits.is_empty() {
             "无匹配结果"
+        } else if f.remote_tree.is_some() {
+            "远程项目"
         } else if f.remote.is_some() {
             "远程目录"
         } else {

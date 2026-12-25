@@ -152,6 +152,9 @@ impl Manifest {
                 entry = f.size >= 64 && f.sha256.eq_ignore_ascii_case(&self.sha256);
             } else if f.path == license {
                 notice = f.size > 0;
+            } else if self.name == "ctags" && f.path == "SOURCES.tar" && f.size > 0 {
+                // Corresponding source and distribution patches. Never
+                // unpack or execute this file on either side of FTI1.
             } else if self.name == "clangd" {
                 let (major, leaf) = f
                     .path
@@ -312,6 +315,7 @@ pub struct Bundle {
     pub arch: String,
     root: PathBuf,
     data: Manifest,
+    bytes: u64,
 }
 impl Bundle {
     pub fn find(
@@ -332,19 +336,24 @@ impl Bundle {
             }
             ordinary_dir(&root)?;
             let data = read_manifest(&root.join("manifest.json"))?;
-            data.require(tool, arch)?;
+            let bytes = data.require(tool, arch)?;
             return Ok(Some(Self {
                 name: data.name.clone(),
                 version: data.version.clone(),
                 arch: data.arch.clone(),
                 root,
                 data,
+                bytes,
             }));
         }
         Ok(None)
     }
     pub fn sha256(&self) -> &str {
         &self.data.sha256
+    }
+    /// Expected payload length from the validated manifest shown for consent.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
     }
     pub fn snapshot(&self, writer: &mut impl Write) -> Result<Manifest, String> {
         self.data.require(&self.name, &self.arch)?;

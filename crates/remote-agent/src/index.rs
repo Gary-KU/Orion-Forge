@@ -26,7 +26,7 @@ use std::{
 const VERSION: u8 = 2;
 const INVALID: &str = "索引请求或响应无效，请检查代理版本、项目路径和输入";
 const OFFLINE: &str = "索引代理不可用，请核对 SSH 公钥、主机密钥与 ~/.local/bin/forge-remote-agent（需 --index-stdio）";
-const DATABASE: &str = "缺少 compile_commands.json · Kernel 运行 scripts/clang-tools/gen_compile_commands.py，AOSP 构建设置 SOONG_GEN_COMPDB=1";
+const DATABASE: &str = "缺少 compile_commands.json：请放在项目根或当前文件所属子工程根目录（如 kernel-5.10）；内核运行 scripts/clang-tools/gen_compile_commands.py，AOSP 构建设置 SOONG_GEN_COMPDB=1";
 const JAVA_PROJECT: &str =
     "缺少 pom.xml、build.gradle 或 .classpath，纯 Android.bp 模块请使用 ctags";
 const MAX_TEXT: usize = 1024 * 1024;
@@ -127,7 +127,24 @@ pub enum Action {
         target: crate::git::Target,
         query: crate::git::Query,
     },
+    GitInspect {
+        cwd: String,
+    },
+    GitWithLink {
+        target: crate::git::Target,
+        query: crate::git::Query,
+        link: crate::git::External,
+    },
     Probe,
+    // Legacy clients reject new fields in Hints. Only a paired desktop
+    // requests the richer project report.
+    ProbeProject,
+    // Only relative to an independently verified SFTP project. Empty is
+    // that exact project, never the login directory or its parent.
+    TextSearch {
+        dir: String,
+        query: String,
+    },
     Build(String),
     Outline(String),
     Fuzzy(String),
@@ -144,20 +161,43 @@ pub enum Action {
 }
 impl Action {
     fn git_only(&self) -> bool {
-        matches!(self, Self::Git(_) | Self::GitAt { .. })
+        matches!(
+            self,
+            Self::Git(_) | Self::GitAt { .. } | Self::GitInspect { .. } | Self::GitWithLink { .. }
+        )
     }
     fn accepts_paths(&self, paths: &Paths) -> bool {
-        if self.git_only() {
+        if self.git_only() || matches!(self, Self::TextSearch { .. }) {
             *paths == Paths::default()
         } else {
             paths.valid()
         }
     }
+    fn valid_in(&self, scope: &Scope) -> bool {
+        self.valid()
+            && self.accepts_paths(&scope.paths)
+            && match self {
+                Self::GitWithLink { link, .. } => link.bound_to(&scope.root, &scope.login),
+                _ => true,
+            }
+    }
     fn valid(&self) -> bool {
         match self {
             Self::Git(query) => query.valid(),
             Self::GitAt { target, query } => target.valid() && query.valid(),
-            Self::Probe => true,
+            Self::GitInspect { cwd } => inspection(cwd).valid(),
+            Self::GitWithLink {
+                target,
+                query,
+                link,
+            } => link.valid_for(target) && query.valid(),
+            Self::Probe | Self::ProbeProject => true,
+            Self::TextSearch { dir, query } => {
+                (dir.is_empty() || (relative(dir) && crate::visible_path(dir)))
+                    && !query.trim().is_empty()
+                    && query.len() <= 256
+                    && !query.chars().any(crate::forbidden)
+            }
             Self::Build(m) => valid_module(m),
             Self::Outline(file) => relative(file),
             Self::Fuzzy(q) => !q.trim().is_empty() && q.len() <= 256 && printable(q),
@@ -192,7 +232,10 @@ impl Action {
     fn seconds(&self) -> u64 {
         match self {
             Self::Build(_) => 150,
-            Self::Probe | Self::Definition { .. } | Self::Navigate { .. } => 45,
+            Self::TextSearch { .. } => 30,
+            Self::Probe | Self::ProbeProject | Self::Definition { .. } | Self::Navigate { .. } => {
+                45
+            }
             _ => 18,
         }
     }
@@ -211,10 +254,18 @@ pub enum ResultSet {
         repo: String,
         reply: crate::git::Reply,
     },
+    GitLink(crate::git::External),
     Probe(Box<Report>),
+    TextSearch(crate::Report),
     Built(String),
     Matches(Matches),
     Rename(RenamePlan),
+}
+fn inspection(cwd: &str) -> crate::git::Target {
+    crate::git::Target {
+        cwd: cwd.into(),
+        ..Default::default()
+    }
 }
 fn short(s: &str) -> bool {
     printable(s) && s.len() <= 1024
@@ -226,7 +277,22 @@ pub fn valid_reply(action: &Action, result: &ResultSet) -> bool {
         (Action::GitAt { target, query }, ResultSet::GitAt { repo, reply }) => {
             target.accepts(repo) && reply.valid_for(query)
         }
+        (Action::GitInspect { cwd }, ResultSet::GitLink(link)) => link.valid_for(&inspection(cwd)),
+        (
+            Action::GitWithLink {
+                target,
+                query,
+                link,
+            },
+            ResultSet::GitAt { repo, reply },
+        ) => repo == &link.repo && link.valid_for(target) && reply.valid_for(query),
         (Action::Probe, ResultSet::Probe(report)) => report.valid(),
+        (Action::ProbeProject, ResultSet::Probe(report)) => {
+            report.valid() && report.hints.java_project.is_some()
+        }
+        (Action::TextSearch { dir, .. }, ResultSet::TextSearch(report)) => {
+            action.valid() && crate::valid_hits(dir, report)
+        }
         (Action::Build(_), ResultSet::Built(s)) => short(s),
         (
             Action::Navigate {
@@ -290,12 +356,22 @@ struct Request {
     scope: Scope,
     action: Action,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PipeKind {
+    Git,
+    Index,
+    Search,
+}
 impl Request {
-    fn bind(&self, binding: &mut Option<(Scope, bool)>) -> bool {
-        // A Git-only pipe cannot be repurposed to launch language tools.
-        let git_only = self.action.git_only();
-        let (scope, git) = binding.get_or_insert_with(|| (self.scope.clone(), git_only));
-        scope == &self.scope && *git == git_only
+    fn bind(&self, binding: &mut Option<(Scope, PipeKind)>) -> bool {
+        // Neither a Git nor a one-shot text pipe can launch language tools.
+        let kind = match self.action {
+            Action::TextSearch { .. } => PipeKind::Search,
+            _ if self.action.git_only() => PipeKind::Git,
+            _ => PipeKind::Index,
+        };
+        let (scope, bound) = binding.get_or_insert_with(|| (self.scope.clone(), kind));
+        scope == &self.scope && *bound == kind
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -306,7 +382,10 @@ struct Response {
     result: Result<ResultSet, String>,
 }
 
-const CLIENT_IDLE: Duration = Duration::from_secs(900);
+// Retire connections before the server's 100-second idle close. Otherwise
+// the first request after a pause looks like an agent or permission error.
+const SERVER_IDLE: Duration = Duration::from_secs(100);
+const CLIENT_IDLE: Duration = Duration::from_secs(90);
 
 struct Wire {
     #[cfg(not(test))]
@@ -401,7 +480,7 @@ impl Client {
         self.request_scoped(project.host(), scope, action, cancel, || {
             if let Some(Ok(proc)) = forge_remote::native_ssh::open_exec_tool(
                 project.host(),
-                "./.local/bin/forge-remote-agent --index-stdio",
+                spec.args.last().ok_or(INVALID)?,
                 Duration::from_secs(8),
             ) {
                 return Ok(Wire::from_process(proc));
@@ -423,18 +502,25 @@ impl Client {
         &mut self,
         host: &str,
         scope: Scope,
-        action: Action,
+        mut action: Action,
         cancel: impl Fn() -> bool,
         spawn: impl FnOnce() -> Result<Wire, String>,
     ) -> Result<ResultSet, String> {
-        if !action.valid() || !action.accepts_paths(&scope.paths) {
+        if let Action::GitWithLink { link, .. } = &mut action
+            && !link.take_host(host)
+        {
+            return Err(INVALID.into());
+        }
+        if !action.valid_in(&scope) {
             return Err(INVALID.into());
         }
         if cancel() {
             return Err("已取消".into());
         }
-        let git_only = action.git_only();
-        let slot = if git_only {
+        let mut one_shot = None;
+        let slot = if matches!(action, Action::TextSearch { .. }) {
+            &mut one_shot
+        } else if action.git_only() {
             &mut self.git_link
         } else {
             &mut self.index_link
@@ -483,7 +569,13 @@ impl Client {
         if raw.len() > 1024 * 1024 {
             return Err(INVALID.into());
         }
-        let reply: Response = serde_json::from_slice(&raw).map_err(|_| INVALID)?;
+        let mut reply: Response = serde_json::from_slice(&raw).map_err(|_| INVALID)?;
+        if let Ok(ResultSet::GitLink(candidate)) = &mut reply.result {
+            if !candidate.bound_to(&req.scope.root, &req.scope.login) {
+                return Err(INVALID.into());
+            }
+            candidate.pin_host(host);
+        }
         if reply.version != VERSION
             || reply.id != self.id
             || match &reply.result {
@@ -494,11 +586,7 @@ impl Client {
             return Err(INVALID.into());
         }
         link.last = Instant::now();
-        if git_only {
-            self.git_link = Some(link);
-        } else {
-            self.index_link = Some(link);
-        }
+        *slot = Some(link);
         reply.result
     }
 }
@@ -562,7 +650,6 @@ impl Server {
     ) -> Result<ResultSet, String> {
         let root = Path::new(&s.root);
         let source = preferred(file);
-        let db = ordinary(&root.join("compile_commands.json"));
         let metadata = ["pom.xml", "build.gradle", ".classpath"]
             .iter()
             .any(|f| ordinary(&root.join(f)));
@@ -571,6 +658,7 @@ impl Server {
         if !ordinary(&target) || !valid_project_target(&target.to_string_lossy()) {
             return Err("文档不在可信工程内".into());
         }
+        let db = crate::intel::pool::has_database(root, file);
         let (server, java) = semantic_tools(source, db, metadata, |tool| self.tool(s, tool))?;
         let outcome = self.pool.navigate(
             root,
@@ -603,7 +691,7 @@ impl Server {
     fn run(&mut self, req: &Request, cancel: impl Fn() -> bool) -> Result<ResultSet, String> {
         let s = &req.scope;
         let root = Path::new(&s.root);
-        if req.version != VERSION || !req.action.valid() || !req.action.accepts_paths(&s.paths) {
+        if req.version != VERSION || !req.action.valid_in(s) {
             return Err(INVALID.into());
         }
         authorize(s)?;
@@ -613,18 +701,41 @@ impl Server {
                 return crate::git::scoped(root, target, query, cancel)
                     .map(|(repo, reply)| ResultSet::GitAt { repo, reply });
             }
+            Action::GitInspect { cwd } => {
+                if cancel() {
+                    return Err("Git 查询已取消".into());
+                }
+                return crate::git::inspect(root, &s.login, &inspection(cwd))
+                    .map(ResultSet::GitLink);
+            }
+            Action::GitWithLink {
+                target,
+                query,
+                link,
+            } => {
+                return crate::git::run(root, target, query, Some(link), cancel)
+                    .map(|(repo, reply)| ResultSet::GitAt { repo, reply });
+            }
             Action::Git(query) => {
                 return crate::git::local(root, query, cancel).map(ResultSet::Git);
             }
-            Action::Probe => {
+            Action::Probe | Action::ProbeProject => {
                 // Refresh discovered tool locations without tearing down a warm
                 // clangd/jdtls session whose binary and compile database match.
                 self.resolved.clear();
-                return Ok(ResultSet::Probe(Box::new(toolchain::probe(
-                    Path::new(&s.login),
-                    root,
-                    &s.paths,
-                ))));
+                let mut report = toolchain::probe(Path::new(&s.login), root, &s.paths);
+                if matches!(req.action, Action::Probe) {
+                    report.hints.java_project = None;
+                }
+                return Ok(ResultSet::Probe(Box::new(report)));
+            }
+            Action::TextSearch { dir, query } => {
+                return crate::scan::project(root, dir, query, cancel)
+                    .map(ResultSet::TextSearch)
+                    .map_err(|failure| match failure {
+                        crate::Failure::Cancelled => "搜索已取消".into(),
+                        _ => "项目目录不可访问、超限或已变化，请选择更小的普通目录".into(),
+                    });
             }
             Action::Build(module) => {
                 let path = self.tool(s, Tool::Ctags)?;
@@ -688,7 +799,7 @@ pub fn serve() -> io::Result<()> {
     loop {
         let bytes = match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(b) => b,
-            Err(mpsc::RecvTimeoutError::Timeout) if last.elapsed() < Duration::from_secs(100) => {
+            Err(mpsc::RecvTimeoutError::Timeout) if last.elapsed() < SERVER_IDLE => {
                 server.pool.reap_idle();
                 continue;
             }
@@ -706,6 +817,9 @@ pub fn serve() -> io::Result<()> {
             result,
         };
         write_frame(&mut io::stdout().lock(), &serde_json::to_vec(&response)?)?;
+        if matches!(req.action, Action::TextSearch { .. }) {
+            break;
+        }
         last = Instant::now();
     }
     Ok(())

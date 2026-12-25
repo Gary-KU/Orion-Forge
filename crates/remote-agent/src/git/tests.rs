@@ -1,6 +1,9 @@
 use super::*;
 use std::{fs, process::Command};
 
+#[cfg(target_os = "linux")]
+mod direct;
+
 fn query() -> Query {
     Query::Log {
         reference: None,
@@ -525,6 +528,38 @@ fn location(path: &str) -> Target {
     }
 }
 #[test]
+fn ssh_literal_round_trips_only_for_the_original_host_and_repository() {
+    let root = "/mnt/disk/dev/operation/android/kernel";
+    let raw = "../../.allgitrepositories/android-kernel.git";
+    let target = location("drivers");
+    let mut grant = External::from_literal(root, "/home/user", &target, "", raw).unwrap();
+    grant.pin_host("build");
+    assert!(!grant.clone().take_host("other"));
+    assert!(grant.take_host("build"));
+    assert_eq!(
+        grant.literal(&location("drivers/net")).as_deref(),
+        Some(raw)
+    );
+    assert!(grant.literal(&location("../other")).is_none());
+    let mut nested = location("drivers/net");
+    nested.expected = Some("drivers".into());
+    assert!(grant.literal(&nested).is_none());
+    let target = location("src/child");
+    let grant = External::from_literal(
+        root,
+        "/home/user",
+        &target,
+        "src",
+        "../../../.allgitrepositories/archive.git",
+    )
+    .unwrap();
+    assert_eq!(
+        grant.literal(&target).as_deref(),
+        Some("../../../.allgitrepositories/archive.git")
+    );
+}
+
+#[test]
 fn git_cwd_stops_at_nearest_repo_and_never_crosses_grant() {
     let tmp = repo();
     let top = tmp.path();
@@ -607,6 +642,167 @@ fn git_cwd_uses_actual_in_grant_link_not_the_name_of_the_worktree() {
     fs::rename(store.join("other.git"), store.join("archive")).unwrap();
     fs::create_dir(store.join("other.git")).unwrap();
     assert!(scoped(top, &target, &query(), || false).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn android_external_grant_is_explicit_and_rechecked_at_each_query() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let top = tmp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("RK356x/AN14/operation");
+    let tree = top.join("android/kernel-6.1");
+    let marker = tree.join(".git");
+    let store = top.join(".allgitrepositories");
+    let real = store.join("android-kernel-6.1.git");
+    let target = location("drivers/gpu");
+    let base = tmp.path().canonicalize().unwrap();
+    let login = base.to_str().unwrap();
+    fs::create_dir_all(tree.join(&target.cwd)).unwrap();
+    git(&tree, &["init", "-q", "-b", "board"]);
+    git(&tree, &["commit", "-q", "--allow-empty", "-m", "android"]);
+    let saved = top.join("saved");
+    fs::rename(&marker, &saved).unwrap();
+    let raw = "../../.allgitrepositories/android-kernel-6.1.git";
+    symlink(raw, &marker).unwrap();
+    // Even a dangling link can be inspected. No target is required until approval.
+    let grant = inspect(&tree, login, &target).unwrap();
+    assert_eq!(grant.repo, "");
+    assert_eq!(grant.metadata, real.to_str().unwrap());
+    let read = || run(&tree, &target, &query(), Some(&grant), || false);
+    assert!(read().is_err());
+    fs::create_dir(&store).unwrap();
+    fs::rename(&saved, &real).unwrap();
+    let denied = scoped(&tree, &target, &query(), || false).unwrap_err();
+    assert!(denied.starts_with("Git 元数据超出项目授权"));
+    // A deep redirect in an unused bucket must not cause a whole-store
+    // preflight walk. Actual opens are confined by the child policy.
+    let bucket = real.join("objects/ab");
+    fs::create_dir_all(&bucket).unwrap();
+    symlink(&top, bucket.join("unused")).unwrap();
+    let first = read();
+    let isolated = match first {
+        Ok((_, Reply::Log(rows))) => {
+            assert_eq!(rows[0].subject, "android");
+            assert!(
+                run(&tree, &location("drivers"), &query(), Some(&grant), || {
+                    false
+                })
+                .is_ok()
+            );
+            assert!(run(&tree, &target, &Query::Status, Some(&grant), || false).is_ok());
+            let sha = &rows[0].sha;
+            let commit = real.join("objects").join(&sha[..2]).join(&sha[2..]);
+            let outside = top.join("outside-object");
+            fs::rename(&commit, &outside).unwrap();
+            symlink(&outside, &commit).unwrap();
+            assert!(read().is_err());
+            fs::remove_file(&commit).unwrap();
+            fs::rename(outside, commit).unwrap();
+            true
+        }
+        Err(error) => {
+            assert!(error.contains("Landlock"), "{error}");
+            false
+        }
+        _ => panic!(),
+    };
+    assert!(local(&tree, &query(), || false).is_err());
+    let nested = tree.join("drivers/.git");
+    symlink(
+        "../../../.allgitrepositories/android-kernel-6.1.git",
+        &nested,
+    )
+    .unwrap();
+    assert!(
+        run(&tree, &location("drivers"), &query(), Some(&grant), || {
+            false
+        })
+        .is_err()
+    );
+    assert!(read().is_err());
+    fs::remove_file(nested).unwrap();
+    let alias = real.join("refs/heads/alias");
+    symlink("board", &alias).unwrap();
+    assert!(read().unwrap_err().contains("不安全"));
+    fs::remove_file(alias).unwrap();
+    for redirect in [
+        "commondir",
+        "gitdir",
+        "objects/info/alternates",
+        "config.worktree",
+    ] {
+        let path = real.join(redirect);
+        fs::write(&path, "../other.git").unwrap();
+        assert!(read().is_err(), "{redirect}");
+        fs::remove_file(path).unwrap();
+    }
+    fs::rename(&store, &saved).unwrap();
+    symlink("saved", &store).unwrap();
+    assert_eq!(inspect(&tree, login, &target).unwrap(), grant);
+    assert!(read().is_err());
+    fs::remove_file(&store).unwrap();
+    fs::rename(&saved, &store).unwrap();
+    fs::rename(&real, store.join("other.git")).unwrap();
+    fs::remove_file(&marker).unwrap();
+    symlink("../../.allgitrepositories/other.git", &marker).unwrap();
+    assert!(read().is_err());
+    let next = inspect(&tree, login, &target).unwrap();
+    let result = run(&tree, &target, &query(), Some(&next), || false);
+    if isolated {
+        assert!(result.is_ok());
+    } else {
+        assert!(result.unwrap_err().contains("Landlock"));
+    }
+    fs::remove_file(&marker).unwrap();
+    fs::write(&marker, format!("gitdir: {raw}\n")).unwrap();
+    assert!(inspect(&tree, login, &target).is_err());
+}
+
+#[test]
+fn external_candidate_requires_a_strict_relative_link_and_safe_common_project() {
+    let valid = "../../.allgitrepositories/unrelated-name.git";
+    let target = location("drivers");
+    let candidate = |base: &str, raw: &str| {
+        External::from_literal(
+            &format!("{base}/android/kernel"),
+            "/home/user",
+            &target,
+            "",
+            raw,
+        )
+    };
+    let base = "/home/user/operation";
+    assert!(candidate(base, valid).is_some());
+    for unsafe_base in [
+        "",
+        "/home",
+        "/home/user",
+        "/etc/project",
+        "/proc/self",
+        "/root/src",
+    ] {
+        assert!(candidate(unsafe_base, valid).is_none());
+    }
+    for bad in [
+        "/home/user/operation/.allgitrepositories/a.git",
+        "./../../.allgitrepositories/a.git",
+        "../.././.allgitrepositories/a.git",
+        "../..//.allgitrepositories/a.git",
+        "../../other/../.allgitrepositories/a.git",
+        "../../.allgitrepositories/a.git/",
+        "../../.allgitrepositories/a/b.git",
+        "../../.allgitrepositories/../b.git",
+        "../../.allgitrepositories/.git",
+        "../../.allgitrepositories/b.git\n",
+        "../../.allgitrepositories/b.git\\c.git",
+        "../../../.allgitrepositories/a.git",
+    ] {
+        assert!(candidate(base, bad).is_none(), "{bad:?}");
+    }
 }
 
 #[cfg(unix)]

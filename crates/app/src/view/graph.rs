@@ -46,6 +46,23 @@ fn control(
         }))
 }
 
+fn inspect_control(
+    id: &'static str,
+    m: &Model,
+    p: Palette,
+    repo: &Rc<Repo>,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let (title, action) = if m.inspecting() {
+        ("正在核对… 取消", Op::CancelInspect)
+    } else {
+        ("核对此仓库", Op::InspectLink)
+    };
+    control(id, title, p, repo, action, cx)
+        .flex_none()
+        .bg(rgb(p.active))
+}
+
 fn status_color(kind: char, p: Palette) -> u32 {
     match kind {
         'A' | '?' => p.ok,
@@ -133,7 +150,11 @@ impl Workspace {
                         .cursor_pointer()
                         .child("读取当前项目")
                         .on_click(cx.listener(|s, _, _, cx| {
-                            s.show_git_drawer(cx);
+                            if s.desk().is_some() {
+                                s.open_current_git(cx);
+                            } else {
+                                s.show_git_drawer(cx);
+                            }
                             cx.notify()
                         })),
                 );
@@ -183,7 +204,9 @@ impl Workspace {
                     .h(px(42.))
                     .rounded(px(R_LG)),
             );
-        if repo.remote() {
+        if m.blocked {
+            list = list.child(inspect_control("git-side-check", &m, p, repo, cx));
+        } else if repo.remote() {
             list = list.child(control(
                 "git-untracked",
                 if m.tracked_only {
@@ -389,8 +412,21 @@ impl Workspace {
                 .flex_none(),
             );
         }
+        if self.has_git_link(g) {
+            bar = bar
+                .child(control("git-unlink", "撤销外置授权", p, g, Op::RevokeLink, cx).flex_none());
+        }
         panel = panel
             .child(bar.child(control("git-refresh", "刷新", p, g, Op::Refresh, cx).flex_none()));
+        if m.blocked {
+            panel = panel.child(div().flex().p_2().child(inspect_control(
+                "git-check",
+                &m,
+                p,
+                g,
+                cx,
+            )));
+        }
         if let Some(err) = m.problem() {
             panel = panel.child(div().p_2().text_color(rgb(p.warn)).child(err.to_owned()))
         }

@@ -11,6 +11,7 @@ use catalog::{CATEGORIES, Card};
 mod index;
 mod logs;
 mod preferences;
+mod selection;
 mod sounds;
 mod typography;
 
@@ -581,6 +582,7 @@ impl Workspace {
         match card {
             Themes => self.theme_options(compact, cx),
             Scenery => self.scenery(cx),
+            Selection => self.selection_controls(compact, cx),
             Workspace => self.workspace_options(compact, cx),
             Master | Cues | Beds | Timer => self.sound_card(card, compact, cx),
             TerminalType | EditorType => self.type_controls(card == EditorType, compact, cx),

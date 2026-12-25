@@ -6,7 +6,7 @@
 
 - 双击安装包，按系统界面语言显示中文或英文向导。命令行参数 `/LANG=zhcn` 和 `/LANG=english` 可指定语言。
 - 首次安装预选 `%LOCALAPPDATA%\Programs\ForgeTerm`。已有安装时仍会显示「选择安装位置」，预选已登记的主安装目录。可直接编辑路径，点「浏览」选目录，或点「默认位置」「主安装位置」「副安装位置」切换。只显示已登记版本对应的按钮。继续前核对路径下方的说明和「准备安装」页中的最终位置。
-- 安装器会检查系统中的 `vcruntime140.dll`。缺少时请安装 [Microsoft Visual C++ x64 运行库](https://aka.ms/vs/17/release/vc_redist.x64.exe)。这项检查不能替代完整的设备兼容性测试。
+- 安装器检查 64 位系统目录中 `vcruntime140.dll` 的主版本，须为 14 或更高。新安装或升级前如缺少合适的运行库，会从安装包释放随附的微软官方 VC++ x64 离线安装程序并交互运行；安装成功后会重新检查目录、登记和所选工具的目标目录，取消、失败或要求重启时不会继续写入 ForgeTerm。静默模式无法展示微软安装界面，缺少时会提示改用交互安装；`/EXTRACTONLY=1` 只校验内嵌安装程序摘要，不执行它。当前已在有更新版运行库的机器验证打包、摘要和证书，尚未在真实缺少运行库的干净 Windows 上完成安装验收。
 - 不需要管理员权限。安装器添加开始菜单快捷方式和系统卸载项，不创建桌面图标，不设置开机自启。最后一步可以取消勾选「启动 ForgeTerm」。
 - 安装目录的 `integrations` 文件夹附带 `forgeterm.bash` 和 `README.md`。如需从 SSH 提示符获取当前目录，可按[可选 Bash 集成说明](../integrations/README.md)在远端交互式 Bash 中自行加载。安装器只在本机放置文件，不连接远端，不执行脚本，也不修改 shell 配置。
 - 升级前请保存工作，等待文件传输和录制结束，再退出对应程序。安装器不会主动关闭或重启现有会话。卸载保留个人配置和工作区数据。
@@ -42,14 +42,17 @@
 
 以下示例假定已将 NuGet 包解压到工作目录中的 `iscc`，把语言文件放在工作目录根，并将 `$project` 改为工程的绝对路径。准备空的输出目录，打包脚本使用 `crates/app/Cargo.toml` 中的版本号。传入的可执行文件应来自同一版本的构建。
 
+0.14.4 起（含当前 0.14.5）必须用 `-VcRedist` 指定微软 [Visual C++ v14 Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe) 的完整离线安装程序。本次使用版本 `14.51.36247.0`，SHA-256 为 `843068991DAAA1F73AD9F6239BCE4D0F6A07A51F18C37EA2A867E9BECA71295C`。`build.ps1` 在打包前核对固定摘要及 `Microsoft Corporation` 的 Authenticode 签名；文件不匹配或签名不可信会停止。该程序以 `dontcopy` 和 `nocompression` 存入安装器，只在目标机器缺少运行库时释放到临时目录并再次核对摘要。
+
 ~~~powershell
 Set-Location -LiteralPath (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp\eda_work')
 $work = (Get-Location).Path
 $project = 'D:\src\ForgeTerm'
 $exe = "$project\ForgeTerm.exe"
+$vc = 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Redist\MSVC\14.51.36231\vc_redist.x64.exe'
 $release = "$work\release"
 New-Item -ItemType Directory -Path $release
-& "$project\packaging\build.ps1" -Executable $exe -Iscc "$work\iscc\tools\ISCC.exe" -ChineseFile "$work\ChineseSimplified.isl" -OutputDir $release
+& "$project\packaging\build.ps1" -Executable $exe -Iscc "$work\iscc\tools\ISCC.exe" -ChineseFile "$work\ChineseSimplified.isl" -OutputDir $release -VcRedist $vc
 $setup = Get-ChildItem -LiteralPath $release -Filter 'ForgeTerm-Setup-*-x64.exe' -File
 & "$project\packaging\verify.ps1" -Setup $setup.FullName -Executable $exe -WorkDir $work -SmokeTest
 ~~~
@@ -65,7 +68,7 @@ $package = "$work\microsoft.windows.console.conpty.1.24.261001001.nupkg"
 Invoke-WebRequest -Uri 'https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/1.24.261001001/microsoft.windows.console.conpty.1.24.261001001.nupkg' -OutFile $package
 $conpty = "$work\conpty-x64"
 & "$project\packaging\prepare-conpty.ps1" -Package $package -OutputDir $conpty
-& "$project\packaging\build.ps1" -Executable $exe -Iscc "$work\iscc\tools\ISCC.exe" -ChineseFile "$work\ChineseSimplified.isl" -OutputDir $release -ConPtyDir $conpty
+& "$project\packaging\build.ps1" -Executable $exe -Iscc "$work\iscc\tools\ISCC.exe" -ChineseFile "$work\ChineseSimplified.isl" -OutputDir $release -VcRedist $vc -ConPtyDir $conpty
 $setup = Get-ChildItem -LiteralPath $release -Filter 'ForgeTerm-Setup-*-x64.exe' -File
 & "$project\packaging\verify.ps1" -Setup $setup.FullName -Executable $exe -WorkDir $work -SmokeTest -ConPtyDir $conpty
 ~~~
@@ -82,6 +85,8 @@ $setup = Get-ChildItem -LiteralPath $release -Filter 'ForgeTerm-Setup-*-x64.exe'
 
 ## 选择附带的 Linux 工具
 
+0.14.3 的 SSH Git Graph 直接使用远端系统 Git，基础程序即可使用。可选的工具管理如需支持首次安装代理，在编译桌面程序前把 `FORGETERM_LINUX_AGENT` 设为已核验的 Linux x86_64 ELF 文件绝对路径。未设置时保留不含代理载荷的构建。此选项不向服务器写入任何内容。
+
 构建时可独立传入 `-ClangdBundleDir`、`-CtagsBundleDir` 和 `-JdtlsBundleDir`。安装向导默认不勾选任何工具，勾选仅将文件放进本机 `{app}\tools`。安装器不发起 SSH 连接。已存在同名非空目录时，请取消该组件或先移走旧包。
 
 也可以直接放置便携目录。按远端架构选择 `x86_64` 或 `aarch64`，与 Windows 本机架构无关。ForgeTerm 先找配置目录下的 `tools`，再找 EXE 同级的 `tools`。同名覆盖包损坏时会提示错误，避免静默换包。
@@ -96,6 +101,7 @@ tools/
   ctags-linux-aarch64/
     manifest.json
     COPYING
+    SOURCES.tar                 可选，非可执行的对应源码包，程序不解压
     bin/ctags
   jdtls-linux-x86_64/
     manifest.json
@@ -131,6 +137,7 @@ $build = @{
     Iscc = "$work\iscc\tools\ISCC.exe"
     ChineseFile = "$work\ChineseSimplified.isl"
     OutputDir = $release
+    VcRedist = $vc
 }
 & "$project\packaging\build.ps1" @build -ClangdBundleDir $clang -CtagsBundleDir $ctags -JdtlsBundleDir $jdtls
 ~~~
@@ -141,7 +148,7 @@ clangd 和 ctags 的顶层 SHA-256 对应 `bin/<name>` 原始内容。Java 合�
 
 远端须为非 root Linux 账号，具备匹配的 `forge-remote-agent --install-stdio`、SFTP、`/proc`、`openat2` 和禁止覆盖的原子改名能力。登录目录须与 SSH、SFTP 的物理登录路径及 HOME 一致。确认后本地重新校验并固定文件快照，上传到 `~/.local/share/forgeterm/tools/.staging-…`。请为暂存与发布预留约两倍包大小的磁盘空间。远端逐文件复核，入口权限为 0700，原子发布到 `<工具>/<版本>` 后执行限时自检。仅自检成功才写入托管记录。普通失败会清理暂存，异常断电或网络中断导致结果未知时先重新检查。卸载限于清单和内容均未变化的托管版本，不移除系统工具或工程文件。
 
-旧版代理可能把无法识别的 Java 包报告为架构错误。先核对探测结果和清单的 CPU 架构。若一致，经该账号授权后，在服务器上备份原有代理，验证同版 Linux 代理的来源、摘要和权限，再原子更新 `~/.local/bin/forge-remote-agent`。重新连接索引服务并探测。安装器和工具部署均不替换远端代理。卸载托管 JDT LS 时，配套 JDK 一同移除。删除 Windows 端安装不会自动删除服务器上的工具。
+旧版代理可能把无法识别的 Java 包报告为架构错误。先核对探测结果和清单的 CPU 架构。0.14.3 可按 Ctrl+Shift+I 检查环境，另行确认后把当前构建的配套代理装入 `~/.local/share/forgeterm/agents/<SHA256>`，不替换原代理。卸载托管 JDT LS 时，配套 JDK 一同移除。删除 Windows 端安装不会自动删除服务器上的工具。
 
 可用上文的解包模式验证选择行为。在独立空目录中省略 `/COMPONENTS` 时，基础版应有七个文件，附带 ConPTY 时为十一个。验证可选工具时，向 `verify.ps1` 传入与构建时相同的工具目录参数。脚本会选择对应组件，复核解包后的清单和所有文件，逐项输出 `verified_tool_manifest`。
 
@@ -151,4 +158,4 @@ clangd 和 ctags 的顶层 SHA-256 对应 `bin/<name>` 原始内容。Java 合�
 
 指定 `-SmokeTest` 时还会用隔离的配置目录运行解包后的 `ForgeTerm.exe --smoke-test`，需要 Windows 图形会话。测试结束后脚本核对清理路径及目录树，确认无重解析点才删除本次创建的临时子目录。
 
-解包模式要求静默执行并明确指定本地空目录，跳过运行库检测、安装登记、快捷方式、卸载器和自动启动。请在独立 Windows 测试环境另行核对旧版升级时的目录页、原位静默升级、双版本并存、第三目录拒绝，以及卸载一份后另一份仍可启动和升级。
+解包模式要求静默执行并明确指定本地空目录，跳过运行库检测、安装登记、快捷方式、卸载器和自动启动。`verify.ps1` 附加 `/VERIFYRUNTIME=1`，只由安装器重新校验内嵌的微软离线安装程序并在日志记录 `Verified bundled VC_redist.x64.exe`，不运行它。请在独立 Windows 测试环境另行核对真实缺少运行库时的自动安装、取消、失败、重启提示，以及旧版升级时的目录页、原位静默升级、双版本并存、第三目录拒绝，以及卸载一份后另一份仍可启动和升级。

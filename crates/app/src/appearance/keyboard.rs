@@ -10,6 +10,8 @@ fn next_page(current: usize, back: bool) -> usize {
 impl Workspace {
     pub(crate) fn focus_settings_search(&mut self, cx: &mut Context<Self>) {
         self.appearance.recording = None;
+        self.appearance.font_editor = None;
+        self.appearance.color_editor = None;
         self.appearance.search_focused = true;
         self.marked.clear();
         cx.notify();
@@ -49,6 +51,41 @@ impl Workspace {
             }
         } else if ctrl && k == "f" {
             self.focus_settings_search(cx);
+        } else if self.appearance.font_editor.is_some() || self.appearance.color_editor.is_some() {
+            match k {
+                "escape" => self.style_choice(
+                    if self.appearance.font_editor.is_some() {
+                        Choice::FontCancel
+                    } else {
+                        Choice::SelectionCancel
+                    },
+                    cx,
+                ),
+                "enter" => {
+                    let choice = if let Some(editor) = self.appearance.font_editor {
+                        Choice::FontCommit(editor)
+                    } else if let Some(part) = self.appearance.color_editor {
+                        Choice::SelectionCommit(part)
+                    } else {
+                        unreachable!()
+                    };
+                    self.style_choice(choice, cx);
+                }
+                "backspace" => {
+                    if let Some(prompt) = &mut self.prompt {
+                        prompt.value.pop();
+                    }
+                }
+                "v" if ctrl => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+                        && let Some(prompt) = &mut self.prompt
+                        && prompt.value.len().saturating_add(text.len()) <= 1024
+                    {
+                        prompt.value.push_str(&text);
+                    }
+                }
+                _ => return,
+            }
         } else if k == "escape" {
             if !event.is_held {
                 self.close_settings(cx);

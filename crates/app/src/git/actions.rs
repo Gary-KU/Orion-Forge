@@ -3,6 +3,9 @@ use super::*;
 #[derive(Clone)]
 pub(crate) enum Op {
     Open,
+    InspectLink,
+    CancelInspect,
+    RevokeLink,
     Status,
     IncludeUntracked,
     Refresh,
@@ -25,7 +28,7 @@ pub(super) fn reference_command(sha: &str) -> Option<String> {
 }
 
 impl Workspace {
-    fn git_source(&self) -> Option<Source> {
+    pub(super) fn git_source(&self) -> Option<Source> {
         match self.tabs.get(self.active).map(|t| &t.content) {
             Some(Content::Graph(g)) => g.check(self).then(|| g.source.clone()),
             Some(Content::Shell(sh)) if sh.reconnect.is_some() || sh.desk.is_some() => {
@@ -145,6 +148,15 @@ impl Workspace {
         }
     }
     pub(crate) fn sync_git(&mut self, cx: &mut Context<Self>) {
+        for tab in &mut self.tabs {
+            if let Content::Shell(sh) = &mut tab.content
+                && let Some(d) = sh.desk.as_mut()
+                && let Some(grant) = &d.git_link
+                && (sh.term.exited() || !grant.current(d))
+            {
+                d.git_link = None;
+            }
+        }
         self.sync_ssh_graph(cx);
         for t in &self.tabs {
             if let Content::Graph(g) = &t.content {
@@ -206,6 +218,11 @@ impl Workspace {
                 });
                 self.tabs.len() - 1
             });
+        if let Content::Graph(old) = &self.tabs[index].content
+            && !Rc::ptr_eq(old, g)
+        {
+            old.revoke(REVOKED);
+        }
         self.tabs[index].content = Content::Graph(g.clone());
         self.select(index);
         self.reveal_section(Section::Git);
@@ -232,6 +249,7 @@ impl Workspace {
         self.git_tab(&g);
         {
             let mut m = g.model.borrow_mut();
+            m.review_on_open = g.remote();
             m.waiting_history = history && discovering;
             m.path = if history { file } else { None };
             m.search.clear();
@@ -303,6 +321,7 @@ impl Workspace {
                     pos.saturating_sub(1)
                 };
                 m.scroll.scroll_to_item(target, ScrollStrategy::Center);
+                self.show_git_bars(&m.scroll, cx);
                 Op::Select(m.rows[target].0.sha.clone())
             }
             _ => return false,
@@ -314,19 +333,36 @@ impl Workspace {
         if self.prompt.is_some() || self.picker.is_some() || self.welcome.is_some() {
             return;
         }
-        if !repo.check(self) || !self.git_source().is_some_and(|src| src.same(&repo.source)) {
+        if !self.git_current(repo) {
             self.status = REVOKED.into();
             cx.notify();
             return;
         }
         match op {
+            Op::InspectLink => self.inspect_git_link(repo, true, cx),
+            Op::CancelInspect => repo.model.borrow_mut().inspection.cancel(),
+            Op::RevokeLink => self.revoke_git_link(repo, cx),
             Op::Open => {
+                if let Some(root) = repo.model.borrow().suggested_root.clone()
+                    && self.prompt_git_repository_root(repo, root, cx)
+                {
+                    return;
+                }
                 self.git_tab(repo);
-                if repo.model.borrow().rows.is_empty() {
+                if repo.model.borrow().blocked {
+                    self.inspect_git_link(repo, true, cx);
+                } else if repo.model.borrow().rows.is_empty() {
+                    repo.model.borrow_mut().review_on_open = repo.remote();
                     repo.reload(cx);
                 }
             }
-            Op::Status => repo.request(Query::Status, cx),
+            Op::Status => {
+                let retry_graph = repo.model.borrow().blocked && self.active_git().is_some();
+                repo.request(Query::Status, cx);
+                if retry_graph {
+                    repo.reload(cx);
+                }
+            }
             Op::IncludeUntracked => {
                 let tracked = repo.model.borrow().tracked_only;
                 repo.model.borrow_mut().tracked_only = !tracked;
@@ -435,7 +471,8 @@ impl Workspace {
             }
             Op::Hunk(next) => {
                 if let Some(p) = repo.model.borrow_mut().patch.as_mut() {
-                    p.jump(next)
+                    p.jump(next);
+                    self.show_git_bars(&p.scroll, cx);
                 }
             }
         }

@@ -594,6 +594,52 @@ fn interactive_host_confirm_and_masked_password_auth_never_echo_secret() {
 }
 
 #[test]
+fn password_failures_keep_prompting_past_the_initial_prompt_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let known = dir.path().join("known_hosts");
+    let secret = "right-password-after-mistakes";
+    let srv = start_server(None, Some(secret));
+    record_known_host(
+        "127.0.0.1",
+        srv.port,
+        srv.state.host_key.public_key(),
+        std::slice::from_ref(&known),
+    )
+    .unwrap();
+    let dest = format!("dev@127.0.0.1:{}", srv.port);
+    let mut cfg = test_config(dest, srv.port, Vec::new(), known, StrictHostKey::Yes);
+    cfg.password_prompts = 2;
+    let mut term = connect_terminal(cfg, (100, 24)).unwrap();
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            screen_text(&term).contains("password:")
+        }),
+        "expected initial password prompt"
+    );
+    for attempt in 1..=4 {
+        assert!(term.send(b"wrong-password\r"));
+        assert!(
+            wait_for(Duration::from_secs(5), || {
+                screen_text(&term).matches("Permission denied").count() >= attempt
+                    && screen_text(&term).contains("password:")
+            }),
+            "expected retry prompt after failure {attempt}, got: {}",
+            screen_text(&term)
+        );
+    }
+    assert!(term.send(format!("{secret}\r").as_bytes()));
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            term.working_directory().as_deref() == Some("/home/dev/sdk")
+                && screen_text(&term).contains("READY$")
+        }),
+        "expected success after more than the configured initial prompts: {}",
+        screen_text(&term)
+    );
+    assert!(!screen_text(&term).contains(secret));
+}
+
+#[test]
 fn single_tcp_multiplexes_pty_vt_burst_sftp_and_remote_agent() {
     let dir = tempfile::tempdir().unwrap();
     let known = dir.path().join("known_hosts");

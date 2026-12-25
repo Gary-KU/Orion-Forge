@@ -6,7 +6,8 @@ mod smoke;
 // Only work items with a new explicit grant can reach deployment. The
 // manifest is pinned across the dialog and verified again before any SSH.
 enum Work {
-    Deploy(Bundle),
+    InstallAgent,
+    Deploy(Bundle, Arc<AtomicU64>),
     Remove(Tool, String),
     Query(Query),
     Definition(
@@ -18,7 +19,7 @@ enum Work {
 }
 enum Output {
     Changed { note: &'static str, reprobe: bool },
-    Probed(Catalog, String),
+    Probed(Option<bootstrap::Check>, Result<(Catalog, String), String>),
     Indexed(String, String),
     Hits(Matches),
     Rename(rpc::RenamePlan),
@@ -41,9 +42,83 @@ fn local_catalog(report: Box<Report>) -> (Catalog, String) {
     }
     (Catalog { report, bundles }, warnings.join(" · "))
 }
+// This endpoint can identify a login without manufacturing a project root.
+// Only a verified ProjectRoot ever reaches the source-query pipe.
+struct Endpoint {
+    host: String,
+    root: Option<ProjectRoot>,
+    agent: Option<bootstrap::Check>,
+}
+impl Endpoint {
+    fn login(&self) -> Result<&str, String> {
+        self.root
+            .as_ref()
+            .map(ProjectRoot::login)
+            .or_else(|| {
+                self.agent
+                    .as_ref()
+                    .filter(|a| a.for_host(&self.host) && a.installed.is_some())
+                    .map(|a| a.home.as_str())
+            })
+            .ok_or_else(|| "请先检查配套代理".into())
+    }
+    fn probe(
+        &self,
+        client: &mut Client,
+        paths: &Paths,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Output, String> {
+        let mut warning = String::new();
+        let agent = if bootstrap::digest().is_some()
+            && forge_remote::native_ssh::has_live_mux(&self.host)
+        {
+            let a = bootstrap::probe(&self.host)?;
+            if self.root.as_ref().is_some_and(|r| r.login() != a.home) {
+                return Err("SSH 账号与项目登录目录不符，请重新连接".into());
+            }
+            Some(a)
+        } else {
+            warning = "未启用配套代理部署，请使用含 Linux 代理的客户端及内置 SSH 连接。".into();
+            None
+        };
+        if cancel() {
+            return Err("已取消".into());
+        }
+        let paired = agent.as_ref().is_some_and(|a| a.installed.is_some());
+        let result = if let Some(root) = &self.root {
+            let action = if paired {
+                Query::ProbeProject
+            } else {
+                Query::Probe
+            };
+            client
+                .request(root, paths, action, cancel)
+                .and_then(|reply| match reply {
+                    ResultSet::Probe(report) => Ok(report),
+                    _ => Err("工具探测响应不匹配".into()),
+                })
+        } else if let Some(a) = agent.as_ref().filter(|_| paired) {
+            install::probe_account(&self.host, &a.home)
+        } else if agent.is_some() {
+            Err("未部署配套代理。请先确认部署，再检查账号工具。".into())
+        } else {
+            return Err(warning);
+        };
+        let tools = result.and_then(|report| {
+            if paired && agent.as_ref().is_some_and(|a| a.arch != report.arch) {
+                return Err("探测架构不一致，请重新连接 SSH".into());
+            }
+            let (catalog, detail) = local_catalog(report);
+            warning.push_str(&detail);
+            Ok((catalog, warning))
+        });
+        Ok(Output::Probed(agent, tools))
+    }
+}
+
 fn execute(
     client: Arc<Mutex<Client>>,
-    root: ProjectRoot,
+    endpoint: Endpoint,
     paths: Paths,
     work: Work,
     cancel: impl Fn() -> bool,
@@ -55,9 +130,25 @@ fn execute(
         return Err("索引已取消".into());
     }
     let query = match work {
-        Work::Deploy(b) => {
+        Work::Query(Query::Probe) => return endpoint.probe(&mut client, &paths, cancel),
+        Work::InstallAgent => {
             client.reset();
-            install::deploy(&root, &b)?;
+            let check = endpoint
+                .agent
+                .as_ref()
+                .filter(|c| c.for_host(&endpoint.host))
+                .ok_or("请重新检查代理")?;
+            check.install()?;
+            return Ok(Output::Changed {
+                note: "配套代理已部署，原代理不变。请重新检查",
+                reprobe: true,
+            });
+        }
+        Work::Deploy(b, progress) => {
+            client.reset();
+            install::deploy_account(&endpoint.host, endpoint.login()?, &b, |n| {
+                progress.store(n, Ordering::Relaxed)
+            })?;
             return Ok(Output::Changed {
                 note: "部署与版本自检通过，请重新探测",
                 reprobe: true,
@@ -65,10 +156,10 @@ fn execute(
         }
         Work::Remove(t, v) => {
             client.reset();
-            install::uninstall(&root, t.name(), &v)?;
+            install::uninstall_account(&endpoint.host, endpoint.login()?, t.name(), &v)?;
             return Ok(Output::Changed {
                 note: "已卸载托管版本，请重新探测",
-                reprobe: false,
+                reprobe: true,
             });
         }
         Work::Definition(file, symbol, input, operation) => {
@@ -94,15 +185,28 @@ fn execute(
     } else {
         String::new()
     };
-    match client.request(&root, &paths, query, cancel)? {
-        ResultSet::Probe(report) => {
-            let (catalog, warning) = local_catalog(report);
-            Ok(Output::Probed(catalog, warning))
+    let root = endpoint.root.ok_or("未确认项目目录，不能查询代码")?;
+    let response = client.request(&root, &paths, query, cancel).map_err(|error| {
+        if error.starts_with("索引代理不可用")
+            && endpoint
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.for_host(&endpoint.host) && a.installed.is_none())
+        {
+            "当前账号尚未部署配套工具代理。请按 Ctrl+Shift+I 打开「远端开发工具」，点击「部署代理…」并完成确认后重新检查；不会替换原代理 ~/.local/bin/forge-remote-agent".into()
+        } else {
+            error
         }
+    })?;
+    match response {
         ResultSet::Built(summary) => Ok(Output::Indexed(module, summary)),
         ResultSet::Matches(hits) => Ok(Output::Hits(hits)),
         ResultSet::Rename(plan) => Ok(Output::Rename(plan)),
-        ResultSet::Git(_) | ResultSet::GitAt { .. } => Err("索引服务返回了不匹配的响应".into()),
+        ResultSet::Probe(_)
+        | ResultSet::TextSearch(_)
+        | ResultSet::Git(_)
+        | ResultSet::GitLink(_)
+        | ResultSet::GitAt { .. } => Err("索引服务返回了不匹配的响应".into()),
     }
 }
 
@@ -134,7 +238,9 @@ impl Workspace {
         // The welcome flow also probes tools, but it never opened Settings.
         // Keep its confirmation over the workspace and leave focus there.
         let setup = !req.op.lookup();
-        if req.settings() {
+        if req.tools() {
+            self.ask(Mode::DevTools);
+        } else if req.settings() {
             self.ask(Mode::Appearance);
         }
         if let Err(e) = self.start_index(req, value, setup, cx) {
@@ -150,6 +256,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         const STALE: &str = "原 SSH 会话、项目或文档已变化，未发送";
+        let changing = req.changes_tools();
+        if req.requires_click() && !req.approval.fresh() {
+            return Err("确认已过期，未发送。请重新检查后再操作".into());
+        }
         let key = req.binding;
         if !key.valid(self) || self.is_publishing() || self.tool_change {
             return Err(STALE.into());
@@ -157,16 +267,18 @@ impl Workspace {
         let i = key.locate(self).ok_or(STALE)?;
         let definition = matches!(req.op, Op::Definition | Op::Declaration);
         let build = matches!(req.op, Op::Build);
-        let changing = matches!(req.op, Op::Deploy(_) | Op::Remove(..));
         let state = &mut self.tabs[i].desk_mut().ok_or(STALE)?.index;
         if state.busy.is_some() {
             return Err("请等待当前操作结束".into());
         }
-        if state.project.get_or_insert_with(|| key.root.clone()) != &key.root
+        if (key.root.is_none() && !req.op.account())
+            || (state.project.is_some() && state.project != key.root)
+            || (changing && state.agent != req.agent)
             || (req.authorized && req.op.lookup() && !state.authorized(&key.owner))
         {
             return Err(STALE.into());
         }
+        state.project.clone_from(&key.root);
         if matches!(req.op, Op::ApplyRename) {
             let plan = req.rename.filter(|_| req.authorized).ok_or(STALE)?;
             let Content::Code(editor) = &mut self.tabs[self.active].content else {
@@ -203,12 +315,45 @@ impl Workspace {
         }
         let client = state.client.clone();
         let paths = state.paths.clone();
-        let root = key.root.clone();
+        let endpoint = Endpoint {
+            host: key.host.clone(),
+            root: key.root.clone(),
+            agent: req.agent,
+        };
         let (label, work) = match req.op {
-            Op::Probe => ("正在探测工具", Work::Query(Query::Probe)),
+            Op::Probe => {
+                state.agent = None;
+                state.catalog = None;
+                ("正在探测工具", Work::Query(Query::Probe))
+            }
+            Op::InstallAgent => ("正在部署配套代理", Work::InstallAgent),
             Op::Deploy(t) => {
                 let b = req.package.filter(|b| b.name == t.name()).ok_or(STALE)?;
-                ("正在校验并部署", Work::Deploy(b))
+                let progress = Arc::new(AtomicU64::new(u64::MAX));
+                state.transfer = Some((progress.clone(), b.bytes()));
+                let weak = Arc::downgrade(&progress);
+                cx.spawn(async move |this, cx| {
+                    let mut last = u64::MAX;
+                    loop {
+                        gpui::Timer::after(Duration::from_millis(150)).await;
+                        let Some(p) = weak.upgrade() else { break };
+                        let n = p.load(Ordering::Relaxed);
+                        if n != last
+                            && this
+                                .update(cx, |s, cx| {
+                                    if s.dev_tools_open() || s.appearance_open() {
+                                        cx.notify();
+                                    }
+                                })
+                                .is_err()
+                        {
+                            break;
+                        }
+                        last = n;
+                    }
+                })
+                .detach();
+                ("正在校验并部署", Work::Deploy(b, progress))
             }
             Op::Remove(t, _) => ("正在卸载托管版本", Work::Remove(t, req.version)),
             Op::Build => {
@@ -278,7 +423,7 @@ impl Workspace {
         };
         let guard = ticket.clone();
         let job = cx.background_executor().spawn(async move {
-            execute(client, root, paths, work, || {
+            execute(client, endpoint, paths, work, || {
                 cancel.load(Ordering::Acquire)
                     || guard.as_ref().is_some_and(|t| t.upgrade().is_none())
             })
@@ -299,6 +444,7 @@ impl Workspace {
                         }) {
                             d.index.busy = None;
                             d.index.cancel = None;
+                            d.index.transfer = None;
                             if changing {
                                 d.index.catalog = None;
                                 d.index.source = None;
@@ -328,7 +474,7 @@ impl Workspace {
             self.index_status(
                 format!(
                     "{} · {}",
-                    key.root.host(),
+                    key.host,
                     match result {
                         Ok(Output::Changed { note, .. }) => note.to_owned(),
                         Err(e) => e,
@@ -351,11 +497,13 @@ impl Workspace {
             && !self.tool_change
             && !self.is_publishing()
             && (self.prompt.is_none()
+                || self.dev_tools_open()
                 || (self.appearance.page == 5
                     && matches!(
                         self.prompt.as_ref().map(|p| &p.mode),
                         Some(Mode::Appearance)
                     )));
+        let keep_offer = follow_up && (self.dev_tools_open() || self.appearance_open());
         let Some(d) = self.tabs[i].desk_mut() else {
             return;
         };
@@ -380,12 +528,24 @@ impl Workspace {
                 }
                 note.to_owned()
             }
-            Ok(Output::Probed(catalog, warning)) => {
-                let mut detail = warning;
+            Ok(Output::Probed(agent, result)) => {
+                // A late probe must not reserve an idle SSH exec channel
+                // after the user closed the panel or switched owners.
+                state.agent = agent.filter(|a| keep_offer || !a.can_install());
+                let (catalog, mut detail) = match result {
+                    Ok(data) => data,
+                    Err(e) => {
+                        if visible {
+                            self.index_status(e, true);
+                        }
+                        return;
+                    }
+                };
                 let mut offer = None;
                 for (bit, tool) in [
                     (crate::welcome::kits::CLANG, Tool::Clangd),
                     (crate::welcome::kits::JAVA, Tool::Jdtls),
+                    (crate::welcome::kits::CTAGS, Tool::Ctags),
                 ] {
                     // A probe may finish while a different tab is selected.
                     // Cache its report, but keep pending offers for a new probe.
@@ -428,7 +588,11 @@ impl Workspace {
                 if !detail.is_empty() {
                     detail
                 } else {
-                    "已核对当前项目工具，路径仅在本会话生效".into()
+                    if key.root.is_some() {
+                        "已检查工具和项目配置。查询代码仍需单独授权。".into()
+                    } else {
+                        "已检查账号工具路径，未读取项目或启动语言服务。".into()
+                    }
                 }
             }
             Ok(Output::Indexed(module, summary)) => {
@@ -450,7 +614,7 @@ impl Workspace {
                 let Some(file) = editor
                     .origin
                     .remote()
-                    .and_then(|f| relative(&key.root, &f.path))
+                    .and_then(|f| relative(key.root.as_ref()?, &f.path))
                 else {
                     return;
                 };
@@ -465,8 +629,11 @@ impl Workspace {
                 let value = rename_preview(&text, &plan);
                 self.prompt = Some(Prompt {
                     mode: Mode::Index(Box::new(Request {
+                        approval: Approval::new(),
                         op: Op::ApplyRename,
                         return_settings: false,
+                        return_tools: false,
+                        agent: None,
                         authorized: true,
                         file: file.into(),
                         symbol: plan.old.clone(),

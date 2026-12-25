@@ -560,7 +560,11 @@ async fn authenticate_session(
     }
 
     if cfg.allow_password {
-        for attempt in 0..cfg.password_prompts {
+        // Match the interactive ssh experience: a wrong password is not a
+        // reason to tear down the terminal. Keep prompting until the password
+        // succeeds or the user presses Ctrl+C (handled by prompt_line).
+        let mut attempt = 0usize;
+        loop {
             if attempt > 0 {
                 output.feed_local(b"Permission denied, please try again.\r\n");
             }
@@ -574,6 +578,7 @@ async fn authenticate_session(
             if matches!(auth_res, AuthResult::Success) {
                 return Ok(());
             }
+            attempt = attempt.saturating_add(1);
         }
     }
 

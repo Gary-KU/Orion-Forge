@@ -2,6 +2,98 @@ use super::*;
 use crate::git::{Query, Reply};
 
 #[test]
+fn mounted_search_pins_a_relative_folder_and_a_separate_read_pipe() {
+    let search = |dir: &str| Action::TextSearch {
+        dir: dir.into(),
+        query: "device_id".into(),
+    };
+    let mut req = Request {
+        version: VERSION,
+        id: 1,
+        scope: Scope {
+            root: "/mnt/storage/kernel".into(),
+            login: "/home/user".into(),
+            paths: Paths::default(),
+        },
+        action: search("drivers"),
+    };
+    assert!(search("").valid() && req.action.valid_in(&req.scope));
+    for bad in [
+        "/etc",
+        "../other",
+        "drivers/..",
+        "drivers/.git",
+        "a//b",
+        "./",
+        "x\\y",
+    ] {
+        assert!(!search(bad).valid());
+    }
+    let mut bound = None;
+    assert!(req.bind(&mut bound));
+    for other in [
+        Action::Probe,
+        Action::Build("drivers".into()),
+        Action::Git(Query::Status),
+    ] {
+        req.action = other;
+        assert!(!req.bind(&mut bound));
+    }
+    let reply = |path: &str| {
+        ResultSet::TextSearch(crate::Report {
+            partial: false,
+            hits: vec![crate::Hit {
+                path: path.into(),
+                line: 4,
+                preview: "device_id".into(),
+            }],
+        })
+    };
+    for dir in ["", "drivers"] {
+        assert!(valid_reply(&search(dir), &reply("board.c")));
+        for bad in ["/etc/passwd", "../other", ".git/config", "x/./y", "a//b"] {
+            assert!(!valid_reply(&search(dir), &reply(bad)));
+        }
+        req.scope.paths.clangd = "/usr/bin/clangd".into();
+        assert!(!search(dir).valid_in(&req.scope));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mounted_scan_excludes_links_ignored_and_private_files() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("work");
+    let board = root.join("drivers");
+    fs::create_dir_all(&board).unwrap();
+    fs::write(root.join(".gitignore"), "drivers/skip.c\n").unwrap();
+    fs::write(root.join("top.c"), "needle").unwrap();
+    fs::write(board.join("ok.c"), "\nneedle").unwrap();
+    fs::write(board.join("skip.c"), "needle").unwrap();
+    fs::write(
+        board.join("private.c"),
+        "needle\n-----BEGIN PRIVATE KEY-----",
+    )
+    .unwrap();
+    fs::write(base.join("outside"), "needle").unwrap();
+    symlink(base.join("outside"), board.join("link.c")).unwrap();
+    fs::hard_link(base.join("outside"), board.join("hard.c")).unwrap();
+    let run = |dir| {
+        crate::scan::project(&root, dir, "needle", || false)
+            .ok()
+            .unwrap()
+    };
+    let report = run("drivers");
+    assert!(report.partial && report.hits.len() == 1);
+    assert_eq!(report.hits[0].path, "ok.c");
+    assert_eq!(report.hits[0].line, 2);
+    assert_eq!(run("").hits.len(), 2);
+    assert!(crate::scan::project(&root, "drivers", "needle", || true).is_err());
+}
+
+#[test]
 fn git_rpc_pins_read_only_action_and_physical_scope() {
     let mut req = Request {
         version: VERSION,
@@ -237,6 +329,65 @@ fn picker_only_accepts_bounded_relative_source_locations() {
         },
         &good
     ));
+}
+
+#[test]
+fn external_git_rpc_is_git_only_and_validates_both_scope_and_reply() {
+    let mut scope = Scope {
+        root: "/mnt/storage/user/RK356x/AN14/operation/android".into(),
+        login: "/home/user".into(),
+        paths: Paths::default(),
+    };
+    let cwd = "kernel-6.1/drivers";
+    let inspect = Action::GitInspect { cwd: cwd.into() };
+    let link: crate::git::External = serde_json::from_value(serde_json::json!({
+        "repo": "kernel-6.1", "root": scope.root, "login": scope.login,
+        "metadata": "/mnt/storage/user/RK356x/AN14/operation/.allgitrepositories/android-kernel-6.1.git"
+    }))
+    .unwrap();
+    assert!(valid_reply(&inspect, &ResultSet::GitLink(link.clone())));
+    assert!(link.valid_for(&inspection("kernel-6.1/drivers/net")));
+    assert!(!link.valid_for(&inspection("kernel-6.10/drivers")));
+    let mut pinned = link.clone();
+    pinned.pin_host("dev@one");
+    assert!(!pinned.clone().take_host("dev@two"));
+    assert!(pinned.take_host("dev@one"));
+    assert_eq!(pinned, link);
+    let query = Action::GitWithLink {
+        target: inspection(cwd),
+        query: Query::Log {
+            reference: None,
+            path: None,
+            skip: 0,
+            limit: 1,
+        },
+        link: link.clone(),
+    };
+    let result = |repo: &str| ResultSet::GitAt {
+        repo: repo.into(),
+        reply: Reply::Log(vec![]),
+    };
+    assert!(valid_reply(&query, &result("kernel-6.1")));
+    assert!(!valid_reply(&query, &result("")));
+    assert!(!valid_reply(&inspect, &result("kernel-6.1")));
+    for action in [&inspect, &query] {
+        assert!(action.git_only() && action.valid_in(&scope));
+        scope.paths.clangd = "/usr/bin/clangd".into();
+        assert!(!action.valid_in(&scope));
+        scope.paths = Paths::default();
+    }
+    scope.root.push_str("/other");
+    assert!(!query.valid_in(&scope));
+    for path in [
+        "/.allgitrepositories/foo.git",
+        "/mnt/storage/user2/.allgitrepositories/foo.git",
+        "/mnt/storage/.allgitrepositories/../foo.git",
+        "/mnt/storage/.allgitrepositories/foo\u{202e}.git",
+    ] {
+        let mut forged = link.clone();
+        forged.metadata = path.into();
+        assert!(!valid_reply(&inspect, &ResultSet::GitLink(forged)));
+    }
 }
 
 #[test]

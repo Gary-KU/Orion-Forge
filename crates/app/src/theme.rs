@@ -439,7 +439,45 @@ pub(crate) fn ratio(a: u32, b: u32) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+fn mix(a: u32, b: u32, weight: u32) -> u32 {
+    let channel = |shift: u32| {
+        let a = (a >> shift) & 255;
+        let b = (b >> shift) & 255;
+        ((a * (256 - weight) + b * weight + 128) >> 8) << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
+
 impl Palette {
+    /// Resolve editor selection ink and background from an optional custom pair.
+    pub fn selection_colors(self, custom: crate::appearance::SelectionColors) -> (u32, u32) {
+        let tint = |weight| mix(self.canvas, self.accent, weight);
+        let (mut low, mut high) = (0, 256);
+        while high - low > 1 {
+            let middle = (low + high) / 2;
+            if ratio(tint(middle), self.canvas) < 3. {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        let bg = custom.bg.unwrap_or_else(|| tint(high));
+        let fg = custom.fg.unwrap_or_else(|| {
+            if ratio(self.primary, bg) >= 4.5 {
+                self.primary
+            } else {
+                let dark = 0x191817;
+                let light = 0xf8f7f4;
+                if ratio(dark, bg) >= ratio(light, bg) {
+                    dark
+                } else {
+                    light
+                }
+            }
+        });
+        (fg, bg)
+    }
+
     pub fn terminal(self) -> forge_terminal::Palette {
         forge_terminal::Palette {
             foreground: self.primary,

@@ -1,4 +1,4 @@
-//! Read v1 through v3 as migration sources. Write v4 only when preferences change.
+//! Read v1 through v5 as migration sources. Write v6 only when preferences change.
 //! A damaged newer generation must never fall back to an older file.
 use super::{Face, Options, Typography, layout};
 use crate::ambience;
@@ -10,7 +10,9 @@ use std::{
 const OLD: &str = "workbench-v1";
 const V2: &str = "workbench-v2";
 const V3: &str = "workbench-v3";
-const FILE: &str = "workbench-v4";
+const V4: &str = "workbench-v4";
+const V5: &str = "workbench-v5";
+const FILE: &str = "workbench-v6";
 const INVALID: &str = "工作区偏好无效或版本不兼容，已保留原文件";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,6 +20,8 @@ enum Version {
     V2,
     V3,
     V4,
+    V5,
+    V6,
 }
 
 impl Version {
@@ -26,6 +30,8 @@ impl Version {
             Self::V2 => "ForgeTerm/Workbench/2",
             Self::V3 => "ForgeTerm/Workbench/3",
             Self::V4 => "ForgeTerm/Workbench/4",
+            Self::V5 => "ForgeTerm/Workbench/5",
+            Self::V6 => "ForgeTerm/Workbench/6",
         }
     }
 }
@@ -117,6 +123,7 @@ fn fields<'a, const N: usize>(
 fn face([family, size, height]: [&str; 3]) -> Result<Face, String> {
     let face = Face {
         family: number(family)?,
+        custom: None,
         size: number(size)?,
         height: number(height)?,
     };
@@ -128,7 +135,7 @@ fn face([family, size, height]: [&str; 3]) -> Result<Face, String> {
 
 impl Options {
     fn encode(self) -> String {
-        self.encode_version(Version::V4)
+        self.encode_version(Version::V6)
     }
     fn encode_version(self, version: Version) -> String {
         let flags: String = self
@@ -175,18 +182,34 @@ impl Options {
                 "indent-auto\t0\n"
             });
         }
-        if version == Version::V4 {
+        if matches!(version, Version::V4 | Version::V5 | Version::V6) {
             record.push_str(if self.rich_motion {
                 "rich-motion\t1\n"
             } else {
                 "rich-motion\t0\n"
             });
         }
+        if matches!(version, Version::V5 | Version::V6) {
+            let hex = |v: Option<u32>| v.map_or_else(|| "-".to_owned(), |c| format!("{c:06X}"));
+            record.push_str(&format!(
+                "terminal-custom\t{}\neditor-custom\t{}\nselection-bg\t{}\nselection-fg\t{}\n",
+                t.custom.unwrap_or("-"),
+                e.custom.unwrap_or("-"),
+                hex(self.selection.bg),
+                hex(self.selection.fg),
+            ));
+            if version == Version::V6 {
+                record.push_str(&format!(
+                    "terminal-numbers\t{}\n",
+                    u8::from(self.terminal_numbers),
+                ));
+            }
+        }
         record
     }
 
     fn decode_record(bytes: &[u8], version: Version) -> Result<Self, String> {
-        if bytes.len() > 512 {
+        if bytes.len() > 1024 {
             return Err(INVALID.into());
         }
         let data = std::str::from_utf8(bytes).map_err(|_| INVALID)?;
@@ -226,9 +249,43 @@ impl Options {
             let [automatic] = fields(&mut lines, "indent-auto")?;
             flag(automatic)?
         };
-        if version == Version::V4 {
+        if matches!(version, Version::V4 | Version::V5 | Version::V6) {
             let [rich] = fields(&mut lines, "rich-motion")?;
             prefs.rich_motion = flag(rich)?;
+        }
+        if matches!(version, Version::V5 | Version::V6) {
+            let name = |raw: &str| -> Result<Option<&'static str>, String> {
+                if raw == "-" {
+                    Ok(None)
+                } else {
+                    Face::custom_font(raw)
+                        .map(Some)
+                        .map_err(|_| INVALID.to_owned())
+                }
+            };
+            let [terminal] = fields(&mut lines, "terminal-custom")?;
+            let [editor] = fields(&mut lines, "editor-custom")?;
+            let [bg] = fields(&mut lines, "selection-bg")?;
+            let [fg] = fields(&mut lines, "selection-fg")?;
+            prefs.ty.terminal.custom = name(terminal)?;
+            prefs.ty.editor.custom = name(editor)?;
+            let color = |raw: &str| -> Result<Option<u32>, String> {
+                if raw == "-" {
+                    Ok(None)
+                } else {
+                    crate::appearance::hex_color(raw)
+                        .map(Some)
+                        .map_err(|_| INVALID.to_owned())
+                }
+            };
+            prefs.selection = crate::appearance::SelectionColors {
+                bg: color(bg)?,
+                fg: color(fg)?,
+            };
+            if version == Version::V6 {
+                let [terminal_numbers] = fields(&mut lines, "terminal-numbers")?;
+                prefs.terminal_numbers = flag(terminal_numbers)?;
+            }
         }
         if (prefs.rich_motion && prefs.reduce_motion)
             || prefs.shell > 4
@@ -244,10 +301,15 @@ impl Options {
 
     fn load_at(dir: &Path) -> Result<(Self, Option<Vec<u8>>), String> {
         if let Some(bytes) = read(dir, FILE)? {
-            let value = Self::decode_record(&bytes, Version::V4)?;
+            let value = Self::decode_record(&bytes, Version::V6)?;
             return Ok((value, Some(bytes)));
         }
-        for (name, version) in [(V3, Version::V3), (V2, Version::V2)] {
+        for (name, version) in [
+            (V5, Version::V5),
+            (V4, Version::V4),
+            (V3, Version::V3),
+            (V2, Version::V2),
+        ] {
             if let Some(bytes) = read(dir, name)? {
                 return Ok((Self::decode_record(&bytes, version)?, None));
             }
@@ -292,7 +354,7 @@ impl Options {
             return Err("其他窗口已更改工作区偏好，已保留磁盘设置，请重新打开程序".into());
         }
         let bytes = self.encode();
-        Self::decode_record(bytes.as_bytes(), Version::V4)?;
+        Self::decode_record(bytes.as_bytes(), Version::V6)?;
         layout::commit(dir, FILE, before.as_deref(), bytes.as_bytes())?;
         Ok(self)
     }
@@ -390,11 +452,13 @@ mod tests {
                         numbers: false,
                         terminal: Face {
                             family: 1,
+                            custom: None,
                             size: 10,
                             height: 12,
                         },
                         editor: Face {
                             family: 3,
+                            custom: None,
                             size: 30,
                             height: 48,
                         },
@@ -402,14 +466,14 @@ mod tests {
                     ..Options::default()
                 };
                 assert_eq!(
-                    Options::decode_record(prefs.encode().as_bytes(), Version::V4).unwrap(),
+                    Options::decode_record(prefs.encode().as_bytes(), Version::V6).unwrap(),
                     prefs
                 );
             }
         }
         let valid = Options::default().encode();
         for bad in [
-            valid.replace(Version::V4.magic(), "ForgeTerm/Workbench/5"),
+            valid.replace(Version::V6.magic(), "ForgeTerm/Workbench/7"),
             valid.replace("rich-motion\t0", "rich-motion\t2"),
             valid.replace("rich-motion\t0\n", ""),
             valid.replace("indent-auto\t1", "indent-auto\t2"),
@@ -418,6 +482,8 @@ mod tests {
             valid.replace("ft-tab\t0", "ft-tab\t2"),
             valid.replace("terminal\t0", "terminal\t5"),
             valid.replace("terminal-face\t1", "terminal-face\t9"),
+            valid.replace("selection-bg\t-\n", "selection-bg\tGGGGGG\n"),
+            valid.replace("terminal-custom\t-\n", "terminal-custom\t\n"),
             valid.replace("\t14\t18", "\t14\t15"),
             valid.replace("\t16\t21", "\t16\t17"),
             valid.replace("\t16\t21", "\t0\t21"),
@@ -425,7 +491,7 @@ mod tests {
             format!("{valid}extra\n"),
         ] {
             assert!(
-                Options::decode_record(bad.as_bytes(), Version::V4).is_err(),
+                Options::decode_record(bad.as_bytes(), Version::V6).is_err(),
                 "{bad}"
             );
         }
@@ -498,6 +564,7 @@ mod tests {
         for family in 0..Face::FAMILIES.len() {
             let custom = Face {
                 family: family as u8,
+                custom: None,
                 size: 17,
                 height: 22,
             };
@@ -507,11 +574,47 @@ mod tests {
                 options.ty.editor = editor;
                 let stored = options.encode();
                 assert_eq!(
-                    Options::decode_record(stored.as_bytes(), Version::V4).unwrap(),
+                    Options::decode_record(stored.as_bytes(), Version::V6).unwrap(),
                     options
                 );
             }
         }
+    }
+
+    #[test]
+    fn custom_fonts_and_selection_colors_roundtrip_and_v4_migrates() {
+        let editor_font = Face::custom_font("JetBrains Mono NL").unwrap();
+        let terminal_font = Face::custom_font("Fira Code").unwrap();
+        let mut options = Options::default();
+        options.ty.editor.custom = Some(editor_font);
+        options.ty.terminal.custom = Some(terminal_font);
+        options.selection = crate::appearance::SelectionColors {
+            bg: Some(0x123456),
+            fg: Some(0xABCDEF),
+        };
+        options.terminal_numbers = true;
+        let stored = options.encode();
+        assert!(stored.starts_with("ForgeTerm/Workbench/6\n"));
+        assert!(stored.contains("terminal-numbers\t1\n"));
+        assert_eq!(
+            Options::decode_record(stored.as_bytes(), Version::V6).unwrap(),
+            options
+        );
+
+        let mut legacy = Options::default();
+        legacy.ty.editor.family = 2;
+        let old = legacy.encode_version(Version::V4);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        fs::write(dir.join(V4), &old).unwrap();
+        let (loaded, previous) = Options::load_at(&dir).unwrap();
+        assert_eq!(loaded, legacy);
+        assert!(previous.is_none());
+        assert!(!dir.join(FILE).exists());
+        loaded.save_at(&dir, None).unwrap();
+        assert_eq!(Options::load_at(&dir).unwrap().0, legacy);
+        assert_eq!(fs::read(dir.join(V4)).unwrap(), old.as_bytes());
+        assert!(dir.join(FILE).exists());
     }
 
     #[test]
@@ -525,7 +628,7 @@ mod tests {
                 hide_figure,
                 ..Options::default()
             };
-            for (file, version) in [(V2, Version::V2), (V3, Version::V3), (FILE, Version::V4)] {
+            for (file, version) in [(V2, Version::V2), (V3, Version::V3), (FILE, Version::V6)] {
                 let path = dir.join(file);
                 let raw = prefs.encode_version(version);
                 fs::write(&path, &raw).unwrap();
@@ -641,6 +744,7 @@ mod tests {
         );
         face = Face {
             family: 3,
+            custom: None,
             size: 30,
             height: 48,
         };

@@ -3,8 +3,9 @@
 pub use forge_remote::bundle::Bundle;
 use forge_remote::{
     AgentOperation, agent_command,
-    browser::ReadSession,
+    browser::{ReadSession, validate_directory},
     bundle::{self, Manifest},
+    toolchain::{Hints, Report, Source},
 };
 use forge_tools::transport::ToolProcess;
 use serde::{Deserialize, Serialize};
@@ -20,10 +21,16 @@ mod linux;
 const UNAVAILABLE: &str = "无法连接工具管理代理，请检查主机密钥、公钥和 Linux 代理版本";
 const UNKNOWN: &str = "工具操作结果未知，请重新检查远端工具状态，不要盲目重试";
 const INVALID: &str = "工具管理请求或响应无效";
+const PROBE_FAILED: &str =
+    "账号工具探测失败，请核对非 root 登录目录及权限，旧代理请更新 ~/.local/bin/forge-remote-agent";
+const MAX_ACCOUNT_REPLY: usize = 32 * 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Request {
+    ProbeAccount {
+        login: String,
+    },
     Stage {
         login: String,
         manifest: Manifest,
@@ -41,13 +48,14 @@ impl Request {
         match self {
             Self::Stage { manifest, .. } => Some(&manifest.name),
             Self::Remove { tool, .. } => Some(tool),
-            Self::Publish(_) => None,
+            Self::ProbeAccount { .. } | Self::Publish(_) => None,
         }
     }
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Reply {
+    Account(Box<Report>),
     Ready { home: String, token: String },
     Complete,
     Failed(Fault),
@@ -159,7 +167,7 @@ fn connect(host: &str) -> Result<ToolProcess, String> {
     let spec = agent_command(host, AgentOperation::Install)?;
     if let Some(Ok(proc)) = forge_remote::native_ssh::open_exec_tool(
         host,
-        "./.local/bin/forge-remote-agent --install-stdio",
+        spec.args.last().ok_or(INVALID)?,
         Duration::from_secs(8),
     ) {
         return Ok(proc);
@@ -181,28 +189,109 @@ fn encode(s: &impl Serialize) -> io::Result<Vec<u8>> {
     Ok(frame)
 }
 fn rpc(p: &ToolProcess, req: &Request) -> Result<Reply, String> {
-    let mutating = !matches!(req, Request::Stage { .. });
-    let failure = if mutating { UNKNOWN } else { UNAVAILABLE };
+    let failure = match req {
+        Request::ProbeAccount { .. } => PROBE_FAILED,
+        Request::Stage { .. } => UNAVAILABLE,
+        Request::Publish(_) | Request::Remove { .. } => UNKNOWN,
+    };
     p.send(encode(req).map_err(|_| INVALID)?)
         .map_err(|_| failure)?;
     let response = p.recv(Duration::from_secs(120)).map_err(|_| failure)?;
+    decode(req, &response, failure)
+}
+
+fn decode(req: &Request, response: &[u8], failure: &str) -> Result<Reply, String> {
+    let limit = if matches!(req, Request::ProbeAccount { .. }) {
+        MAX_ACCOUNT_REPLY
+    } else {
+        8192
+    };
     let bytes = response
         .strip_prefix(MAGIC)
-        .filter(|s| s.len() <= 8192)
+        .filter(|s| s.len() <= limit)
         .ok_or(failure)?;
-    let reply = serde_json::from_slice(bytes).map_err(|_| failure)?;
-    match reply {
-        Reply::Failed(err) => Err(err.text(req.tool()).into()),
-        Reply::Ready { .. } if !mutating => Ok(reply),
-        Reply::Complete if mutating => Ok(reply),
+    let reply: Reply = serde_json::from_slice(bytes).map_err(|_| failure)?;
+    match (req, &reply) {
+        // Older FTI1 agents reject unknown request variants as Restricted.
+        (Request::ProbeAccount { .. }, Reply::Failed(Fault::Restricted)) => {
+            Err(PROBE_FAILED.into())
+        }
+        (_, Reply::Failed(err)) => Err(err.text(req.tool()).into()),
+        (Request::ProbeAccount { login }, Reply::Account(report))
+            if valid_account_report(login, report) =>
+        {
+            Ok(reply)
+        }
+        (Request::Stage { .. }, Reply::Ready { .. })
+        | (Request::Publish(_) | Request::Remove { .. }, Reply::Complete) => Ok(reply),
         _ => Err(failure.into()),
     }
+}
+
+fn valid_account_report(login: &str, report: &Report) -> bool {
+    let managed = format!("{login}/{}/", bundle::MANAGED);
+    report.valid()
+        && report.hints == Hints::default()
+        && report.tools.iter().all(|status| match &status.found {
+            Err(_) => true,
+            Ok(found) => match found.source {
+                Source::Managed => found.path.starts_with(&managed),
+                Source::Path => found.path.starts_with("/usr/") || found.path.starts_with("/bin/"),
+                Source::Custom | Source::Project => false,
+            },
+        })
+}
+
+fn check_login(login: &str) -> Result<(), String> {
+    let parts = login.strip_prefix('/').ok_or(INVALID)?;
+    if login.len() > 1024
+        || matches!(
+            parts.split('/').next(),
+            Some("dev" | "proc" | "sys" | "etc")
+        )
+        || !parts.split('/').all(|part| {
+            !part.is_empty()
+                && part.len() <= 255
+                && part.trim() == part
+                && forge_project::public_name(part)
+        })
+        || validate_directory(&format!(".{login}")).is_err()
+    {
+        return Err(INVALID.into());
+    }
+    Ok(())
+}
+
+/// Use only the host and physical login directory from a fresh account check.
+pub fn probe_account(host: &str, login: &str) -> Result<Box<Report>, String> {
+    check_login(login)?;
+    let reply = rpc(
+        &connect(host)?,
+        &Request::ProbeAccount {
+            login: login.into(),
+        },
+    )?;
+    let Reply::Account(report) = reply else {
+        return Err(INVALID.into());
+    };
+    Ok(report)
 }
 
 /// Must run on the background executor only after a user confirms the displayed
 /// version and destination. Never transfer a mutable source file directly.
 pub fn deploy(project: &forge_remote::browser::ProjectRoot, bundle: &Bundle) -> Result<(), String> {
-    let host = project.host();
+    deploy_account(project.host(), project.login(), bundle, |_| {})
+}
+
+/// Report acknowledged bytes only. Publication and self-test still follow
+/// the final acknowledgement. Never derive the login from a display label.
+pub fn deploy_account(
+    host: &str,
+    login: &str,
+    bundle: &Bundle,
+    progress: impl Fn(u64),
+) -> Result<(), String> {
+    check_login(login)?;
     let mut payload = tempfile::tempfile().map_err(|_| "无法创建私有工具快照")?;
     let manifest = bundle.snapshot(&mut payload)?;
     let size = manifest.validate()?;
@@ -211,17 +300,24 @@ pub fn deploy(project: &forge_remote::browser::ProjectRoot, bundle: &Bundle) -> 
     let Reply::Ready { home, token } = rpc(
         &proc,
         &Request::Stage {
-            login: project.login().into(),
+            login: login.into(),
             manifest,
         },
     )?
     else {
         return Err(INVALID.into());
     };
-    if home != project.login() {
+    if home != login {
         return Err("SSH 登录目录已变化，未上传工具".into());
     }
-    ReadSession::default().upload_tool_stage(host, &home, &token, &mut payload, size)?;
+    ReadSession::default().upload_tool_stage_with_progress(
+        host,
+        &home,
+        &token,
+        &mut payload,
+        size,
+        progress,
+    )?;
     rpc(&proc, &Request::Publish(token))?;
     Ok(())
 }
@@ -231,13 +327,18 @@ pub fn uninstall(
     name: &str,
     version: &str,
 ) -> Result<(), String> {
+    uninstall_account(project.host(), project.login(), name, version)
+}
+
+pub fn uninstall_account(host: &str, login: &str, name: &str, version: &str) -> Result<(), String> {
+    check_login(login)?;
     if !target(name, version) {
         return Err(INVALID.into());
     }
     rpc(
-        &connect(project.host())?,
+        &connect(host)?,
         &Request::Remove {
-            login: project.login().into(),
+            login: login.into(),
             tool: name.into(),
             version: version.into(),
         },
@@ -248,18 +349,90 @@ pub fn uninstall(
 pub fn serve() -> io::Result<()> {
     use forge_tools::transport::write_frame;
     #[cfg(target_os = "linux")]
-    let result = linux::dispatch();
+    let reply = linux::dispatch().unwrap_or_else(Reply::Failed);
     #[cfg(not(target_os = "linux"))]
-    let result: Result<(), Fault> = Err(Fault::Unsupported);
-    write_frame(
-        &mut io::stdout().lock(),
-        &encode(&result.map_or_else(Reply::Failed, |_| Reply::Complete))?,
-    )
+    let reply = Reply::Failed(Fault::Unsupported);
+    let frame = encode(&reply)?;
+    if matches!(reply, Reply::Account(_)) && frame.len() > MAGIC.len() + MAX_ACCOUNT_REPLY {
+        return write_frame(
+            &mut io::stdout().lock(),
+            &encode(&Reply::Failed(Fault::Changed))?,
+        );
+    }
+    write_frame(&mut io::stdout().lock(), &frame)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn account_request_accepts_only_a_physical_login() {
+        assert!(check_login("/home/dev").is_ok());
+        for login in [
+            "",
+            "/",
+            ".",
+            "home/dev",
+            "/proc/self",
+            "/a/../b",
+            "/a//b",
+            "/a/.ssh",
+            "/a\n",
+        ] {
+            assert!(check_login(login).is_err(), "{login:?}");
+        }
+        let extra = br#"{"ProbeAccount":{"login":"/home/dev","root":"/p"}}"#;
+        assert!(serde_json::from_slice::<Request>(extra).is_err());
+        let req = Request::ProbeAccount {
+            login: "/home/dev".into(),
+        };
+        let old = encode(&Reply::Failed(Fault::Restricted)).unwrap();
+        assert!(decode(&req, &old, INVALID).is_err_and(|e| e.contains("更新")));
+        let complete = encode(&Reply::Complete).unwrap();
+        assert!(decode(&req, &complete, INVALID).is_err());
+        let publish = Request::Publish("token".into());
+        assert_eq!(
+            encode(&publish).unwrap().as_slice(),
+            br#"FTI1{"Publish":"token"}"#
+        );
+        assert!(decode(&publish, &complete, UNKNOWN).is_ok());
+    }
+
+    #[test]
+    fn account_reply_is_bounded_and_cannot_import_project_state() {
+        use forge_remote::toolchain::{Found, Status};
+        let req = Request::ProbeAccount {
+            login: "/home/dev".into(),
+        };
+        let mut report = Report {
+            arch: "aarch64".into(),
+            tools: std::array::from_fn(|_| Status {
+                found: Err("not installed".into()),
+                managed: vec!["1".repeat(64); 32],
+            }),
+            hints: Hints::default(),
+        };
+        let frame = |r: &Report| encode(&Reply::Account(Box::new(r.clone()))).unwrap();
+        let mut bytes = frame(&report);
+        assert!(bytes.len() > 8192);
+        assert!(decode(&req, &bytes, INVALID).is_ok());
+        bytes.resize(MAGIC.len() + MAX_ACCOUNT_REPLY + 1, b' ');
+        assert!(decode(&req, &bytes, INVALID).is_err());
+        report.hints.java_project = Some(false);
+        assert!(decode(&req, &frame(&report), INVALID).is_err());
+        report.hints.java_project = None;
+        report.tools[0].found = Ok(Found {
+            source: Source::Project,
+            path: "/p/clangd".into(),
+            version: "19".into(),
+        });
+        assert!(report.valid());
+        assert!(decode(&req, &frame(&report), INVALID).is_err());
+        report.tools[0].found = Err("missing".into());
+        report.arch = "unknown".into();
+        assert!(decode(&req, &frame(&report), INVALID).is_err());
+    }
+
     #[test]
     fn legacy_agent_rejecting_java_manifest_suggests_agent_upgrade() {
         assert!(

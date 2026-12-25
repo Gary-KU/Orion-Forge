@@ -41,13 +41,20 @@ __forgeterm_prompt() {
     fi
     # ConPTY may merge adjacent titles. Leave the open request in place
     # through the next prompt instead of immediately replacing it with Cwd.
-    if [[ ${__forgeterm_open_title-} == 1 ]]; then
-        __forgeterm_open_title=
-        return "$status"
-    fi
     # Keep the final newline of pwd distinct from any newline in the path.
     if path=$(builtin pwd -P 2>/dev/null && builtin printf .); then
         __forgeterm_encode "${path%$'\n.'}" || encoded=
+    fi
+    # ConPTY may merge adjacent titles. Leave the open request in place
+    # through the next prompt, but still report the physical directory via
+    # OSC 7 so a user's OSC 7 PROMPT_COMMAND cannot replace it with a logical
+    # symlink path after ft.
+    if [[ ${__forgeterm_open_title-} == 1 ]]; then
+        __forgeterm_open_title=
+        if [[ $encoded ]]; then
+            builtin printf '\033]7;file://localhost%s\007' "$encoded" >&2
+        fi
+        return "$status"
     fi
 
     # A URI with no path invalidates the previous hint on failure or overflow.

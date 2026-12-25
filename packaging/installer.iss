@@ -89,8 +89,18 @@ english.Conflict=The registered locations are invalid or have changed. Check Ins
 zhcn.Conflict=安装登记不完整、冲突或已变动。请核对系统中的已安装应用并重新运行安装包。
 english.Unsafe=Use a separate local folder. Drive roots, network drives, links and nested installations are not supported.
 zhcn.Unsafe=请选择独立的本地目录。不支持磁盘根目录、网络盘、链接或嵌套安装。
-english.Runtime=The Microsoft Visual C++ x64 runtime is required. Install the runtime from Microsoft and try again.
-zhcn.Runtime=缺少 Microsoft Visual C++ x64 运行库。请从微软官网安装后重试。
+english.Runtime=Microsoft Visual C++ x64 is missing. Setup will open the bundled Microsoft installer first. Windows may ask for administrator approval.
+zhcn.Runtime=缺少 Microsoft Visual C++ x64 运行库。将先打开随包附带的微软安装程序，Windows 可能会请求管理员确认。
+english.RuntimeSilent=Microsoft Visual C++ x64 is missing. Run ForgeTerm Setup interactively to install it offline.
+zhcn.RuntimeSilent=缺少 Microsoft Visual C++ x64 运行库。请双击本安装包进行离线安装。
+english.RuntimeInvalid=The bundled Microsoft Visual C++ x64 installer failed verification. Obtain a fresh copy of ForgeTerm Setup.
+zhcn.RuntimeInvalid=随包附带的 Microsoft Visual C++ x64 安装程序校验失败，请重新获取 ForgeTerm 安装包。
+english.RuntimeCancelled=Runtime installation was cancelled. ForgeTerm has not been installed. Retry to continue.
+zhcn.RuntimeCancelled=已取消安装运行库，尚未安装 ForgeTerm。可重试继续安装。
+english.RuntimeFailed=Microsoft Visual C++ x64 is not ready (code %1). Check the Microsoft installer or repair the runtime, then retry.
+zhcn.RuntimeFailed=Microsoft Visual C++ x64 运行库尚未就绪（代码 %1）。请检查微软安装提示或修复运行库后重试。
+english.RuntimeRestart=Restart Windows to finish installing Microsoft Visual C++ x64, then run ForgeTerm Setup again.
+zhcn.RuntimeRestart=请先重启 Windows 以完成运行库安装，然后重新运行 ForgeTerm 安装包。
 #ifdef WithTools
 english.StandardType=ForgeTerm only
 zhcn.StandardType=仅 ForgeTerm
@@ -123,6 +133,8 @@ Name: "jdtls"; Description: "{cm:JdtlsBundle}"
 #endif
 
 [Files]
+; Keep first in the solid stream. Only ExtractTemporaryFile may release it.
+Source: "{#VcRedist}"; DestName: "VC_redist.x64.exe"; Flags: dontcopy nocompression; Hash: "{#VcSHA256}"
 Source: "{#Payload}"; DestDir: "{app}"; DestName: "ForgeTerm.exe"; Flags: ignoreversion; Check: NeedPayload
 Source: "..\integrations\forgeterm.bash"; DestDir: "{app}\integrations"; Flags: ignoreversion
 Source: "..\integrations\README.md"; DestDir: "{app}\integrations"; Flags: ignoreversion
@@ -153,4 +165,5 @@ Name: "{userprograms}\{code:ShortcutName}"; Filename: "{app}\ForgeTerm.exe"; App
 Filename: "{app}\ForgeTerm.exe"; WorkingDir: "{%USERPROFILE}"; Description: "{cm:Launch}"; Flags: postinstall nowait skipifsilent; Check: not ExtractOnly
 
 [Code]
+#include "runtime.iss"
 #include "destination.iss"

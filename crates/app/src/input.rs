@@ -83,8 +83,17 @@ impl Prompt {
         matches!(&self.mode, Mode::DropUpload(offer) if offer.authorizing())
     }
 
+    pub(super) fn approval(&self) -> Option<Approval> {
+        match &self.mode {
+            Mode::GitLink(req) => Some(req.approval.clone()),
+            Mode::Index(req) => Some(req.approval.clone()),
+            Mode::ConfirmFtProject(req) => req.approval(),
+            _ => None,
+        }
+    }
     pub(super) fn tool_confirmation(&self) -> bool {
-        matches!(&self.mode,Mode::Index(req) if req.requires_click())
+        matches!(&self.mode, Mode::GitLink(_))
+            || matches!(&self.mode,Mode::Index(req) if req.requires_click())
     }
     pub(super) fn editable(&self) -> bool {
         if let Mode::Connect(form) = &self.mode {
@@ -123,8 +132,19 @@ impl Workspace {
     // Buttons and keyboard share the same cancellation path. The file browser
     // must be restored when an operation opened from it is cancelled.
     pub(super) fn prompt_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        if key == "escape"
+            && (self.dev_tools_open()
+                || self.appearance_open()
+                || matches!(&self.prompt, Some(Prompt { mode: Mode::Index(req), .. }) if req.installs_agent()))
+        {
+            self.release_agent_offer();
+        }
         self.marked.clear();
         match key {
+            "escape" if matches!(self.prompt.as_ref().map(|p|&p.mode),Some(Mode::Index(req)) if req.tools()) =>
+            {
+                self.ask(Mode::DevTools);
+            }
             "escape" if matches!(self.prompt.as_ref().map(|p|&p.mode),Some(Mode::Index(req)) if req.settings()) =>
             {
                 self.ask(Mode::Appearance);
@@ -138,16 +158,13 @@ impl Workspace {
                 self.prompt = None;
                 self.status = "已取消重新加载，当前修改已保留".into();
             }
-            "escape" => {
-                if let Some(Prompt {
-                    mode:
-                        Mode::Upload(_, _, picker) | Mode::Mkdir(picker) | Mode::AgentSearch(picker),
-                    ..
-                }) = self.prompt.take()
-                {
-                    self.picker = Some(*picker);
+            "escape" => match self.prompt.take().map(|p| p.mode) {
+                Some(Mode::Upload(_, _, picker) | Mode::Mkdir(picker)) => {
+                    self.picker = Some(*picker)
                 }
-            }
+                Some(Mode::AgentSearch(origin)) => self.picker = origin.cancel(),
+                _ => {}
+            },
             "enter" => self.submit(cx),
             _ => return,
         }
@@ -377,11 +394,18 @@ impl Workspace {
         {
             if m.control
                 && m.shift
-                && k == "g"
-                && self.keys.translate_for(k, true, false, editor) == Some(("g", true, false))
+                && (k == "g" || (k == "i" && self.tool_desk_index().is_some()))
+                && self.keys.translate_for(k, true, false, editor) == Some((k, true, false))
             {
                 if !event.is_held {
-                    self.act(Action::GitGraph, cx);
+                    self.act(
+                        if k == "g" {
+                            Action::GitGraph
+                        } else {
+                            Action::DevTools
+                        },
+                        cx,
+                    );
                 }
                 cx.stop_propagation();
                 return;
@@ -391,6 +415,22 @@ impl Workspace {
                 cx.notify();
                 return;
             }
+        }
+        if self.prompt.is_none()
+            && self.picker.is_none()
+            && self.welcome.is_none()
+            && !m.platform
+            && self.marked.is_empty()
+            && m.control
+            && m.shift
+            && !m.alt
+            && k == "n"
+        {
+            if !event.is_held {
+                self.toggle_line_numbers(cx);
+            }
+            cx.stop_propagation();
+            return;
         }
         if self.prompt.is_none() && self.picker.is_none() && !m.platform && self.marked.is_empty() {
             if m.control
@@ -617,7 +657,10 @@ impl Workspace {
             self.paste(cx);
         } else if self.prompt.is_some() {
             match k {
-                "enter" if self.prompt.as_ref().is_some_and(Prompt::tool_confirmation) => {}
+                "enter"
+                    if self.prompt.as_ref().is_some_and(|p| {
+                        p.tool_confirmation() || matches!(p.mode, Mode::DevTools)
+                    }) => {}
                 "enter"
                     if self.prompt.as_ref().is_some_and(Prompt::raw_paste)
                         && (!m.control
@@ -818,6 +861,7 @@ impl Workspace {
                 }
                 Content::Code(e) => {
                     let ty = e.typography(self.prefs.ty);
+                    let top = (e.top, e.wrap_start);
                     if !edit_key(
                         &mut e.doc,
                         k,
@@ -829,6 +873,9 @@ impl Workspace {
                         return;
                     }
                     e.reveal(self.grid, &self.prefs);
+                    if (e.top, e.wrap_start) != top {
+                        self.show_grid_bars(self.active, cx);
+                    }
                 }
             }
         } else {
@@ -846,12 +893,74 @@ impl Workspace {
             col.clamp(0., self.grid.0.into()),
         )
     }
+    fn in_minimap(&self, pos: Point<Pixels>) -> bool {
+        self.minimap_rect
+            .get()
+            .is_some_and(|[left, top, width, height]| {
+                let x = f32::from(pos.x);
+                let y = f32::from(pos.y);
+                x >= left && x <= left + width && y >= top && y <= top + height
+            })
+    }
+    fn scroll_minimap_to(&mut self, y: f32, grab_offset: f32, cx: &mut Context<Self>) -> bool {
+        let Some([_, top, _, height]) = self.minimap_rect.get() else {
+            return false;
+        };
+        if height <= 0. {
+            return false;
+        }
+        let frac = if let Some(layout) = self.minimap_layout.get() {
+            layout.scroll_frac(y - top, grab_offset)
+        } else {
+            (((y - top) / height).clamp(0., 1.)) as f64
+        };
+        let Some(Tab {
+            content: Content::Code(ed),
+            ..
+        }) = self.tabs.get_mut(self.active)
+        else {
+            return false;
+        };
+        if self.prefs.wrap {
+            let wrap = wrapped::Wrap::new(self.grid, ed.typography(self.prefs.ty));
+            let last = wrap.last_page(&ed.doc, self.grid.1 as usize).max(1.);
+            wrap.seek(ed, frac * last);
+        } else {
+            let max_top = ed.doc.line_count().saturating_sub(self.grid.1 as usize);
+            ed.top = (frac * max_top as f64).round() as usize;
+        }
+        self.selection = None;
+        self.link_hover = None;
+        cx.notify();
+        true
+    }
     pub fn click_grid(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         w.focus(&self.focus);
         self.edit_drag = None;
         if self.prompt.is_some() || self.picker.is_some() {
             return;
         }
+        if self.in_minimap(e.position) {
+            let grab = self
+                .minimap_rect
+                .get()
+                .zip(self.minimap_layout.get())
+                .map_or(0., |([_, top, _, _], layout)| {
+                    layout.grab_offset(f32::from(e.position.y) - top)
+                });
+            self.minimap_drag = true;
+            self.minimap_grab = Some(grab);
+            self.terminal_drag = false;
+            if self.scroll_minimap_to(f32::from(e.position.y), grab, cx) {
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            self.minimap_drag = false;
+            self.minimap_grab = None;
+        }
+        self.minimap_drag = false;
+        self.minimap_grab = None;
         let (y, x) = self.coordinates(e.position);
         self.terminal_drag = false;
         if self.click_symbol(e, cx) {
@@ -890,6 +999,22 @@ impl Workspace {
         }
     }
     pub fn drag(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.minimap_drag {
+            if e.dragging() && self.prompt.is_none() && self.picker.is_none() {
+                let grab = self.minimap_grab.unwrap_or(0.);
+                self.scroll_minimap_to(f32::from(e.position.y), grab, cx);
+            } else if !e.dragging() {
+                self.minimap_drag = false;
+                self.minimap_grab = None;
+            }
+            return;
+        }
+        let hovering_minimap =
+            self.prompt.is_none() && self.picker.is_none() && self.in_minimap(e.position);
+        if hovering_minimap != self.minimap_hover {
+            self.minimap_hover = hovering_minimap;
+            cx.notify();
+        }
         if self.picker.is_some() || self.prompt.is_some() || !e.dragging() {
             self.edit_drag = None;
             let (row, col) = self.coordinates(e.position);
@@ -933,6 +1058,32 @@ impl Workspace {
             }
         }
     }
+    fn toggle_line_numbers(&mut self, cx: &mut Context<Self>) {
+        let message = match self.tabs.get(self.active).map(|t| &t.content) {
+            Some(Content::Code(_)) => {
+                self.prefs.ty.numbers = !self.prefs.ty.numbers;
+                if self.prefs.ty.numbers {
+                    "已显示编辑器行号"
+                } else {
+                    "已隐藏编辑器行号"
+                }
+            }
+            Some(Content::Shell(_)) => {
+                self.prefs.terminal_numbers = !self.prefs.terminal_numbers;
+                if self.prefs.terminal_numbers {
+                    "已显示终端行号"
+                } else {
+                    "已隐藏终端行号"
+                }
+            }
+            _ => return,
+        };
+        self.reveal_layout = true;
+        self.status = message.into();
+        self.persist_options_toggle(cx);
+        cx.notify();
+    }
+
     pub fn wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(p) = &mut self.picker {
             let y = f32::from(e.delta.pixel_delta(px(H_SCROLL)).y);
@@ -966,14 +1117,23 @@ impl Workspace {
         if self.prefs.reduce_motion {
             let lines = (d / H_SCROLL).abs().ceil() as i32 * d.signum() as i32;
             let moving = self.board.scroll.take().is_some();
-            if !self.scroll_rows(index, lines, grid).moved && !moving {
+            let state = self.scroll_rows(index, lines, grid);
+            if !state.moved && !moving {
+                if state.can_up || state.can_down {
+                    self.show_grid_bars(index, cx);
+                }
                 return;
             }
         } else {
             if self.board.scroll.as_ref().is_none_or(|v| v.index != index) {
                 // Do not even schedule the first fractional frame when the
                 // requested direction is already blocked.
-                if !can_scroll(self.scroll_rows(index, 0, grid), d) {
+                let state = self.scroll_rows(index, 0, grid);
+                if !can_scroll(state, d) {
+                    // Expose a way back even at EOF, without starting a glide.
+                    if state.can_up || state.can_down {
+                        self.show_grid_bars(index, cx);
+                    }
                     return;
                 }
                 self.board.scroll = Some(Glide::new(index));
@@ -982,9 +1142,15 @@ impl Workspace {
             g.target =
                 (g.target + d / H_SCROLL).clamp(g.applied as f32 - 120., g.applied as f32 + 120.);
         }
+        self.show_grid_bars(index, cx);
         cx.notify();
     }
-    fn scroll_rows(&mut self, index: usize, lines: i32, grid: (u16, u16)) -> ScrollState {
+    pub(crate) fn scroll_rows(
+        &mut self,
+        index: usize,
+        lines: i32,
+        grid: (u16, u16),
+    ) -> ScrollState {
         match self.tabs.get_mut(index).map(|tab| &mut tab.content) {
             Some(Content::Shell(s)) => {
                 let state = s.term.scroll_with_edges(lines);

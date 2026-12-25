@@ -13,7 +13,7 @@ const FILE: &str = "ssh-hosts-v1";
 const MAGIC: &str = "ForgeTerm/Hosts/1";
 const INVALID: &str = "SSH 主机列表损坏或版本不兼容，已保留原文件";
 const STALE: &str = "找不到这台 SSH 主机，请刷新列表";
-const DUPLICATE: &str = "主机名称已使用，请换一个名称或检查已隐藏的主机";
+const DUPLICATE: &str = "主机名称已使用，请换一个名称";
 const MAX_ROWS: usize = 2048;
 const MAX_ORDER: usize = 8192;
 const MAX_BYTES: usize = 512 * 1024;
@@ -89,19 +89,31 @@ impl HostBook {
     pub(crate) fn entries(&self, aliases: &[String]) -> Vec<HostEntry> {
         let mut result = Vec::new();
         let mut names = HashSet::new();
+        let unique = |base: &str, names: &mut HashSet<String>| {
+            let mut display = base.to_owned();
+            let mut n = 1;
+            while !names.insert(display.to_lowercase()) {
+                display = format!("{base} (SSH {n})");
+                n += 1;
+            }
+            display
+        };
+        // Local rows own their chosen labels first. A hidden imported row
+        // may carry the same old label; when restored it is displayed with a
+        // suffix instead of blocking reuse after the user deleted a host.
         for (id, record) in &self.records {
-            if let Some((label, destination)) = &record.edit {
-                names.insert(label.to_lowercase());
-                if id.starts_with("local:") {
-                    result.push(HostEntry {
-                        id: id.clone(),
-                        label: label.clone(),
-                        destination: destination.clone(),
-                        imported: false,
-                        hidden: false,
-                        modified: false,
-                    });
-                }
+            if id.starts_with("local:")
+                && let Some((label, destination)) = &record.edit
+            {
+                let label = unique(label, &mut names);
+                result.push(HostEntry {
+                    id: id.clone(),
+                    label,
+                    destination: destination.clone(),
+                    imported: false,
+                    hidden: false,
+                    modified: false,
+                });
             }
         }
         let mut seen = HashSet::new();
@@ -112,20 +124,11 @@ impl HostBook {
             }
             let record = self.records.get(&id);
             let edit = record.and_then(|r| r.edit.as_ref());
-            let (label, destination) = match edit {
-                Some(pair) => pair.clone(),
-                None => {
-                    // An external config edit can introduce a name already used
-                    // locally. Show both without changing the SSH destination.
-                    let mut display = alias.clone();
-                    let mut n = 1;
-                    while !names.insert(display.to_ascii_lowercase()) {
-                        display = format!("{alias} (SSH {n})");
-                        n += 1;
-                    }
-                    (display, alias.clone())
-                }
+            let (base, destination) = match edit {
+                Some(pair) => (pair.0.clone(), pair.1.clone()),
+                None => (alias.clone(), alias.clone()),
             };
+            let label = unique(&base, &mut names);
             result.push(HostEntry {
                 id,
                 label,
@@ -227,13 +230,7 @@ impl HostBook {
         let key = label.to_lowercase();
         if entries
             .iter()
-            .any(|e| Some(e.id.as_str()) != id && e.label.to_lowercase() == key)
-            || self.records.iter().any(|(other, r)| {
-                Some(other.as_str()) != id
-                    && r.edit
-                        .as_ref()
-                        .is_some_and(|(l, _)| l.to_lowercase() == key)
-            })
+            .any(|e| !e.hidden && Some(e.id.as_str()) != id && e.label.to_lowercase() == key)
         {
             return Err(DUPLICATE.into());
         }
@@ -331,7 +328,6 @@ impl HostBook {
         if magic != MAGIC || count > MAX_ROWS || order_count > MAX_ORDER {
             return Err(INVALID.into());
         }
-        let mut names = HashSet::new();
         for line in lines.by_ref().take(count) {
             let mut fields = line.split('\t');
             let id = fields.next().ok_or(INVALID)?;
@@ -355,9 +351,6 @@ impl HostBook {
                 None
             } else {
                 validate(label, target).map_err(|_| INVALID)?;
-                if !names.insert(label.to_lowercase()) {
-                    return Err(INVALID.into());
-                }
                 Some((label.to_owned(), target.to_owned()))
             };
             book.put(id.into(), Record { hidden, edit })?;
@@ -459,9 +452,28 @@ mod tests {
         let aliases = ["Build".to_owned()];
         book.remove("alias:build", &aliases).unwrap();
         let original = book.entries(&aliases);
-        for bad in ["", "  ", " x", "a|b", "a\tb", "a\nb", "a\u{202e}b", "BUILD"] {
+        for bad in ["", "  ", " x", "a|b", "a\tb", "a\nb", "a\u{202e}b"] {
             assert!(book.upsert(None, bad, "host", &aliases).is_err(), "{bad:?}");
         }
+        // A hidden imported alias must not reserve its old label forever.
+        book.upsert(None, "BUILD", "host", &aliases).unwrap();
+        let after_reuse = book.entries(&aliases);
+        let local_id = after_reuse.iter().find(|e| !e.imported).unwrap().id.clone();
+        assert_eq!(
+            after_reuse
+                .iter()
+                .filter(|e| !e.hidden)
+                .map(|e| e.label.to_lowercase())
+                .collect::<HashSet<_>>(),
+            HashSet::from(["build".to_owned()])
+        );
+        book.restore("alias:build", &aliases).unwrap();
+        let restored = book.entries(&aliases);
+        let visible: Vec<_> = restored.iter().filter(|e| !e.hidden).collect();
+        assert_eq!(visible.len(), 2);
+        assert_ne!(visible[0].label, visible[1].label);
+        book.remove("alias:build", &aliases).unwrap();
+        book.remove(&local_id, &aliases).unwrap();
         for bad in ["host;run", "-oX", "user@host:65536", "user@host\n"] {
             assert!(book.upsert(None, "test", bad, &aliases).is_err());
         }
@@ -519,7 +531,7 @@ mod tests {
             "1\t0\nalias:x\t0\tX\t-oX\n",
             "1\t0\nalias:X\t1\t\t\n",
             "2\t0\nalias:a\t1\t\t\nalias:a\t1\t\t\n",
-            "2\t0\nalias:a\t0\tQ\ta\nalias:b\t0\tq\tb\n",
+            "2\t0\nalias:a\t0\tQ\t-oBad\nalias:b\t0\tB\tb\n",
             "0\t2\nalias:a\nalias:a\n",
             "0\t1\nlocal:missing\n",
         ] {

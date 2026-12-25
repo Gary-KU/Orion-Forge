@@ -284,6 +284,8 @@ impl Workspace {
             cx.notify();
         }
         self.edit_drag = None;
+        self.minimap_drag = false;
+        self.minimap_grab = None;
     }
 }
 

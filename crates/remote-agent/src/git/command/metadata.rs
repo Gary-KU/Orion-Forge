@@ -148,6 +148,48 @@ pub(super) fn resolve(floor: &Path, tree: &Path, marker: &Metadata) -> Result<Di
     } else {
         private.clone()
     };
+    verified(private, common)
+}
+
+// A separate grant is for exactly one physical directory. In particular, do
+// not resolve even a well-formed secondary pointer relative to its parent.
+pub(super) fn external(path: &Path) -> Result<Dirs, String> {
+    let root = Path::new("/");
+    let private = directory(root, root, path)?;
+    for name in ["commondir", "gitdir", "worktrees"] {
+        if checked(&private, name)?.is_some() {
+            return Err(WORKTREE.into());
+        }
+    }
+    // Reject obvious redirects (including loose branch aliases), but never
+    // walk object buckets or packs. Landlock enforces the boundary at open.
+    let mut remaining = 100_000usize;
+    for name in [
+        "refs",
+        "refs/heads",
+        "refs/tags",
+        "refs/remotes",
+        "objects",
+        "info",
+    ] {
+        if checked(&private, name)?.is_none() {
+            continue;
+        }
+        for entry in fs::read_dir(private.join(name)).map_err(access_error)? {
+            remaining = remaining.checked_sub(1).ok_or(UNSAFE)?;
+            let kind = entry
+                .map_err(access_error)?
+                .file_type()
+                .map_err(access_error)?;
+            if !kind.is_dir() && !kind.is_file() {
+                return Err(UNSAFE.into());
+            }
+        }
+    }
+    verified(private.clone(), private)
+}
+
+fn verified(private: PathBuf, common: PathBuf) -> Result<Dirs, String> {
     if !checked(&private, "HEAD")?.is_some_and(|m| m.is_file())
         || !checked(&common, "objects")?.is_some_and(|m| m.is_dir())
         || !checked(&common, "refs")?.is_some_and(|m| m.is_dir())

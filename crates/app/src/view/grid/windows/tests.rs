@@ -22,9 +22,11 @@ fn pane(frame: &Frame) -> Pane<'_> {
         frame,
         theme: Theme::ModernDark,
         selection: None,
+        selection_style: Default::default(),
         face: Face::TERMINAL,
         active: true,
         stamp: 0.,
+        prefix: 0.,
         shift: 0.,
         glide: 0.,
     }
@@ -98,6 +100,22 @@ fn scale_face_and_theme_invalidate_but_selection_keeps_glyphs() {
         ..pane(&f)
     });
     assert_eq!((grid.prepared, grid.reused), (2, 2));
+    // Custom selection colors are painted around the retained glyph list,
+    // so changing them must not rebuild rows or invalidate the cache.
+    let style = crate::appearance::SelectionColors {
+        bg: Some(0x123456),
+        fg: Some(0xABCDEF),
+    };
+    grid.draw(Pane {
+        selection: Some(((0, 0), (1, 2))),
+        selection_style: style,
+        ..pane(&f)
+    });
+    assert_eq!((grid.prepared, grid.reused), (2, 4));
+    assert!(glyph_selected(px(0.), 8., Some((0, 2))));
+    assert!(glyph_selected(px(8.), 8., Some((0, 2))));
+    assert!(!glyph_selected(px(16.), 8., Some((0, 2))));
+    assert!(!glyph_selected(px(0.), 8., None));
     grid.begin(1.5, 1);
     grid.draw(pane(&f));
     assert_eq!(grid.prepared, 4);

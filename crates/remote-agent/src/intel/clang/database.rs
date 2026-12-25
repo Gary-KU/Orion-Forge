@@ -215,17 +215,38 @@ fn flags(entry: Entry, root: &Path, file: &Path, lang: &str) -> Result<Vec<Strin
     Ok(result)
 }
 
+/// Locate a project-owned database at the file's own directory or nearest
+/// ancestor inside the verified project. Large umbrella projects commonly
+/// authorize `.../operation/alps` while the kernel database lives in
+/// `kernel-5.10/compile_commands.json`.
+pub(in crate::intel) fn path(root: &Path, file: &Path) -> Option<PathBuf> {
+    let mut dir = file.parent()?;
+    if !file.starts_with(root) || !dir.starts_with(root) {
+        return None;
+    }
+    loop {
+        let path = dir.join(DATABASE);
+        if let Ok(meta) = path.symlink_metadata()
+            && meta.is_file()
+            && meta.len() <= MAX_DB
+            && canonical(&path).as_ref() == Some(&path)
+        {
+            return Some(path);
+        }
+        if dir == root {
+            return None;
+        }
+        dir = dir.parent()?;
+    }
+}
+
 pub(in crate::intel) fn arguments(
     root: &Path,
     file: &Path,
     lang: &str,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<String>, Failure> {
-    let path = root.join(DATABASE);
-    let meta = path.symlink_metadata().map_err(|_| Failure::Database)?;
-    if !meta.is_file() || meta.len() > MAX_DB || canonical(&path).as_ref() != Some(&path) {
-        return Err(Failure::Database);
-    }
+    let path = path(root, file).ok_or(Failure::Database)?;
     let input = File::open(&path).map_err(|_| Failure::Database)?;
     let entry = select_while(input.take(MAX_DB), root, file, lang, cancelled)?;
     flags(entry, root, file, lang)
@@ -272,6 +293,40 @@ mod tests {
             select(huge.to_string().as_bytes(), &root, &file, "cpp"),
             Err(Failure::Database)
         ));
+    }
+
+    #[test]
+    fn finds_a_subproject_database_below_the_authorized_project_root() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path()).unwrap();
+        let kernel = root.join("kernel-5.10");
+        let source_dir = kernel.join("drivers/misc");
+        let include = kernel.join("include");
+        fs::create_dir_all(&source_dir).unwrap();
+        fs::create_dir_all(&include).unwrap();
+        let source = source_dir.join("pch.c");
+        fs::write(&source, "int x;").unwrap();
+        let db = kernel.join(DATABASE);
+        let row = json!([{
+            "directory": kernel,
+            "file": "drivers/misc/pch.c",
+            "arguments": ["cc", "-Iinclude", "-DOK=1", "-c", "drivers/misc/pch.c"]
+        }]);
+        fs::write(&db, serde_json::to_vec(&row).unwrap()).unwrap();
+        assert_eq!(path(&root, &source).as_deref(), Some(db.as_path()));
+        let args = arguments(&root, &source, "c", &|| false).unwrap();
+        assert!(
+            args.windows(2)
+                .any(|pair| { pair[0] == "-I" && pair[1] == include.display().to_string() })
+        );
+        assert!(args.contains(&"-DOK=1".to_owned()));
+        assert!(args.contains(&source.display().to_string()));
+        assert_eq!(path(&root, &root.join("other/plain.c")), None);
+        assert_eq!(
+            path(&root, &root.join("kernel-5.10/drivers/misc/pch.c")),
+            Some(db)
+        );
     }
 
     #[test]

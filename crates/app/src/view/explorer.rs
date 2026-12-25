@@ -48,7 +48,14 @@ impl Workspace {
                     Action::OpenRemote,
                     cx,
                 ),
-            );
+            )
+            .child(self.button(
+                98,
+                "远端开发工具".into(),
+                "Ctrl+Shift+I",
+                Action::DevTools,
+                cx,
+            ));
         if let Some(peer) = peer {
             panel = panel
                 .child(
@@ -134,11 +141,15 @@ impl Workspace {
                     .text_color(rgb(p.secondary))
                     .child(format!("文件   {count}")),
             );
+        let at_root = d.scope.as_ref().is_some_and(|s| s.root() == path);
         let parent = path
             .rsplit_once('/')
-            .map(|(dir, _)| dir.to_owned())
-            .filter(|_| !d.scope.as_ref().is_some_and(|s| s.root() == path));
-        for (label, dir) in [("上级", parent), ("刷新", Some(path))] {
+            .and_then(|(dir, _)| (!dir.is_empty()).then(|| dir.to_owned()))
+            .filter(|dir| !(at_root && dir == "."));
+        for (label, dir, authorize_up) in [
+            ("上级", parent, at_root),
+            ("刷新", Some(path.clone()), false),
+        ] {
             let Some(dir) = dir else { continue };
             let listing = folder.clone();
             controls = controls.child(
@@ -167,9 +178,91 @@ impl Workspace {
                         let host = d.host.clone();
                         w.focus(&s.focus);
                         s.prompt = None;
-                        s.open_directory(host, dir.clone(), cx);
+                        if authorize_up {
+                            s.authorize_parent_directory(host, dir.clone(), cx);
+                        } else {
+                            s.open_directory(host, dir.clone(), cx);
+                        }
                     })),
             );
+        }
+        let mut ancestors: Vec<(String, String)> = Vec::new();
+        if path.starts_with('/') {
+            let mut current = String::new();
+            for part in path.split('/').skip(1).filter(|p| !p.is_empty()) {
+                current.push('/');
+                current.push_str(part);
+                ancestors.push((part.to_owned(), current.clone()));
+            }
+        } else if path != "." {
+            let trimmed = path.strip_prefix("./").unwrap_or(&path);
+            let mut current = String::from(".");
+            for part in trimmed.split('/').filter(|p| !p.is_empty()) {
+                current.push('/');
+                current.push_str(part);
+                ancestors.push((part.to_owned(), current.clone()));
+            }
+        }
+        let scope_root = d.scope.as_ref().map(|s| s.root().to_owned());
+        let host = d.host.clone();
+        let mut crumb_row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(2.))
+            .w_full()
+            .whitespace_normal()
+            .line_height(px(18.))
+            .font_family(fonts::mono())
+            .text_size(px(12.))
+            .text_color(rgb(p.secondary));
+        if ancestors.is_empty() {
+            crumb_row = crumb_row.child(display);
+        } else {
+            crumb_row = crumb_row.child(if path.starts_with('/') { "/" } else { "~" });
+            for (i, (label, target)) in ancestors.into_iter().enumerate() {
+                let current = target == path;
+                let within = scope_root.as_ref().is_some_and(|root| {
+                    target == *root
+                        || target
+                            .strip_prefix(root)
+                            .is_some_and(|tail| tail.starts_with('/'))
+                });
+                let listing = folder.clone();
+                let host = host.clone();
+                let target_click = target.clone();
+                crumb_row = crumb_row.child(
+                    div()
+                        .id(("remote-crumb", i))
+                        .px(px(2.))
+                        .rounded(px(3.))
+                        .when(current, |d| d.text_color(rgb(p.primary)))
+                        .when(!current, |d| {
+                            d.cursor_pointer()
+                                .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                        })
+                        .child(format!("{label}/"))
+                        .when(!current, |d| {
+                            d.on_click(cx.listener(move |s, _, w, cx| {
+                                let Some(d) = s.desk() else { return };
+                                if !d.folder.as_ref().is_some_and(|f| Rc::ptr_eq(f, &listing)) {
+                                    return;
+                                }
+                                w.focus(&s.focus);
+                                s.prompt = None;
+                                if within {
+                                    s.open_directory(host.clone(), target_click.clone(), cx);
+                                } else {
+                                    s.authorize_project_ancestor(
+                                        host.clone(),
+                                        target_click.clone(),
+                                        cx,
+                                    );
+                                }
+                            }))
+                        }),
+                );
+            }
         }
         panel = panel.child(controls).child(
             div()
@@ -179,16 +272,7 @@ impl Workspace {
                 .mb_2()
                 .max_h(px(49.))
                 .overflow_y_scroll()
-                .child(
-                    div()
-                        .w_full()
-                        .whitespace_normal()
-                        .line_height(px(16.))
-                        .font_family(fonts::mono())
-                        .text_size(px(12.))
-                        .text_color(rgb(p.secondary))
-                        .child(display),
-                ),
+                .child(crumb_row),
         );
         if count == 0 {
             panel = panel.child(

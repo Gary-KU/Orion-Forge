@@ -7,6 +7,7 @@ use crate::appearance::Face;
 pub(super) enum Card {
     Themes,
     Scenery,
+    Selection,
     Master,
     Cues,
     Beds,
@@ -45,7 +46,7 @@ macro_rules! categories {
 }
 
 categories! {
-    0, "sliders", "外观", [Themes, Scenery];
+    0, "sliders", "外观", [Themes, Scenery, Selection];
     #[cfg(windows)] 7, "play", "声音", [Master, Cues, Beds, Timer];
     1, "layout", "工作区", [Workspace];
     3, "terminal", "终端", [TerminalType, Terminal, Logs];
@@ -64,9 +65,13 @@ impl Category {
                     Themes => Theme::ALL.iter().any(|t| {
                         t.title().contains(word) || t.name().to_ascii_lowercase().contains(word)
                     }),
-                    TerminalType | EditorType => Face::FAMILIES
-                        .iter()
-                        .any(|s| s.to_ascii_lowercase().contains(word)),
+                    TerminalType | EditorType => {
+                        let word = word.to_ascii_lowercase();
+                        Face::FAMILIES
+                            .iter()
+                            .any(|s| s.to_ascii_lowercase().contains(&word))
+                            || "自定义字体 customs font".contains(&word)
+                    }
                     _ => false,
                 }
         })
@@ -77,6 +82,8 @@ impl Card {
     fn tags(self) -> &'static str {
         match self {
             Themes => "主题 色彩 配色 颜色 深色 浅色 经典黑 theme",
+            Selection => "选区 框选 选中 文本 字体 颜色 背景 高亮 selection",
+            // Selection is rendered by its own card below.
             Scenery => {
                 "自定义背景 自定义图片 本地图片 壁纸 png jpeg 纯色 北境 雾林 峡湾 沙丘 天气反馈 预览极光 遮云 透明度 可见度"
             }
@@ -87,7 +94,7 @@ impl Card {
             Workspace => {
                 "标签栏样式 圆角滑轨 极简线条 标签编号 显示状态栏 动画 动态效果 减少 标准 细腻 紧凑侧栏 首页插图 恢复上次工作区 分屏"
             }
-            TerminalType | EditorType => "字体 字号 行高 还原 紧凑 缩放 font",
+            TerminalType | EditorType => "字体 字号 行高 还原 紧凑 缩放 自定义 font",
             Terminal => {
                 "默认 shell cmd powershell git bash wsl 光标 竖线 方块 下划线 回滚行数 历史 选中自动复制 右键粘贴"
             }

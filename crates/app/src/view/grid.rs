@@ -1,6 +1,7 @@
 //! Terminal-only retained display lists. No second device, texture cache or
 //! GPU lifetime: GPUI owns the glyph atlas, instance buffers and composition.
 use super::*;
+use crate::appearance::SelectionColors;
 use crate::theme::Theme;
 #[cfg(not(windows))]
 use std::cell::OnceCell;
@@ -29,10 +30,12 @@ struct StyleKey {
     face: Face,
     active: bool,
     left: f32,
+    prefix: f32,
 }
 #[cfg(not(windows))]
 struct Band {
     key: StyleKey,
+    selection_style: SelectionColors,
     shapes: Shapes,
     rows: Rc<[Rc<Row>]>,
 }
@@ -55,6 +58,51 @@ struct Row {
     selected: Option<(usize, usize)>,
     stamp: Option<u64>,
     paint: OnceCell<DisplayList>,
+}
+
+fn glyph_selected(offset: Pixels, cell: f32, selected: Option<(usize, usize)>) -> bool {
+    let Some((a, b)) = selected else {
+        return false;
+    };
+    let col = (f32::from(offset) / cell.max(1.)).round() as isize;
+    col >= a as isize && col < b as isize
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_selected_text(
+    runs: &[Run],
+    selected: (usize, usize),
+    left: f32,
+    y: f32,
+    cell: f32,
+    face: Face,
+    foreground: u32,
+    cache: &mut shapes::Cache,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    let mut col = 0usize;
+    for run in runs {
+        let width = columns(&run.text, usize::MAX);
+        let start = col;
+        col += width;
+        if col <= selected.0 || start >= selected.1 {
+            continue;
+        }
+        grid_runs(&run.text, |offset, segment| {
+            let at = start + offset;
+            if at >= selected.0 && at < selected.1 {
+                cache.paint_text(
+                    segment,
+                    foreground,
+                    point(px(left + at as f32 * cell), px(y)),
+                    face,
+                    w,
+                    cx,
+                );
+            }
+        });
+    }
 }
 
 fn highlight(selection: Selection, i: usize) -> Option<(usize, usize)> {
@@ -130,7 +178,7 @@ impl DisplayList {
             out.span(
                 &forge_terminal::serial_timestamp(ms),
                 p.secondary,
-                -key.left,
+                -key.left + key.prefix,
                 key.face,
                 cache,
                 w,
@@ -161,11 +209,12 @@ impl DisplayList {
 impl Render for Band {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let key = self.key;
+        let style = self.selection_style;
         let rows = self.rows.clone();
         let shapes = self.shapes.clone();
         canvas(
             |_, _, _| (),
-            move |bounds, _, w, _| {
+            move |bounds, _, w, cx| {
                 let mut cache = shapes.borrow_mut();
                 cache.begin(w.scale_factor());
                 let height = f32::from(key.face.height);
@@ -195,9 +244,13 @@ impl Render for Band {
                             let start = a as f32 * cell;
                             let end = (b as f32 * cell).min(list.width);
                             if end > start {
+                                let paint = match style.bg {
+                                    Some(bg) => rgb(bg),
+                                    None => rgba(soft),
+                                };
                                 w.paint_quad(fill(
                                     box_at(left + start, y, end - start, height),
-                                    rgba(soft),
+                                    paint,
                                 ))
                             }
                         }
@@ -207,6 +260,11 @@ impl Render for Band {
                     for (i, row) in rows.iter().enumerate() {
                         let origin = point(px(left), px(top + i as f32 * height));
                         for glyph in &row.paint.get().expect("prepared above").glyphs {
+                            if style.fg.is_some()
+                                && glyph_selected(glyph.offset.x, cell, row.selected)
+                            {
+                                continue;
+                            }
                             let at = origin + glyph.offset;
                             if at.x >= clip.right() || at.x + size * 2. < clip.left() {
                                 continue;
@@ -219,6 +277,26 @@ impl Render for Band {
                         }
                     }
                 });
+                if let Some(fg) = style.fg {
+                    w.paint_layer(bounds, |w| {
+                        for (i, row) in rows.iter().enumerate() {
+                            if let Some(selected) = row.selected {
+                                paint_selected_text(
+                                    &row.runs,
+                                    selected,
+                                    left,
+                                    top + i as f32 * height,
+                                    cell,
+                                    key.face,
+                                    fg,
+                                    &mut cache,
+                                    w,
+                                    cx,
+                                );
+                            }
+                        }
+                    });
+                }
             },
         )
         .size_full()
@@ -229,10 +307,12 @@ pub(super) struct Pane<'a> {
     pub slot: usize,
     pub frame: &'a Frame,
     pub selection: Selection,
+    pub selection_style: SelectionColors,
     pub theme: Theme,
     pub face: Face,
     pub active: bool,
     pub stamp: f32,
+    pub prefix: f32,
     pub shift: f32,
     pub glide: f32,
 }
@@ -258,12 +338,16 @@ impl Grid {
             face: p.face,
             active: p.active,
             left: p.stamp,
+            prefix: p.prefix,
         };
         let bands = &mut self.panes[p.slot];
         bands.truncate(p.frame.lines.len().div_ceil(ROWS));
         let mut out = Vec::with_capacity(p.frame.lines.len().div_ceil(ROWS));
         for (b, lines) in p.frame.lines.chunks(ROWS).enumerate() {
-            let old = bands.get(b).map(|v| v.read(cx)).filter(|v| v.key == key);
+            let old = bands
+                .get(b)
+                .map(|v| v.read(cx))
+                .filter(|v| v.key == key && v.selection_style == p.selection_style);
             let offset = b * ROWS;
             let previous = |i: usize, runs: &[Run]| {
                 let r = old?.rows.get(i)?;
@@ -306,6 +390,7 @@ impl Grid {
             if let Some(rows) = rows {
                 let new = cx.new(|_| Band {
                     key,
+                    selection_style: p.selection_style,
                     shapes: shapes.clone(),
                     rows: rows.into(),
                 });

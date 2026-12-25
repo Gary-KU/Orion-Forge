@@ -193,15 +193,15 @@ impl Workspace {
         let active = self.active;
         let i = self.desk_index().unwrap();
         let key = request(self);
-        assert_eq!(key.root.host(), "fixture");
+        assert_eq!(key.root.as_ref().unwrap().host(), "fixture");
         let index = &mut self.tabs[i].desk_mut().unwrap().index;
-        index.project = Some(key.root.clone());
+        index.project = key.root.clone();
         index.suggested_tools = CLANG | JAVA;
         self.select(0);
         assert!(!key.valid(self));
         self.finish_index(
             key,
-            Ok(Output::Probed(catalog, String::new())),
+            Ok(Output::Probed(None, Ok((catalog, String::new())))),
             false,
             false,
             cx,
@@ -219,7 +219,7 @@ impl Workspace {
                 .unwrap();
             self.finish_index(
                 key,
-                Ok(Output::Probed(catalog, String::new())),
+                Ok(Output::Probed(None, Ok((catalog, String::new())))),
                 false,
                 false,
                 cx,

@@ -73,7 +73,7 @@ $oldProfile = $env:FORGETERM_CONFIG_DIR
 
 function Invoke-Extraction([string] $LogName) {
     $log = Join-Path $scratch $LogName
-    $options = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/EXTRACTONLY=1', '/LANG=zhcn',
+    $options = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/EXTRACTONLY=1', '/VERIFYRUNTIME=1', '/LANG=zhcn',
         ('/DIR="{0}"' -f $destination), ('/LOG="{0}"' -f $log))
     if ($components.Count) {
         $options += "/COMPONENTS=main,$($components.Keys -join ',')"
@@ -92,6 +92,10 @@ try {
     $exit = Invoke-Extraction 'extract.log'
     if ($exit -ne 0) { throw "Extraction failed with code $exit" }
     Write-Output "extract_exit=$exit"
+    $extractLog = Get-Content -LiteralPath "$scratch/extract.log" -Encoding UTF8 -Raw
+    if ($extractLog -notmatch 'Verified bundled VC_redist.x64.exe SHA256=([0-9A-F]{64})' -or
+        $extractLog -match 'Launching bundled VC_redist') { throw 'Runtime verification failed' }
+    Write-Output "verified_vc_redist_x64=$($Matches[1]) executed=false"
     $retry = Invoke-Extraction 'retry.log'
     $retryLog = Get-Content -LiteralPath "$scratch/retry.log" -Encoding UTF8 -Raw
     if ($retry -eq 0 -or $retryLog -notmatch '请选用空的本地文件夹') {

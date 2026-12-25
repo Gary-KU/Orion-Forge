@@ -288,7 +288,7 @@ impl Workspace {
                 } else if let Some(panel) = self.picker.take() {
                     self.dismiss();
                     self.status.clear();
-                    self.ask(Mode::AgentSearch(Box::new(panel)));
+                    self.ask(Mode::AgentSearch(Box::new(agent::Search::Files(panel))));
                 }
             }
             "s" if matches!(&p.items, Choices::Files { .. }) => {

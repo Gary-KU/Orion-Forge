@@ -16,7 +16,6 @@ pub(in crate::view) struct Table {
     glyphs: [GlyphId; COUNT],
     baseline: Pixels,
     step: Pixels,
-    native: Pixels,
 }
 
 impl Table {
@@ -70,7 +69,6 @@ impl Table {
             glyphs,
             baseline: (px(f32::from(face.height)) - line.ascent - line.descent) / 2. + line.ascent,
             step: px(face.cell()),
-            native,
         })
     }
 
@@ -79,24 +77,18 @@ impl Table {
         text: &str,
         mut emit: impl FnMut(Point<Pixels>, FontId, GlyphId),
     ) {
-        // GPUI 0.2.2 force_width preserves offsets up to 1px before snapping
-        // to cell boundaries. Match that rule even at fractional advances.
-        let mut natural = px(0.);
+        // Use one integer grid advance for every column. GPUI's force_width
+        // keeps the first few fractional advances then jumps to cell anchors;
+        // with fonts such as JetBrains Mono at 16px that produces uneven word
+        // spacing. Uniform anchors keep text, caret and hit testing aligned.
         for (i, byte) in text.bytes().enumerate() {
             if byte != FIRST {
-                let anchor = self.step * i as f32;
-                let x = if (natural - anchor).abs() <= px(1.) {
-                    natural
-                } else {
-                    anchor
-                };
                 emit(
-                    point(x, self.baseline),
+                    point(self.step * i as f32, self.baseline),
                     self.font,
                     self.glyphs[usize::from(byte - FIRST)],
                 );
             }
-            natural += self.native;
         }
     }
 }

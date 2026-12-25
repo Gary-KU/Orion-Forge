@@ -50,13 +50,15 @@ FORGETERM_CONFIG_FILE="$HOME/dotfiles/forge/forgeterm.toml" forgeterm
 | `appearance.motion` | `"reduced"`、`"standard"` 或 `"rich"` |
 | `appearance.dense` | `true` 启用紧凑侧栏 |
 | `appearance.show_status_bar` | `false` 隐藏常驻状态栏，重要消息和传输进度仍可出现 |
+| `appearance.selection` | 可选 `{ background = "#RRGGBB", foreground = "#RRGGBB" }`，自定义终端和编辑器的选区背景及文字颜色；单项设为 `"auto"` 会跟随主题自动对比 |
 | `terminal.cursor` | `"bar"`、`"block"` 或 `"underline"` |
+| `terminal.line_numbers` | 布尔值，是否在终端左侧显示随滚动缓冲变化的行号栏；快捷键 `Ctrl+Shift+N` |
 | `terminal.font`、`editor.font` | 各自完整指定 `family`、`size`、`line_height`，单位为逻辑像素。字号 10–30，行高至少为字号加 2，最多 48 |
 | `editor.line_numbers` | 布尔值，是否显示行号 |
 | `editor.word_wrap` | 布尔值，是否自动换行 |
 | `editor.indent` | 例如 `{ tab_width = 8, spaces = false }`。宽度可设为 2、4、8。必须同时给出两项，保存后使用固定缩进。希望按语言自动设置时删除该项，并在图形设置中开启自动缩进 |
 
-字体使用 `Consolas`、`Cascadia Mono`、`JetBrains Mono`、`Courier New`、`Lucida Console`、`Source Code Pro`、`Menlo` 或 `DejaVu Sans Mono`。配置不分发字体。不同机器若需相同字形，应各自安装同一字体。
+内置预设为 `Consolas`、`Cascadia Mono`、`JetBrains Mono`、`Courier New`、`Lucida Console`、`Source Code Pro`、`Menlo` 或 `DejaVu Sans Mono`。`family` 也可填写任意已安装的系统字体名称（最多 128 字节），设置面板里的「自定义字体…」提供同样的输入；未安装的字体在预览中会提示并回退。配置不分发字体，不同机器若需相同字形，应各自安装同一字体。
 
 ## 生效与错误处理
 

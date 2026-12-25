@@ -1,14 +1,72 @@
-//! Run only an explicit search from an existing SFTP project folder. A hit
-//! can open only an already validated path through that same file service.
+//! User-initiated remote text search. SFTP's ordinary relative folders keep
+//! their original RPC. A mount must be pinned to the live project instead.
 use super::*;
+use forge_remote::browser::ProjectRoot;
 use forge_remote_agent::Report;
 use picker::{Choices, Picker};
-use std::process::Command;
+use std::{process::Command, rc::Weak};
+
+const STALE: &str = "SSH 会话、目录或授权已变化，请在原项目重新搜索";
+
+pub(super) struct Bound {
+    project: ProjectRoot,
+    dir: String,
+    owner: Weak<()>,
+    generation: Weak<()>,
+}
+impl Bound {
+    fn current(&self, s: &Workspace) -> bool {
+        s.desk_index().is_some_and(|i| {
+            matches!(&s.tabs[i].content, Content::Shell(sh) if !sh.term.exited())
+                && s.tabs[i].desk().is_some_and(|d| {
+                    d.owner().ptr_eq(&self.owner)
+                        && d.index.binding_id().ptr_eq(&self.generation)
+                        && d.bound_project() == Some(&self.project)
+                        && d.folder.as_ref().is_some_and(|f| f.path == self.dir)
+                })
+        })
+    }
+}
+
+pub(super) enum Search {
+    Files(Picker),
+    Mounted(Bound),
+}
+impl Search {
+    pub(super) fn mounted(d: &bridge::Desk, folder: &bridge::Folder) -> Option<Self> {
+        let project = d.bound_project()?;
+        if !folder.path.starts_with('/') || !project.contains(&folder.path) {
+            return None;
+        }
+        Some(Self::Mounted(Bound {
+            project: project.clone(),
+            dir: folder.path.clone(),
+            owner: d.owner(),
+            generation: d.index.binding_id(),
+        }))
+    }
+    pub(super) fn target(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Mounted(b) => Some((b.project.host(), &b.dir)),
+            Self::Files(p) => match &p.items {
+                Choices::Files { host, dir, .. } if dir.starts_with("./") => Some((host, dir)),
+                _ => None,
+            },
+        }
+    }
+    pub(super) fn cancel(self) -> Option<Picker> {
+        match self {
+            Self::Files(p) => Some(p),
+            Self::Mounted(_) => None,
+        }
+    }
+}
 
 pub struct Results {
     host: String,
     dir: String,
     query: String,
+    bound: Option<Box<Bound>>,
     pub report: Report,
 }
 impl Results {
@@ -55,68 +113,88 @@ pub(super) fn fixture_root() -> PathBuf {
 }
 
 impl Workspace {
-    pub fn search_remote(&mut self, panel: Picker, query: String, cx: &mut Context<Self>) {
-        let Choices::Files { host, dir, .. } = &panel.items else {
+    pub(super) fn search_remote(&mut self, origin: Search, query: String, cx: &mut Context<Self>) {
+        let Some((host, dir)) = origin.target() else {
+            self.status = STALE.into();
             return;
         };
         if query.trim().is_empty() || query.len() > 256 {
             self.status = "请填写 1 至 256 字节的搜索词".into();
             self.prompt = Some(Prompt {
-                mode: Mode::AgentSearch(Box::new(panel)),
+                mode: Mode::AgentSearch(Box::new(origin)),
                 value: query,
             });
             return;
         }
-        let (host, dir) = (host.clone(), dir.clone());
-        let ticket = self.ticket("正在远程搜索…   Esc 取消");
-        let cancel = ticket.clone();
-        let rx = self.file_worker.submit(Some(ticket.clone()), move |_| {
-            let report = forge_remote_agent::search(command(&host)?, &dir, &query, || {
-                cancel.upgrade().is_none()
-            })?;
-            Ok(Results {
-                host,
-                dir,
-                query,
-                report,
-            })
-        });
-        let rx = match rx {
-            Ok(rx) => rx,
-            Err(e) => {
-                self.operation = None;
-                self.picker = Some(panel);
-                self.status = e;
+        let project = match &origin {
+            Search::Mounted(b) if b.current(self) => Some(b.project.clone()),
+            Search::Mounted(_) => {
+                self.status = STALE.into();
                 return;
             }
+            Search::Files(_) => None,
         };
+        let (host, dir) = (host.to_owned(), dir.to_owned());
+        let ticket = self.ticket("正在远程搜索…   Esc 取消");
+        let cancel = ticket.clone();
+        // This is a separate exec channel. Never block an interactive SFTP
+        // listing or read behind up to 20 seconds of disk traversal.
+        let work = cx.background_executor().spawn(async move {
+            let stopped = || cancel.upgrade().is_none();
+            let report = match project {
+                Some(root) => forge_remote_agent::search_project(&root, &dir, &query, stopped),
+                None => command(&host)
+                    .and_then(|cmd| forge_remote_agent::search(cmd, &dir, &query, stopped)),
+            };
+            (host, dir, query, report)
+        });
         cx.spawn(async move |this, cx| {
-            let result = rx
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err("远程搜索已停止".into()));
+            let (host, dir, query, result) = work.await;
             if ticket.upgrade().is_none() {
                 return;
             }
             let _ = this.update(cx, |s, cx| {
                 s.operation = None;
-                let mut next = panel;
-                s.status = match result {
-                    Ok(results) if results.report.hits.is_empty() => if results.report.partial {
-                        "搜索范围受限，当前未找到匹配项"
-                    } else {
-                        "可搜索文本中未找到匹配项"
-                    }
-                    .into(),
-                    Ok(results) => {
-                        let count = results.report.hits.len();
-                        next = Picker::new(Choices::RemoteHits(results));
-                        format!("远程搜索   {count} 处匹配   Enter 打开文件")
-                    }
-                    Err(e) => e,
-                };
-                s.picker = Some(next);
                 cx.notify();
+                if matches!(&origin, Search::Mounted(b) if !b.current(s)) {
+                    s.status = STALE.into();
+                    return;
+                }
+                if s.prompt.is_some() || s.picker.is_some() {
+                    return;
+                }
+                s.status = match result {
+                    Ok(report) if !report.hits.is_empty() => {
+                        let count = report.hits.len();
+                        let suffix = if report.partial {
+                            " · 部分结果，请缩小目录范围"
+                        } else {
+                            ""
+                        };
+                        let bound = match origin {
+                            Search::Mounted(b) => Some(Box::new(b)),
+                            Search::Files(_) => None,
+                        };
+                        s.picker = Some(Picker::new(Choices::RemoteHits(Results {
+                            host,
+                            dir,
+                            query,
+                            bound,
+                            report,
+                        })));
+                        format!("远程搜索   {count} 处匹配{suffix}   Enter 打开文件")
+                    }
+                    other => {
+                        s.picker = origin.cancel();
+                        match other {
+                            Ok(r) if r.partial => {
+                                "部分文件未搜索，当前未找到匹配项，请缩小目录范围".into()
+                            }
+                            Ok(_) => "可搜索文本中未找到匹配项".into(),
+                            Err(e) => e,
+                        }
+                    }
+                };
             });
         })
         .detach();
@@ -129,6 +207,12 @@ impl Workspace {
             host: results.host,
             path: format!("{}/{}", results.dir, hit.path),
         };
+        if let Some(bound) = results.bound
+            && (!bound.current(self) || self.project_for(&file).as_ref() != Some(&bound.project))
+        {
+            self.status = STALE.into();
+            return;
+        }
         let location = Some((hit.line as usize - 1, results.query));
         if let Some(i) = self
             .tabs

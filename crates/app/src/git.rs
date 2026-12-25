@@ -3,27 +3,26 @@
 use super::*;
 use forge_project::lanes::{Layout, Row};
 use forge_remote::browser::ProjectRoot;
-use forge_remote_agent::{
-    git::{self as backend, Commit, Detail, Query, Reply, Status},
-    index::Client,
-};
+use forge_remote_agent::git::{self as backend, Commit, Detail, Query, Reply, Status};
 use std::{
     cell::RefCell,
     rc::Weak,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
 
 mod actions;
+mod link;
+pub(crate) use link::{LinkRequest, SessionLink};
 #[cfg(test)]
 mod tests;
 pub(crate) use actions::Op;
 const PAGE: usize = 200;
 const SSH_FIRST_PAGE: usize = 30;
 const NO_CWD: &str = "SSH 尚未报告目录，请先启用 ft 集成";
-const OUTSIDE: &str = "当前 SSH 目录超出项目授权，请在终端执行 ft . 确认新项目";
+const OUTSIDE: &str = "当前 SSH 目录超出项目授权，请按 Ctrl+Shift+G 核对新项目";
 const NEED_GIT: &str = "请在当前 SSH 会话点击「读取当前项目」启用 Git";
 fn within(root: &str, cwd: &str) -> Option<String> {
     let suffix = cwd.strip_prefix(root)?;
@@ -36,21 +35,12 @@ const WINDOW: usize = 10_000;
 const NO_ROOT: &str = "请先打开本地仓库，或在当前 SSH 会话中绑定并授权仓库根目录";
 const REVOKED: &str = "项目或连接已变化，请从对应会话重新打开 Git";
 
-// Git shares the index transport. Translate only the client's transport
-// diagnostics, never turn a repository or authorization error into a key error.
+// Git uses its own SSH exec channel, independent of the developer tools.
 fn remote_git_error(reason: String) -> String {
     if reason.starts_with("Git 元数据超出项目授权") {
-        "Git 元数据在授权外，读取已停止。若信任整个公共项目，请回原 SSH 按 Ctrl+Shift+E，确认工作树与元数据的最小公共目录，再按 Ctrl+Shift+G。".into()
-    } else if reason.starts_with("不受支持或越界的 .git 链接")
-        || reason.starts_with("不支持或越界的 .git 链接")
-    {
-        "旧版代理无法确认 .git 链接。请先更新 forge-remote-agent，再核对项目范围。".into()
-    } else if reason.starts_with("索引代理不可用") {
-        "远端 Git 通道不可用。后台 SSH 需已核验的主机密钥和公钥登录，不复用终端密码。请核对连接并更新 Linux 代理 ~/.local/bin/forge-remote-agent（--index-stdio v2，需支持 GitAt）。".into()
-    } else if reason.starts_with("索引代理响应超时") {
-        "远端 Git 查询超时，请检查 SSH 连接或缩小查询范围".into()
-    } else if reason.starts_with("索引请求或响应无效") {
-        "远端 Git 请求或响应无效，请检查项目路径、输入与代理协议（--index-stdio v2）".into()
+        "Git 元数据超出项目授权，已停止读取。可单独核对此仓库的 Git 目录。".into()
+    } else if link::outside(&reason) {
+        "不支持或越界的 .git 链接，已停止读取。请核对仓库布局。".into()
     } else {
         reason
     }
@@ -221,8 +211,8 @@ impl Patch {
                     hunks.push(i);
                 }
                 width = width.max(
-                    line.bytes()
-                        .map(|b| if b == b'\t' { 4usize } else { 1 })
+                    line.chars()
+                        .map(|c| if c == '\t' { 4 } else { input::cell_width(c) })
                         .sum::<usize>(),
                 );
                 line.to_owned()
@@ -232,7 +222,8 @@ impl Patch {
             path,
             lines,
             hunks,
-            width: 100. + width as f32 * 9.,
+            // Diff text uses a 13 px monospace face, with a fixed gutter.
+            width: 88. + width as f32 * 8.,
             current: 0,
             scroll: Default::default(),
         }
@@ -280,6 +271,13 @@ pub(crate) struct Model {
     // when the user next selects the empty graph.
     detached: bool,
     jobs: [Slot; 4],
+    inspection: Slot,
+    discovery: Slot,
+    review: Option<Rc<()>>,
+    pub blocked: bool,
+    pub suggested_root: Option<String>,
+    discovery_done: bool,
+    review_on_open: bool,
     search_left: usize,
 }
 const STATUS: usize = 0;
@@ -307,10 +305,14 @@ impl Model {
         } else if self.waiting_history {
             return Err("文件与仓库的绑定已失效，请重新打开文件历史".into());
         }
+        self.review_on_open = false;
         self.repository = Some(dir);
         Ok(std::mem::take(&mut self.waiting_history))
     }
 
+    pub fn inspecting(&self) -> bool {
+        self.inspection.0.is_some()
+    }
     pub fn loading(&self) -> bool {
         self.jobs[LOG].0.is_some()
     }
@@ -386,6 +388,9 @@ impl Model {
         }
     }
     fn start(&mut self, kind: usize) -> Arc<AtomicBool> {
+        self.inspection.cancel();
+        self.review = None;
+        self.blocked = false;
         match kind {
             STATUS => {
                 self.status = None;
@@ -469,6 +474,9 @@ impl Model {
         self.more = true;
         self.error = None;
         self.log_error = None;
+        self.suggested_root = None;
+        self.discovery_done = false;
+        self.discovery.cancel();
         self.search_left = 5;
         self.scroll = Default::default();
     }
@@ -501,9 +509,9 @@ impl Model {
 }
 pub(crate) struct Repo {
     source: Source,
+    link: Option<Weak<link::Permit>>,
     pub title: String,
     pub model: RefCell<Model>,
-    clients: [Arc<Mutex<Client>>; 2],
 }
 impl Repo {
     fn new(source: Source) -> Self {
@@ -517,12 +525,12 @@ impl Repo {
         let tracked_only = matches!(source, Source::Remote(..));
         Self {
             source,
+            link: None,
             title,
             model: RefCell::new(Model {
                 tracked_only,
                 ..Default::default()
             }),
-            clients: Default::default(),
         }
     }
     pub fn remote(&self) -> bool {
@@ -549,7 +557,7 @@ impl Repo {
         if self.model.borrow().revoked {
             return false;
         }
-        if self.source.valid(s) {
+        if self.source.valid(s) && self.link_valid(s) {
             return true;
         }
         self.revoke(REVOKED);
@@ -573,13 +581,61 @@ impl Repo {
             error: Some(reason.into()),
             ..Default::default()
         };
-        for client in &self.clients {
-            if let Ok(mut c) = client.try_lock() {
-                c.reset();
-            }
-        }
     }
+    fn discover_root(self: &Rc<Self>, cx: &mut Context<Workspace>) {
+        let Source::Remote(project, ..) = &self.source else {
+            return;
+        };
+        let token = {
+            let mut m = self.model.borrow_mut();
+            if m.discovery_done {
+                return;
+            }
+            m.discovery_done = true;
+            m.discovery.start()
+        };
+        let project = project.clone();
+        let flag = token.clone();
+        let weak = Rc::downgrade(self);
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(
+                    async move { backend::ssh_discover(&project, || flag.load(Ordering::Acquire)) },
+                )
+                .await;
+            let _ = view.update(cx, |s, cx| {
+                let Some(repo) = weak.upgrade() else {
+                    return;
+                };
+                if !repo.model.borrow_mut().discovery.finish(&token) {
+                    return;
+                }
+                if let Ok(Some(root)) = result {
+                    repo.model.borrow_mut().suggested_root = Some(root.clone());
+                    let review = repo.model.borrow().review_on_open;
+                    let current = s.active_git().is_some_and(|g| Rc::ptr_eq(&g, &repo));
+                    if review && current {
+                        s.prompt_git_repository_root(&repo, root, cx);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn request(self: &Rc<Self>, query: Query, cx: &mut Context<Workspace>) {
+        let grant = match &self.link {
+            Some(weak) => {
+                let Some(permit) = weak.upgrade() else {
+                    self.revoke(REVOKED);
+                    return;
+                };
+                Some((permit.external.clone(), permit.cancel.clone()))
+            }
+            None => None,
+        };
         let kind = match query {
             Query::Status => STATUS,
             Query::Log { .. } | Query::Search { .. } => LOG,
@@ -588,13 +644,16 @@ impl Repo {
         };
         let token = self.model.borrow_mut().start(kind);
         let flag = token.clone();
-        // The untracked scan must never hold up log, detail or pagination.
-        let client = self.clients[usize::from(kind == STATUS)].clone();
+        // Only debounce passive cwd following, not an explicit open or paging.
+        let passive = !self.model.borrow().review_on_open;
         let target = if let Source::Remote(_, _, _, location) = &self.source {
             let m = self.model.borrow();
             Some(backend::Target {
                 cwd: location.cwd().to_owned(),
-                expected: m.repository.clone(),
+                expected: m
+                    .repository
+                    .clone()
+                    .or_else(|| grant.as_ref().map(|(l, _)| l.repo.clone())),
                 tracked_only: m.tracked_only,
             })
         } else {
@@ -616,10 +675,15 @@ impl Repo {
         let work = cx.background_executor().spawn(async move {
             // Coalesce bursts of OSC cwd reports. A superseded model drops the
             // slot tokens before we start another pair of SSH processes.
-            if target.as_ref().is_some_and(|t| t.expected.is_none()) {
+            if passive && target.as_ref().is_some_and(|t| t.expected.is_none()) {
                 gpui::Timer::after(std::time::Duration::from_millis(100)).await;
             }
-            let stopped = || flag.load(Ordering::Acquire);
+            let stopped = || {
+                flag.load(Ordering::Acquire)
+                    || grant
+                        .as_ref()
+                        .is_some_and(|(_, stop)| stop.load(Ordering::Acquire))
+            };
             if stopped() {
                 return Err("已取消".into());
             }
@@ -627,22 +691,13 @@ impl Repo {
                 Ok(path) => {
                     backend::local(&path, &query, stopped).map(|data| (String::new(), data))
                 }
-                Err(project) => {
-                    let mut c = client.lock().map_err(|_| "Git 通道不可用")?;
-                    if stopped() {
-                        return Err("已取消".into());
-                    }
-                    let result = match target {
-                        Some(t) => backend::remote_at(&mut c, &project, t, query, stopped),
-                        None => backend::remote(&mut c, &project, query, stopped)
-                            .map(|data| (String::new(), data)),
-                    }
-                    .map_err(remote_git_error);
-                    if stopped() {
-                        c.reset();
-                    }
-                    result
-                }
+                Err(project) => backend::ssh_at(
+                    &project,
+                    target.as_ref().ok_or(REVOKED)?,
+                    &query,
+                    grant.as_ref().map(|(link, _)| link),
+                    stopped,
+                ),
             }
         });
         let weak = Rc::downgrade(self);
@@ -650,7 +705,10 @@ impl Repo {
             let result = work.await;
             let _ = view.update(cx, |s, cx| {
                 let Some(repo) = weak.upgrade() else { return };
-                if !repo.check(s) || !repo.model.borrow_mut().jobs[kind].finish(&token) {
+                if !s.git_mounted(&repo)
+                    || !repo.check(s)
+                    || !repo.model.borrow_mut().jobs[kind].finish(&token)
+                {
                     return;
                 }
                 let mut m = repo.model.borrow_mut();
@@ -689,6 +747,22 @@ impl Repo {
                     Ok(Reply::Diff(text)) => {
                         m.patch = Some(Patch::new(file.unwrap_or_default(), text))
                     }
+                    Err(e) if repo.remote() && repo.link_failure(&e) => {
+                        drop(m);
+                        s.stop_git_link(&repo, e, cx);
+                        cx.notify();
+                        return;
+                    }
+                    Err(e)
+                        if repo.remote() && e.starts_with("当前目录在授权范围内没有 Git 仓库") =>
+                    {
+                        m.fail(kind, remote_git_error(e));
+                        drop(m);
+                        repo.discover_root(cx);
+                        cx.notify();
+                        return;
+                    }
+                    Err(e) if repo.remote() => m.fail(kind, remote_git_error(e)),
                     Err(e) => m.fail(kind, e),
                 }
                 drop(m);

@@ -74,6 +74,8 @@ impl Drop for Profile {
             "workbench-v2",
             "workbench-v3",
             "workbench-v4",
+            "workbench-v5",
+            "workbench-v6",
             "updates-v1",
             "resume.layout",
             "workspace.lock",

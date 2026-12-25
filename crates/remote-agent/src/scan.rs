@@ -20,12 +20,70 @@ pub(super) fn run(
     request: &Request,
     interrupted: impl Fn() -> bool,
 ) -> Result<Report, Failure> {
+    walk(
+        base,
+        &request.root[2..],
+        &request.query,
+        interrupted,
+        |relative| {
+            let full = base.join(relative);
+            tree::check_file(base, &full).ok()?;
+            File::open(full).ok()
+        },
+    )
+}
+
+/// Called only after index::authorize verified the login and physical root.
+/// Reuse the directory's filtered entries instead of re-parsing every parent
+/// .gitignore and reading the file header a second time for every match.
+/// Pin the root and have the kernel check every component at open time.
+#[cfg(target_os = "linux")]
+pub(super) fn project(
+    base: &Path,
+    dir: &str,
+    query: &str,
+    interrupted: impl Fn() -> bool,
+) -> Result<Report, Failure> {
+    use rustix::fs::{self, CWD, Mode, OFlags, ResolveFlags};
+    let root = fs::openat2(
+        CWD,
+        base,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    )
+    .map_err(|_| Failure::Unavailable)?;
+    walk(base, dir, query, interrupted, |relative| {
+        let fd = fs::openat2(
+            &root,
+            relative,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
+        )
+        .ok()?;
+        Some(File::from(fd))
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn project(_: &Path, _: &str, _: &str, _: impl Fn() -> bool) -> Result<Report, Failure> {
+    Err(Failure::Unavailable)
+}
+
+fn walk(
+    base: &Path,
+    dir: &str,
+    query: &str,
+    interrupted: impl Fn() -> bool,
+    open: impl Fn(&Path) -> Option<File>,
+) -> Result<Report, Failure> {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut report = Report {
         hits: Vec::new(),
         partial: false,
     };
-    let project = Path::new(&request.root[2..]);
+    let project = Path::new(dir);
     let mut pending = vec![project.to_owned()];
     let mut queued = 1;
     let mut bytes = TOTAL;
@@ -99,12 +157,27 @@ pub(super) fn run(
                     continue;
                 }
             }
-            if tree::check_file(base, &full).is_err() {
+            let Some(input) = open(&file.relative) else {
+                report.partial = true;
                 continue;
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if !input.metadata().is_ok_and(|m| {
+                    m.is_file()
+                        && m.nlink() == 1
+                        && m.dev() == metadata.dev()
+                        && m.ino() == metadata.ino()
+                        && m.len() == metadata.len()
+                }) {
+                    report.partial = true;
+                    continue;
+                }
             }
             buffer.clear();
             let cap = FILE_LIMIT.min(bytes as u64);
-            let read = File::open(&full).and_then(|f| f.take(cap + 1).read_to_end(&mut buffer));
+            let read = input.take(cap + 1).read_to_end(&mut buffer);
             bytes = bytes.saturating_sub(buffer.len());
             if read.is_err() || buffer.len() as u64 > cap || metadata.len() != buffer.len() as u64 {
                 report.partial = true;
@@ -113,14 +186,11 @@ pub(super) fn run(
             let Ok(text) = std::str::from_utf8(&buffer) else {
                 continue;
             };
-            if text.contains('\0')
-                || text.contains("PRIVATE KEY-----")
-                || text.contains("BEGIN PGP PRIVATE KEY")
-            {
+            if forge_project::binary_or_private(text.as_bytes()) {
                 continue;
             }
             for (index, line) in text.lines().enumerate() {
-                let Some(column) = line.find(&request.query) else {
+                let Some(column) = line.find(query) else {
                     continue;
                 };
                 let from = line[..column]

@@ -215,7 +215,8 @@ impl Document {
         self.state.text.len_lines()
     }
 
-    fn width(&self, row: usize) -> usize {
+    /// Length in Unicode scalars, excluding LF/CRLF, without copying the line.
+    pub fn width(&self, row: usize) -> usize {
         let line = self.state.text.line(row);
         let n = line.len_chars();
         if n == 0 || line.char(n - 1) != '\n' {

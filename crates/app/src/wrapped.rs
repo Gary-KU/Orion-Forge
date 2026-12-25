@@ -14,7 +14,7 @@ pub(crate) struct Row {
     pub next_column: usize,
     pub last: bool,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Wrap {
     width: usize,
     tab: usize,
@@ -120,6 +120,42 @@ impl Wrap {
         }
     }
 
+    // The thumb uses logical lines plus a fractional position inside a
+    // wrapped line. No file-wide layout/index is needed to jump or resize.
+    pub fn position(doc: &Document, line: usize, start: usize) -> f64 {
+        if start == 0 {
+            return line as f64;
+        }
+        line as f64 + start as f64 / doc.width(line).max(1) as f64
+    }
+
+    pub fn last_page(self, doc: &Document, height: usize) -> f64 {
+        // Every physical line contributes at least one visual row. A rolling
+        // window over the tail also handles one long final line in one pass.
+        let height = height.max(1);
+        let mut tail = std::collections::VecDeque::with_capacity(height);
+        let mut row = self.row(doc, doc.line_count().saturating_sub(height), 0, 0);
+        loop {
+            if tail.len() == height {
+                tail.pop_front();
+            }
+            tail.push_back((row.line, row.start));
+            let Some(next) = self.next(doc, row) else {
+                break;
+            };
+            row = next;
+        }
+        let (line, start) = tail[0];
+        Self::position(doc, line, start)
+    }
+
+    pub fn seek(self, ed: &mut Editor, position: f64) {
+        let line = (position as usize).min(ed.doc.line_count() - 1);
+        let col = (position.fract() * ed.doc.width(line) as f64).round() as usize;
+        let row = self.containing(&ed.doc, line, col);
+        (ed.top, ed.wrap_start, ed.wrap_column) = (line, row.start, row.column);
+    }
+
     pub fn scroll(self, ed: &mut Editor, lines: i32) {
         let mut row = self.row(&ed.doc, ed.top, ed.wrap_start, ed.wrap_column);
         for _ in 0..lines.unsigned_abs().min(256) {
@@ -217,6 +253,13 @@ mod tests {
             panic!()
         };
         let w = Wrap { width: 4, tab: 4 };
+        let last = w.last_page(&ed.doc, 3);
+        assert_eq!(last, 2.25);
+        w.seek(&mut ed, last);
+        assert_eq!((ed.top, ed.wrap_start, ed.wrap_column), (2, 2, 4));
+        assert_eq!(w.visible(&ed, 4).count(), 3);
+        w.seek(&mut ed, 0.);
+        assert_eq!(w.last_page(&ed.doc, 10), 0.);
         let end = w.scroll_view(&mut ed, 3, -99);
         assert!(end.moved && end.can_up && !end.can_down);
         assert_eq!((ed.top, ed.wrap_start, ed.wrap_column), (2, 2, 4));

@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string] $Iscc,
     [Parameter(Mandatory)][string] $ChineseFile,
     [Parameter(Mandatory)][string] $OutputDir,
+    [Parameter(Mandatory)][string] $VcRedist,
     [string] $ClangdBundleDir,
     [string] $CtagsBundleDir,
     [string] $ConPtyDir,
@@ -28,7 +29,21 @@ $version = $Matches[1]
 $installer = Join-Path $OutputDir "ForgeTerm-Setup-$version-x64.exe"
 
 $payloadHash = (Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash
-$bundleArgs = @()
+# Pin the complete offline x64 redistributable, not the small cached uninstaller.
+# Never fetch or execute a prerequisite on the machine building ForgeTerm.
+$vc = Get-Item -LiteralPath $VcRedist
+$vcHash = '843068991DAAA1F73AD9F6239BCE4D0F6A07A51F18C37EA2A867E9BECA71295C'
+if ($vc -isnot [IO.FileInfo] -or ($vc.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+    (Get-FileHash -LiteralPath $vc.FullName -Algorithm SHA256).Hash -ne $vcHash) {
+    throw 'Expected Microsoft Visual C++ v14 Redistributable (x64) 14.51.36247 offline installer'
+}
+$signature = Get-AuthenticodeSignature -LiteralPath $vc.FullName
+if ($signature.Status -ne 'Valid' -or
+    $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -ne 'Microsoft Corporation') {
+    throw 'Untrusted Microsoft Visual C++ Redistributable signature'
+}
+Write-Output "vc_redist_x64=$($vc.VersionInfo.FileVersion) signer=Microsoft sha256=$vcHash"
+$bundleArgs = @("/DVcRedist=$($vc.FullName)", "/DVcSHA256=$vcHash")
 if ($ConPtyDir) {
     . "$PSScriptRoot/conpty.ps1"
     $ConPtyDir = Get-ForgeConPtyDirectory $ConPtyDir

@@ -1,11 +1,14 @@
 //! ft can request navigation. Authority comes from a user-confirmed Desk,
 //! never the PTY, even when another shell has the same SSH destination.
 use super::*;
+use crate::Approval;
+use crate::git::Repo;
 use forge_remote::browser::ProjectRoot;
 use forge_terminal::{OpenKind, OpenTarget};
 
 const OUTSIDE: &str = "ft 目标不在已确认的项目内，请按 Ctrl+Shift+E 核对目录";
 const STALE: &str = "SSH 会话、目录或 ft 请求已变化，未授权。请重新运行 ft";
+const GIT_STALE: &str = "SSH 会话、目录或项目授权已变化或请求已过期，请重新按 Ctrl+Shift+G";
 pub(super) const CONFLICT: &str = "此文件已在另一个会话中打开，请手动切换到原标签";
 
 fn public(path: &str) -> bool {
@@ -28,6 +31,14 @@ impl follow::Scope {
     }
 }
 
+// Only an explicit UI action can continue to Git. An identical ft directory
+// hint carries no such intent, even on the same terminal.
+struct GitIntent {
+    session: Weak<()>,
+    binding: Weak<()>,
+    approval: Approval,
+}
+
 /// The prompt is descriptive only. Nothing, including the destination,
 /// is reconstructed from its displayed value or taken from an OSC host.
 pub(crate) struct FtProject {
@@ -40,11 +51,63 @@ pub(crate) struct FtProject {
     prior: Option<String>,
     selected: Option<ProjectRoot>,
     grant: Option<project_grants::Grant>,
+    git: Option<GitIntent>,
 }
 
 impl FtProject {
     pub fn host(&self) -> &str {
         &self.host
+    }
+
+    pub(crate) fn for_git(&self) -> bool {
+        self.git.is_some()
+    }
+
+    pub(crate) fn approval(&self) -> Option<Approval> {
+        self.git.as_ref().map(|git| git.approval.clone())
+    }
+
+    fn git_request(desk: &Desk, session: &Rc<()>, cwd: String) -> Option<Self> {
+        if !forge_remote::browser::valid_project_directory(&cwd) {
+            return None;
+        }
+        Some(Self {
+            host: desk.host.clone(),
+            owner: desk.owner(),
+            prior: desk.scope.as_ref().map(|s| s.root().to_owned()),
+            reported: Some(cwd.clone()),
+            cwd: cwd.clone(),
+            target: OpenTarget {
+                kind: OpenKind::Directory,
+                path: cwd,
+                line: None,
+                col: None,
+            },
+            conflict: false,
+            selected: None,
+            grant: None,
+            git: Some(GitIntent {
+                session: Rc::downgrade(session),
+                binding: desk.index.binding_id(),
+                approval: Approval::new(),
+            }),
+        })
+    }
+
+    fn git_root_request(
+        desk: &Desk,
+        session: &Rc<()>,
+        terminal_cwd: String,
+        root: String,
+    ) -> Option<Self> {
+        let mut request = Self::git_request(desk, session, terminal_cwd)?;
+        request.cwd = root.clone();
+        request.target.path = root;
+        Some(request)
+    }
+
+    fn saved_grant(&self) -> Option<project_grants::Grant> {
+        project_grants::find(&self.host, &self.cwd, &self.target.path).unwrap_or_default()
     }
 
     fn candidate(cwd: &str, target: &OpenTarget) -> bool {
@@ -70,6 +133,9 @@ impl FtProject {
     }
 
     fn describe(&self) -> String {
+        if self.for_git() {
+            return format!("项目目录   {}", self.cwd);
+        }
         let action = if self.target.kind == OpenKind::File {
             "打开文件"
         } else {
@@ -91,6 +157,9 @@ impl FtProject {
 
     fn matches(&self, desk: &Desk, cwd: Option<&str>) -> bool {
         !self.conflict
+            && self.git.as_ref().is_none_or(|git| {
+                git.binding.ptr_eq(&desk.index.binding_id()) && git.approval.fresh()
+            })
             && desk.scope.as_ref().map(|s| s.root()) == self.prior.as_deref()
             && desk.host == self.host
             && desk.owner().ptr_eq(&self.owner)
@@ -102,9 +171,21 @@ impl FtProject {
         s: &Workspace,
         root: Option<&ProjectRoot>,
     ) -> Result<(), &'static str> {
-        let desk = s.desk().ok_or(STALE)?;
+        let stale = if self.for_git() { GIT_STALE } else { STALE };
+        let desk = s.tabs.get(s.active).and_then(Tab::desk).ok_or(stale)?;
         if !s.ready_shell() || !self.matches(desk, s.reported().as_deref()) {
-            return Err(STALE);
+            return Err(stale);
+        }
+        if let Some(git) = &self.git {
+            if !matches!(&s.tabs[s.active].content, Content::Shell(sh)
+                if git.session.ptr_eq(&Rc::downgrade(&sh.id)))
+            {
+                return Err(GIT_STALE);
+            }
+            // The stored grant may have been revoked or replaced during SFTP.
+            if root.is_some() && self.grant.is_some() && self.saved_grant() != self.grant {
+                return Err(GIT_STALE);
+            }
         }
         if let Some(root) = root
             && self.target.kind == OpenKind::File
@@ -131,6 +212,100 @@ fn owns_tab(desk: &Desk, tab: &Tab, file: &RemoteFile) -> bool {
 }
 
 impl Workspace {
+    pub(crate) fn open_current_git(&mut self, cx: &mut Context<Self>) {
+        // Editors (including SSH peers), local terminals and existing graphs
+        // keep their own Git source. Never infer a shell from an editor.
+        let Some(Content::Shell(sh)) = self.tabs.get(self.active).map(|t| &t.content) else {
+            return self.open_git(false, cx);
+        };
+        let Some(desk) = sh.desk.as_deref() else {
+            return self.open_git(false, cx);
+        };
+        if sh.frame.exited || sh.term.exited() {
+            self.status = "SSH 会话已结束，请重新连接".into();
+            return;
+        }
+        let Some(cwd) = sh.term.working_directory() else {
+            self.status = "SSH 尚未报告当前目录，请先启用目录集成再按 Ctrl+Shift+G".into();
+            return;
+        };
+        if desk.bound_project().is_some()
+            && desk
+                .scope
+                .as_ref()
+                .and_then(|s| s.resolve_ft(&cwd))
+                .is_some()
+        {
+            return self.open_git(false, cx);
+        }
+        if !self.ready_shell() {
+            self.status = "请先完成当前操作，再按 Ctrl+Shift+G".into();
+            return;
+        }
+        let Some(mut request) = FtProject::git_request(desk, &sh.id, cwd) else {
+            self.status = "请进入具体的非敏感项目目录，再按 Ctrl+Shift+G".into();
+            return;
+        };
+        // Only an existing, matching grant can cover a parent. Never derive
+        // one from a previous folder, repository discovery or a common prefix.
+        request.grant = request.saved_grant();
+        if request.grant.is_some() {
+            self.authorize_project(request, cx);
+        } else {
+            self.prompt_project(request);
+        }
+        cx.notify();
+    }
+
+    /// Ask for explicit consent to widen the current session grant to the
+    /// repository root discovered above it. The graph is reopened from the
+    /// associated shell only after the normal SFTP project checks pass.
+    pub(crate) fn prompt_git_repository_root(
+        &mut self,
+        repo: &Rc<Repo>,
+        root: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(term) = repo.model.borrow().terminal.clone() else {
+            return false;
+        };
+        let Some(index) = self.tabs.iter().position(
+            |t| matches!(&t.content, Content::Shell(sh) if Rc::downgrade(&sh.id).ptr_eq(&term)),
+        ) else {
+            return false;
+        };
+        if index != self.active {
+            self.select(index);
+        }
+        if !self.ready_shell() {
+            return false;
+        }
+        let Some(Content::Shell(sh)) = self.tabs.get(index).map(|t| &t.content) else {
+            return false;
+        };
+        let Some(desk) = sh.desk.as_deref() else {
+            return false;
+        };
+        let Some(cwd) = sh.term.working_directory() else {
+            return false;
+        };
+        if !forge_remote::browser::valid_project_directory(&root)
+            || !(cwd == root || cwd.strip_prefix(&root).is_some_and(|p| p.starts_with('/')))
+        {
+            return false;
+        }
+        let Some(mut request) = FtProject::git_root_request(desk, &sh.id, cwd, root) else {
+            return false;
+        };
+        request.grant = request.saved_grant();
+        if request.grant.is_some() {
+            self.authorize_project(request, cx);
+        } else {
+            self.prompt_project(request);
+        }
+        true
+    }
+
     fn prompt_project(&mut self, request: FtProject) {
         self.prompt = Some(Prompt {
             value: request.describe(),
@@ -153,6 +328,7 @@ impl Workspace {
         let target = request.target.clone();
         let saved = request.grant.clone();
         let selected = request.selected.clone();
+        let git = request.for_git();
         self.file_request_with_context(
             Request::Read,
             "正在核对远程项目…   Esc 取消",
@@ -170,13 +346,28 @@ impl Workspace {
                 }
                 let scope = follow::Scope::bound(root.clone());
                 let path = scope.resolve_target(&target)?;
+                if git {
+                    // resolve_project already checked the physical root and its
+                    // parents. For a remembered ancestor, verify the reported
+                    // child too. Neither case needs a directory enumeration.
+                    if path != root.path() {
+                        let current = session.resolve_project(&dest, &target.path)?;
+                        if current.login() != root.login()
+                            || current.physical() != target.path
+                            || current.path() != path
+                        {
+                            return Err(GIT_STALE.into());
+                        }
+                    }
+                    return Ok((root, None));
+                }
                 let dir = if target.kind == OpenKind::File {
                     path.rsplit_once('/').ok_or(OUTSIDE)?.0.to_owned()
                 } else {
                     path
                 };
                 let entries = session.project_list(&root, &dir)?;
-                Ok((root, Folder { path: dir, entries }))
+                Ok((root, Some(Folder { path: dir, entries })))
             },
             move |s, result, cx| {
                 if let Err(e) = request.check(s, result.as_ref().ok().map(|(root, _)| root)) {
@@ -195,7 +386,11 @@ impl Workspace {
                 } else {
                     None
                 };
-                let count = folder.entries.len();
+                // The PTY may report a new cwd while the grant store is locked.
+                if request.for_git() && request.reported != s.reported() {
+                    s.status = GIT_STALE.into();
+                    return;
+                }
                 let Some(d) = s.tabs[s.active].desk_mut() else {
                     return;
                 };
@@ -203,13 +398,19 @@ impl Workspace {
                 d.scope = Some(follow::Scope::bound(root));
                 d.index.offer_after_open =
                     request.target.kind == OpenKind::File && save_error.is_none();
-                d.folder = Some(Rc::new(folder));
-                s.reveal_section(Section::Remote);
-                s.status = format!("已打开远程目录  ·  {count} 项");
-                if request.target.kind == OpenKind::File {
-                    s.open_hint(request.target, cx);
-                } else if save_error.is_none() {
-                    s.offer_project_tools(cx);
+                d.folder = folder.map(Rc::new);
+                if request.for_git() {
+                    s.status.clear();
+                    s.open_git(false, cx);
+                } else {
+                    let count = d.folder.as_ref().map_or(0, |f| f.entries.len());
+                    s.reveal_section(Section::Remote);
+                    s.status = format!("已打开远程目录  ·  {count} 项");
+                    if request.target.kind == OpenKind::File {
+                        s.open_hint(request.target, cx);
+                    } else if save_error.is_none() {
+                        s.offer_project_tools(cx);
+                    }
                 }
                 if let Some(reason) = save_error {
                     s.status = format!("仅本次授权 · 未记住此项目 · {reason}");
@@ -249,6 +450,7 @@ impl Workspace {
             },
             selected: Some(root),
             grant: None,
+            git: None,
             conflict: false,
         };
         if exact {
@@ -300,7 +502,7 @@ impl Workspace {
         if let Some(Mode::ConfirmFtProject(request)) = self.prompt.as_mut().map(|p| &mut p.mode) {
             if request.target != target {
                 request.conflict = true;
-                self.status = STALE.into();
+                self.status = if request.for_git() { GIT_STALE } else { STALE }.into();
             }
             return;
         }
@@ -331,7 +533,14 @@ impl Workspace {
             // Without it, never offer an implicit grant above the reported cwd.
             let grant = project_grants::find(&d.host, &cwd, &target.path).unwrap_or_default();
             if grant.is_none() && !FtProject::candidate(&cwd, &target) {
-                self.status = resolved.and_then(Result::err).unwrap_or(OUTSIDE).into();
+                let reason = resolved.and_then(Result::err).unwrap_or(OUTSIDE);
+                self.status = if target.kind != OpenKind::File {
+                    format!(
+                        "ft 目标超出当前项目授权目录；请先在远程文件面板点「上级」授权，或按 Ctrl+Shift+E 选择目录（{reason}）"
+                    )
+                } else {
+                    reason.into()
+                };
                 return;
             }
             let request = FtProject {
@@ -344,6 +553,7 @@ impl Workspace {
                 conflict: false,
                 grant,
                 selected: None,
+                git: None,
             };
             if request.grant.is_some() {
                 self.authorize_project(request, cx)
@@ -469,6 +679,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{Desk, FtProject, OpenKind, OpenTarget, follow::Scope};
+    use std::{rc::Rc, time::Instant};
 
     const CWD: &str = "/home/a/proj";
 
@@ -517,6 +728,50 @@ mod tests {
     }
 
     #[test]
+    fn git_consent_uses_only_the_reported_directory_not_a_previous_scope() {
+        let session = Rc::new(());
+        let mut desk = Desk::new("dev@fixture:2222".into());
+        desk.scope = Some(Scope::new(CWD.into(), "./proj".into()));
+        let path = "/mnt/storage/user/RK356x/AN14/operation/android/kernel-6.1";
+        let request = FtProject::git_request(&desk, &session, path.into()).unwrap();
+        assert!(request.for_git());
+        assert_eq!(request.host(), "dev@fixture:2222");
+        assert_eq!(request.cwd, path);
+        assert_eq!(request.target, target(OpenKind::Directory, path));
+        assert!(request.grant.is_none() && request.selected.is_none());
+        assert_eq!(request.describe(), format!("项目目录   {path}"));
+        assert!(request.matches(&desk, Some(path)));
+        assert!(!request.matches(&desk, Some(CWD)));
+        assert!(!request.matches(&desk, None));
+        for invalid in [
+            "/",
+            "/mnt",
+            "./proj",
+            "/home/a/../proj",
+            "/home/a//proj",
+            "/home/a/.ssh",
+            "/home/a/proj/.git",
+            "/etc/ssh",
+        ] {
+            assert!(FtProject::git_request(&desk, &session, invalid.into()).is_none());
+        }
+    }
+
+    #[test]
+    fn git_consent_expires_on_rebind_even_with_no_prior_scope() {
+        let session = Rc::new(());
+        let mut desk = Desk::new("same".into());
+        let request = FtProject::git_request(&desk, &session, CWD.into()).unwrap();
+        assert!(request.matches(&desk, Some(CWD)));
+        assert!(!request.matches(&Desk::new("same".into()), Some(CWD)));
+        desk.index = Default::default();
+        assert!(!request.matches(&desk, Some(CWD)));
+        let mut expired = FtProject::git_request(&desk, &session, CWD.into()).unwrap();
+        expired.git.as_mut().unwrap().approval = crate::Approval(Rc::new(Instant::now()));
+        assert!(!expired.matches(&desk, Some(CWD)));
+    }
+
+    #[test]
     fn consent_is_bound_to_unchanged_owner_host_and_reported_directory() {
         let mut desk = Desk::new("same".into());
         let mut request = FtProject {
@@ -527,9 +782,11 @@ mod tests {
             prior: None,
             selected: None,
             grant: None,
+            git: None,
             target: target(OpenKind::Directory, CWD),
             conflict: false,
         };
+        assert!(!request.for_git());
         assert!(request.matches(&desk, Some(CWD)));
         assert!(!request.matches(&Desk::new("same".into()), Some(CWD)));
         assert!(!request.matches(&desk, Some("/home/a/other")));

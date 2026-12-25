@@ -42,6 +42,10 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     let host = std::env::var("FORGETERM_LIVE_HOST").unwrap();
     let path = std::env::var("FORGETERM_LIVE_CD").unwrap();
     let physical = std::env::var("FORGETERM_LIVE_PHYSICAL").unwrap();
+    if std::env::args_os().nth(3).as_deref() == Some(std::ffi::OsStr::new("--git-review")) {
+        git_cwd::review(window, view, cx, &host, &path, &physical).await;
+        return;
+    }
     if std::env::args_os().nth(3).as_deref() == Some(std::ffi::OsStr::new("--git-cwd")) {
         git_cwd::run(window, view, cx, &host, &path, &physical).await;
         return;
