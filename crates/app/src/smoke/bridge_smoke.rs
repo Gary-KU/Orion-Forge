@@ -314,10 +314,10 @@ fn escape_round_trip(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut
 }
 
 async fn tree_panes(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
-    let click = |s: &mut Workspace, cx: &mut Context<Workspace>, path: &str, split: bool| {
+    let click = |s: &mut Workspace, cx: &mut Context<Workspace>, path: &str, new_tab: bool| {
         let rows = s.desk().unwrap().tree_rows().unwrap();
         let index = rows.iter().position(|row| row.path() == path).unwrap();
-        s.open_tree_row(&rows, index, false, split, cx);
+        s.open_tree_row(&rows, index, false, new_tab, cx);
     };
     let a = "./kernel/drivers/Makefile";
     let b = "./kernel/include/Makefile";
@@ -348,6 +348,11 @@ async fn tree_panes(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut 
         assert!(s.tabs[first].dirty());
         assert_eq!(s.visible_all(), [Some(first + 1), Some(1), None, None]);
         click(s, cx, b, true);
+        assert_eq!(s.visible_all(), [Some(first + 1), Some(1), None, None]);
+        assert_eq!(s.tabs.len(), first + 2);
+        s.select(first);
+        s.split_here(false);
+        s.select(first + 1);
         assert_eq!(
             s.visible_all(),
             [Some(first), Some(first + 1), Some(1), None]
@@ -366,6 +371,15 @@ async fn tree_panes(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut 
                 [Some(first), Some(first + 1), Some(1), None]
             );
             click(s, cx, c, true);
+            assert_eq!(s.active, first + 2);
+            assert_eq!(s.tabs[first + 1].remote_file().unwrap().path, b);
+            assert_eq!(
+                s.visible_all(),
+                [Some(first), Some(first + 2), Some(1), None]
+            );
+            s.select(first + 1);
+            s.split_here(false);
+            s.select(first + 2);
             assert_eq!(
                 s.visible_all(),
                 [Some(first), Some(first + 1), Some(first + 2), Some(1)]
@@ -551,7 +565,7 @@ async fn tree_panes(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut 
     })
     .unwrap();
     settle(window, view, cx).await;
-    // Second click before the async read finishes must also create a pane.
+    // Second click before the async read finishes must also create a separate tab.
     for path in [b, c] {
         view.update(cx, |s, cx| {
             click(s, cx, path, false);
@@ -560,7 +574,23 @@ async fn tree_panes(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut 
         .unwrap();
         settle(window, view, cx).await;
     }
+    if env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--inspect-tabs")) {
+        draw(window, cx);
+        eprintln!("inspect: independent tabs");
+        Timer::after(Duration::from_secs(6)).await;
+    }
     view.update(cx, |s, cx| {
+        assert_eq!(s.tabs.len(), first + 3);
+        assert_eq!(s.visible_all(), [Some(first + 2), Some(1), None, None]);
+        for (i, path) in [a, b, c].into_iter().enumerate() {
+            assert_eq!(s.tabs[first + i].remote_file().unwrap().path, path);
+            assert!(s.tab_strip_entries().contains(&(first + i)));
+        }
+        s.select(first);
+        s.split_here(false);
+        s.select(first + 1);
+        s.split_here(false);
+        s.select(first + 2);
         assert_eq!(
             s.visible_all(),
             [Some(first), Some(first + 1), Some(first + 2), Some(1)]
@@ -578,16 +608,19 @@ async fn tree_panes(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut 
         s.adjust_tiles(-8);
         let ratio = s.split_ratio();
         click(s, cx, b, true);
+        assert_eq!(s.tabs.len(), first + 3);
+        assert_eq!(s.visible_all(), [Some(first + 1), Some(1), None, None]);
+        s.split_here(false);
         assert_eq!(
             s.visible_all(),
-            [Some(first + 2), Some(first + 1), Some(1), None]
+            [Some(first + 1), Some(first + 2), Some(1), None]
         );
         s.select(1);
         s.select_session(0);
         s.select(first);
         assert_eq!(
             s.visible_all(),
-            [Some(first + 2), Some(first), Some(1), None]
+            [Some(first), Some(first + 2), Some(1), None]
         );
         assert_eq!(s.split_ratio(), ratio);
         s.select_session(0);
@@ -595,7 +628,7 @@ async fn tree_panes(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut 
         assert_eq!(s.active, 1);
         assert_eq!(
             s.visible_all(),
-            [Some(first + 2), Some(first), Some(1), None]
+            [Some(first), Some(first + 2), Some(1), None]
         );
         s.select(first + 2);
         s.act(Action::Split, cx);
@@ -633,7 +666,7 @@ async fn tree_panes(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut 
         "session return: last_editor=true same_host_isolated=true split_restored=true empty_full_terminal=true"
     );
     eprintln!(
-        "tree panes: single_replaces=true double_splits=true unsaved_preserved=true terminal_tab_hidden=true focus_only=true close_editor_keeps_dock=true close_other_session_keeps_dock=true"
+        "tree panes: single_replaces=true double_separate_tab=true explicit_split=true unsaved_preserved=true terminal_tab_hidden=true focus_only=true close_editor_keeps_dock=true close_other_session_keeps_dock=true"
     );
 }
 

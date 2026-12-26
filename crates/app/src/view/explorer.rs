@@ -794,8 +794,8 @@ impl Workspace {
                                     })
                                     .on_click(cx.listener(move |s, click: &ClickEvent, w, cx| {
                                         let count = click.click_count();
-                                        let split = count == 2;
-                                        if count > 2 || (is_dir && split) {
+                                        let new_tab = count == 2;
+                                        if count > 2 || (is_dir && new_tab) {
                                             return;
                                         }
                                         if !is_dir {
@@ -806,7 +806,7 @@ impl Workspace {
                                             &snapshot,
                                             idx,
                                             w.modifiers().shift,
-                                            split,
+                                            new_tab,
                                             cx,
                                         );
                                     }))

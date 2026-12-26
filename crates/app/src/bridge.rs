@@ -107,9 +107,9 @@ pub(super) struct TreeOpen {
     file: RemoteFile,
     anchor: Option<Weak<()>>,
     // A fast read may finish between the two clicks. Retain one clean
-    // predecessor for this gesture so a double click can still split it.
+    // predecessor for this gesture so a double click can restore its tab.
     replaced: std::cell::RefCell<Option<(Weak<()>, Tab)>>,
-    split: std::cell::Cell<bool>,
+    new_tab: std::cell::Cell<bool>,
     pub ticket: std::cell::RefCell<std::sync::Weak<()>>,
 }
 
@@ -281,10 +281,10 @@ impl Workspace {
         true
     }
 
-    fn tree_open_intent(&mut self, file: RemoteFile, split: bool) -> Option<Rc<TreeOpen>> {
+    fn tree_open_intent(&mut self, file: RemoteFile, new_tab: bool) -> Option<Rc<TreeOpen>> {
         let shell = self.desk_index()?;
         let desk = self.tabs[shell].desk()?;
-        if split
+        if new_tab
             && let Some(open) = &desk.tree_open
             && open.file == file
             && (self.tabs[self.active].remote_file() == Some(&file)
@@ -294,7 +294,7 @@ impl Workspace {
                         .ptr_eq(&std::sync::Arc::downgrade(ticket))
                 }))
         {
-            open.split.set(true);
+            open.new_tab.set(true);
             return Some(open.clone());
         }
         // The last editor can have been closed or moved behind a different
@@ -314,7 +314,7 @@ impl Workspace {
             file,
             anchor,
             replaced: Default::default(),
-            split: std::cell::Cell::new(split),
+            new_tab: std::cell::Cell::new(new_tab),
             ticket: Default::default(),
         });
         self.tabs[shell].desk_mut()?.tree_open = Some(open.clone());
@@ -332,7 +332,7 @@ impl Workspace {
             desk.editor(&self.tabs[i])
                 .is_some_and(|ed| open.matches_anchor(ed))
         });
-        if !open.split.get()
+        if !open.new_tab.get()
             && let Some(i) = anchor
             && self.tabs[i].remote_file().is_some()
             && !self.tabs[i].dirty()
@@ -362,7 +362,7 @@ impl Workspace {
         if !self.bind_remote_editor(index, Some(owner)) {
             return;
         }
-        if open.split.get()
+        if open.new_tab.get()
             && self.active == index
             && let Some((id, old)) = open.replaced.take()
             && matches!(&self.tabs[index].content, Content::Code(ed)
@@ -391,27 +391,17 @@ impl Workspace {
             tree = tree.and_then(|tree| tree.remap(&|i| (i != shell).then_some(i)));
         }
 
-        let mut full = false;
+        // Both gestures use the same pane. Only the tab lifetime differs.
         if let Some(layout) = &mut tree {
-            if let Some(anchor) = anchor {
-                if open.split.get() {
-                    // The first click may have already filled the pane. Put its
-                    // previous editor back before splitting it with the target.
-                    if !layout.contains(anchor) && layout.contains(index) && active == index {
-                        *layout = layout
-                            .remap(&|i| Some(if i == index { anchor } else { i }))
-                            .expect("all panes retained");
-                    }
-                    if layout.contains(anchor) && !layout.contains(index) {
-                        full = !layout.split(anchor, index, false);
-                    }
-                } else if layout.contains(anchor) && !layout.contains(index) {
-                    *layout = layout
-                        .remap(&|i| Some(if i == anchor { index } else { i }))
-                        .expect("all panes retained");
-                }
+            if let Some(anchor) = anchor
+                && layout.contains(anchor)
+                && !layout.contains(index)
+            {
+                *layout = layout
+                    .remap(&|i| Some(if i == anchor { index } else { i }))
+                    .expect("all panes retained");
             }
-            if move_shell && !layout.contains(index) && !full {
+            if move_shell && !layout.contains(index) {
                 // A previously arranged terminal leaves a slot for the editor.
                 tree = self
                     .split
@@ -421,21 +411,13 @@ impl Workspace {
         }
         self.pin_project_session(shell);
         if let Some(layout) = tree {
-            if layout.contains(index) || full {
+            if layout.contains(index) {
                 self.split = matches!(layout, tiles::Tree::Cut { .. }).then_some(layout);
             }
         } else {
             self.split = None;
         }
-        if full {
-            if let Some(anchor) = anchor {
-                self.select(anchor);
-            }
-            self.status = "最多同时显示四个窗格，文件已保留在标签栏".into();
-            return;
-        }
-
-        if open.split.get() || move_shell || panes[1].is_none() {
+        if move_shell || panes[1].is_none() {
             self.layout.maximized = false;
         }
         self.remember_location();
@@ -1018,13 +1000,13 @@ impl Workspace {
         file: RemoteFile,
         size: u64,
         owner: Weak<()>,
-        (as_log, split): (bool, Option<bool>),
+        (as_log, new_tab): (bool, Option<bool>),
         cx: &mut Context<Self>,
     ) {
         if as_log || size > 1024 * 1024 {
             self.open_log(file, cx);
         } else {
-            let open = split.and_then(|split| self.tree_open_intent(file.clone(), split));
+            let open = new_tab.and_then(|new_tab| self.tree_open_intent(file.clone(), new_tab));
             if let Some(i) = self
                 .tabs
                 .iter()

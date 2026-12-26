@@ -180,7 +180,7 @@ impl Workspace {
         snapshot: &Rows,
         index: usize,
         as_log: bool,
-        split: bool,
+        new_tab: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(shell) = self.desk_index() else {
@@ -207,7 +207,7 @@ impl Workspace {
                 RemoteFile { host, path },
                 size,
                 owner,
-                (as_log, Some(split)),
+                (as_log, Some(new_tab)),
                 cx,
             );
             return;

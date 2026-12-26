@@ -664,7 +664,7 @@ impl Workspace {
                 if let Some(tiles::Tree::Cut { down, .. }) = target {
                     *down = stack;
                 } else if pinned {
-                    self.status = "请先双击另一个文件新增代码窗格".into();
+                    self.status = "请先双击文件打开独立标签，再使用拆分窗格命令".into();
                 }
                 self.layout.reveal_layout = true;
             }
