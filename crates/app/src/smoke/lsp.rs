@@ -116,7 +116,7 @@ pub(super) async fn clang(window: AnyWindowHandle, view: &Entity<Workspace>, cx:
             "clangd: definition=answer.hpp:1:12 back=true references={} utf16=true",
             list.entries.len()
         );
-        s.language_worker = Default::default();
+        s.jobs.language_worker = Default::default();
     })
     .unwrap();
     for file in [main, header] {

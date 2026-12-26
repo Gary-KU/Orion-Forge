@@ -20,7 +20,7 @@ impl Workspace {
             self.status
         );
         self.prompt_key("escape", cx);
-        assert!(self.appearance_open() && self.operation.is_none());
+        assert!(self.appearance_open() && self.jobs.operation.is_none());
         self.style_choice(appearance::Choice::Index(Op::Path(Tool::Ctags)), cx);
         self.insert("/opt/bin/ctags");
         self.submit(cx);
@@ -52,7 +52,9 @@ impl Workspace {
             format!("{physical}/{candidate}")
         );
         self.prompt_key("escape", cx);
-        assert!(self.desk().unwrap().index.paths.clangd.is_empty() && self.operation.is_none());
+        assert!(
+            self.desk().unwrap().index.paths.clangd.is_empty() && self.jobs.operation.is_none()
+        );
         let owner = self.desk().unwrap().owner();
         assert!(!self.desk().unwrap().index.authorized(&owner));
         self.style_choice(appearance::Choice::Index(Op::Authorize), cx);
@@ -105,6 +107,7 @@ impl Workspace {
         self.finish_index(
             req.binding,
             Ok(Output::Hits(Matches {
+                fallback: None,
                 source: Provider::Ctags,
                 note: String::new(),
                 items,

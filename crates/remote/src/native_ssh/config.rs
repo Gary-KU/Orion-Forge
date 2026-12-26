@@ -285,8 +285,9 @@ fn query_openssh_effective_config(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = cmd.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
+    let mut child = forge_tools::process::ChildGuard::new(cmd.spawn().ok()?);
+    let deadline = std::time::Instant::now() + Duration::from_millis(1500);
+    let mut stdout = child.take_stdout()?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("ssh-config-probe".into())
@@ -297,12 +298,10 @@ fn query_openssh_effective_config(
             let _ = tx.send(buf);
         })
         .ok()?;
-    let Ok(bytes) = rx.recv_timeout(Duration::from_millis(1500)) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return None;
-    };
-    let status = child.wait().ok()?;
+    let bytes = rx
+        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        .ok()?;
+    let status = child.wait_until(deadline).ok()?;
     if !status.success() {
         return None;
     }

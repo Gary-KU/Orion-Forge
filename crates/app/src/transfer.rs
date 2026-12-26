@@ -189,7 +189,9 @@ impl Job {
                             &host,
                             || {
                                 #[cfg(all(windows, debug_assertions))]
-                                if let Some(spawn) = local_probe { return Ok(spawn(true)); }
+                                if let Some(spawn) = local_probe {
+                                    return Ok(spawn(true));
+                                }
                                 let mut spec =
                                     remote::agent_command(&host, remote::AgentOperation::Save)?;
                                 *spec.args.last_mut().ok_or("缺少保存代理参数")? =
@@ -208,7 +210,9 @@ impl Job {
                             &host,
                             || {
                                 #[cfg(all(windows, debug_assertions))]
-                                if let Some(spawn) = local_probe { return Ok(spawn(false)); }
+                                if let Some(spawn) = local_probe {
+                                    return Ok(spawn(false));
+                                }
                                 let spec =
                                     remote::agent_command(&host, remote::AgentOperation::Save)?;
                                 let mut command = std::process::Command::new(spec.program);
@@ -266,7 +270,10 @@ pub struct Transfers {
 }
 impl Transfers {
     #[cfg(all(windows, debug_assertions))]
-    pub(crate) fn probe_fixture(sftp: browser::ReadSession, agent: impl Fn(bool) -> std::process::Command + Send + Sync + 'static) -> Self {
+    pub(crate) fn probe_fixture(
+        sftp: browser::ReadSession,
+        agent: impl Fn(bool) -> std::process::Command + Send + Sync + 'static,
+    ) -> Self {
         let queue = Self::default();
         queue.sessions.lock().unwrap().sftp = sftp;
         queue.sessions.lock().unwrap().probe = Some(Arc::new(agent));
@@ -423,7 +430,7 @@ impl Tab {
 
 impl Workspace {
     pub fn show_transfers(&mut self) {
-        let rows = self.transfers.rows();
+        let rows = self.jobs.transfers.rows();
         if rows.is_empty() {
             self.status = "还没有传输记录".into();
             return;
@@ -451,7 +458,7 @@ impl Workspace {
         }
     }
     pub fn cancel_waiting(&mut self, id: u64) {
-        self.status = if self.transfers.cancel(id) {
+        self.status = if self.jobs.transfers.cancel(id) {
             "已取消等待中的传输"
         } else {
             "仅可取消尚未开始的任务"
@@ -468,7 +475,7 @@ impl Workspace {
                 .and_then(|d| bridge::Publication::capture(d, &job.file)),
             _ => None,
         };
-        self.transfers.push_bound(job, directory)
+        self.jobs.transfers.push_bound(job, directory)
     }
     fn enqueue(&mut self, job: Job, cx: &mut Context<Self>) {
         match self.queue_job(job) {
@@ -495,7 +502,7 @@ impl Workspace {
         assert_eq!(review.file.host, "fixture");
         self.queue_job(Job::publication(review, false).unwrap())
             .unwrap();
-        let job = self.transfers.start().unwrap();
+        let job = self.jobs.transfers.start().unwrap();
         let TaskKind::Publish {
             original,
             edited,
@@ -517,14 +524,17 @@ impl Workspace {
         self.finish_transfer(result, None, cx);
     }
     fn drive(&mut self, fast: Option<review::FastSave>, cx: &mut Context<Self>) {
-        let job = self.transfers.start();
+        let job = self.jobs.transfers.start();
         self.refresh_transfers();
         let Some(job) = job else { return };
-        let sessions = self.transfers.sessions.clone();
+        let sessions = self.jobs.transfers.sessions.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { job.execute(&sessions) })
+                .spawn(async move {
+                    use forge_remote::diagnostics::{Operation, Timer};
+                    Timer::start(Operation::Transfer).result(job.execute(&sessions))
+                })
                 .await;
             let _ = this.update(cx, |s, cx| {
                 s.finish_transfer(result, fast, cx);
@@ -544,7 +554,7 @@ impl Workspace {
             mut row,
             publishing,
             directory,
-        }) = self.transfers.active.take()
+        }) = self.jobs.transfers.active.take()
         else {
             return;
         };
@@ -611,16 +621,16 @@ impl Workspace {
                 }
             }
         }
-        self.transfers.remember(row);
+        self.jobs.transfers.remember(row);
     }
     pub fn is_publishing(&self) -> bool {
         self.tabs
             .get(self.active)
             .and_then(Tab::remote_file)
-            .is_some_and(|f| self.transfers.publishing(f))
+            .is_some_and(|f| self.jobs.transfers.publishing(f))
     }
     pub fn save_copy(&mut self, cx: &mut Context<Self>) {
-        if self.copying {
+        if self.jobs.copying {
             self.status = "正在保存上一个副本".into();
             return;
         }
@@ -640,7 +650,7 @@ impl Workspace {
         };
         // Never propose a server-supplied path in a local dialog.
         let chosen = cx.prompt_for_new_path(&self.cwd, None);
-        self.copying = true;
+        self.jobs.copying = true;
         cx.spawn(async move |this, cx| {
             let status = match chosen.await {
                 Ok(Ok(Some(path))) => {
@@ -659,7 +669,7 @@ impl Workspace {
                 _ => "无法选择保存位置".into(),
             };
             let _ = this.update(cx, |s, cx| {
-                s.copying = false;
+                s.jobs.copying = false;
                 s.status = status;
                 cx.notify();
             });
@@ -675,7 +685,7 @@ impl Workspace {
             return;
         };
         if let Some(file) = e.origin.remote() {
-            if self.transfers.publishing(file) {
+            if self.jobs.transfers.publishing(file) {
                 self.status = "正在写入远端，请稍后再保存".into();
             } else if !e.doc.dirty() {
                 self.status = "远程文档没有修改".into();
@@ -703,7 +713,7 @@ impl Workspace {
         }
     }
     pub(super) fn publish_fast(&mut self, attempt: review::FastSave, cx: &mut Context<Self>) {
-        match self.transfers.push_fast(&attempt.review) {
+        match self.jobs.transfers.push_fast(&attempt.review) {
             Ok(()) => {
                 self.status = "正在通过 Linux 代理复核原文、备份并原位保存…".into();
                 self.drive(Some(attempt), cx);
@@ -722,14 +732,14 @@ impl Workspace {
         );
     }
     pub fn choose_upload(&mut self, host: String, dir: String, cx: &mut Context<Self>) {
-        if self.preparing_upload || self.transfers.pending() >= CAPACITY {
+        if self.jobs.preparing_upload || self.jobs.transfers.pending() >= CAPACITY {
             self.status = "队列已满或上传快照仍在准备，请稍后重试".into();
             return;
         }
         let Some(picker) = self.picker.take() else {
             return;
         };
-        self.preparing_upload = true;
+        self.jobs.preparing_upload = true;
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -747,12 +757,12 @@ impl Workspace {
                 .spawn(async move { selected.map(Upload::new).transpose() })
                 .await;
             let _ = this.update(cx, |s, cx| {
-                s.preparing_upload = false;
+                s.jobs.preparing_upload = false;
                 if ticket.upgrade().is_none() {
                     cx.notify();
                     return;
                 }
-                s.operation = None;
+                s.jobs.operation = None;
                 s.status.clear();
                 match selected {
                     Ok(Some(source)) => {

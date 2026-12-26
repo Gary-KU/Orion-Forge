@@ -153,7 +153,10 @@ impl ReadSession {
     #[doc(hidden)]
     #[cfg(all(windows, debug_assertions))]
     pub fn probe_fixture(server: impl Fn() -> Command + Send + Sync + 'static) -> Self {
-        Self { probe: Some(Box::new(server)), ..Self::default() }
+        Self {
+            probe: Some(Box::new(server)),
+            ..Self::default()
+        }
     }
 
     pub fn reset(&mut self) {
@@ -196,29 +199,45 @@ impl ReadSession {
         let is_fixture = self.fixture.is_some();
         #[cfg(all(windows, debug_assertions))]
         let is_fixture = is_fixture || self.probe.is_some();
-        self.pool.run(
+        use crate::diagnostics::{Operation, Outcome, Timer};
+        let timer = Timer::start(Operation::SftpRequest);
+        let result = self.pool.run(
             host,
             access,
             || {
                 #[cfg(all(windows, debug_assertions))]
                 if let Some(probe) = &self.probe {
-                    if host != "fixture" { return Err("测试子系统拒绝其他目标".into()); }
+                    if host != "fixture" {
+                        return Err("测试子系统拒绝其他目标".into());
+                    }
                     return Ok(probe());
                 }
                 Self::prepare(self.fixture.as_ref(), host)
             },
             |cmd| {
-                if is_fixture {
+                Timer::start(Operation::SftpConnect).result(if is_fixture {
                     Channel::connect(cmd, deadline)
                 } else {
                     Channel::connect_destination(host, || Ok(cmd), deadline)
-                }
+                })
             },
             |wire| {
                 wire.deadline = deadline;
                 op(wire)
             },
-        )
+        );
+        timer.finish(match &result {
+            Ok(_) => Outcome::Ok,
+            Err(Failure::Deadline | Failure::HandshakeTimeout | Failure::KeepaliveTimeout) => {
+                Outcome::Timeout
+            }
+            Err(Failure::Disconnected) => Outcome::Disconnected,
+            Err(Failure::Authentication) => Outcome::Denied,
+            Err(Failure::HostKey) => Outcome::HostKey,
+            Err(Failure::NotFound) => Outcome::NotFound,
+            Err(Failure::Other(_)) => Outcome::Failed,
+        });
+        result
     }
 
     pub fn list(&mut self, host: &str, dir: &str) -> std::result::Result<Vec<Entry>, String> {

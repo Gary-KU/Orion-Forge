@@ -164,7 +164,11 @@ impl Workspace {
                             .flex()
                             .gap_2()
                             .items_center()
-                            .child(icon("search", crate::icons::IconSize::Control, skin.secondary))
+                            .child(icon(
+                                "search",
+                                crate::icons::IconSize::Control,
+                                skin.secondary,
+                            ))
                             .child(div().font_weight(FontWeight::MEDIUM).child("切换标签")),
                     )
                     .child(
@@ -232,7 +236,9 @@ impl Workspace {
                         .text_color(rgb(ink))
                         .child(format!("{:02}", i + 1)),
                 )
-                .when(width >= 220., |d| d.child(icon(glyph, crate::icons::IconSize::Control, ink)))
+                .when(width >= 220., |d| {
+                    d.child(icon(glyph, crate::icons::IconSize::Control, ink))
+                })
                 .child(
                     div()
                         .flex_1()

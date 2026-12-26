@@ -155,7 +155,7 @@ fn symbol(
 
 impl Workspace {
     pub(super) fn click_symbol(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
-        if !chord(e.modifiers) || e.click_count != 1 || !self.marked.is_empty() {
+        if !chord(e.modifiers) || e.click_count != 1 || !self.interaction.marked.is_empty() {
             return false;
         }
         let pane = Pane {
@@ -174,7 +174,7 @@ impl Workspace {
         };
         ed.doc.set_cursor(row, col);
         ed.reveal(self.grid, &self.prefs);
-        self.selection = None;
+        self.interaction.selection = None;
         self.act(Action::Definition, cx);
         true
     }
@@ -191,7 +191,7 @@ impl Workspace {
         if self.prompt.is_none()
             && self.picker.is_none()
             && !self.drawer_focused()
-            && self.marked.is_empty()
+            && self.interaction.marked.is_empty()
             && self.can_navigate(forward)
         {
             self.travel(forward);
@@ -230,7 +230,7 @@ impl Symbols {
     ) -> Option<Mark> {
         if ws.prompt.is_some()
             || ws.picker.is_some()
-            || !ws.marked.is_empty()
+            || !ws.interaction.marked.is_empty()
             || !matches!(ws.tabs.get(index)?.content, Content::Code(_))
         {
             return None;

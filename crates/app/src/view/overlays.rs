@@ -16,54 +16,54 @@ impl Workspace {
         let Some(Content::Shell(sh)) = self.tabs.get(self.active).map(|t| &t.content) else {
             return;
         };
-        if let Some((a, b)) = self.selection
+        if let Some((a, b)) = self.interaction.selection
             && a.0 == b.0
             && a.1 != b.1
         {
             let text = sh.frame.selected_text(a, b);
             let trimmed = text.trim();
             if !trimmed.is_empty() && trimmed.len() <= 128 && !trimmed.contains('\n') {
-                self.term_search.query = trimmed.to_owned();
+                self.interaction.term_search.query = trimmed.to_owned();
             }
         }
-        self.term_search.open = true;
+        self.interaction.term_search.open = true;
         self.refresh_term_search(true);
         cx.notify();
     }
 
     pub(crate) fn close_term_search(&mut self) {
-        self.term_search.open = false;
-        self.term_search.hits.clear();
-        self.term_search.current = 0;
+        self.interaction.term_search.open = false;
+        self.interaction.term_search.hits.clear();
+        self.interaction.term_search.current = 0;
     }
 
     pub(crate) fn refresh_term_search(&mut self, jump: bool) {
-        let query = self.term_search.query.clone();
-        let cs = self.term_search.case_sensitive;
+        let query = self.interaction.term_search.query.clone();
+        let cs = self.interaction.term_search.case_sensitive;
         let Some(Content::Shell(sh)) = self.tabs.get_mut(self.active).map(|t| &mut t.content)
         else {
-            self.term_search.hits.clear();
+            self.interaction.term_search.hits.clear();
             return;
         };
         let hits = sh.term.search_scrollback(&query, cs, 1000);
-        self.term_search.hits = hits;
-        self.term_search.current = 0;
-        if jump && let Some(first) = self.term_search.hits.first() {
+        self.interaction.term_search.hits = hits;
+        self.interaction.term_search.current = 0;
+        if jump && let Some(first) = self.interaction.term_search.hits.first() {
             sh.term.scroll_to_raw_line(first.raw);
         }
     }
 
     pub(crate) fn step_term_search(&mut self, prev: bool) {
-        let n = self.term_search.hits.len();
+        let n = self.interaction.term_search.hits.len();
         if n == 0 {
             return;
         }
-        self.term_search.current = if prev {
-            (self.term_search.current + n - 1) % n
+        self.interaction.term_search.current = if prev {
+            (self.interaction.term_search.current + n - 1) % n
         } else {
-            (self.term_search.current + 1) % n
+            (self.interaction.term_search.current + 1) % n
         };
-        let raw = self.term_search.hits[self.term_search.current].raw;
+        let raw = self.interaction.term_search.hits[self.interaction.term_search.current].raw;
         if let Some(Content::Shell(sh)) = self.tabs.get_mut(self.active).map(|t| &mut t.content) {
             sh.term.scroll_to_raw_line(raw);
         }
@@ -75,7 +75,7 @@ impl Workspace {
         room: f32,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if !self.term_search.open
+        if !self.interaction.term_search.open
             || !matches!(
                 self.tabs.get(self.active).map(|t| &t.content),
                 Some(Content::Shell(_))
@@ -84,25 +84,30 @@ impl Workspace {
             return None;
         }
         let skin = self.theme.palette();
-        let top = f32::from(active_bounds.origin.y) + if self.broadcast_input { 40. } else { 8. };
+        let top = f32::from(active_bounds.origin.y)
+            + if self.interaction.broadcast_input {
+                40.
+            } else {
+                8.
+            };
         // Keep the entire field and navigation cluster inside the workspace
         // even when the active pane is the narrow left half of a split.
         let width = (room - 24.).clamp(0., 392.);
         let right =
             (room - f32::from(active_bounds.right()) + 12.).clamp(0., (room - width - 12.).max(0.));
-        let count_text = if self.term_search.query.is_empty() {
+        let count_text = if self.interaction.term_search.query.is_empty() {
             String::new()
-        } else if self.term_search.hits.is_empty() {
+        } else if self.interaction.term_search.hits.is_empty() {
             "无匹配".to_owned()
         } else {
             format!(
                 "{}/{}",
-                self.term_search.current + 1,
-                self.term_search.hits.len()
+                self.interaction.term_search.current + 1,
+                self.interaction.term_search.hits.len()
             )
         };
-        let empty = self.term_search.query.is_empty();
-        let cs = self.term_search.case_sensitive;
+        let empty = self.interaction.term_search.query.is_empty();
+        let cs = self.interaction.term_search.case_sensitive;
         Some(
             div()
                 .absolute()
@@ -119,7 +124,11 @@ impl Workspace {
                 .border_1()
                 .border_color(rgba(skin.edge))
                 .text_size(px(12.))
-                .child(crate::icons::icon("search", crate::icons::IconSize::Small, skin.secondary))
+                .child(crate::icons::icon(
+                    "search",
+                    crate::icons::IconSize::Small,
+                    skin.secondary,
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -131,7 +140,7 @@ impl Workspace {
                         .child(if empty {
                             "查找终端输出…".to_owned()
                         } else {
-                            self.term_search.query.clone()
+                            self.interaction.term_search.query.clone()
                         }),
                 )
                 .when(!count_text.is_empty(), |d| {
@@ -139,7 +148,7 @@ impl Workspace {
                         div()
                             .flex_none()
                             .text_size(px(11.))
-                            .text_color(rgb(if self.term_search.hits.is_empty() {
+                            .text_color(rgb(if self.interaction.term_search.hits.is_empty() {
                                 skin.error
                             } else {
                                 skin.secondary
@@ -160,7 +169,8 @@ impl Workspace {
                         .child("Aa")
                         .on_click(cx.listener(|s, _, w, cx| {
                             w.focus(&s.focus);
-                            s.term_search.case_sensitive = !s.term_search.case_sensitive;
+                            s.interaction.term_search.case_sensitive =
+                                !s.interaction.term_search.case_sensitive;
                             s.refresh_term_search(true);
                             cx.notify();
                         })),
@@ -241,7 +251,11 @@ impl Workspace {
             .border_color(rgba(skin.hairline))
             .cursor_pointer()
             .hover(move |h| h.bg(rgb(skin.hover)).border_color(rgba(skin.edge)))
-            .child(crate::icons::icon("panel", crate::icons::IconSize::Small, skin.secondary))
+            .child(crate::icons::icon(
+                "panel",
+                crate::icons::IconSize::Small,
+                skin.secondary,
+            ))
             .on_click(cx.listener(|s, _, w, cx| {
                 w.focus(&s.focus);
                 s.toggle_minimap(cx);
@@ -306,7 +320,7 @@ impl Workspace {
                     {
                         let (_, max) = sh.term.scroll_position();
                         sh.term.scroll_with_edges(-(max as i32));
-                        s.selection = None;
+                        s.interaction.selection = None;
                         cx.notify();
                     }
                 })),
@@ -319,7 +333,7 @@ impl Workspace {
         room: f32,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        if !self.broadcast_input {
+        if !self.interaction.broadcast_input {
             return None;
         }
         let count = self.broadcast_shell_count();
@@ -329,7 +343,6 @@ impl Workspace {
         let skin = self.theme.palette();
         let top = f32::from(active_bounds.origin.y) + 8.;
         let right = (room - f32::from(active_bounds.right())).max(0.) + 16.;
-        const WARN: u32 = 0xe59b38;
         Some(
             div()
                 .id("broadcast-banner")
@@ -342,14 +355,14 @@ impl Workspace {
                 .items_center()
                 .gap(px(6.))
                 .rounded(px(R_SM))
-                .bg(rgba((WARN << 8) | 0x26))
+                .bg(rgba((skin.warn << 8) | 0x26))
                 .border_1()
-                .border_color(rgba((WARN << 8) | 0xc8))
+                .border_color(rgba((skin.warn << 8) | 0xc8))
                 .text_size(px(12.))
                 .text_color(rgb(skin.primary))
                 .cursor_pointer()
-                .hover(move |h| h.bg(rgba((WARN << 8) | 0x3a)))
-                .child(div().size(px(6.)).rounded_full().bg(rgb(WARN)))
+                .hover(move |h| h.bg(rgba((skin.warn << 8) | 0x3a)))
+                .child(div().size(px(6.)).rounded_full().bg(rgb(skin.warn)))
                 .child(format!("同步输入中 · {count} 窗格 · 点击关闭"))
                 .on_click(cx.listener(|s, _, w, cx| {
                     w.focus(&s.focus);
@@ -389,7 +402,7 @@ impl Workspace {
                 MouseButton::Left,
                 cx.listener(move |s, _, _, cx| {
                     if s.prompt.is_none() && s.picker.is_none() {
-                        s.divider_drag = Some(drag);
+                        s.layout.divider_drag = Some(drag);
                         cx.notify();
                     }
                     cx.stop_propagation();
@@ -424,24 +437,24 @@ impl Workspace {
                             drag.id,
                             ((coord - drag.start) * 100. / drag.span.max(1.)).round() as i16,
                         );
-                        s.reveal_layout = true;
+                        s.layout.reveal_layout = true;
                     }
                 } else {
-                    s.divider_drag = None;
+                    s.layout.divider_drag = None;
                 }
                 cx.notify();
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|s, _, _, cx| {
-                    s.divider_drag = None;
+                    s.layout.divider_drag = None;
                     cx.notify();
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|s, _, _, cx| {
-                    s.divider_drag = None;
+                    s.layout.divider_drag = None;
                     cx.notify();
                 }),
             )
@@ -516,7 +529,7 @@ impl Workspace {
                 let is_sel = selected == Some(i);
                 let hint = item.hint;
                 let badge = item.kind.badge();
-                let badge_color = item.kind.color();
+                let (badge_color, badge_ink) = skin.suggestion_badge(item.kind);
                 let mut label = div()
                     .flex_1()
                     .min_w_0()
@@ -548,11 +561,7 @@ impl Workspace {
                     .items_center()
                     .cursor_pointer()
                     .border_l_2()
-                    .border_color(if is_sel {
-                        rgb(skin.accent)
-                    } else {
-                        rgba(0x00000000)
-                    })
+                    .border_color(if is_sel { rgb(skin.accent) } else { rgba(0) })
                     .when(is_sel, |d| d.bg(rgba((skin.accent << 8) | 0x2e)))
                     .hover(move |h| h.bg(rgb(skin.hover)))
                     .child(label)
@@ -578,7 +587,7 @@ impl Workspace {
                                 .bg(rgb(badge_color))
                                 .text_size(px(10.5))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(0xffffff))
+                                .text_color(rgb(badge_ink))
                                 .child(badge),
                         )
                     })
@@ -608,8 +617,8 @@ impl Workspace {
     }
 
     pub(super) fn wallpaper_scrim(&self) -> Div {
-        let canvas = self.theme.palette().canvas;
-        let light = canvas > 0x808080;
+        let p = self.theme.palette();
+        let light = p.is_light();
         // 0 = 均衡 (default), 1 = 清透, 2 = 护眼
         let alpha = match (self.appearance.backdrop.scrim, light) {
             (1, true) => 0x30,
@@ -619,6 +628,6 @@ impl Workspace {
             (_, true) => 0x58,
             (_, false) => 0x42,
         };
-        div().absolute().inset_0().bg(rgba((canvas << 8) | alpha))
+        div().absolute().inset_0().bg(rgba((p.canvas << 8) | alpha))
     }
 }

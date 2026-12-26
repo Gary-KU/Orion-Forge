@@ -3,7 +3,10 @@ use super::*;
 
 impl Grid {
     pub(crate) fn verify_display(&self, window: &mut Window) {
-        let live = self.panes[0].as_ref().unwrap().borrow();
+        let live = self.panes[0]
+            .as_ref()
+            .expect("smoke-grid requires the first pane to have been painted")
+            .borrow();
         assert!(live.order.iter().all(|&id| !live.rows[id].dirty));
         let mut cache = shapes::Cache::default();
         let scale = window.scale_factor();
@@ -20,7 +23,9 @@ impl Grid {
                     if run.is_ascii() {
                         // ASCII uses the fixed-pitch table with one integer anchor
                         // per column; do not inherit GPUI's partial fractional snap.
-                        let table = cache.ascii(run, face, window).unwrap();
+                        let table = cache
+                            .ascii(run, face, window)
+                            .expect("smoke-grid requires ASCII glyphs for each terminal face");
                         let mut next = 0usize;
                         table.each(run, |offset, font, id| {
                             while run.as_bytes().get(next) == Some(&b' ') {

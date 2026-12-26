@@ -18,7 +18,7 @@ async fn until(
             draw(window, cx);
         }
         if view
-            .update(cx, |s, _| s.operation.is_none() && matches(s))
+            .update(cx, |s, _| s.jobs.operation.is_none() && matches(s))
             .unwrap()
         {
             draw(window, cx);
@@ -135,8 +135,8 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     }).await;
     bridge_smoke::ft_enter(window, view, cx, true);
     let listed = |s: &Workspace| {
-        s.section == Section::Remote
-            && !s.sidebar_hidden
+        s.panels.section == Section::Remote
+            && !s.panels.sidebar_hidden
             && s.prompt.is_none()
             && s.desk()
                 .and_then(|d| d.folder.as_ref())

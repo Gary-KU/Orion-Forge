@@ -10,6 +10,12 @@ mod graphemes;
 /// Stable conflict message shared with clients of the string-based save API.
 pub const LOCAL_SAVE_CONFLICT: &str = "File changed on disk. Reload before saving.";
 mod highlight;
+/// Stable lexer token IDs used by app palettes, minimaps and contrast checks.
+pub mod token {
+    pub use super::highlight::{
+        COMMENT, FIELD, FUNCTION, KEYWORD, MACRO, NUMBER, STORAGE, STRING, TEXT, TYPE,
+    };
+}
 pub mod pages;
 mod remote;
 mod search;

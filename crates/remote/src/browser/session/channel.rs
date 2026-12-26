@@ -2,9 +2,10 @@
 //! owner so both writes and reads share an absolute operation deadline.
 use super::super::transport::{DIAGNOSTIC_LIMIT, collect};
 use super::{BAD, Failure, Reader, Result, packet};
+use forge_tools::process::ChildGuard;
 use std::{
     io::{self, Read, Write},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::mpsc::{self, Receiver, SyncSender},
     thread,
     time::{Duration, Instant},
@@ -13,7 +14,7 @@ use std::{
 const MAX_PACKET: usize = 256 * 1024;
 
 enum Backend {
-    Child(Child),
+    Child(ChildGuard),
     Mux(Option<Box<dyn FnOnce() + Send>>),
 }
 
@@ -32,8 +33,7 @@ impl Drop for Channel {
     fn drop(&mut self) {
         match &mut self.backend {
             Backend::Child(child) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                let _ = child.terminate();
             }
             Backend::Mux(closer) => {
                 if let Some(close) = closer.take() {
@@ -61,8 +61,7 @@ impl Channel {
     pub(super) fn interrupt_fixture(&mut self) {
         match &mut self.backend {
             Backend::Child(child) => {
-                child.kill().unwrap();
-                child.wait().unwrap();
+                child.terminate().unwrap();
             }
             Backend::Mux(closer) => {
                 if let Some(close) = closer.take() {
@@ -108,23 +107,17 @@ impl Channel {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
-        let mut child = cmd
-            .env("LC_ALL", "C")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|_| "无法启动 SSH 文件子系统")?;
-        let input = child.stdin.take().unwrap();
-        let output = child.stdout.take().unwrap();
-        let errors = match collect(child.stderr.take().unwrap(), DIAGNOSTIC_LIMIT) {
-            Ok(rx) => rx,
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(e);
-            }
-        };
+        let mut child = ChildGuard::new(
+            cmd.env("LC_ALL", "C")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|_| "无法启动 SSH 文件子系统")?,
+        );
+        let input = child.take_stdin().ok_or(BAD)?;
+        let output = child.take_stdout().ok_or(BAD)?;
+        let errors = collect(child.take_stderr().ok_or(BAD)?, DIAGNOSTIC_LIMIT)?;
         Self::start_worker(Backend::Child(child), input, output, errors, deadline)
     }
 

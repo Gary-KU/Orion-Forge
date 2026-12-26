@@ -209,50 +209,44 @@ fn inspect(t: Tool, path: &Path) -> Result<String, String> {
     if t == Tool::Ctags {
         probe.arg("--options=NONE");
     }
-    let mut child = probe
-        .arg(if t == Tool::Java {
-            "-version"
-        } else {
-            "--version"
-        })
-        .current_dir("/")
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            if e.raw_os_error() == Some(8) {
-                "Exec format error · Linux 架构不匹配"
+    let mut child = forge_tools::process::ChildGuard::new(
+        probe
+            .arg(if t == Tool::Java {
+                "-version"
             } else {
-                "无法执行版本自检"
-            }
-        })?;
+                "--version"
+            })
+            .current_dir("/")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| {
+                if e.raw_os_error() == Some(8) {
+                    "Exec format error · Linux 架构不匹配"
+                } else {
+                    "无法执行版本自检"
+                }
+            })?,
+    );
     let (tx, rx) = std::sync::mpsc::sync_channel(2);
     let read = |pipe: Box<dyn Read + Send>| {
         let tx = tx.clone();
-        std::thread::spawn(move || {
-            let mut data = Vec::new();
-            let _ = pipe.take(8192).read_to_end(&mut data);
-            let _ = tx.send(data);
-        });
+        std::thread::Builder::new()
+            .spawn(move || {
+                let mut data = Vec::new();
+                let _ = pipe.take(8192).read_to_end(&mut data);
+                let _ = tx.send(data);
+            })
+            .map_err(|_| "版本输出读取失败")
     };
-    read(Box::new(child.stdout.take().unwrap()));
-    read(Box::new(child.stderr.take().unwrap()));
+    read(Box::new(child.take_stdout().ok_or("无法读取版本输出")?))?;
+    read(Box::new(child.take_stderr().ok_or("无法读取版本输出")?))?;
     let deadline = Instant::now() + Duration::from_secs(3);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("版本自检超时".into());
-            }
-        }
-    };
+    let status = child.wait_until(deadline).map_err(|_| "版本自检超时")?;
     let mut text = String::new();
     for _ in 0..2 {
         let bytes = rx

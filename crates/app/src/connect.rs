@@ -318,7 +318,7 @@ impl Workspace {
                                         #[cfg(not(windows))]
                                         if sess.term.changed() {
                                             if i == s.active {
-                                                s.link_hover = None;
+                                                s.interaction.link_hover = None;
                                             }
                                             sess.term.update_frame(Rc::make_mut(&mut sess.frame));
                                             if let Some(d) = &mut sess.desk {
@@ -333,7 +333,7 @@ impl Workspace {
                                         // on the foreground executor after WM_PAINT's
                                         // ValidateRect. Never invalidate inside render.
                                         #[cfg(windows)]
-                                        s.output_paint.wake();
+                                        s.paint.output_paint.wake();
                                         break;
                                     }
                                 }

@@ -162,7 +162,7 @@ pub(crate) struct Drag {
 
 impl Workspace {
     pub(crate) fn visible(&self) -> [Option<usize>; 4] {
-        if !self.maximized
+        if !self.layout.maximized
             && let Some(tree) = &self.split
         {
             return tree.leaves();
@@ -188,10 +188,10 @@ impl Workspace {
         if let Some(t) = &mut self.split {
             t.set_ratio(1, next);
         }
-        self.reveal_layout = true;
+        self.layout.reveal_layout = true;
     }
     pub(crate) fn pick_tile(&mut self, index: usize) {
-        self.divider_drag = None;
+        self.layout.divider_drag = None;
         if self.pick_group(index) {
             return;
         }
@@ -236,28 +236,28 @@ impl Workspace {
             }
             return;
         }
-        self.maximized = false;
-        self.split_zoom_manual = [false, false];
+        self.layout.maximized = false;
+        self.layout.split_zoom_manual = [false, false];
         let pct = match self.board.percent() {
             50 => 54,
             custom => custom,
         };
         self.split = (!self.prefs.ft_tab && self.active != shell)
             .then(|| Tree::pair(shell, self.active, false, pct));
-        self.motion.enter_right = self.split.is_some();
+        self.paint.motion.enter_right = self.split.is_some();
     }
     pub(crate) fn single(&mut self) {
-        self.tab_names.groups.ungroup(self.active);
+        self.paint.tab_names.groups.ungroup(self.active);
         self.forget_ft_pair();
         self.split = None;
-        self.maximized = false;
-        self.divider_drag = None;
-        self.reveal_layout = true;
+        self.layout.maximized = false;
+        self.layout.divider_drag = None;
+        self.layout.reveal_layout = true;
     }
     pub(crate) fn toggle_max(&mut self) {
         if self.split.is_some() {
-            self.maximized = !self.maximized;
-            self.reveal_layout = true;
+            self.layout.maximized = !self.layout.maximized;
+            self.layout.reveal_layout = true;
         }
     }
     pub(crate) fn next_tile(&mut self, back: bool) {
@@ -268,7 +268,7 @@ impl Workspace {
     pub(crate) fn detach_pane(&mut self, deleting: bool) {
         let active = self.active;
         if !deleting {
-            self.tab_names.groups.ungroup(active);
+            self.paint.tab_names.groups.ungroup(active);
         }
         let Some(tree) = self.split.take() else {
             return;
@@ -276,7 +276,7 @@ impl Workspace {
         let next = tree.next(active, false);
         let remap = |i| (i != active).then(|| i - usize::from(deleting && i > active));
         self.split = tree.remap(&remap).filter(|t| matches!(t, Tree::Cut { .. }));
-        self.maximized = false;
+        self.layout.maximized = false;
         self.select(remap(next).unwrap_or(0));
     }
     pub(crate) fn split_here(&mut self, down: bool) {
@@ -291,20 +291,20 @@ impl Workspace {
         }
         let Some(next) = (1..n)
             .map(|d| (d + self.active) % n)
-            .find(|i| !ids.contains(&Some(*i)) && self.tab_names.groups.group(*i).is_none())
+            .find(|i| !ids.contains(&Some(*i)) && self.paint.tab_names.groups.group(*i).is_none())
         else {
             self.status = "请先打开另一个标签，再拆分当前窗格".into();
             return;
         };
-        self.tab_names.groups.ungroup(self.active);
+        self.paint.tab_names.groups.ungroup(self.active);
         self.forget_ft_pair();
-        self.maximized = false;
+        self.layout.maximized = false;
         if let Some(t) = &mut self.split {
             t.split(self.active, next, down);
         } else {
             self.split = Some(Tree::pair(self.active, next, down, self.board.percent()));
         }
-        self.reveal_layout = true;
+        self.layout.reveal_layout = true;
     }
     pub(crate) fn visible_all(&self) -> [Option<usize>; 4] {
         self.split
@@ -354,10 +354,10 @@ impl Workspace {
         } else {
             editor
         };
-        layout.visit(&mut |i| self.tab_names.groups.ungroup(i));
+        layout.visit(&mut |i| self.paint.tab_names.groups.ungroup(i));
         self.forget_ft_pair();
         self.split = Some(layout);
-        self.maximized = false;
+        self.layout.maximized = false;
         self.select(active);
     }
 }

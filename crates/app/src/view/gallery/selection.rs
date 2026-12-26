@@ -1,12 +1,7 @@
 use super::preferences::{heading, row};
 use super::*;
 use crate::appearance::SelectionPart;
-
-const SELECTION_PALETTE: [u32; 24] = [
-    0x1E1E1E, 0x3A3A3A, 0x5A5A5A, 0x8A8A8A, 0xB8B8B8, 0xE8E8E8, 0x7A1F1F, 0xB33A3A, 0xE05A5A,
-    0xFF7A7A, 0xC24E00, 0xE67E22, 0x9C7A00, 0xD4B106, 0x7A9A1E, 0x4CAF50, 0x1F7A5A, 0x18A999,
-    0x0077B6, 0x2F80ED, 0x5B4BC4, 0x8E44AD, 0xB03A83, 0xD81B60,
-];
+use crate::theme::Palette;
 
 impl Workspace {
     fn selection_palette(
@@ -23,7 +18,7 @@ impl Workspace {
             .gap(px(4.))
             .px(px(12.))
             .pb(px(12.));
-        for (i, color) in SELECTION_PALETTE.into_iter().enumerate() {
+        for (i, color) in Palette::SELECTION_PALETTE.into_iter().enumerate() {
             let active = selected == Some(color);
             list = list.child(
                 div()

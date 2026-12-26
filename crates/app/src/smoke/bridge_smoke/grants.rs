@@ -35,7 +35,7 @@ pub(in crate::smoke) fn fixture_path() -> PathBuf {
 
 fn clear_scope(s: &mut Workspace) {
     assert_eq!(s.active, 1);
-    assert!(s.operation.is_none() && s.prompt.is_none());
+    assert!(s.jobs.operation.is_none() && s.prompt.is_none());
     let desk = s.tabs[1].desk_mut().unwrap();
     assert_eq!(desk.host, "fixture");
     desk.scope = None;
@@ -53,7 +53,7 @@ async fn cd(view: &Entity<Workspace>, cx: &mut AsyncApp, path: &str, expected: &
 
 // Invoke the explorer's actual row handler with an index from the live listing.
 fn click(s: &mut Workspace, cx: &mut Context<Workspace>, path: &str, name: &str, dir: bool) {
-    assert!(s.section == Section::Remote && !s.sidebar_hidden);
+    assert!(s.panels.section == Section::Remote && !s.panels.sidebar_hidden);
     let listing = s.desk().unwrap().folder.clone().unwrap();
     assert_eq!(listing.path, path);
     let index = listing
@@ -120,7 +120,7 @@ async fn mounted_drop(
             let p = s.prompt.as_ref().expect("missing mount consent");
             assert!(p.mount_consent() && !p.editable(), "{}", p.value);
             assert_eq!(p.value, format!("{cwd}/timer.c"));
-            assert_eq!(s.transfers.pending(), 0);
+            assert_eq!(s.jobs.transfers.pending(), 0);
         })
         .unwrap();
         if cancel {
@@ -130,7 +130,7 @@ async fn mounted_drop(
         }
         view.update(cx, |s, _| {
             assert!(
-                s.prompt.is_none() && s.transfers.pending() == 0,
+                s.prompt.is_none() && s.jobs.transfers.pending() == 0,
                 "{}",
                 s.status
             );
@@ -192,7 +192,7 @@ async fn msm(
         .update(cx, |s, _| {
             assert_eq!(s.active, 1, "{}", s.status);
             let desk = s.desk().unwrap();
-            assert!(s.section == Section::Remote && !s.sidebar_hidden);
+            assert!(s.panels.section == Section::Remote && !s.panels.sidebar_hidden);
             let list = desk
                 .folder
                 .as_ref()
@@ -225,7 +225,7 @@ async fn msm(
     })
     .await;
     view.update(cx, |s, _| {
-        assert!(s.prompt.is_none() && !s.sidebar_hidden);
+        assert!(s.prompt.is_none() && !s.panels.sidebar_hidden);
         assert_eq!(s.desk().unwrap().folder.as_ref().unwrap().entries.len(), 3);
         s.insert(PENDING);
     })
@@ -310,7 +310,7 @@ async fn msm(
             panic!()
         };
         assert_eq!(ed.doc.cursor(), (2, 13));
-        assert!(s.operation.is_none());
+        assert!(s.jobs.operation.is_none());
         s.prompt_key("escape", cx);
         eprintln!("right_click_selection=preserved symbol=bar rename_cancelled=true");
         s.smoke_recorded_navigation(cx);
@@ -319,16 +319,16 @@ async fn msm(
     #[cfg(debug_assertions)]
     {
         view.update(cx, |s, cx| {
-            if !s.shortcut_rail || !s.right_expanded() {
+            if !s.panels.shortcut_rail || !s.right_expanded() {
                 s.toggle_shortcut_rail(cx);
             }
-            assert!(s.shortcut_rail && s.right_expanded() && s.prompt.is_none());
+            assert!(s.panels.shortcut_rail && s.right_expanded() && s.prompt.is_none());
         })
         .unwrap();
         draw(window, cx);
         view.update(cx, |s, cx| {
             s.toggle_shortcut_rail(cx);
-            assert!(!s.shortcut_rail && s.active == 2);
+            assert!(!s.panels.shortcut_rail && s.active == 2);
         })
         .unwrap();
         view.update(cx, |s, cx| s.smoke_index_settings(cx)).unwrap();

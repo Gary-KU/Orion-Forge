@@ -170,7 +170,14 @@ impl Workspace {
         ));
         let show_filter = !folded && !filtering && !tree.query.is_empty();
         let n = if folded { 0 } else { tree.rows.len() };
-        let group = SessionGroup::layout(self.motion.session_viewport(), top, h, n, show_filter, 2);
+        let group = SessionGroup::layout(
+            self.paint.motion.session_viewport(),
+            top,
+            h,
+            n,
+            show_filter,
+            2,
+        );
         if group.offscreen {
             return side.child(div().flex_none().h(px(group.height)));
         }
@@ -195,9 +202,12 @@ impl Workspace {
                     .when(!filtering, |d| {
                         d.cursor_pointer()
                             .hover(move |d| d.text_color(rgb(p.primary)))
-                            .child(self.motion.chevron(!folded, crate::icons::IconSize::Control, p.secondary, |b| {
-                                matches!(b, crate::motion::Branch::Favorites)
-                            }))
+                            .child(self.paint.motion.chevron(
+                                !folded,
+                                crate::icons::IconSize::Control,
+                                p.secondary,
+                                |b| matches!(b, crate::motion::Branch::Favorites),
+                            ))
                     })
                     .child(if tree.failed {
                         "收藏读取失败"
@@ -218,7 +228,8 @@ impl Workspace {
                             s.load_profiles(cx);
                         } else {
                             s.saved.folded = !s.saved.folded;
-                            s.motion
+                            s.paint
+                                .motion
                                 .disclose(crate::motion::Branch::Favorites, !s.saved.folded);
                         }
                         cx.notify();
@@ -350,7 +361,7 @@ impl Workspace {
                                 .items_center()
                                 .gap_1()
                                 .cursor_pointer()
-                                .child(self.motion.chevron(!*closed, crate::icons::IconSize::Control, p.secondary, |b|
+                                .child(self.paint.motion.chevron(!*closed, crate::icons::IconSize::Control, p.secondary, |b|
                                     matches!(b, crate::motion::Branch::Group(current) if current == path)))
                                 .child(icon("folder", crate::icons::IconSize::Control, p.secondary))
                                 .child(clipped(name.to_owned()))
@@ -362,7 +373,7 @@ impl Workspace {
                                 )
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     s.saved.toggle(&key);
-                                    s.motion.disclose(crate::motion::Branch::Group(key.clone()), opening);
+                                    s.paint.motion.disclose(crate::motion::Branch::Group(key.clone()), opening);
                                     cx.notify();
                                 })),
                         )

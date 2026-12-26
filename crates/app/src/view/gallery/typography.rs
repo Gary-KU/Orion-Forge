@@ -186,7 +186,7 @@ impl Workspace {
                 editor,
                 ty.numbers,
                 self.prefs.cursor,
-                self.shapes.clone(),
+                self.paint.shapes.clone(),
             ))
             .child(
                 div()

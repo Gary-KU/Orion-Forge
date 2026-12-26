@@ -131,7 +131,8 @@ impl Workspace {
             self.open_checked(self.cwd.join(relative), None, Some(self.cwd.clone()), cx);
         } else if expanded {
             self.project.collapse(index);
-            self.motion
+            self.paint
+                .motion
                 .disclose(crate::motion::Branch::Folder(relative), false);
         } else if !cancel {
             self.load_tree(self.cwd.clone(), relative, cx);
@@ -165,11 +166,11 @@ impl Workspace {
                     if ticket.upgrade().is_none() {
                         return;
                     }
-                    s.operation = None;
+                    s.jobs.operation = None;
                     // Commit a new root only after validation succeeds. The previous
                     // project and open tabs remain usable on a failed directory read.
                     if result.is_ok() {
-                        s.language_worker = Default::default();
+                        s.jobs.language_worker = Default::default();
                         s.navigation.set_root(root.clone());
                         s.recents.project(&root);
                         s.cwd = root;
@@ -183,9 +184,11 @@ impl Workspace {
                         match s.project.insert(&relative, entries) {
                             Err(e) => e,
                             Ok(()) => {
-                                if !relative.as_os_str().is_empty() && s.section == Section::Project
+                                if !relative.as_os_str().is_empty()
+                                    && s.panels.section == Section::Project
                                 {
-                                    s.motion
+                                    s.paint
+                                        .motion
                                         .disclose(crate::motion::Branch::Folder(relative), true);
                                 }
                                 if empty {
@@ -199,7 +202,7 @@ impl Workspace {
                     Err(e) => e,
                 };
                 // An expansion may finish while a different command owns the footer.
-                if s.operation.is_none() {
+                if s.jobs.operation.is_none() {
                     s.status = status;
                 }
             });

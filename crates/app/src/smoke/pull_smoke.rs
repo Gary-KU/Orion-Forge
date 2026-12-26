@@ -81,7 +81,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         };
         assert_eq!(ptr, Rc::as_ptr(&sh.frame));
         assert!(contains(&sh.frame));
-        s.motion.count_paints();
+        s.paint.motion.count_paints();
     })
     .unwrap();
     Timer::after(Duration::from_millis(380)).await;

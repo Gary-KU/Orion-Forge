@@ -198,7 +198,7 @@ impl Files {
 }
 impl Workspace {
     pub(crate) fn quick_files(&mut self, cx: &mut Context<Self>) {
-        if self.operation.is_some() {
+        if self.jobs.operation.is_some() {
             self.status = "请先完成当前操作".into();
             return;
         }

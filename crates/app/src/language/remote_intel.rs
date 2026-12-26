@@ -71,7 +71,7 @@ impl Workspace {
             let msg = "远程语言服务支持 CSS、SCSS、Less 和 C/C++ 普通文档";
             self.status = msg.into();
             if definition {
-                self.set_jump_hint(msg, self.current_symbol(), false, true);
+                self.set_jump_hint(msg, self.current_symbol(), true);
             }
             return;
         }
@@ -79,7 +79,7 @@ impl Workspace {
             let msg = "请从仍在线的原 SSH 标签打开文件后再使用远程语言服务";
             self.status = msg.into();
             if definition {
-                self.set_jump_hint(msg, self.current_symbol(), false, true);
+                self.set_jump_hint(msg, self.current_symbol(), true);
             }
             return;
         };
@@ -87,7 +87,7 @@ impl Workspace {
             let msg = "当前文件超过 1 MiB 或正在写入，暂不支持 clangd 查询";
             self.status = msg.into();
             if definition {
-                self.set_jump_hint(msg, self.current_symbol(), false, false);
+                self.set_jump_hint(msg, self.current_symbol(), false);
             }
             return;
         }
@@ -136,40 +136,43 @@ impl Workspace {
         let (_, row, col) = origin.stamp;
         let ticket = self.ticket("远程语言服务查询中…    Esc 取消");
         let cancel = ticket.clone();
-        let task = self.file_worker.submit(Some(ticket.clone()), move |_| {
-            let text = input.into_text();
-            let answer = intel::query_checked(
-                command(&file.host)?,
-                &file.path,
-                &text,
-                row,
-                col,
-                feature,
-                || cancel.upgrade().is_none(),
-            );
-            let state = match &answer {
-                Ok(_) if intel::is_clang(&file.path) => Some(intel::ClangdState::Ready),
-                Err(e) => e.clangd,
-                _ => None,
-            };
-            let result = answer.map_err(|e| e.message).map(|reply| match reply {
-                intel::Reply::Completions(items) => Response::Items(
-                    intel::prefix_len(
-                        &file.path,
-                        text.split('\n').nth(row).unwrap_or_default(),
-                        col,
+        let task = self
+            .jobs
+            .file_worker
+            .submit(Some(ticket.clone()), move |_| {
+                let text = input.into_text();
+                let answer = intel::query_checked(
+                    command(&file.host)?,
+                    &file.path,
+                    &text,
+                    row,
+                    col,
+                    feature,
+                    || cancel.upgrade().is_none(),
+                );
+                let state = match &answer {
+                    Ok(_) if intel::is_clang(&file.path) => Some(intel::ClangdState::Ready),
+                    Err(e) => e.clangd,
+                    _ => None,
+                };
+                let result = answer.map_err(|e| e.message).map(|reply| match reply {
+                    intel::Reply::Completions(items) => Response::Items(
+                        intel::prefix_len(
+                            &file.path,
+                            text.split('\n').nth(row).unwrap_or_default(),
+                            col,
+                        ),
+                        items,
                     ),
-                    items,
-                ),
-                intel::Reply::Definition(line, column) => Response::Local(line, column),
+                    intel::Reply::Definition(line, column) => Response::Local(line, column),
+                });
+                Ok((result, state))
             });
-            Ok((result, state))
-        });
         let rx = match task {
             Ok(rx) => rx,
             Err(err) => {
                 self.status = err;
-                self.operation = None;
+                self.jobs.operation = None;
                 return;
             }
         };
@@ -182,7 +185,7 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |s, cx| {
-                s.operation = None;
+                s.jobs.operation = None;
                 s.status.clear();
                 if s.tabs.get(s.active).is_some_and(|tab| origin.matches(tab))
                     && s.live_intel_owner().is_some_and(|live| live.ptr_eq(&owner))

@@ -64,7 +64,7 @@ impl Workspace {
             Sidebar => self.toggle_sidebar(cx),
             Theme => self.cycle_theme(cx),
             Search => self.act(
-                if self.section == Section::Remote {
+                if self.panels.section == Section::Remote {
                     Action::RemoteSearch
                 } else {
                     Action::Search

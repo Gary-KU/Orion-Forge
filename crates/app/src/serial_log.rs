@@ -142,7 +142,7 @@ impl Workspace {
             .child(if on { "记录中" } else { "日志" })
             .on_click(cx.listener(move |s, _, w, cx| {
                 w.focus(&s.focus);
-                if s.prompt.is_none() && s.picker.is_none() && s.operation.is_none() {
+                if s.prompt.is_none() && s.picker.is_none() && s.jobs.operation.is_none() {
                     s.open_serial_log();
                     cx.notify();
                 }
@@ -157,7 +157,7 @@ impl Workspace {
         };
         let log = session.term.enable_session_log();
         self.dismiss();
-        self.marked.clear();
+        self.interaction.marked.clear();
         self.prompt = Some(Prompt {
             mode: Mode::SerialLog(Box::new(Panel {
                 log,

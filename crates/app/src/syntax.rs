@@ -63,8 +63,8 @@ impl Workspace {
     pub fn schedule_syntax(&mut self, cx: &mut Context<Self>) {
         // Bound resident trees and in-flight parsing independently of tab count.
         let visible = self.visible();
-        if self.visible_editors != Some(visible) {
-            self.visible_editors = Some(visible);
+        if self.paint.visible_editors != Some(visible) {
+            self.paint.visible_editors = Some(visible);
             for (index, tab) in self.tabs.iter_mut().enumerate() {
                 if !visible.contains(&Some(index))
                     && let Content::Code(e) = &mut tab.content
@@ -75,7 +75,7 @@ impl Workspace {
             }
         }
         for index in visible.into_iter().flatten() {
-            if self.syntax_jobs >= 2 {
+            if self.jobs.syntax_jobs >= 2 {
                 break;
             }
             let Some(Tab {
@@ -126,7 +126,7 @@ impl Workspace {
                 continue;
             }
             let ticket = Rc::downgrade(&editor.read_id);
-            self.syntax_jobs += 1;
+            self.jobs.syntax_jobs += 1;
             editor.colors.busy = true;
             cx.spawn(async move |this, cx| {
                 let (result, changes) = cx
@@ -140,7 +140,7 @@ impl Workspace {
                     })
                     .await;
                 let _ = this.update(cx, |s, cx| {
-                    s.syntax_jobs -= 1;
+                    s.jobs.syntax_jobs -= 1;
                     let visible = s.visible();
                     if let Some(id) = ticket.upgrade() {
                         for (index, tab) in s.tabs.iter_mut().enumerate() {

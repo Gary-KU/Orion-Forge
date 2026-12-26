@@ -118,7 +118,7 @@ async fn command(
         #[cfg(windows)]
         pull_smoke::draw_pending(_window, view, cx);
         if view
-            .update(cx, |s, _| s.operation.is_none() && ready(s))
+            .update(cx, |s, _| s.jobs.operation.is_none() && ready(s))
             .unwrap()
         {
             return;
@@ -130,7 +130,7 @@ async fn command(
             s.active,
             s.status,
             s.prompt.is_some(),
-            s.operation.is_some()
+            s.jobs.operation.is_some()
         )
     })
     .unwrap()
@@ -155,8 +155,12 @@ async fn drop_offer(
         .unwrap();
         settle(window, view, cx).await;
         view.update(cx, |s, cx| {
-            assert_eq!(s.file_worker.connections(), 0, "network before consent");
-            assert_eq!(s.transfers.pending(), 0);
+            assert_eq!(
+                s.jobs.file_worker.connections(),
+                0,
+                "network before consent"
+            );
+            assert_eq!(s.jobs.transfers.pending(), 0);
             let Some(Prompt {
                 mode: Mode::DropUpload(offer),
                 value,
@@ -174,7 +178,7 @@ async fn drop_offer(
                 s.prompt_key("enter", cx);
             } else {
                 s.prompt_key("escape", cx);
-                assert!(s.prompt.is_none() && s.operation.is_none());
+                assert!(s.prompt.is_none() && s.jobs.operation.is_none());
             }
         })
         .unwrap();
@@ -190,8 +194,8 @@ async fn drop_offer(
         };
         assert!(offer.note().contains("目标已存在"), "{}", offer.note());
         assert_eq!(value, "./kernel/README.md");
-        assert_eq!(s.transfers.pending(), 0);
-        assert_eq!(s.file_worker.connections(), 1);
+        assert_eq!(s.jobs.transfers.pending(), 0);
+        assert_eq!(s.jobs.file_worker.connections(), 1);
         s.prompt_key("escape", cx);
     })
     .unwrap();
@@ -229,12 +233,12 @@ fn escape_round_trip(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut
     escape(window, view, cx);
     view.update(cx, |s, _| {
         assert!(s.prompt.is_none() && s.active == 2);
-        s.marked = "候选".into();
+        s.interaction.marked = "候选".into();
     })
     .unwrap();
     escape(window, view, cx);
     view.update(cx, |s, _| {
-        assert!(s.marked.is_empty() && s.active == 2);
+        assert!(s.interaction.marked.is_empty() && s.active == 2);
         let Content::Code(ed) = &mut s.tabs[2].content else {
             panic!()
         };
@@ -334,9 +338,9 @@ async fn first_ft(
         assert!(value.contains(&format!("{path}/timer.rs")));
         assert!(value.contains("行 3") && value.contains("列 5"));
         s.prompt_key("escape", cx);
-        assert!(s.prompt.is_none() && s.operation.is_none());
+        assert!(s.prompt.is_none() && s.jobs.operation.is_none());
         assert!(s.desk().unwrap().scope.is_none());
-        assert_eq!(s.file_worker.connections(), 0);
+        assert_eq!(s.jobs.file_worker.connections(), 0);
     })
     .unwrap();
     command(window, view, cx, "ft ..", |s| {
@@ -345,7 +349,7 @@ async fn first_ft(
     .await;
     view.update(cx, |s, _| {
         assert!(s.prompt.is_none() && s.desk().unwrap().scope.is_none());
-        assert_eq!(s.file_worker.connections(), 0);
+        assert_eq!(s.jobs.file_worker.connections(), 0);
     })
     .unwrap();
     // The existing upload fixture needs a disconnected worker and leaves a
@@ -386,7 +390,7 @@ async fn first_ft(
         assert_eq!(ed.doc.cursor(), (2, 4));
         assert_eq!(s.tabs[2].remote_file().unwrap().path, "./kernel/timer.rs");
         assert!(s.tabs[0].desk().unwrap().scope.is_none());
-        assert_eq!(s.file_worker.connections(), 1);
+        assert_eq!(s.jobs.file_worker.connections(), 1);
     })
     .unwrap();
     escape_round_trip(window, view, cx);
@@ -502,7 +506,7 @@ async fn open_targets(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mu
                 w,
                 cx,
             );
-            assert!(s.link_hover.is_some());
+            assert!(s.interaction.link_hover.is_some());
             s.click_grid(
                 &MouseDownEvent {
                     position,
@@ -547,7 +551,7 @@ async fn open_targets(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mu
     view.update(cx, |s, cx| {
         assert_eq!(s.active, 2);
         assert_eq!(s.other(), None);
-        assert_eq!(s.file_worker.connections(), 1);
+        assert_eq!(s.jobs.file_worker.connections(), 1);
         s.prefs.ft_tab = false;
         s.act(Action::Close, cx);
         assert_eq!(s.active, 1);
@@ -619,7 +623,7 @@ async fn fast_save(
             s.status
         );
         assert!(s.fast_save_enabled(1) && s.tabs[s.active].dirty());
-        assert_eq!(s.transfers.pending(), 0);
+        assert_eq!(s.jobs.transfers.pending(), 0);
     })
     .unwrap();
     assert_ne!(fs::read_to_string(path).unwrap(), baseline);
@@ -630,14 +634,21 @@ async fn fast_save(
         .unwrap();
     press_save(window, view, cx);
     view.update(cx, |s, _| {
-        assert!(s.tabs[s.active].dirty() && s.operation.is_none() && s.transfers.pending() == 0);
+        assert!(
+            s.tabs[s.active].dirty()
+                && s.jobs.operation.is_none()
+                && s.jobs.transfers.pending() == 0
+        );
         s.apply_fast_save(&owner, true);
     })
     .unwrap();
     press_save(window, view, cx);
     settle(window, view, cx).await;
     for _ in 0..100 {
-        if view.update(cx, |s, _| s.transfers.pending() == 0).unwrap() {
+        if view
+            .update(cx, |s, _| s.jobs.transfers.pending() == 0)
+            .unwrap()
+        {
             break;
         }
         Timer::after(Duration::from_millis(10)).await;
@@ -649,7 +660,7 @@ async fn fast_save(
             s.status
         );
         assert!(s.fast_save_enabled(1) && s.tabs[s.active].dirty());
-        assert_eq!(s.transfers.pending(), 0);
+        assert_eq!(s.jobs.transfers.pending(), 0);
         s.act(Action::ReviewRemote, cx);
     })
     .unwrap();
@@ -685,7 +696,9 @@ async fn fast_save(
             review::Choice::Publish,
         ] {
             s.review_action(op, cx);
-            assert!(s.operation.is_none() && s.prompt.is_some() && s.transfers.pending() == 0);
+            assert!(
+                s.jobs.operation.is_none() && s.prompt.is_some() && s.jobs.transfers.pending() == 0
+            );
         }
         s.prompt_key("escape", cx);
         let Content::Code(editor) = &mut s.tabs[s.active].content else {
@@ -705,7 +718,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     let fixture = grants::fixture_path();
     #[cfg(all(windows, debug_assertions))]
     if env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--save-probe")) {
-        save_probe::run(window,view,cx).await;
+        save_probe::run(window, view, cx).await;
         return;
     }
     let server =
@@ -731,7 +744,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
             panic!()
         };
         other.desk = Some(Box::new(bridge::Desk::new("fixture".into())));
-        s.file_worker = worker;
+        s.jobs.file_worker = worker;
         let before = std::mem::replace(&mut s.cwd, root.clone());
         // On MSYS, Readline may swallow the first key on a ConPTY resize.
         // Disable line editing in this local fixture only. Bash still reads
@@ -825,7 +838,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         let p = s.prompt.as_ref().unwrap();
         assert_eq!(p.value, path);
         assert!(matches!(&p.mode,Mode::RemoteDirectory{host,reported:true} if host=="fixture"));
-        assert_eq!(s.file_worker.connections(), 1);
+        assert_eq!(s.jobs.file_worker.connections(), 1);
         s.submit(cx);
     })
     .unwrap();
@@ -905,7 +918,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         ));
         s.insert("wrong");
         s.submit(cx);
-        assert_eq!(s.transfers.pending(), 0);
+        assert_eq!(s.jobs.transfers.pending(), 0);
         s.act(Action::ReviewRemote, cx);
     })
     .unwrap();
@@ -925,7 +938,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         assert!(!r.allowed(true) && !r.allowed(false));
         s.review_action(review::Choice::Replace,cx);
         s.review_action(review::Choice::Publish,cx);
-        assert_eq!(s.transfers.pending(),0);
+        assert_eq!(s.jobs.transfers.pending(),0);
         s.prompt_key("escape",cx);
         assert!(s.tabs[s.active].dirty());
         eprintln!("review: diff=true sftp_verified=true invalid_confirmation_blocked=true conflict_both_writes_blocked=true draft_kept=true");
@@ -950,7 +963,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
             "./kernel/drivers"
         );
         s.open_entry(&listing, 0, cx);
-        assert!(s.operation.is_none(), "stale row");
+        assert!(s.jobs.operation.is_none(), "stale row");
         s.insert("cd ../..\r");
     })
     .unwrap();
@@ -973,7 +986,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
             s.desk().unwrap().folder.as_ref().unwrap().path,
             "./kernel/drivers"
         );
-        assert_eq!(s.file_worker.connections(), 1);
+        assert_eq!(s.jobs.file_worker.connections(), 1);
     })
     .unwrap();
     shortcut(window, view, cx, "j");
@@ -984,7 +997,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         s.act(Action::Select(1), cx);
         s.open_directory("fixture".into(), ".".into(), cx);
         s.act(Action::Select(0), cx);
-        assert!(s.peer_index().is_none() && s.operation.is_none());
+        assert!(s.peer_index().is_none() && s.jobs.operation.is_none());
         s.act(Action::Close, cx);
         assert_eq!(s.peer_index(), Some(1));
         s.act(Action::Close, cx);

@@ -170,8 +170,8 @@ impl Workspace {
     }
     pub(super) fn track_peer(&mut self) {
         let Some(shell) = self.desk_index() else {
-            if self.section == Section::Remote {
-                self.section = Section::Sessions;
+            if self.panels.section == Section::Remote {
+                self.panels.section = Section::Sessions;
             }
             return;
         };
@@ -289,7 +289,7 @@ impl Workspace {
             if self.other() == Some(peer) {
                 self.single();
             } else {
-                self.maximized = false;
+                self.layout.maximized = false;
                 self.split = Some(tiles::Tree::pair(
                     self.active,
                     peer,
@@ -297,7 +297,7 @@ impl Workspace {
                     self.board.percent(),
                 ));
             }
-            self.reveal_layout = true;
+            self.layout.reveal_layout = true;
         }
     }
     pub(super) fn remote_prompt(&mut self, cx: &mut Context<Self>) {

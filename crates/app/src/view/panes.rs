@@ -150,6 +150,10 @@ impl Mosaic {
         } else {
             (b.left(), b.size.width)
         };
+        let (Some(divider), Some(peer)) = (p.divider, p.peer) else {
+            self.divide(&children[0], b, id * 2);
+            return;
+        };
         self.lines.push((
             tiles::Drag {
                 id,
@@ -157,10 +161,10 @@ impl Mosaic {
                 start: start.into(),
                 span: span.into(),
             },
-            offset(p.divider.unwrap()),
+            offset(divider),
         ));
         self.divide(&children[0], offset(p.active), id * 2);
-        self.divide(&children[1], offset(p.peer.unwrap()), id * 2 + 1);
+        self.divide(&children[1], offset(peer), id * 2 + 1);
     }
 }
 pub(super) fn pane_at(bounds: Bounds<Pixels>) -> Div {

@@ -180,7 +180,7 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |s, cx| {
-                s.operation = None;
+                s.jobs.operation = None;
                 let Some(Tab {
                     content: Content::Code(e),
                     ..
@@ -190,12 +190,12 @@ impl Workspace {
                 };
                 s.status = match result {
                     Err(error) => error,
-                    Ok(_) if s.prompt.is_some() || !s.marked.is_empty() => STALE.into(),
+                    Ok(_) if s.prompt.is_some() || !s.interaction.marked.is_empty() => STALE.into(),
                     Ok(doc) => match target.replace(e, doc) {
                         Err(error) => error.into(),
                         Ok(()) => {
-                            s.edit_drag = None;
-                            s.reveal_layout = true;
+                            s.interaction.edit_drag = None;
+                            s.layout.reveal_layout = true;
                             "已从磁盘重新加载".into()
                         }
                     },
@@ -231,7 +231,7 @@ impl Workspace {
                 return;
             }
             if s.prompt.is_some()
-                || s.operation.is_some()
+                || s.jobs.operation.is_some()
                 || s.picker.is_some()
                 || s.welcome.is_some()
             {
@@ -265,7 +265,7 @@ impl Workspace {
                 let _ = this.update(cx, |s, cx| {
                     if s.status == status
                         && s.prompt.is_none()
-                        && s.operation.is_none()
+                        && s.jobs.operation.is_none()
                         && s.picker.is_none()
                         && s.welcome.is_none()
                         && s.reload_editor().is_some_and(|e| target.matches(e))

@@ -198,8 +198,8 @@ impl Workspace {
         match sh.term.paste_for(value, paste.bracketed, paste.generation) {
             Err(error) => self.status = error.into(),
             Ok(()) => {
-                self.selection = None;
-                self.edit_drag = None;
+                self.interaction.selection = None;
+                self.interaction.edit_drag = None;
             }
         }
     }
@@ -244,8 +244,8 @@ impl Workspace {
                 return;
             }
         }
-        self.selection = None;
-        self.edit_drag = None;
+        self.interaction.selection = None;
+        self.interaction.edit_drag = None;
         let rest: Vec<String> = iter.collect();
         if rest.is_empty() {
             return;
@@ -489,7 +489,7 @@ impl Workspace {
     }
     fn capture_board(&self, owner: &Weak<()>, key: &str) -> Result<Snapshot, String> {
         let ty = self.prefs.ty;
-        let section = match self.section {
+        let section = match self.panels.section {
             Section::Sessions => 0,
             Section::Remote => 1,
             Section::Project => 2,
@@ -500,13 +500,13 @@ impl Workspace {
             &panes::keys(&self.tabs, owner, key),
             self.split.as_ref(),
             self.active,
-            self.maximized,
+            self.layout.maximized,
         )?;
         Ok(Snapshot {
             percent: self.split_ratio(),
             tree: section
-                | (u8::from(self.sidebar_hidden) << 2)
-                | (u8::from(self.right_tools) << 3),
+                | (u8::from(self.panels.sidebar_hidden) << 2)
+                | (u8::from(self.panels.right_tools) << 3),
             tab: if ty.auto_indent {
                 0
             } else {
@@ -594,22 +594,22 @@ impl Workspace {
             self.split = Some(placement.tree);
         }
         self.select(placement.active);
-        self.maximized = placement.maximized;
+        self.layout.maximized = placement.maximized;
         self.board.ratio = snapshot.percent as i8 - 50;
         if matches!(snapshot.panes, Saved::Legacy { .. }) {
-            self.sidebar_hidden = snapshot.tree == 0;
-            self.section = if snapshot.tree == 1 {
+            self.panels.sidebar_hidden = snapshot.tree == 0;
+            self.panels.section = if snapshot.tree == 1 {
                 Section::Remote
             } else {
                 Section::Sessions
             };
         } else {
-            self.sidebar_hidden = snapshot.tree & 4 != 0;
-            self.right_tools = snapshot.tree & 8 != 0;
-            if self.right_tools {
-                self.shortcut_rail = false;
+            self.panels.sidebar_hidden = snapshot.tree & 4 != 0;
+            self.panels.right_tools = snapshot.tree & 8 != 0;
+            if self.panels.right_tools {
+                self.panels.shortcut_rail = false;
             }
-            self.section = match snapshot.tree & 3 {
+            self.panels.section = match snapshot.tree & 3 {
                 1 => Section::Remote,
                 2 => Section::Project,
                 3 => Section::Tools,
@@ -621,7 +621,7 @@ impl Workspace {
             self.prefs.ty.tab_width = (snapshot.tab % 10) as usize;
             self.prefs.ty.spaces = snapshot.tab > 10;
         }
-        self.reveal_layout = true;
+        self.layout.reveal_layout = true;
         Ok(())
     }
 
@@ -630,7 +630,7 @@ impl Workspace {
             self.status = "请先用 Ctrl+Shift+E 确认项目".into();
             return;
         };
-        if self.board.busy || self.operation.is_some() || self.prompt.is_some() {
+        if self.board.busy || self.jobs.operation.is_some() || self.prompt.is_some() {
             self.status = "请等待当前操作完成".into();
             return;
         }
@@ -655,12 +655,12 @@ impl Workspace {
                     if ticket.upgrade().is_none() {
                         return;
                     }
-                    s.operation = None;
+                    s.jobs.operation = None;
                 }
                 if s.prompt.is_some()
                     || s.picker.is_some()
                     || s.welcome.is_some()
-                    || s.operation.is_some()
+                    || s.jobs.operation.is_some()
                 {
                     return;
                 }

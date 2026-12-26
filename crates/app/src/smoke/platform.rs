@@ -12,14 +12,14 @@ pub(super) async fn sftp(window: AnyWindowHandle, view: &Entity<Workspace>, cx: 
     fs::write(root.join("b.txt"), "工作区 🌱").unwrap();
     let worker = files::Worker::local_fixture(&server, &root).unwrap();
     view.update(cx, |s, cx| {
-        s.file_worker = worker;
+        s.jobs.file_worker = worker;
         s.browse("fixture".into(), ".".into(), cx);
     })
     .unwrap();
     settle(window, view, cx).await;
     view.update(cx, |s, cx| {
         assert!(s.picker.is_some(), "list: {}", s.status);
-        assert_eq!(s.file_worker.connections(), 1);
+        assert_eq!(s.jobs.file_worker.connections(), 1);
         s.picker_key("s", cx);
         let p = s.picker.as_ref().unwrap();
         assert_eq!(p.label(1).0, "b.txt");
@@ -69,7 +69,7 @@ pub(super) async fn sftp(window: AnyWindowHandle, view: &Entity<Workspace>, cx: 
     .unwrap();
     settle(window, view, cx).await;
     view.update(cx, |s, cx| {
-        assert_eq!(s.file_worker.connections(), 1);
+        assert_eq!(s.jobs.file_worker.connections(), 1);
         assert_eq!(s.picker.as_ref().unwrap().len(), 4);
         s.picker_key("d", cx);
     })
@@ -82,7 +82,7 @@ pub(super) async fn sftp(window: AnyWindowHandle, view: &Entity<Workspace>, cx: 
     .unwrap();
     settle(window, view, cx).await;
     view.update(cx, |s, cx| {
-        assert_eq!(s.file_worker.connections(), 2);
+        assert_eq!(s.jobs.file_worker.connections(), 2);
         assert!(s.picker.is_some());
         s.picker_key("d", cx);
     })

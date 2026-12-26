@@ -113,7 +113,9 @@ impl Card {
             Index => "代码索引 远端工具 部署 探测 clangd ctags jdtls jdk java forge-remote-agent",
             Config => "版本 配置目录",
             Updates => "版本 自动检查更新 发布页 下载 安装 私有发布 github cli forgeterm",
-            Contact => "问题反馈 邮件反馈 邮箱 地址 github issues",
+            Contact => {
+                "远程诊断 导出脱敏诊断 日志 diagnostics 问题反馈 邮件反馈 邮箱 地址 github issues"
+            }
         }
     }
 }

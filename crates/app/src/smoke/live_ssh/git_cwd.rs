@@ -115,7 +115,7 @@ pub(super) async fn review(
     bridge_smoke::shortcut(window, view, cx, "i");
     draw(window, cx);
     view.update(cx, |s, _| {
-        assert!(s.dev_tools_open() && !s.tool_change);
+        assert!(s.dev_tools_open() && !s.jobs.tool_change);
         assert_eq!(s.tool_desk_index(), Some(1));
         assert!(s.tabs[1].desk().unwrap().git_link.is_none());
     })
@@ -136,7 +136,7 @@ pub(super) async fn review(
             let d = s.tabs[1].desk().unwrap();
             let check = d.index.agent.as_ref().expect(&s.status);
             assert_eq!(check.home, d.bound_project().unwrap().login());
-            assert!(check.for_host(host) && !s.tool_change && !d.index.authorized(&d.owner()));
+            assert!(check.for_host(host) && !s.jobs.tool_change && !d.index.authorized(&d.owner()));
             assert!(d.git_link.is_none() && s.dev_tools_open());
             eprintln!(
                 "live_tools_probe arch={} can_install={} paired={} report={}",
@@ -150,7 +150,7 @@ pub(super) async fn review(
     }
     bridge_smoke::escape(window, view, cx);
     view.update(cx, |s, _| {
-        assert!(!s.dev_tools_open() && !s.tool_change);
+        assert!(!s.dev_tools_open() && !s.jobs.tool_change);
         assert!(
             !s.tabs[1]
                 .desk()
@@ -247,7 +247,7 @@ pub(super) async fn run(
                     panic!()
                 };
                 assert!(g.model.borrow().revoked && g.model.borrow().rows.is_empty());
-                assert!(s.git_drawer.is_none());
+                assert!(s.panels.git_drawer.is_none());
                 s.act(Action::Select(idx), cx);
             })
             .unwrap();
@@ -306,7 +306,8 @@ pub(super) async fn run(
         draw(window, cx);
         until(window, view, cx, "rendered nested graph + drawer", |s| {
             s.active == 2
-                && s.git_drawer
+                && s.panels
+                    .git_drawer
                     .as_ref()
                     .is_some_and(|g| g.caption().contains(&nested))
                 && graph(s, &nested, &head)
@@ -325,7 +326,7 @@ pub(super) async fn run(
             })
             .unwrap();
         navigate(window, view, cx, &home, &home).await;
-        until(window,view,cx,"outside grant clears graph",|s|matches!(&s.tabs[2].content,Content::Graph(g) if g.model.borrow().revoked && g.model.borrow().rows.is_empty()) && s.git_drawer.is_none()).await;
+        until(window,view,cx,"outside grant clears graph",|s|matches!(&s.tabs[2].content,Content::Graph(g) if g.model.borrow().revoked && g.model.borrow().rows.is_empty()) && s.panels.git_drawer.is_none()).await;
         navigate(
             window,
             view,

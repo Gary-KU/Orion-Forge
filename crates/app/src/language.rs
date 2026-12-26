@@ -441,7 +441,7 @@ impl Targets {
 impl Workspace {
     pub fn language(&mut self, feature: Option<Feature>, cx: &mut Context<Self>) {
         if let Err(error) = self.begin_query(feature, cx) {
-            self.operation = None;
+            self.jobs.operation = None;
             self.status = error;
         }
     }
@@ -503,7 +503,7 @@ impl Workspace {
             project,
         };
         let ticket = self.ticket("正在查找语言信息…    Esc 取消");
-        let receiver = self.language_worker.start(query)?;
+        let receiver = self.jobs.language_worker.start(query)?;
         cx.spawn(async move |this, cx| {
             let response = receiver
                 .recv()
@@ -513,7 +513,7 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |s, cx| {
-                s.operation = None;
+                s.jobs.operation = None;
                 s.status.clear();
                 if s.tabs.get(s.active).is_some_and(|tab| origin.matches(tab)) {
                     s.apply_query(origin, response, cx);
@@ -689,7 +689,7 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |s, cx| {
-                s.operation = None;
+                s.jobs.operation = None;
                 s.status.clear();
                 cx.notify();
                 if !s.tabs.get(s.active).is_some_and(|t| origin.matches(t)) {

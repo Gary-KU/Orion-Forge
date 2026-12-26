@@ -1,8 +1,12 @@
 use super::*;
 impl Workspace {
-    pub(super) fn git_patch(&self, g: &Rc<Repo>, m: &Model, cx: &mut Context<Self>) -> Div {
+    pub(super) fn git_patch(
+        &self,
+        g: &Rc<Repo>,
+        patch: &crate::git::Patch,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = self.theme.palette();
-        let patch = m.patch.as_ref().unwrap();
         let count = patch.hunks.len();
         let mut bar = div()
             .h(px(40.))

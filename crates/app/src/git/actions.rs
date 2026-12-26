@@ -62,7 +62,8 @@ impl Workspace {
         }
     }
     fn git_for(&self, source: &Source) -> Option<Rc<Repo>> {
-        self.git_drawer
+        self.panels
+            .git_drawer
             .iter()
             .chain(self.tabs.iter().filter_map(|tab| match &tab.content {
                 Content::Graph(repo) => Some(repo),
@@ -90,7 +91,7 @@ impl Workspace {
             .tabs
             .iter()
             .position(|t| matches!(&t.content,Content::Graph(g) if g.source.follows()));
-        let drawer = self.section == Section::Git && !self.sidebar_hidden;
+        let drawer = self.panels.section == Section::Git && !self.panels.sidebar_hidden;
         if !drawer && graph.is_none() {
             return;
         }
@@ -144,7 +145,7 @@ impl Workspace {
             repo.reload(cx);
         }
         if drawer {
-            self.git_drawer = Some(repo);
+            self.panels.git_drawer = Some(repo);
         }
     }
     pub(crate) fn sync_git(&mut self, cx: &mut Context<Self>) {
@@ -163,15 +164,15 @@ impl Workspace {
                 g.check(self);
             }
         }
-        if self.section != Section::Git || self.sidebar_hidden {
-            self.git_drawer = None;
+        if self.panels.section != Section::Git || self.panels.sidebar_hidden {
+            self.panels.git_drawer = None;
             return;
         }
         let next = self
             .git_source()
             .filter(|src| src.valid(self))
             .and_then(|src| self.git_for(&src));
-        self.git_drawer = next;
+        self.panels.git_drawer = next;
     }
     pub(crate) fn show_git_drawer(&mut self, cx: &mut Context<Self>) {
         if let Some(Tab {
@@ -184,7 +185,7 @@ impl Workspace {
             d.git_binding = binding;
         }
         let Some(source) = self.git_source().filter(|src| src.valid(self)) else {
-            self.git_drawer = None;
+            self.panels.git_drawer = None;
             self.status = self.git_hint().into();
             return;
         };
@@ -204,7 +205,7 @@ impl Workspace {
             repo.model.borrow_mut().terminal = Some(Rc::downgrade(&sh.id));
         }
         repo.request(Query::Status, cx);
-        self.git_drawer = Some(repo);
+        self.panels.git_drawer = Some(repo);
     }
     fn git_tab(&mut self, g: &Rc<Repo>) {
         let index = self
@@ -226,11 +227,11 @@ impl Workspace {
         self.tabs[index].content = Content::Graph(g.clone());
         self.select(index);
         self.reveal_section(Section::Git);
-        self.git_drawer = Some(g.clone());
+        self.panels.git_drawer = Some(g.clone());
     }
     pub(crate) fn open_git(&mut self, history: bool, cx: &mut Context<Self>) {
         self.show_git_drawer(cx);
-        let Some(g) = self.git_drawer.clone() else {
+        let Some(g) = self.panels.git_drawer.clone() else {
             return;
         };
         let file = g.model.borrow().file.clone();

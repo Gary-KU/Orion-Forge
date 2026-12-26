@@ -6,6 +6,22 @@ fn log() -> SerialLog {
 }
 
 #[test]
+fn worker_unwind_keeps_completed_log_lines_readable() {
+    let log = log();
+    log.receive(b"before\n");
+    let reader = log.clone();
+    let worker = thread::spawn(move || {
+        let _history = reader.0.history.lock();
+        panic!("simulated reader failure");
+    });
+    assert!(worker.join().is_err());
+    log.receive(b"after\n");
+    let page = log.since(0);
+    assert_eq!(&*page.lines[0].text, "before");
+    assert_eq!(&*page.lines[1].text, "after");
+}
+
+#[test]
 fn serial_tap_leaves_terminal_ansi_colours_and_cells_untouched() {
     let (sender, _rx) = mpsc::sync_channel(1);
     let input = crate::Input {
@@ -20,7 +36,7 @@ fn serial_tap_leaves_terminal_ansi_colours_and_cells_untouched() {
         .get_or_init(|| crate::serial::Link::new(&screen, "COM1".into()))
         .log;
     screen.read(&b"\x1b[31mERROR\x1b[0m\r\nready"[..], false);
-    let frame = crate::Frame::capture(&screen.term.lock().unwrap(), true);
+    let frame = crate::Frame::capture(&screen.term.lock(), true);
     assert_eq!(frame.lines[0][0].fg, 0xc8645b);
     assert_eq!(frame.lines[0][0].text, "ERROR");
     let page = tap.since(0);
@@ -72,7 +88,7 @@ struct Capture(Arc<Mutex<Vec<u8>>>);
 
 impl Write for Capture {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
+        self.0.lock().extend_from_slice(bytes);
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -108,7 +124,7 @@ fn timestamp_is_the_first_byte_in_utc_even_across_midnight() {
         } else {
             "A\nB\n"
         };
-        assert_eq!(&*saved.0.lock().unwrap(), expected.as_bytes());
+        assert_eq!(&*saved.0.lock(), expected.as_bytes());
     }
 }
 
@@ -158,7 +174,7 @@ fn pty_can_start_after_login_and_finish_once_without_becoming_a_serial_port() {
     settle(&log);
     assert!(terminal.serial_log().is_none());
     assert!(log.since(0).ended);
-    assert_eq!(&*output.0.lock().unwrap(), b"Error done\npartial\n");
+    assert_eq!(&*output.0.lock(), b"Error done\npartial\n");
     assert!(
         terminal
             .recent_rows()
@@ -185,7 +201,7 @@ fn ssh_restart_ignores_gap_and_partial_history_but_export_keeps_it() {
     log.receive(b"first\n");
     log.stop();
     settle(&log);
-    assert_eq!(&*first.0.lock().unwrap(), b"first\n");
+    assert_eq!(&*first.0.lock(), b"first\n");
     log.receive(b"stopped secret\nstopped partial\x1b]52;c;hidden");
     let second = Capture::default();
     log.export(second.clone(), true, false, String::new())
@@ -194,19 +210,19 @@ fn ssh_restart_ignores_gap_and_partial_history_but_export_keeps_it() {
     log.receive(b"econd\x1b[0m\r\nend");
     log.stop();
     settle(&log);
-    assert_eq!(&*second.0.lock().unwrap(), b"second\nend\n");
+    assert_eq!(&*second.0.lock(), b"second\nend\n");
     let none = Capture::default();
     log.export(none.clone(), true, false, String::new())
         .unwrap();
     log.stop();
     settle(&log);
-    assert!(none.0.lock().unwrap().is_empty());
+    assert!(none.0.lock().is_empty());
     let snapshot = Capture::default();
     log.export(snapshot.clone(), false, false, String::new())
         .unwrap();
     settle(&log);
     assert_eq!(
-        &*snapshot.0.lock().unwrap(),
+        &*snapshot.0.lock(),
         b"before\nprompt> first\nstopped secret\nstopped partialsecond\nend\n"
     );
 }
@@ -226,7 +242,7 @@ fn ssh_restart_can_stop_or_disconnect_before_the_next_newline() {
             log.stop();
         }
         settle(&log);
-        assert_eq!(&*live.0.lock().unwrap(), b"x\n");
+        assert_eq!(&*live.0.lock(), b"x\n");
     }
 }
 
@@ -244,7 +260,7 @@ fn snapshot_and_live_stream_have_no_gap_or_duplicate_partial_row() {
     log.receive(b" ignored");
     settle(&log);
     assert_eq!(
-        live.0.lock().unwrap().as_slice(),
+        live.0.lock().as_slice(),
         b"ERROR old\nERROR new\neRrOr end\n"
     );
     log.finish();
@@ -253,7 +269,7 @@ fn snapshot_and_live_stream_have_no_gap_or_duplicate_partial_row() {
     log.export(snapshot.clone(), false, true, "normal".into())
         .unwrap();
     settle(&log);
-    assert!(snapshot.0.lock().unwrap().ends_with(b"Z normal\n"));
+    assert!(snapshot.0.lock().ends_with(b"Z normal\n"));
     assert!(!log.recording());
 }
 
@@ -261,7 +277,7 @@ fn snapshot_and_live_stream_have_no_gap_or_duplicate_partial_row() {
 fn writer_backpressure_stops_capture_without_blocking_traffic() {
     let log = log();
     let (tx, _rx) = mpsc::sync_channel(1);
-    log.0.history.lock().unwrap().writer = Some(Writer {
+    log.0.history.lock().writer = Some(Writer {
         tx: Some(tx),
         overflow: false,
         first_live: None,
@@ -269,16 +285,7 @@ fn writer_backpressure_stops_capture_without_blocking_traffic() {
     log.receive(b"first\nsecond\nthird\n");
     assert!(!log.recording());
     assert_eq!(log.take_error(), Some(SLOW));
-    assert!(
-        log.0
-            .history
-            .lock()
-            .unwrap()
-            .writer
-            .as_ref()
-            .unwrap()
-            .overflow
-    );
+    assert!(log.0.history.lock().writer.as_ref().unwrap().overflow);
     assert_eq!(log.since(0).latest, 3);
 }
 

@@ -171,12 +171,7 @@ impl Editor {
         let marks = self.colors.gutter(&self.doc);
         let pair_bg = mix(skin.canvas, skin.accent, 96);
         let current_bg = mix(skin.canvas, skin.primary, 8);
-        let light = skin.canvas > 0x808080;
-        let bracket_palette: [u32; 3] = if light {
-            [0x9c6e00, 0x8e35a0, 0x0451a5]
-        } else {
-            [0xffd700, 0xda70d6, 0x179fff]
-        };
+        let bracket_palette = skin.brackets();
         let mut depth = bracket_depth_before(&self.doc, self.top);
         let mut depth_line = self.top;
         let mut in_str: Option<char> = None;
@@ -319,8 +314,8 @@ impl Editor {
                     if width == 0 {
                         // Never separate a mark from its glyph or attach it
                         // to a blank used for a clipped wide character.
-                        if attach {
-                            line.last_mut().unwrap().text.push(c);
+                        if attach && let Some(run) = line.last_mut() {
+                            run.text.push(c);
                         }
                         continue;
                     }
@@ -353,11 +348,12 @@ impl Editor {
                             bg,
                         });
                     }
-                    let tail = &mut line.last_mut().unwrap().text;
-                    if attach {
-                        tail.push(c);
-                    } else {
-                        tail.extend(std::iter::repeat_n(' ', cells));
+                    if let Some(run) = line.last_mut() {
+                        if attach {
+                            run.text.push(c);
+                        } else {
+                            run.text.extend(std::iter::repeat_n(' ', cells));
+                        }
                     }
                 }
             }

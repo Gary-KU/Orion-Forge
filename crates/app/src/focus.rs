@@ -45,7 +45,7 @@ impl Workspace {
             Some(_) => Route::Prompt,
             None if self.welcome.is_some() => Route::Welcome,
             None if self.drawer_focused() => Route::Drawer,
-            None if self.term_search.open
+            None if self.interaction.term_search.open
                 && matches!(
                     self.tabs.get(self.active).map(|t| &t.content),
                     Some(Content::Shell(_))

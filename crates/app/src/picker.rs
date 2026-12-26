@@ -127,16 +127,16 @@ fn parse_profile(value: &str, sftp: bool) -> Result<Profile, String> {
 }
 impl Workspace {
     pub fn dismiss(&mut self) {
-        self.language_worker.cancel();
+        self.jobs.language_worker.cancel();
         self.picker = None;
-        self.operation = None;
+        self.jobs.operation = None;
     }
     pub fn ticket(&mut self, status: &str) -> std::sync::Weak<()> {
         self.dismiss();
         self.status = status.into();
         let key = std::sync::Arc::new(());
         let ticket = std::sync::Arc::downgrade(&key);
-        self.operation = Some(key);
+        self.jobs.operation = Some(key);
         ticket
     }
     pub fn profile_list(&mut self, result: Result<Vec<Profile>, String>) {
@@ -292,7 +292,7 @@ impl Workspace {
                 }
             }
             "s" if matches!(&p.items, Choices::Files { .. }) => {
-                self.status = self.file_worker.toggle_sort(p).into();
+                self.status = self.jobs.file_worker.toggle_sort(p).into();
             }
             "n" if matches!(&p.items, Choices::Files { .. }) => {
                 if let Some(panel) = self.picker.take() {

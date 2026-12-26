@@ -23,8 +23,8 @@ pub use render::{Frame, Palette, Run};
 pub use serial::{
     FlowControl, LineEnding, Parity, SerialConfig, SerialControl, SerialState, StopBits,
 };
-pub use serial_log::{serial_timestamp, local_serial_timestamp};
 pub use serial_log::{SerialLine, SerialLog, SerialPage};
+pub use serial_log::{local_serial_timestamp, serial_timestamp};
 #[cfg(windows)]
 pub use timing::FrameTiming;
 
@@ -35,6 +35,10 @@ use alacritty_terminal::{
     term::{Config, Osc52, TermMode},
     vte::ansi::{ClearMode, Handler, Processor, Rgb},
 };
+// A panic in a worker must not poison subsequent UI reads or Drop.
+// Keep blocking I/O outside the screen guard and validate generation changes
+// under the serial state guard before publishing them.
+use parking_lot::Mutex;
 use portable_pty::{ChildKiller, MasterPty, PtySize};
 #[cfg(not(windows))]
 use portable_pty::{CommandBuilder, native_pty_system};
@@ -42,7 +46,7 @@ use std::{
     io::{ErrorKind, Read, Write},
     path::Path,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
         mpsc::{SyncSender, sync_channel},
     },
@@ -151,7 +155,7 @@ impl EventListener for Replies {
         let reply = match event {
             Event::PtyWrite(s) => s,
             Event::ColorRequest(idx, format) => {
-                let [_, r, g, b] = self.2.lock().unwrap().color(idx).to_be_bytes();
+                let [_, r, g, b] = self.2.lock().color(idx).to_be_bytes();
                 format(Rgb { r, g, b })
             }
             _ => return,
@@ -303,7 +307,7 @@ impl Screen {
         if directory.is_none() && open.is_none() {
             return completed;
         }
-        let mut reports = shell.lock().unwrap();
+        let mut reports = shell.lock();
         if let Some(path) = directory {
             reports.directory = path;
         }
@@ -356,7 +360,7 @@ impl Screen {
                         attached = true;
                     }
                     let open = self.observe(&mut observer, &buf[..n]);
-                    parser.advance(&mut *self.term.lock().unwrap(), &buf[..n]);
+                    parser.advance(&mut *self.term.lock(), &buf[..n]);
                     if let (Some(log), Some(stamp)) = (tap, received) {
                         log.receive_at(&buf[..n], stamp);
                     }
@@ -364,7 +368,7 @@ impl Screen {
                 }
             }
         };
-        parser.stop_sync(&mut *self.term.lock().unwrap());
+        parser.stop_sync(&mut *self.term.lock());
         result
     }
 
@@ -414,7 +418,7 @@ impl RemoteOutput {
         if self.exited() {
             control.close();
         } else {
-            *self.remote.lock().unwrap() = Some(control);
+            *self.remote.lock() = Some(control);
         }
     }
 
@@ -427,7 +431,7 @@ impl RemoteOutput {
         #[cfg(windows)]
         let received = self.screen.timing.enabled().then(std::time::Instant::now);
         {
-            let mut term = self.screen.term.lock().unwrap();
+            let mut term = self.screen.term.lock();
             #[cfg(windows)]
             if let Some(at) = received {
                 self.screen.timing.received(at);
@@ -458,7 +462,7 @@ impl RemoteOutput {
         }
         let signal = self.screen.observe(&mut self.observer, bytes);
         {
-            let mut term = self.screen.term.lock().unwrap();
+            let mut term = self.screen.term.lock();
             #[cfg(windows)]
             if let Some(at) = received {
                 self.screen.timing.received(at);
@@ -483,9 +487,8 @@ impl RemoteOutput {
             return;
         }
         self.finished = true;
-        self.parser
-            .stop_sync(&mut *self.screen.term.lock().unwrap());
-        let control = self.remote.lock().unwrap().take();
+        self.parser.stop_sync(&mut *self.screen.term.lock());
+        let control = self.remote.lock().take();
         drop(control);
         self.screen.finish();
         let _ = self.wake_writer.try_send(Vec::new());
@@ -627,7 +630,7 @@ impl Terminal {
     }
 
     pub fn set_keywords(&self, keywords: Option<Arc<Keywords>>) {
-        *self.screen.keywords.lock().unwrap() = keywords;
+        *self.screen.keywords.lock() = keywords;
         self.screen.repaint.store(true, Ordering::Release);
         self.screen.mark_changed();
     }
@@ -769,7 +772,7 @@ impl Terminal {
             .name("pty-wait".into())
             .spawn(move || {
                 let _ = child.wait();
-                let pty = handle.lock().unwrap().take();
+                let pty = handle.lock().take();
                 drop(pty);
             })
             .map_err(|e| {
@@ -846,13 +849,13 @@ impl Terminal {
 
     /// A shell-reported POSIX path, never a trusted host or an instruction to do I/O.
     pub fn working_directory(&self) -> Option<String> {
-        self.screen.shell.get()?.lock().unwrap().directory.clone()
+        self.screen.shell.get()?.lock().directory.clone()
     }
 
     /// Take the latest complete navigation hint once. A burst coalesces into one
     /// slot per tracked shell. Never use this hint to choose a host or run commands.
     pub fn take_open_target(&self) -> Option<OpenTarget> {
-        self.screen.shell.get()?.lock().unwrap().open.take()
+        self.screen.shell.get()?.lock().open.take()
     }
 
     /// Optional display events for shells with directory tracking enabled.
@@ -902,7 +905,7 @@ impl Terminal {
     }
     fn follow_input(&self) {
         {
-            let mut term = self.screen.term.lock().unwrap();
+            let mut term = self.screen.term.lock();
             let anchor = self.screen.anchor(&term);
             if term.grid().display_offset() != 0
                 || (anchor != 0 && self.screen.revealed.load(Ordering::Relaxed) > 0)
@@ -921,7 +924,7 @@ impl Terminal {
             return;
         }
         {
-            let lock = self.master.lock().unwrap();
+            let lock = self.master.lock();
             if lock
                 .as_ref()
                 .is_some_and(|master| master.resize(size.pty()).is_err())
@@ -930,7 +933,7 @@ impl Terminal {
             }
         }
         {
-            let lock = self.remote.lock().unwrap();
+            let lock = self.remote.lock();
             if lock
                 .as_ref()
                 .is_some_and(|remote| remote.resize(size.0, size.1).is_err())
@@ -938,7 +941,7 @@ impl Terminal {
                 return;
             }
         }
-        self.screen.term.lock().unwrap().resize(size);
+        self.screen.term.lock().resize(size);
         self.size = size;
         self.screen.mark_changed();
     }
@@ -948,7 +951,6 @@ impl Terminal {
         self.screen
             .term
             .lock()
-            .unwrap()
             .set_options(terminal_config(history));
         self.screen.mark_changed();
     }
@@ -956,13 +958,13 @@ impl Terminal {
     /// Local viewport operation only. Retain scrollback and refuse to erase
     /// the alternate screen owned by a full-screen application.
     pub fn clear_view(&self) -> bool {
-        let pty = self.master.lock().unwrap().is_some() || self.remote.lock().unwrap().is_some();
+        let pty = self.master.lock().is_some() || self.remote.lock().is_some();
         self.clear_display(pty)
     }
 
     fn clear_display(&self, pty: bool) -> bool {
         use alacritty_terminal::{index::Line, term::cell::Flags};
-        let mut term = self.screen.term.lock().unwrap();
+        let mut term = self.screen.term.lock();
         if term.mode().contains(TermMode::ALT_SCREEN) {
             return false;
         }
@@ -991,7 +993,7 @@ impl Terminal {
     }
 
     pub fn recent_rows(&self) -> Vec<String> {
-        render::recent_rows(&self.screen.term.lock().unwrap())
+        render::recent_rows(&self.screen.term.lock())
     }
     pub fn scroll(&mut self, lines: i32) {
         self.scroll_with_edges(lines);
@@ -1000,7 +1002,7 @@ impl Terminal {
     /// Top row and last possible top row for a transient scrollback thumb.
     /// Match scroll_with_edges, including the locally cleared area.
     pub fn scroll_position(&self) -> (usize, usize) {
-        let term = self.screen.term.lock().unwrap();
+        let term = self.screen.term.lock();
         let anchor = self.screen.anchor(&term);
         let shown = self.screen.revealed.load(Ordering::Relaxed).min(anchor);
         let last = term.history_size() + anchor;
@@ -1014,7 +1016,7 @@ impl Terminal {
     /// gutter. Scrollback line numbers stay stable while scrolling; full-screen
     /// applications simply draw their own cells into the same numbered rows.
     pub fn line_number_range(&self) -> (usize, usize) {
-        let term = self.screen.term.lock().unwrap();
+        let term = self.screen.term.lock();
         let anchor = self.screen.anchor(&term);
         let shown = self.screen.revealed.load(Ordering::Relaxed).min(anchor);
         let last = term.history_size() + anchor;
@@ -1024,7 +1026,7 @@ impl Terminal {
 
     /// Width in decimal digits for the current scrollback capacity.
     pub fn line_number_digits(&self) -> usize {
-        let term = self.screen.term.lock().unwrap();
+        let term = self.screen.term.lock();
         let anchor = self.screen.anchor(&term);
         (term.history_size() + anchor + term.screen_lines())
             .max(1)
@@ -1036,7 +1038,7 @@ impl Terminal {
     /// Query with zero rows, or move and report the edges under the same
     /// lock. A cleared PTY still has rows between its projected and real top.
     pub fn scroll_with_edges(&mut self, lines: i32) -> ScrollState {
-        let mut term = self.screen.term.lock().unwrap();
+        let mut term = self.screen.term.lock();
         let offset = term.grid().display_offset();
         let anchor = self.screen.anchor(&term);
         let shown = self.screen.revealed.load(Ordering::Relaxed).min(anchor);
@@ -1078,7 +1080,7 @@ impl Terminal {
     /// Scroll scrollback to the previous (`up == true`) or next shell prompt
     /// row using lightweight heuristics that require no remote shell integration.
     pub fn scroll_to_prompt(&mut self, up: bool) -> bool {
-        let mut term = self.screen.term.lock().unwrap();
+        let mut term = self.screen.term.lock();
         let (history, offset, target) = {
             let grid = term.grid();
             let history = grid.history_size() as i32;
@@ -1132,7 +1134,7 @@ impl Terminal {
     /// non-empty command, returning `(raw_line_index, command_text)`.
     /// Works on every SSH / Linux / PowerShell host without remote setup.
     pub fn scan_commands(&self, limit: usize) -> Vec<(i32, String)> {
-        let term = self.screen.term.lock().unwrap();
+        let term = self.screen.term.lock();
         let grid = term.grid();
         let history = grid.history_size() as i32;
         let screen = term.screen_lines() as i32;
@@ -1164,7 +1166,7 @@ impl Terminal {
 
     /// Scroll the terminal viewport so `raw` appears near the top of the screen.
     pub fn scroll_to_raw_line(&mut self, raw: i32) -> bool {
-        let mut term = self.screen.term.lock().unwrap();
+        let mut term = self.screen.term.lock();
         let (history, offset) = {
             let grid = term.grid();
             (grid.history_size() as i32, grid.display_offset() as i32)
@@ -1195,7 +1197,7 @@ impl Terminal {
         } else {
             query.to_lowercase()
         };
-        let term = self.screen.term.lock().unwrap();
+        let term = self.screen.term.lock();
         let grid = term.grid();
         let history = grid.history_size() as i32;
         let screen = term.screen_lines() as i32;
@@ -1299,7 +1301,6 @@ impl Terminal {
         self.screen
             .term
             .lock()
-            .unwrap()
             .mode()
             .contains(TermMode::ALT_SCREEN)
     }
@@ -1318,7 +1319,7 @@ impl Terminal {
     }
     /// Changing theme invalidates previous damage-based frames, even for idle tabs.
     pub fn set_palette(&self, palette: Palette) {
-        *self.screen.palette.lock().unwrap() = palette;
+        *self.screen.palette.lock() = palette;
         self.screen.repaint.store(true, Ordering::Release);
         self.screen.mark_changed();
     }
@@ -1328,19 +1329,19 @@ impl Terminal {
     pub fn update_frame(&self, frame: &mut Frame) {
         #[cfg(windows)]
         let mut timing = self.screen.timing.pull();
-        let mut term = self.screen.term.lock().unwrap();
+        let mut term = self.screen.term.lock();
         let cut = self.screen.cut(&term);
         let moved = self.screen.last_cut.swap(cut, Ordering::Relaxed) != cut;
         if self.screen.repaint.swap(false, Ordering::AcqRel) || moved {
             frame.lines.clear();
         }
-        let palette = *self.screen.palette.lock().unwrap();
+        let palette = *self.screen.palette.lock();
         frame.refresh_shifted(
             &mut term,
             self.screen.exited.load(Ordering::Acquire),
             &palette,
             cut,
-            self.screen.keywords.lock().unwrap().as_deref(),
+            self.screen.keywords.lock().as_deref(),
         );
         self.serial_overlay(&term, frame, cut);
         #[cfg(windows)]
@@ -1354,8 +1355,8 @@ impl Terminal {
     }
 
     pub fn snapshot(&self) -> Frame {
-        let term = self.screen.term.lock().unwrap();
-        let palette = *self.screen.palette.lock().unwrap();
+        let term = self.screen.term.lock();
+        let palette = *self.screen.palette.lock();
         let mut frame = Frame::default();
         frame.paint(
             &term,
@@ -1363,7 +1364,7 @@ impl Terminal {
             None,
             &palette,
             self.screen.cut(&term),
-            self.screen.keywords.lock().unwrap().as_deref(),
+            self.screen.keywords.lock().as_deref(),
         );
         self.serial_overlay(&term, &mut frame, self.screen.cut(&term));
         frame
@@ -1378,11 +1379,11 @@ impl Drop for Terminal {
         if let Some(socket) = &self.screen.socket {
             let _ = socket.shutdown(std::net::Shutdown::Both);
         }
-        if let Some(remote) = self.remote.lock().unwrap().take() {
+        if let Some(remote) = self.remote.lock().take() {
             remote.close();
         }
         let _ = self.input.sender.try_send(Vec::new());
-        if self.master.lock().unwrap().is_some()
+        if self.master.lock().is_some()
             && let Some(killer) = self.killer.as_mut()
         {
             let _ = killer.kill();

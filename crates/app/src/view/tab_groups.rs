@@ -70,7 +70,7 @@ impl Render for Preview {
 impl Workspace {
     // Invoked from tab selection, including the switcher and the session list.
     pub(crate) fn pick_group(&mut self, index: usize) -> bool {
-        let groups = &mut self.tab_names.groups;
+        let groups = &mut self.paint.tab_names.groups;
         let was_group = groups.group(self.active).is_some();
         if !was_group && groups.group(index).is_none() {
             return false;
@@ -80,7 +80,7 @@ impl Workspace {
         if let Some(tree) = groups.group(index) {
             if self.split.as_ref() != Some(tree) {
                 self.split = Some(tree.clone());
-                self.maximized = false;
+                self.layout.maximized = false;
             }
             return true;
         }
@@ -92,7 +92,7 @@ impl Workspace {
             .is_some_and(|t| t.contains(self.active) && !t.contains(index))
         {
             self.split = None;
-            self.maximized = false;
+            self.layout.maximized = false;
         }
         true
     }
@@ -111,13 +111,13 @@ impl Workspace {
             Content::Shell(sh) if sh.desk.is_some() => Kind::Ssh,
             _ => Kind::Other,
         };
-        let groups = &mut self.tab_names.groups;
+        let groups = &mut self.paint.tab_names.groups;
         groups.remember(self.active, self.split.as_ref());
         groups.sync(total);
         if groups.slot(shell) == groups.slot(code) && groups.group(shell).is_some() {
             groups.focus(code);
             self.split = groups.group(code).cloned();
-            self.maximized = false;
+            self.layout.maximized = false;
             return;
         }
         // If shell's group is already at the 4-pane cap, detach its oldest code
@@ -134,14 +134,14 @@ impl Workspace {
         if let Ok(Some(focus)) =
             groups.arrange(code, false, Some(shell), Place::Merge, total, kind_of)
         {
-            self.split_zoom_manual = [false, false];
-            self.split = self.tab_names.groups.group(focus).cloned();
-            self.maximized = false;
+            self.layout.split_zoom_manual = [false, false];
+            self.split = self.paint.tab_names.groups.group(focus).cloned();
+            self.layout.maximized = false;
         }
     }
 
     pub(super) fn tab_drag(&self, index: usize, child: bool) -> Drag {
-        let groups = &self.tab_names.groups;
+        let groups = &self.paint.tab_names.groups;
         let size = if child {
             1
         } else {
@@ -155,7 +155,7 @@ impl Workspace {
             revision: groups.revision,
             total: self.tabs.len(),
             size,
-            label: self.tab_names.side[index].clone(),
+            label: self.paint.tab_names.side[index].clone(),
             theme: self.theme,
         }
     }
@@ -171,12 +171,12 @@ impl Workspace {
         if self.prompt.is_some()
             || self.picker.is_some()
             || self.hub_open()
-            || drag.revision != self.tab_names.groups.revision
+            || drag.revision != self.paint.tab_names.groups.revision
             || drag.total != self.tabs.len()
         {
             return;
         }
-        let groups = &mut self.tab_names.groups;
+        let groups = &mut self.paint.tab_names.groups;
         groups.remember(self.active, self.split.as_ref());
         let tabs = &self.tabs;
         let result =
@@ -200,9 +200,9 @@ impl Workspace {
             }
             Ok(Some(focus)) => {
                 self.forget_ft_pair();
-                self.split_zoom_manual = [false, false];
-                self.split = self.tab_names.groups.group(focus).cloned();
-                self.maximized = false;
+                self.layout.split_zoom_manual = [false, false];
+                self.split = self.paint.tab_names.groups.group(focus).cloned();
+                self.layout.maximized = false;
                 self.select(focus);
                 w.focus(&self.focus);
             }
@@ -223,7 +223,12 @@ impl Workspace {
         let p = self.theme.palette();
         let drag = self.tab_drag(index, false);
         let size = drag.size;
-        let members = self.tab_names.groups.group(index).map(tiles::Tree::leaves);
+        let members = self
+            .paint
+            .tab_names
+            .groups
+            .group(index)
+            .map(tiles::Tree::leaves);
         let zone = move |w: &Window| Place::at(f32::from(w.mouse_position().x) - left, width);
         tab.on_drag(drag, Preview::start)
             .drag_over::<Drag>(move |d, info, w, _| {
@@ -260,7 +265,7 @@ impl Workspace {
             // unused tail of the strip appends to the end.
             let x = (f32::from(w.mouse_position().x) - origin).max(0.);
             let slot = (x / tab) as usize;
-            let groups = &s.tab_names.groups;
+            let groups = &s.paint.tab_names.groups;
             let target = (slot < groups.count(s.tabs.len())).then(|| groups.at(slot));
             let place = if x % tab < tab * 0.5 {
                 Place::Before

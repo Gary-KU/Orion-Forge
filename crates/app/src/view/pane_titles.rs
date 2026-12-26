@@ -93,7 +93,7 @@ impl Workspace {
         let p = self.theme.palette();
         let active = self.active == index;
         let upload = self.upload_drop(index, cx);
-        let saved = &mut self.tab_names.pane_titles[slot];
+        let saved = &mut self.paint.tab_names.pane_titles[slot];
         let header = match saved {
             Some((i, h)) if *i == index => h,
             _ => {
@@ -102,8 +102,8 @@ impl Workspace {
                         index,
                         Header::new(
                             &self.tabs[index],
-                            &self.tab_names.qualified[index],
-                            &self.tab_names.marks.rows[index],
+                            &self.paint.tab_names.qualified[index],
+                            &self.paint.tab_names.marks.rows[index],
                         ),
                     ))
                     .1
@@ -111,12 +111,12 @@ impl Workspace {
         };
         bounds.origin.y -= px(TITLE_HEIGHT);
         bounds.size.height = px(TITLE_HEIGHT);
-        let zoom_glyph = if self.maximized {
+        let zoom_glyph = if self.layout.maximized {
             "win-restore"
         } else {
             "win-max"
         };
-        let grouped = self.tab_names.groups.group(index).is_some();
+        let grouped = self.paint.tab_names.groups.group(index).is_some();
         let caption = pane_at(bounds)
             .id(("pane-title", index))
             .on_drop(upload)
@@ -173,7 +173,11 @@ impl Workspace {
                     .justify_center()
                     .cursor_pointer()
                     .hover(move |d| d.bg(rgb(p.hover)))
-                    .child(icon(zoom_glyph, crate::icons::IconSize::Control, p.secondary))
+                    .child(icon(
+                        zoom_glyph,
+                        crate::icons::IconSize::Control,
+                        p.secondary,
+                    ))
                     .on_click(cx.listener(move |s, _: &ClickEvent, w, cx| {
                         cx.stop_propagation();
                         s.focus_caption(index, true, w, cx);

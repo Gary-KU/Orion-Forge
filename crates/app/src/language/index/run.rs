@@ -122,7 +122,7 @@ fn execute(
     paths: Paths,
     work: Work,
     cancel: impl Fn() -> bool,
-) -> Result<Output, String> {
+) -> Result<Output, IndexError> {
     let mut client = client
         .try_lock()
         .map_err(|_| "上次查询尚在退出，请稍后再试")?;
@@ -130,7 +130,11 @@ fn execute(
         return Err("索引已取消".into());
     }
     let query = match work {
-        Work::Query(Query::Probe) => return endpoint.probe(&mut client, &paths, cancel),
+        Work::Query(Query::Probe) => {
+            return endpoint
+                .probe(&mut client, &paths, cancel)
+                .map_err(Into::into);
+        }
         Work::InstallAgent => {
             client.reset();
             let check = endpoint
@@ -186,14 +190,14 @@ fn execute(
         String::new()
     };
     let root = endpoint.root.ok_or("未确认项目目录，不能查询代码")?;
-    let response = client.request(&root, &paths, query, cancel).map_err(|error| {
-        if error.starts_with("索引代理不可用")
+    let response = client.request_detailed(&root, &paths, query, cancel).map_err(|error| {
+        if error.code == ErrorCode::AgentUnavailable
             && endpoint
                 .agent
                 .as_ref()
                 .is_some_and(|a| a.for_host(&endpoint.host) && a.installed.is_none())
         {
-            "当前账号尚未部署配套工具代理。请按 Ctrl+Shift+I 打开「远端开发工具」，点击「部署代理…」并完成确认后重新检查；不会替换原代理 ~/.local/bin/forge-remote-agent".into()
+            IndexError::new(ErrorCode::AgentNotInstalled,"当前账号尚未部署配套工具代理。请按 Ctrl+Shift+I 打开「远端开发工具」，点击「部署代理…」并完成确认后重新检查；不会替换原代理 ~/.local/bin/forge-remote-agent")
         } else {
             error
         }
@@ -215,7 +219,7 @@ impl Workspace {
     /// remote host's existing `rg`/`grep`, ranking `.c` definitions ahead of
     /// `extern` declarations.
     pub(crate) fn agentless_definition(&mut self, symbol: String, cx: &mut Context<Self>) {
-        if self.operation.is_some() || self.tool_change || self.is_publishing() {
+        if self.jobs.operation.is_some() || self.jobs.tool_change || self.is_publishing() {
             self.index_status("请先等待当前远端操作结束".into(), true);
             return;
         }
@@ -287,7 +291,7 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |s, cx| {
-                s.operation = None;
+                s.jobs.operation = None;
                 let items = match result {
                     Ok(items) => items,
                     Err(err) => {
@@ -308,6 +312,7 @@ impl Workspace {
                 let results = Symbols {
                     binding,
                     hits: Matches {
+                        fallback: None,
                         source: Provider::Ctags,
                         note: "无代理搜索".into(),
                         items,
@@ -337,13 +342,8 @@ impl Workspace {
     /// One-click remote `compile_commands.json` generator/synchronizer over the
     /// live native SSH session (zero terminal paste, auto-discovers KERNEL_OBJ,
     /// and optionally auto-retries F12 on success).
-    pub(crate) fn generate_compdb_one_click(
-        &mut self,
-        retry_f12: bool,
-        sync_to_root: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self.operation.is_some() || self.tool_change || self.is_publishing() {
+    pub(crate) fn generate_compdb_one_click(&mut self, retry_f12: bool, cx: &mut Context<Self>) {
+        if self.jobs.operation.is_some() || self.jobs.tool_change || self.is_publishing() {
             self.index_status("请先等待当前远端操作结束".into(), true);
             return;
         }
@@ -374,8 +374,7 @@ impl Workspace {
             );
             return;
         };
-        let script = match compdb::build_script(&kernel_dir, sync_to_root.then_some(root.as_str()))
-        {
+        let script = match compdb::build_script(&kernel_dir) {
             Ok(s) => s,
             Err(err) => {
                 self.index_status(err.into(), true);
@@ -412,7 +411,7 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |s, cx| {
-                s.operation = None;
+                s.jobs.operation = None;
                 let still_same_desk = s
                     .tool_desk_index()
                     .and_then(|i| s.tabs[i].desk())
@@ -472,7 +471,7 @@ impl Workspace {
     /// A welcome preference can only bring up the existing, owner-bound
     /// read prompt. Executing an install still requires its own confirmation.
     pub(crate) fn offer_project_tools(&mut self, cx: &mut Context<Self>) {
-        if self.prompt.is_some() || self.picker.is_some() || self.tool_change {
+        if self.prompt.is_some() || self.picker.is_some() || self.jobs.tool_change {
             return;
         }
         let mask = match crate::welcome::kits::preferred() {
@@ -519,7 +518,7 @@ impl Workspace {
             return Err("确认已过期，未发送。请重新检查后再操作".into());
         }
         let key = req.binding;
-        if !key.valid(self) || self.is_publishing() || self.tool_change {
+        if !key.valid(self) || self.is_publishing() || self.jobs.tool_change {
             return Err(STALE.into());
         }
         let i = key.locate(self).ok_or(STALE)?;
@@ -669,7 +668,7 @@ impl Workspace {
             let state = &mut self.tabs[i].desk_mut().ok_or(STALE)?.index;
             state.busy = Some(label);
             state.cancel = build.then(|| cancel.clone());
-            self.tool_change = changing;
+            self.jobs.tool_change = changing;
             self.index_status(format!("{label}…"), false);
             None
         } else {
@@ -681,10 +680,17 @@ impl Workspace {
         };
         let guard = ticket.clone();
         let job = cx.background_executor().spawn(async move {
-            execute(client, endpoint, paths, work, || {
-                cancel.load(Ordering::Acquire)
-                    || guard.as_ref().is_some_and(|t| t.upgrade().is_none())
-            })
+            use forge_remote::diagnostics::{Operation, Timer};
+            Timer::start(Operation::IndexQuery).index_result(execute(
+                client,
+                endpoint,
+                paths,
+                work,
+                || {
+                    cancel.load(Ordering::Acquire)
+                        || guard.as_ref().is_some_and(|t| t.upgrade().is_none())
+                },
+            ))
         });
         cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -694,7 +700,7 @@ impl Workspace {
             let _ =
                 this.update(cx, |s, cx| {
                     if changing {
-                        s.tool_change = false;
+                        s.jobs.tool_change = false;
                     }
                     if setup {
                         if let Some(d) = s.tabs.iter_mut().filter_map(Tab::desk_mut).find(|d| {
@@ -709,7 +715,7 @@ impl Workspace {
                             }
                         }
                     } else {
-                        s.operation = None;
+                        s.jobs.operation = None;
                     }
                     s.finish_index(key, result, definition, changing, cx);
                     cx.notify();
@@ -722,7 +728,7 @@ impl Workspace {
     fn finish_index(
         &mut self,
         key: Binding,
-        result: Result<Output, String>,
+        result: Result<Output, IndexError>,
         definition: bool,
         changing: bool,
         cx: &mut Context<Self>,
@@ -735,7 +741,7 @@ impl Workspace {
                     key.host,
                     match result {
                         Ok(Output::Changed { note, .. }) => note.to_owned(),
-                        Err(e) => e,
+                        Err(e) => e.message,
                         _ => "请重新探测".into(),
                     }
                 ),
@@ -750,9 +756,9 @@ impl Workspace {
         // the remote settings page. Never displace another modal on completion.
         let follow_up = visible
             && self.picker.is_none()
-            && self.operation.is_none()
+            && self.jobs.operation.is_none()
             && self.welcome.is_none()
-            && !self.tool_change
+            && !self.jobs.tool_change
             && !self.is_publishing()
             && (self.prompt.is_none()
                 || self.dev_tools_open()
@@ -769,13 +775,9 @@ impl Workspace {
         let message = match result {
             Err(e) => {
                 if visible {
-                    self.index_status(e.clone(), true);
+                    self.index_status(e.message.clone(), true);
                     if definition {
-                        let sym = self.current_symbol();
-                        let missing_entry = e.contains("没有此文件的编译条目");
-                        let need_db = !missing_entry
-                            && (e.contains("compile_commands") || e.contains("clangd"));
-                        self.set_jump_hint(e, sym, need_db, true);
+                        self.set_jump_hint(e, self.current_symbol(), true);
                     }
                 }
                 return;
@@ -932,13 +934,15 @@ impl Workspace {
                         } else {
                             format!("{source} · 暂无匹配符号   {note}")
                         };
-                        let need_db = source.eq_ignore_ascii_case("clangd")
-                            || note.contains("compile_commands");
-                        self.set_jump_hint(msg, sym, need_db, true);
+                        self.set_jump_hint(
+                            IndexError::new(hits.fallback.unwrap_or_default(), msg),
+                            sym,
+                            true,
+                        );
                     }
                     return;
                 }
-                self.jump_hint = None;
+                self.interaction.jump_hint = None;
                 let results = Symbols { binding: key, hits };
                 if definition && count == 1 {
                     self.pick_symbol(results, 0, cx);

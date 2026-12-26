@@ -486,6 +486,18 @@ impl Workspace {
             .child(
                 row(h)
                     .gap_2()
+                    .child(icon(
+                        "terminal",
+                        crate::icons::IconSize::Control,
+                        p.secondary,
+                    ))
+                    .child("远程诊断")
+                    .child(note(p, "仅本地 · 最近 256 条"))
+                    .child(button("导出脱敏诊断", Diagnostics, false)),
+            )
+            .child(
+                row(h)
+                    .gap_2()
                     .child(icon("globe", crate::icons::IconSize::Control, p.secondary))
                     .child("问题反馈")
                     .child(note(p, "GitHub Issues"))

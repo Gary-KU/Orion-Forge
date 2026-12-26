@@ -112,10 +112,10 @@ impl Workspace {
         down: bool,
     ) -> [(u16, u16); 2] {
         assert!(!self.prefs.hide_status);
-        let (_, room, _) = self.rail.layout(
+        let (_, room, _) = self.panels.rail.layout(
             viewport.width.into(),
-            self.sidebar_hidden,
-            self.right_tools || self.shortcut_rail,
+            self.panels.sidebar_hidden,
+            self.panels.right_tools || self.panels.shortcut_rail,
         );
         let halves = Panes::with_ratio(
             room,
@@ -127,38 +127,44 @@ impl Workspace {
         );
         [
             Panes::extent(halves.active.size, self.face(0)),
-            Panes::extent(halves.peer.unwrap().size, self.face(1)),
+            Panes::extent(
+                halves.peer.expect("smoke pair requires a split").size,
+                self.face(1),
+            ),
         ]
     }
 
     pub(crate) fn right_expanded(&self) -> bool {
-        (self.shortcut_rail || self.right_tools) && (self.rail.wide || self.rail.explicit)
+        (self.panels.shortcut_rail || self.panels.right_tools)
+            && (self.panels.rail.wide || self.panels.rail.explicit)
     }
 
     pub(crate) fn request_right(&mut self, open: bool) {
-        self.rail.explicit = open && !self.rail.wide;
-        self.reveal_layout = true;
+        self.panels.rail.explicit = open && !self.panels.rail.wide;
+        self.layout.reveal_layout = true;
     }
 
     pub(super) fn left_resizable(&self) -> bool {
-        !self.sidebar_hidden && !self.rail.folded_left && self.rail.limit >= MIN
+        !self.panels.sidebar_hidden
+            && !self.panels.rail.folded_left
+            && self.panels.rail.limit >= MIN
     }
 
     pub(super) fn reveal_left(&mut self) {
-        if self.rail.width == ICONS {
-            self.rail.explicit = false;
+        if self.panels.rail.width == ICONS {
+            self.panels.rail.explicit = false;
         }
     }
 
     pub(crate) fn rail_width(&self) -> f32 {
-        self.rail.width
+        self.panels.rail.width
     }
 
     pub(super) fn rail_grip(&self, cx: &mut Context<Self>) -> Div {
         let color = self.theme.palette().secondary;
-        let active = self.rail.grab.is_some();
+        let active = self.panels.rail.grab.is_some();
         let end = |s: &mut Self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
-            if s.rail.finish(e.position.x.into()) {
+            if s.panels.rail.finish(e.position.x.into()) {
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -179,16 +185,16 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|s, e: &MouseDownEvent, _, cx| {
-                    s.rail.press(e.position.x.into(), e.click_count == 2);
+                    s.panels.rail.press(e.position.x.into(), e.click_count == 2);
                     cx.stop_propagation();
                     cx.notify();
                 }),
             )
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
-                if s.rail.grab.is_some() {
+                if s.panels.rail.grab.is_some() {
                     if !e.dragging() {
-                        s.rail.release();
-                    } else if !s.rail.update(e.position.x.into()) {
+                        s.panels.rail.release();
+                    } else if !s.panels.rail.update(e.position.x.into()) {
                         return;
                     }
                     cx.notify();

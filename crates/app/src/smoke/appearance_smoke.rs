@@ -35,7 +35,7 @@ pub(super) fn check_tools(window: AnyWindowHandle, view: &Entity<Workspace>, cx:
                     cx,
                 );
                 if key == "t" {
-                    assert!(s.welcome.is_some() && !s.tool_change);
+                    assert!(s.welcome.is_some() && !s.jobs.tool_change);
                     assert_eq!(kits::preferred().unwrap(), 0);
                 }
             })
@@ -46,7 +46,7 @@ pub(super) fn check_tools(window: AnyWindowHandle, view: &Entity<Workspace>, cx:
     view.update(cx, |s, _| {
         assert!(s.welcome.is_none() && s.prompt.take().is_some());
         assert_eq!(kits::preferred().unwrap(), kits::CLANG | kits::JAVA);
-        assert!(!s.tool_change);
+        assert!(!s.jobs.tool_change);
     })
     .unwrap();
     eprintln!("welcome_kits=PASS default=off persisted=clangd,jdtls ssh_form=unsubmitted");
@@ -200,9 +200,9 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         s.status.clear();
         s.recents.project(&s.cwd);
         s.home_key("down", false, cx);
-        assert_eq!(s.motion.home_index, Some(0));
+        assert_eq!(s.paint.motion.home_index, Some(0));
         s.home_key("right", false, cx);
-        assert_eq!(s.motion.home_index, Some(1));
+        assert_eq!(s.paint.motion.home_index, Some(1));
     })
     .unwrap();
     wait_settings(view, cx).await;
@@ -330,8 +330,8 @@ fn density(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp)
     eprintln!("density: viewport={size:?} scale={scale}");
     for count in [12, 100] {
         view.update(cx, |s, _| {
-            s.section = Section::Sessions;
-            s.sidebar_hidden = false;
+            s.panels.section = Section::Sessions;
+            s.panels.sidebar_hidden = false;
             s.prefs.reduce_motion = false;
             s.appearance.backdrop.minimal_tabs = false;
             for i in s.tabs.len()..count {
@@ -381,12 +381,12 @@ fn density(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp)
     })
     .unwrap();
     for section in [Section::Sessions, Section::Tools, Section::Sessions] {
-        view.update(cx, |s, _| s.section = section).unwrap();
+        view.update(cx, |s, _| s.panels.section = section).unwrap();
         for _ in 0..3 {
             draw(window, cx);
         }
         view.update(cx, |s, _| {
-            let scroll = &s.motion.scroll;
+            let scroll = &s.paint.motion.scroll;
             let h = f32::from(scroll.bounds().size.height);
             let offset = -f32::from(scroll.offset().y);
             let max = f32::from(scroll.max_offset().height);
@@ -396,7 +396,7 @@ fn density(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp)
                 eprintln!(
                     "density: session=100 offset={offset} max={max} h={h} active_visible={visible}"
                 );
-                let rows = s.motion.session_rows(s.tabs.len());
+                let rows = s.paint.motion.session_rows(s.tabs.len());
                 assert!(visible && rows.contains(&s.active));
                 eprintln!("density: mounted={} total={}", rows.len(), s.tabs.len());
             }
@@ -410,11 +410,11 @@ fn density(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp)
         view.update(cx, |s, _| s.prefs.dense = dense).unwrap();
         draw(window, cx);
         let max = view
-            .update(cx, |s, _| s.motion.scroll.max_offset().height)
+            .update(cx, |s, _| s.paint.motion.scroll.max_offset().height)
             .unwrap();
         for dy in [-500., 500., -500.] {
             view.update(cx, |s, _| {
-                s.motion.scroll_list(&gpui::ScrollWheelEvent {
+                s.paint.motion.scroll_list(&gpui::ScrollWheelEvent {
                     delta: gpui::ScrollDelta::Lines(gpui::point(0., dy)),
                     ..Default::default()
                 });
@@ -422,7 +422,7 @@ fn density(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp)
             .unwrap();
             draw(window, cx);
             view.update(cx, |s, _| {
-                let scroll = &s.motion.scroll;
+                let scroll = &s.paint.motion.scroll;
                 assert_eq!(scroll.max_offset().height, max);
                 assert_eq!(scroll.offset().y, if dy < 0. { -max } else { gpui::px(0.) });
             })

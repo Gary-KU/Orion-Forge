@@ -117,7 +117,7 @@ impl Workspace {
                         match s.queue_hex(&owner, generation, &bytes) {
                             Ok(()) => {
                                 s.prompt = None;
-                                s.marked.clear();
+                                s.interaction.marked.clear();
                             }
                             Err(msg) => {
                                 if let Some(Prompt {mode:Mode::Hex {error,..},..}) = &mut s.prompt {

@@ -484,9 +484,9 @@ impl Workspace {
     ) -> Div {
         let p = self.theme.palette();
         if address == (i == 1) {
-            return self.hub_field(hint, cx);
+            self.hub_field(hint, cx)
         } else {
-            return div().child(
+            div().child(
                 div()
                     .id("other-field")
                     .h(px(if matches!(self.hub.page, Page::Query { .. }) {
@@ -518,7 +518,7 @@ impl Workspace {
                             s.hub_action(Op::Field(i == 1), cx)
                         }),
                     ),
-            );
+            )
         }
     }
 

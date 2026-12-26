@@ -2,7 +2,16 @@
 //! compositor or change explicit SGR colours to compensate for a picture.
 use crate::theme::{Theme, ratio};
 
-pub(super) const TOKENS: [u32; 6] = [0x8298ad, 0xd4a0ff, 0x66d8cb, 0x83c5ff, 0xaad994, 0xf3bb87];
+use forge_editor::token;
+
+pub(super) const TOKENS: [u32; 6] = [
+    token::COMMENT,
+    token::KEYWORD,
+    token::TYPE,
+    token::FUNCTION,
+    token::STRING,
+    token::NUMBER,
+];
 
 /// Per-channel bounds also enclose bilinear interpolation and every crop.
 pub(super) struct Range {
@@ -30,7 +39,7 @@ impl Range {
 
     fn worst(&self, t: Theme, pct: u8) -> u32 {
         let p = t.palette();
-        let dark = ratio(p.primary, 0) > ratio(p.primary, 0xffffff);
+        let dark = !p.is_light();
         let mut channels = p.canvas.to_be_bytes();
         for (i, base) in channels[1..].iter_mut().enumerate() {
             // Treat nonzero alpha as opaque. Round towards the foreground.

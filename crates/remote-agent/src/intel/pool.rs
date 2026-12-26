@@ -4,7 +4,7 @@ mod launch;
 mod target;
 
 use super::{CANCELLED, INVALID, clang, line, valid_snapshot};
-use crate::index::{Navigation, RenamePlan};
+use crate::index::{ErrorCode, IndexError, Navigation, RenamePlan};
 use crate::tags::Symbol;
 use forge_tools::lsp::{LspClient, Position, SymbolRequest};
 use std::{
@@ -63,7 +63,7 @@ impl Key {
         server: &Path,
         java_home: Option<&Path>,
         database: Option<&Path>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, IndexError> {
         // The caller resolves trusted executables, including an explicitly
         // approved AOSP prebuilt. Never discover or execute a project command.
         if !clang::absolute(server)
@@ -103,14 +103,16 @@ impl Key {
             (&["compile_commands.json"], DB_GUIDE)
         };
         let metadata = if java_home.is_none() {
-            let path = database.ok_or(DB_GUIDE)?;
+            let path =
+                database.ok_or_else(|| IndexError::new(ErrorCode::DatabaseMissing, DB_GUIDE))?;
             if !path.starts_with(root)
                 || clang::canonical(path).as_deref() != Some(path)
                 || !path.symlink_metadata().is_ok_and(|m| m.is_file())
             {
-                return Err(DB_GUIDE.into());
+                return Err(IndexError::new(ErrorCode::DatabaseInvalid, DB_GUIDE));
             }
-            let (time, size) = stamp(path).ok_or(DB_GUIDE)?;
+            let (time, size) =
+                stamp(path).ok_or_else(|| IndexError::new(ErrorCode::DatabaseInvalid, DB_GUIDE))?;
             (path.to_owned(), time, size)
         } else {
             markers
@@ -188,9 +190,12 @@ impl Pool {
         col: usize,
         cancelled: impl Fn() -> bool,
     ) -> Result<Vec<Symbol>, String> {
-        match self.navigate(
-            root, relative, server, java_home, text, row, col, None, cancelled,
-        )? {
+        match self
+            .navigate(
+                root, relative, server, java_home, text, row, col, None, cancelled,
+            )
+            .map_err(|e| e.message)?
+        {
             Outcome::Hits(hits) => Ok(hits),
             Outcome::Rename(_) => Err(INVALID.into()),
         }
@@ -207,7 +212,7 @@ impl Pool {
         col: usize,
         operation: Option<&Navigation>,
         cancelled: impl Fn() -> bool,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Outcome, IndexError> {
         self.reap_idle();
         if cancelled() {
             return Err(CANCELLED.into());
@@ -264,11 +269,19 @@ impl Pool {
                 Some(
                     clang::database::arguments(root, &file, language, &stop).map_err(|e| {
                         if stop() {
-                            CANCELLED.to_owned()
-                        } else if matches!(e, super::Failure::Database | super::Failure::NoEntry) {
-                            clang::database::diagnose(root, &file)
+                            IndexError::from(CANCELLED)
                         } else {
-                            clang::diagnostic(e).message
+                            match e {
+                                super::Failure::Database => IndexError::new(
+                                    ErrorCode::DatabaseInvalid,
+                                    clang::database::diagnose(root, &file),
+                                ),
+                                super::Failure::NoEntry => IndexError::new(
+                                    ErrorCode::CompileEntryMissing,
+                                    clang::diagnostic(e).message,
+                                ),
+                                _ => clang::diagnostic(e).message.into(),
+                            }
                         }
                     })?,
                 )

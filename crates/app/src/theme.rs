@@ -4,6 +4,8 @@ use crate::layout;
 use std::path::Path;
 use std::sync::LazyLock;
 
+mod tokens;
+
 const FILE: &str = "theme-v1";
 
 // Keep the array (including its length), discriminants and disk keys in one
@@ -614,21 +616,22 @@ impl Palette {
                 [self.info, self.accent, self.primary]
             }
         };
+        use forge_editor::token;
         let rgb = match color {
             0x10151d => self.canvas,
-            0xd7dfeb => self.primary,
-            0x8298ad => comment,
+            token::TEXT => self.primary,
+            token::COMMENT => comment,
             0x637693 => self.muted,
             0x60dfc4 => self.accent,
             0xff826d => self.error,
-            0xd4a0ff => keyword,
-            0x569cd6 => storage,
-            0x66d8cb => ty,
-            0x4fc1ff => r#macro,
-            0x83c5ff => function,
-            0x9cdcfe => field,
-            0xaad994 => string,
-            0xf3bb87 => number,
+            token::KEYWORD => keyword,
+            token::STORAGE => storage,
+            token::TYPE => ty,
+            token::MACRO => r#macro,
+            token::FUNCTION => function,
+            token::FIELD => field,
+            token::STRING => string,
+            token::NUMBER => number,
             other => other,
         };
         self.contrast(rgb, active)

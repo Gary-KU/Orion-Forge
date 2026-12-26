@@ -13,7 +13,7 @@ impl Workspace {
         self.appearance.font_editor = None;
         self.appearance.color_editor = None;
         self.appearance.search_focused = true;
-        self.marked.clear();
+        self.interaction.marked.clear();
         cx.notify();
     }
 

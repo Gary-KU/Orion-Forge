@@ -46,7 +46,7 @@ impl Owner {
         if s.welcome.is_some()
             || s.prompt.is_some()
             || s.picker.is_some()
-            || s.divider_drag.is_some()
+            || s.layout.divider_drag.is_some()
         {
             return false;
         }
@@ -318,36 +318,46 @@ enum Pointer {
 
 impl Workspace {
     pub(super) fn sync_bars(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.bars.owner.as_ref().is_some_and(|o| !o.current(self)) {
-            self.bars.hide();
-        } else if self.bars.hot.is_some()
-            && self.bars.grab.is_none()
+        if self
+            .paint
+            .bars
+            .owner
+            .as_ref()
+            .is_some_and(|o| !o.current(self))
+        {
+            self.paint.bars.hide();
+        } else if self.paint.bars.hot.is_some()
+            && self.paint.bars.grab.is_none()
             && window.is_window_active()
             && !window.is_window_hovered()
         {
             // Win32 reports leaving the client area as a hover change rather
             // than another pointer move. Don't pin an abandoned thumb forever.
-            self.bars.hot = None;
+            self.paint.bars.hot = None;
             self.hold_bars(cx);
         }
     }
     fn hold_bars(&mut self, cx: &mut Context<Self>) {
-        self.bars.deadline = Some(Instant::now() + HOLD);
-        if self.bars.armed || self.bars.hot.is_some() || self.bars.grab.is_some() {
+        self.paint.bars.deadline = Some(Instant::now() + HOLD);
+        if self.paint.bars.armed || self.paint.bars.hot.is_some() || self.paint.bars.grab.is_some()
+        {
             return;
         }
-        self.bars.armed = true;
+        self.paint.bars.armed = true;
         cx.spawn(async move |this, cx| {
             let mut delay = HOLD;
             loop {
                 Timer::after(delay).await;
                 let Ok(Some(next)) = this.update(cx, |s, cx| {
-                    if let Some(delay) = s.bars.remaining(Instant::now()) {
+                    if let Some(delay) = s.paint.bars.remaining(Instant::now()) {
                         return Some(delay);
                     }
-                    s.bars.armed = false;
-                    if s.bars.owner.is_some() && s.bars.hot.is_none() && s.bars.grab.is_none() {
-                        s.bars.hide();
+                    s.paint.bars.armed = false;
+                    if s.paint.bars.owner.is_some()
+                        && s.paint.bars.hot.is_none()
+                        && s.paint.bars.grab.is_none()
+                    {
+                        s.paint.bars.hide();
                         cx.notify();
                     }
                     None
@@ -360,9 +370,9 @@ impl Workspace {
         .detach();
     }
     fn show_bars(&mut self, owner: Owner, cx: &mut Context<Self>) {
-        if !self.bars.showing(&owner) {
-            self.bars.hide();
-            self.bars.owner = Some(owner);
+        if !self.paint.bars.showing(&owner) {
+            self.paint.bars.hide();
+            self.paint.bars.owner = Some(owner);
             cx.notify();
         }
         self.hold_bars(cx);
@@ -430,23 +440,23 @@ impl Workspace {
         event: &(Pointer, Point<Pixels>, Option<Axis>),
         cx: &mut Context<Self>,
     ) {
-        if !self.bars.showing(owner) || !owner.current(self) {
+        if !self.paint.bars.showing(owner) || !owner.current(self) {
             return;
         }
         let (kind, pos, hot) = event;
-        let changed = self.bars.hot != *hot;
-        self.bars.hot = *hot;
+        let changed = self.paint.bars.hot != *hot;
+        self.paint.bars.hot = *hot;
         if let Pointer::Down(t) = kind {
-            self.bars.grab = Some(t.grab(*pos));
-            self.edit_drag = None;
-            self.terminal_drag = false;
+            self.paint.bars.grab = Some(t.grab(*pos));
+            self.interaction.edit_drag = None;
+            self.interaction.terminal_drag = false;
         }
-        if let Some(grab) = self.bars.grab {
+        if let Some(grab) = self.paint.bars.grab {
             if !matches!(kind, Pointer::Move(false)) {
                 self.seek_bar(owner, grab, *pos, grid);
             }
             if matches!(kind, Pointer::Up | Pointer::Move(false)) {
-                self.bars.grab = None;
+                self.paint.bars.grab = None;
             }
             cx.stop_propagation();
         } else if !changed {
@@ -458,10 +468,15 @@ impl Workspace {
 
     fn overlay_bars(&self, owner: Owner, grid: (u16, u16), cx: &mut Context<Self>) -> AnyElement {
         let skin = self.theme.palette();
-        let hot = self.bars.grab.map(|g| g.track.axis).or(self.bars.hot);
+        let hot = self
+            .paint
+            .bars
+            .grab
+            .map(|g| g.track.axis)
+            .or(self.paint.bars.hot);
         let (span, horizontal) = match &owner {
             Owner::Grid(index, _) => {
-                let (vertical, horizontal) = self.bars.grid_spans(self, *index, grid);
+                let (vertical, horizontal) = self.paint.bars.grid_spans(self, *index, grid);
                 (Some(vertical), horizontal)
             }
             Owner::Git(_) => (None, None),
@@ -546,7 +561,7 @@ impl Workspace {
         grid: (u16, u16),
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let owner = self.bars.owner.as_ref()?;
+        let owner = self.paint.bars.owner.as_ref()?;
         matches!(owner, Owner::Grid(i, _) if *i == index)
             .then(|| self.overlay_bars(owner.clone(), grid, cx))
     }
@@ -559,6 +574,7 @@ impl Workspace {
     ) -> Div {
         let owner = Owner::Git(scroll.clone());
         let overlay = self
+            .paint
             .bars
             .showing(&owner)
             .then(|| self.overlay_bars(owner.clone(), (0, 0), cx));

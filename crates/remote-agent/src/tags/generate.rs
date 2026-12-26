@@ -6,8 +6,6 @@ use std::{
     io::{self, Read, Seek},
     path::Path,
     process::{Command, Stdio},
-    thread,
-    time::Duration,
 };
 
 const ENTRIES: usize = 100_000;
@@ -279,41 +277,25 @@ fn command(program: &Path, stage: &Path) -> Command {
 fn capture(cmd: &mut Command, dir: &Path, limit: u64, budget: &Budget<'_>) -> Result<File, String> {
     budget.check()?;
     let mut dst = tempfile::tempfile_in(dir).map_err(|_| IO)?;
-    let mut child = cmd.spawn().map_err(|_| TOOL)?;
-    let result = (|| {
-        let mut pipe = child.stdout.take().ok_or(TOOL)?.take(limit + 1);
-        let reader = thread::Builder::new()
-            .name("ctags-output".into())
-            .spawn(move || -> Result<File, String> {
-                let size = io::copy(&mut pipe, &mut dst).map_err(|_| IO)?;
-                if size > limit {
-                    return Err(LIMIT.into());
-                }
-                dst.rewind().map_err(|_| IO)?;
-                Ok(dst)
-            })
-            .map_err(|_| TOOL)?;
-        while !reader.is_finished() {
-            budget.check()?;
-            thread::sleep(Duration::from_millis(20));
-        }
-        let file = reader.join().map_err(|_| TOOL)??;
-        loop {
-            budget.check()?;
-            if let Some(status) = child.try_wait().map_err(|_| TOOL)? {
-                if !status.success() {
-                    return Err(TOOL.into());
-                }
-                return Ok(file);
+    let child = cmd.spawn().map_err(|_| TOOL)?;
+    let (file, status) = crate::capture::run(
+        child,
+        TOOL,
+        budget.deadline,
+        || budget.check(),
+        move |pipe| {
+            let size = io::copy(&mut pipe.take(limit + 1), &mut dst).map_err(|_| IO)?;
+            if size > limit {
+                return Err(LIMIT.into());
             }
-            thread::sleep(Duration::from_millis(20));
-        }
-    })();
-    if result.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
+            dst.rewind().map_err(|_| IO)?;
+            Ok(dst)
+        },
+    )?;
+    if !status.success() {
+        return Err(TOOL.into());
     }
-    result
+    Ok(file)
 }
 
 fn mappings(cmd: &mut Command, languages: &str) {

@@ -141,66 +141,59 @@ pub(super) fn execute(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    let mut child = cmd
-        .env("LC_ALL", "C")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "无法启动 OpenSSH sftp")?;
-    let result = (|| {
-        let deadline = Instant::now() + timeout;
-        let output = collect(child.stdout.take().unwrap(), MAX_OUTPUT)?;
-        let diagnostics = collect(child.stderr.take().unwrap(), DIAGNOSTIC_LIMIT)?;
-        // Bound command sizes in remote_path. Even the longest generated
-        // batch is below the default pipe capacity.
-        let sent = child.stdin.take().unwrap().write_all(batch.as_bytes());
-        let bytes = loop {
-            let mut remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(Failure::Deadline);
-            }
-            if let Some((file, limit)) = max_payload {
-                if file.symlink_metadata().is_ok_and(|m| m.len() > limit) {
-                    return Err("SFTP 文件在传输中超出大小限制".into());
-                }
-                remaining = remaining.min(Duration::from_millis(20));
-            }
-            match output.recv_timeout(remaining) {
-                Ok(out) => break out.map_err(|_| FAILED)?,
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(FAILED.into()),
-            }
-        };
-        if bytes.len() > MAX_OUTPUT as usize {
-            return Err("SFTP 列表超出 2 MiB 限制".into());
+    let mut child = forge_tools::process::ChildGuard::new(
+        cmd.env("LC_ALL", "C")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|_| "无法启动 OpenSSH sftp")?,
+    );
+    let deadline = Instant::now() + timeout;
+    let output = collect(child.take_stdout().ok_or(FAILED)?, MAX_OUTPUT)?;
+    let diagnostics = collect(child.take_stderr().ok_or(FAILED)?, DIAGNOSTIC_LIMIT)?;
+    // Bound command sizes in remote_path. Even the longest generated
+    // batch is below the default pipe capacity.
+    let sent = child
+        .take_stdin()
+        .ok_or(FAILED)?
+        .write_all(batch.as_bytes());
+    let bytes = loop {
+        let mut remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(Failure::Deadline);
         }
-        let errors = diagnostics
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|e| match e {
-                mpsc::RecvTimeoutError::Timeout => Failure::Deadline,
-                _ => FAILED.into(),
-            })?
-            .map_err(|_| FAILED)?;
-        loop {
-            if let Some(status) = child.try_wait().map_err(|_| FAILED)? {
-                return if status.success() && sent.is_ok() {
-                    Ok(bytes)
-                } else {
-                    Err(Failure::classify(&errors))
-                };
+        if let Some((file, limit)) = max_payload {
+            if file.symlink_metadata().is_ok_and(|m| m.len() > limit) {
+                return Err("SFTP 文件在传输中超出大小限制".into());
             }
-            if Instant::now() >= deadline {
-                return Err(Failure::Deadline);
-            }
-            thread::sleep(Duration::from_millis(10));
+            remaining = remaining.min(Duration::from_millis(20));
         }
-    })();
-    if result.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
+        match output.recv_timeout(remaining) {
+            Ok(out) => break out.map_err(|_| FAILED)?,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(FAILED.into()),
+        }
+    };
+    if bytes.len() > MAX_OUTPUT as usize {
+        return Err("SFTP 列表超出 2 MiB 限制".into());
     }
-    result
+    let errors = diagnostics
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|e| match e {
+            mpsc::RecvTimeoutError::Timeout => Failure::Deadline,
+            _ => FAILED.into(),
+        })?
+        .map_err(|_| FAILED)?;
+    let status = child.wait_until(deadline).map_err(|e| match e.kind() {
+        io::ErrorKind::TimedOut => Failure::Deadline,
+        _ => FAILED.into(),
+    })?;
+    if status.success() && sent.is_ok() {
+        Ok(bytes)
+    } else {
+        Err(Failure::classify(&errors))
+    }
 }
 
 #[cfg(test)]

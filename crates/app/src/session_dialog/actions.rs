@@ -30,7 +30,7 @@ impl Workspace {
     }
     fn present_form(&mut self, form: Form, cx: &mut Context<Self>) {
         self.blur_drawer_filter();
-        self.marked.clear();
+        self.interaction.marked.clear();
         let scan = form.kind == Kind::Serial;
         self.prompt = Some(form.prompt());
         if scan {
@@ -176,9 +176,9 @@ impl Workspace {
         };
         let k = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
-        if !self.marked.is_empty() {
+        if !self.interaction.marked.is_empty() {
             if k == "escape" {
-                self.marked.clear();
+                self.interaction.marked.clear();
                 cx.notify();
                 cx.stop_propagation();
             }
@@ -243,11 +243,11 @@ impl Workspace {
         }
         if matches!(intent, Intent::Cancel) {
             self.prompt = None;
-            self.marked.clear();
+            self.interaction.marked.clear();
             cx.notify();
             return;
         }
-        if form.busy != Busy::Idle || !self.marked.is_empty() {
+        if form.busy != Busy::Idle || !self.interaction.marked.is_empty() {
             return;
         }
         match intent {

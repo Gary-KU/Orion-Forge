@@ -147,7 +147,7 @@ async fn drag_host(
     draw(window, cx);
     let top = view
         .update(cx, |s, _| {
-            let sc = &s.motion.scroll;
+            let sc = &s.paint.motion.scroll;
             let title = motion::SESSION_HEADER + s.tabs.len() as f32 * motion::SESSION_ROW + 41.;
             f32::from(sc.bounds().top() + sc.offset().y) + title + 17.
         })
@@ -255,8 +255,8 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     view.update(cx, |s, cx| {
         s.tabs.clear();
         s.single();
-        s.section = Section::Sessions;
-        s.sidebar_hidden = false;
+        s.panels.section = Section::Sessions;
+        s.panels.sidebar_hidden = false;
         s.paint_theme(theme::Theme::Graphite);
         s.set_host_book(aliases.to_vec(), book);
         for (path, src) in [
@@ -312,7 +312,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         assert!(!s.drawer_matches(&["SSH 主机"]));
         s.drawer_key(&escape, cx);
         s.drawer_key(&escape, cx);
-        assert!(s.sidebar_hidden && !s.drawer_focused());
+        assert!(s.panels.sidebar_hidden && !s.drawer_focused());
         s.toggle_sidebar(cx);
         assert!(!s.drawer_focused());
     })
@@ -325,10 +325,10 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         s.hub_action(Op::Edit(Some(original.clone())), cx);
         press(s, cx, "a", true);
         s.insert(NAME);
-        s.marked = "候选".into();
+        s.interaction.marked = "候选".into();
         press(s, cx, "enter", false);
         assert!(s.hub_open() && !s.hub.busy);
-        s.marked.clear();
+        s.interaction.marked.clear();
         press(s, cx, "tab", false);
         assert_eq!(s.prompt.as_ref().unwrap().value, original.destination);
         press(s, cx, "a", true);

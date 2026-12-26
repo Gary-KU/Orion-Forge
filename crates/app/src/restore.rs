@@ -186,7 +186,7 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |s, cx| {
-                s.operation = None;
+                s.jobs.operation = None;
                 s.status.clear();
                 match result {
                     Ok(Some(state)) if s.tabs.is_empty() && s.prompt.is_none() => {
@@ -201,13 +201,13 @@ impl Workspace {
         .detach();
     }
     pub fn save_layout(&mut self, cx: &mut Context<Self>) {
-        if self.saving_layout {
+        if self.layout.saving_layout {
             self.status = "正在保存布局".into();
             return;
         }
         let state = capture(&self.cwd, &self.tabs, self.active, self.split.as_ref());
         let count = state.files.len();
-        self.saving_layout = true;
+        self.layout.saving_layout = true;
         self.status = "正在保存本地布局…".into();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -215,7 +215,7 @@ impl Workspace {
                 .spawn(async move { layout::save(&state) })
                 .await;
             let _ = this.update(cx, |s, cx| {
-                s.saving_layout = false;
+                s.layout.saving_layout = false;
                 s.status = match result {
                     Ok(()) => {
                         format!("已保存布局  ·  {count} 个本地文件  ·  不含正文、终端和远程连接")
@@ -229,11 +229,11 @@ impl Workspace {
     }
 
     pub fn review_layout(&mut self, cx: &mut Context<Self>) {
-        if self.saving_layout {
+        if self.layout.saving_layout {
             self.status = "请等待布局保存完成".into();
             return;
         }
-        if self.restoring {
+        if self.layout.restoring {
             self.status = "正在结束上次恢复，请稍后重试".into();
             return;
         }
@@ -247,7 +247,7 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |s, cx| {
-                s.operation = None;
+                s.jobs.operation = None;
                 s.status.clear();
                 match result {
                     Ok(state) => {
@@ -271,7 +271,7 @@ impl Workspace {
     pub fn restore_layout(&mut self, state: Layout, cx: &mut Context<Self>) {
         let ticket = self.ticket("正在恢复工作区…   Esc 取消");
         let existing = self.tabs.iter().filter_map(Tab::local_key).collect();
-        self.restoring = true;
+        self.layout.restoring = true;
         let cancel = ticket.clone();
         cx.spawn(async move |this, cx| {
             let loaded = cx
@@ -279,16 +279,16 @@ impl Workspace {
                 .spawn(async move { load_documents(state, existing, cancel) })
                 .await;
             let _ = this.update(cx, |s, cx| {
-                s.restoring = false;
+                s.layout.restoring = false;
                 if ticket.upgrade().is_none() {
                     return;
                 }
-                s.operation = None;
+                s.jobs.operation = None;
                 match loaded {
                     Ok(loaded) => {
                         // A layout restores files and a working directory only.
                         // Never carry forward the language server's project grant.
-                        s.language_worker = Default::default();
+                        s.jobs.language_worker = Default::default();
                         s.navigation = Default::default();
                         s.cwd = loaded.layout.cwd.clone();
                         s.project = project::Project::default();
@@ -298,7 +298,7 @@ impl Workspace {
                             s.single();
                             s.select(i);
                             s.split = split;
-                            s.reveal_layout = true;
+                            s.layout.reveal_layout = true;
                         }
                         s.status = format!(
                             "已恢复目录和 {count} 个文件  ·  跳过 {} 个  ·  已保留原有标签",

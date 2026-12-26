@@ -64,7 +64,9 @@ impl Worker {
     }
 
     #[cfg(all(windows, debug_assertions))]
-    pub(crate) fn probe_fixture(server: impl Fn() -> std::process::Command + Send + Sync + 'static) -> Reply<Self> {
+    pub(crate) fn probe_fixture(
+        server: impl Fn() -> std::process::Command + Send + Sync + 'static,
+    ) -> Reply<Self> {
         let mut worker = Self::default();
         worker.start(ReadSession::probe_fixture(server))?;
         Ok(worker)
@@ -200,10 +202,10 @@ impl Workspace {
         // Navigation can skip a queued read. Once a write or a disconnect is
         // accepted, Esc hides its result without revoking the operation.
         let cancel = matches!(kind, Request::Read).then(|| ticket.clone());
-        let rx = match self.file_worker.submit(cancel, work) {
+        let rx = match self.jobs.file_worker.submit(cancel, work) {
             Ok(rx) => rx,
             Err(err) => {
-                self.operation = None;
+                self.jobs.operation = None;
                 done(self, Err(err), cx);
                 cx.notify();
                 return;
@@ -215,7 +217,7 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |s, cx| {
-                s.operation = None;
+                s.jobs.operation = None;
                 done(s, result, cx);
                 cx.notify();
             });
@@ -224,7 +226,7 @@ impl Workspace {
     }
 
     pub fn browse(&mut self, host: String, dir: String, cx: &mut Context<Self>) {
-        let order = self.file_worker.sort;
+        let order = self.jobs.file_worker.sort;
         self.file_request(
             Request::Read,
             "正在读取远程目录…",
@@ -327,7 +329,7 @@ impl Workspace {
             }
         };
         let (host, dir) = (host.clone(), dir.clone());
-        let order = self.file_worker.sort;
+        let order = self.jobs.file_worker.sort;
         self.file_request(
             Request::Commit,
             "正在新建远程目录…  Esc 仅隐藏进度",

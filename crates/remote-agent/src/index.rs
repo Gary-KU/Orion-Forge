@@ -5,6 +5,7 @@ use crate::{
     intel::pool::Pool,
     tags::{self, Mode, Symbol},
 };
+pub use forge_remote::index_error::{ErrorCode, IndexError};
 use forge_remote::{
     browser::{ProjectRoot, valid_project_binding, valid_project_target},
     toolchain::{self, Paths, Report, Tool, printable},
@@ -76,9 +77,9 @@ fn semantic_tools(
     db: bool,
     metadata: bool,
     mut resolve: impl FnMut(Tool) -> Result<PathBuf, String>,
-) -> Result<(PathBuf, Option<PathBuf>), String> {
+) -> Result<(PathBuf, Option<PathBuf>), IndexError> {
     match target {
-        Provider::Clangd if !db => Err(DATABASE.into()),
+        Provider::Clangd if !db => Err(IndexError::new(ErrorCode::DatabaseMissing, DATABASE)),
         Provider::Clangd => Ok((resolve(Tool::Clangd)?, None)),
         Provider::Jdtls if !metadata => Err(JAVA_PROJECT.into()),
         Provider::Jdtls => {
@@ -245,6 +246,9 @@ impl Action {
 pub struct Matches {
     pub source: Provider,
     pub note: String,
+    /// Why a definition lookup fell back from a language server to Ctags.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<ErrorCode>,
     pub items: Vec<Symbol>,
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -380,6 +384,28 @@ struct Response {
     version: u8,
     id: u64,
     result: Result<ResultSet, String>,
+    // Older v2 agents have only a string. Never infer a write action from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    code: Option<ErrorCode>,
+}
+
+impl Response {
+    fn from_result(id: u64, result: Result<ResultSet, IndexError>) -> Self {
+        Self {
+            version: VERSION,
+            id,
+            code: result
+                .as_ref()
+                .err()
+                .map(|e| e.code)
+                .filter(|code| *code != ErrorCode::Other),
+            result: result.map_err(|e| e.message),
+        }
+    }
+    fn into_result(self) -> Result<ResultSet, IndexError> {
+        self.result
+            .map_err(|message| IndexError::new(self.code.unwrap_or_default(), message))
+    }
 }
 
 // Retire connections before the server's 100-second idle close. Otherwise
@@ -470,6 +496,16 @@ impl Client {
         action: Action,
         cancel: impl Fn() -> bool,
     ) -> Result<ResultSet, String> {
+        self.request_detailed(project, paths, action, cancel)
+            .map_err(|e| e.message)
+    }
+    pub fn request_detailed(
+        &mut self,
+        project: &ProjectRoot,
+        paths: &Paths,
+        action: Action,
+        cancel: impl Fn() -> bool,
+    ) -> Result<ResultSet, IndexError> {
         let spec =
             forge_remote::agent_command(project.host(), forge_remote::AgentOperation::Index)?;
         let scope = Scope {
@@ -494,7 +530,7 @@ impl Client {
             }
             ToolProcess::spawn(&mut command)
                 .map(Wire::from_process)
-                .map_err(|_| OFFLINE.to_owned())
+                .map_err(|_| IndexError::new(ErrorCode::AgentUnavailable, OFFLINE))
         })
     }
 
@@ -504,8 +540,8 @@ impl Client {
         scope: Scope,
         mut action: Action,
         cancel: impl Fn() -> bool,
-        spawn: impl FnOnce() -> Result<Wire, String>,
-    ) -> Result<ResultSet, String> {
+        spawn: impl FnOnce() -> Result<Wire, IndexError>,
+    ) -> Result<ResultSet, IndexError> {
         if let Action::GitWithLink { link, .. } = &mut action
             && !link.take_host(host)
         {
@@ -552,7 +588,9 @@ impl Client {
                 last: Instant::now(),
             },
         };
-        link.process.send(bytes).map_err(|_| OFFLINE)?;
+        link.process
+            .send(bytes)
+            .map_err(|_| IndexError::new(ErrorCode::AgentUnavailable, OFFLINE))?;
         let raw = loop {
             if cancel() {
                 return Err("已取消".into());
@@ -563,7 +601,7 @@ impl Client {
             match link.process.recv(Duration::from_millis(50)) {
                 Ok(raw) => break raw,
                 Err(e) if e.kind() == io::ErrorKind::TimedOut => {}
-                Err(_) => return Err(OFFLINE.into()),
+                Err(_) => return Err(IndexError::new(ErrorCode::AgentUnavailable, OFFLINE)),
             }
         };
         if raw.len() > 1024 * 1024 {
@@ -587,7 +625,7 @@ impl Client {
         }
         link.last = Instant::now();
         *slot = Some(link);
-        reply.result
+        reply.into_result()
     }
 }
 
@@ -647,7 +685,7 @@ impl Server {
         doc: Option<&Document>,
         operation: Option<&Navigation>,
         cancel: &impl Fn() -> bool,
-    ) -> Result<ResultSet, String> {
+    ) -> Result<ResultSet, IndexError> {
         let root = Path::new(&s.root);
         let source = preferred(file);
         let metadata = ["pom.xml", "build.gradle", ".classpath"]
@@ -659,11 +697,13 @@ impl Server {
             return Err("文档不在可信工程内".into());
         }
         let db = crate::intel::pool::has_database(root, file);
-        let (server, java) = if source == Provider::Clangd && !db {
-            return Err(crate::intel::pool::diagnose_database(root, file));
-        } else {
-            semantic_tools(source, db, metadata, |tool| self.tool(s, tool))?
-        };
+        let (server, java) = semantic_tools(source, db, metadata, |tool| self.tool(s, tool))
+            .map_err(|mut error| {
+                if error.code == ErrorCode::DatabaseMissing {
+                    error.message = crate::intel::pool::diagnose_database(root, file);
+                }
+                error
+            })?;
         let outcome = self.pool.navigate(
             root,
             file,
@@ -684,33 +724,37 @@ impl Server {
                 "{} 未找到项目内的{}",
                 source.label(),
                 operation.map_or("定义", Navigation::label)
-            ));
+            )
+            .into());
         }
         Ok(ResultSet::Matches(Matches {
             source,
+            fallback: None,
             note: operation.map_or_else(String::new, |op| op.label().to_owned()),
             items: hits,
         }))
     }
-    fn run(&mut self, req: &Request, cancel: impl Fn() -> bool) -> Result<ResultSet, String> {
+    fn run(&mut self, req: &Request, cancel: impl Fn() -> bool) -> Result<ResultSet, IndexError> {
         let s = &req.scope;
         let root = Path::new(&s.root);
         if req.version != VERSION || !req.action.valid_in(s) {
             return Err(INVALID.into());
         }
         authorize(s)?;
-        let mut note = String::new();
+        let mut fallback = None;
         let (mode, q) = match &req.action {
             Action::GitAt { target, query } => {
                 return crate::git::scoped(root, target, query, cancel)
-                    .map(|(repo, reply)| ResultSet::GitAt { repo, reply });
+                    .map(|(repo, reply)| ResultSet::GitAt { repo, reply })
+                    .map_err(Into::into);
             }
             Action::GitInspect { cwd } => {
                 if cancel() {
                     return Err("Git 查询已取消".into());
                 }
                 return crate::git::inspect(root, &s.login, &inspection(cwd))
-                    .map(ResultSet::GitLink);
+                    .map(ResultSet::GitLink)
+                    .map_err(Into::into);
             }
             Action::GitWithLink {
                 target,
@@ -718,10 +762,13 @@ impl Server {
                 link,
             } => {
                 return crate::git::run(root, target, query, Some(link), cancel)
-                    .map(|(repo, reply)| ResultSet::GitAt { repo, reply });
+                    .map(|(repo, reply)| ResultSet::GitAt { repo, reply })
+                    .map_err(Into::into);
             }
             Action::Git(query) => {
-                return crate::git::local(root, query, cancel).map(ResultSet::Git);
+                return crate::git::local(root, query, cancel)
+                    .map(ResultSet::Git)
+                    .map_err(Into::into);
             }
             Action::Probe | Action::ProbeProject => {
                 // Refresh discovered tool locations without tearing down a warm
@@ -743,7 +790,9 @@ impl Server {
             }
             Action::Build(module) => {
                 let path = self.tool(s, Tool::Ctags)?;
-                return tags::build(root, module, &path, cancel).map(ResultSet::Built);
+                return tags::build(root, module, &path, cancel)
+                    .map(ResultSet::Built)
+                    .map_err(Into::into);
             }
             Action::Navigate {
                 file,
@@ -756,7 +805,7 @@ impl Server {
                 if preferred(file) != Provider::Ctags {
                     match self.semantic(s, file, doc.as_ref(), None, &cancel) {
                         Ok(result) => return Ok(result),
-                        Err(e) => note = e,
+                        Err(e) => fallback = Some(e),
                     }
                 }
                 (Mode::Definition, symbol)
@@ -767,16 +816,14 @@ impl Server {
         if cancel() {
             return Err("查询已取消".into());
         }
-        let items = tags::query(root, mode, q, cancel).map_err(|e| {
-            if note.is_empty() {
-                e
-            } else {
-                format!("{note} · {e}")
-            }
+        let items = tags::query(root, mode, q, cancel).map_err(|e| match &fallback {
+            Some(reason) => IndexError::new(reason.code, format!("{reason} · {e}")),
+            None => e.into(),
         })?;
         Ok(ResultSet::Matches(Matches {
             source: Provider::Ctags,
-            note,
+            fallback: fallback.as_ref().map(|e| e.code),
+            note: fallback.map(|e| e.message).unwrap_or_default(),
             items,
         }))
     }
@@ -815,11 +862,7 @@ pub fn serve() -> io::Result<()> {
         }
         server.pool.reap_idle();
         let result = server.run(&req, || done.load(Ordering::Acquire));
-        let response = Response {
-            version: VERSION,
-            id: req.id,
-            result,
-        };
+        let response = Response::from_result(req.id, result);
         write_frame(&mut io::stdout().lock(), &serde_json::to_vec(&response)?)?;
         if matches!(req.action, Action::TextSearch { .. }) {
             break;

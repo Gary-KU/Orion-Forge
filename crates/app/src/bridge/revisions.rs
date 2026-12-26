@@ -108,12 +108,13 @@ impl Workspace {
             target.host.clone(),
             target.parent.clone(),
         );
-        let Ok(rx) = self
-            .file_worker
-            .submit(Some(ticket.clone()), move |session| match root {
-                Some(root) => session.project_list_connected(&root, &parent),
-                None => session.list_connected(&host, &parent),
-            })
+        let Ok(rx) =
+            self.jobs
+                .file_worker
+                .submit(Some(ticket.clone()), move |session| match root {
+                    Some(root) => session.project_list_connected(&root, &parent),
+                    None => session.list_connected(&host, &parent),
+                })
         else {
             return;
         };

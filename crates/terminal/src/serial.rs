@@ -1,11 +1,12 @@
 //! Serial sessions share PTY rendering and input limits. One supervisor owns
 //! device lifetime. User disconnect and unplug both close the generation gate.
 use super::{Input, Screen, SerialLog, Size, Terminal};
+use parking_lot::{Condvar, Mutex};
 use serial2::{SerialPort, Settings};
 use std::{
     io::{self, ErrorKind, Read, Write},
     sync::{
-        Arc, Condvar, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
         mpsc::{Receiver, RecvTimeoutError, sync_channel},
     },
@@ -63,14 +64,14 @@ impl Terminal {
         self.screen
             .serial
             .get()
-            .map(|l| l.state.lock().unwrap().config.clone())
+            .map(|l| l.state.lock().config.clone())
     }
     pub fn serial_state(&self) -> Option<SerialState> {
         self.screen.serial.get().map(|l| {
             if self.exited() {
                 SerialState::Disconnected
             } else {
-                l.state.lock().unwrap().phase
+                l.state.lock().phase
             }
         })
     }
@@ -80,7 +81,7 @@ impl Terminal {
         self.screen
             .serial
             .get()
-            .map(|link| link.state.lock().unwrap().generation)
+            .map(|link| link.state.lock().generation)
     }
     pub fn serial_control(&self, control: SerialControl) -> Result<(), String> {
         let link = self.screen.serial.get().ok_or("当前标签不是串口")?;
@@ -149,20 +150,20 @@ impl Link {
     // Call under the state mutex to avoid a lost wakeup between a disconnected
     // supervisor checking the shutdown flag and parking on the condvar.
     pub(super) fn wake(&self) {
-        let _guard = self.state.lock().unwrap();
+        let _guard = self.state.lock();
         self.changed.notify_one();
     }
 
     pub(super) fn line_ending(&self) -> LineEnding {
-        self.state.lock().unwrap().config.line_ending
+        self.state.lock().config.line_ending
     }
 
     fn connected(&self) -> bool {
-        self.state.lock().unwrap().phase == SerialState::Connected
+        self.state.lock().phase == SerialState::Connected
     }
 
     fn control(&self, screen: &Screen, control: SerialControl) -> Result<(), String> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         match control {
             // The device can finish reconnecting while a stale button click
             // is being dispatched. Test and act under the same state lock.
@@ -201,7 +202,7 @@ impl Link {
     }
 
     fn lost(&self, screen: &Screen) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         if state.phase != SerialState::Connected || screen.exited.load(Ordering::Acquire) {
             return;
         }
@@ -222,15 +223,14 @@ impl Link {
         retry: Duration,
         mut open: impl FnMut(&SerialConfig) -> io::Result<T>,
     ) -> Option<T> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         loop {
             let wait_until = Instant::now() + retry;
             while !screen.exited.load(Ordering::Acquire) {
                 if state.phase == SerialState::Disconnected {
-                    state = self.changed.wait(state).unwrap();
+                    self.changed.wait(&mut state);
                 } else if !state.immediate && Instant::now() < wait_until {
-                    let left = wait_until.saturating_duration_since(Instant::now());
-                    state = self.changed.wait_timeout(state, left).unwrap().0;
+                    self.changed.wait_until(&mut state, wait_until);
                 } else {
                     break;
                 }
@@ -243,12 +243,12 @@ impl Link {
             state.immediate = false;
             drop(state);
             let result = open(&config);
-            state = self.state.lock().unwrap();
+            state = self.state.lock();
             if generation != state.generation || screen.exited.load(Ordering::Acquire) {
                 // Even closing a stale device can block inside a driver.
                 drop(state);
                 drop(result);
-                state = self.state.lock().unwrap();
+                state = self.state.lock();
                 continue;
             }
             if let Ok(pair) = result {
@@ -267,7 +267,7 @@ impl Link {
     }
 
     pub(super) fn take_notice(&self) -> Option<String> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         state
             .notice
             .take()
@@ -284,7 +284,7 @@ impl Screen {
         submit: impl FnOnce() -> bool,
     ) -> bool {
         if let Some(link) = self.serial.get() {
-            let state = link.state.lock().unwrap();
+            let state = link.state.lock();
             state.phase == SerialState::Connected
                 && expected.is_none_or(|id| id == state.generation)
                 && submit()
@@ -346,7 +346,7 @@ fn sync_lines(
     applied: &mut (bool, bool),
 ) {
     let (dtr, rts) = {
-        let state = link.state.lock().unwrap();
+        let state = link.state.lock();
         if state.phase != SerialState::Connected {
             return;
         }
@@ -362,7 +362,7 @@ fn sync_lines(
         if writer.set_line(pin).is_ok() {
             *current = wanted;
         } else {
-            let mut state = link.state.lock().unwrap();
+            let mut state = link.state.lock();
             if state.phase != SerialState::Connected {
                 continue;
             }
@@ -386,7 +386,7 @@ fn echo(screen: &Screen, data: &[u8]) {
     let mut chars = text.chars().peekable();
     let mut cr = false;
     while chars.peek().is_some() && !screen.exited.load(Ordering::Acquire) {
-        let mut term = screen.term.lock().unwrap();
+        let mut term = screen.term.lock();
         let mut breaks = 0;
         let mut partial = false;
         for ch in chars.by_ref().take(1024) {
@@ -434,7 +434,7 @@ fn pump_input(
     mut applied: (bool, bool),
 ) -> io::Result<()> {
     let block = {
-        let state = link.state.lock().unwrap();
+        let state = link.state.lock();
         let c = &state.config;
         let bits = 2
             + usize::from(c.data_bits)
@@ -471,7 +471,7 @@ fn pump_input(
             }
         }
         let local_echo = {
-            let state = link.state.lock().unwrap();
+            let state = link.state.lock();
             state.phase == SerialState::Connected && state.config.local_echo
         };
         if local_echo {

@@ -181,12 +181,12 @@ impl Workspace {
         if self.appearance_open() {
             return;
         }
-        if self.appearance.saving || self.saving_theme || self.appearance.busy() {
+        if self.appearance.saving || self.jobs.saving_theme || self.appearance.busy() {
             self.status = "正在加载或写入外观设置，请稍候".into();
         } else {
             self.dismiss();
             self.status.clear();
-            self.marked.clear();
+            self.interaction.marked.clear();
             self.appearance.error.clear();
             self.appearance.notice.clear();
             self.appearance.updates = self.support.prefs;
@@ -393,7 +393,7 @@ impl Workspace {
                     // The floating selection background precedes the category rows.
                     self.appearance.category_scroll.scroll_to_item(slot + 1);
                 }
-                self.marked.clear();
+                self.interaction.marked.clear();
                 self.appearance.recording = None;
                 self.ask(if page == 2 {
                     Mode::Keys
@@ -616,7 +616,7 @@ impl Workspace {
             self.save_settings(cx);
         }
         if self.prefs != previous {
-            self.reveal_layout = true;
+            self.layout.reveal_layout = true;
         }
         cx.notify();
     }
@@ -624,7 +624,7 @@ impl Workspace {
         self.appearance.font_editor = None;
         self.appearance.color_editor = None;
         self.appearance.search_focused = false;
-        self.marked.clear();
+        self.interaction.marked.clear();
         self.ask(Mode::Appearance);
     }
 
@@ -633,7 +633,7 @@ impl Workspace {
         self.appearance.color_editor = None;
         self.appearance.log_editor = false;
         self.appearance.search_focused = false;
-        self.marked.clear();
+        self.interaction.marked.clear();
         self.ask(Mode::Keys);
         if let Some(prompt) = &mut self.prompt {
             let face = if editor {
@@ -678,7 +678,7 @@ impl Workspace {
         self.appearance.font_editor = None;
         self.appearance.log_editor = false;
         self.appearance.search_focused = false;
-        self.marked.clear();
+        self.interaction.marked.clear();
         self.ask(Mode::Keys);
         let (fg, bg) = self.theme.palette().selection_colors(self.prefs.selection);
         let color = match part {

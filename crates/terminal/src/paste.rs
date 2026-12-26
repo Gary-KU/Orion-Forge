@@ -40,7 +40,7 @@ impl Terminal {
     }
 
     pub fn bracketed_paste(&self) -> bool {
-        self.accepts_brackets(*self.screen.term.lock().unwrap().mode())
+        self.accepts_brackets(*self.screen.term.lock().mode())
     }
 
     /// Bind the operation to the mode shown in the preview. A mode change
@@ -58,7 +58,7 @@ impl Terminal {
     ) -> Result<(), &'static str> {
         let packet = packet(text, expected)?;
         {
-            let term = self.screen.term.lock().unwrap();
+            let term = self.screen.term.lock();
             if self.accepts_brackets(*term.mode()) != expected {
                 return Err("终端粘贴模式已变化，未发送，请重新粘贴");
             }
@@ -102,7 +102,7 @@ mod tests {
         let mut parser: Processor = Processor::default();
         let feed = |parser: &mut Processor, term: &Terminal, bytes: &[u8]| {
             for b in bytes {
-                parser.advance(&mut *term.screen.term.lock().unwrap(), &[*b]);
+                parser.advance(&mut *term.screen.term.lock(), &[*b]);
             }
         };
         assert!(!term.bracketed_paste());

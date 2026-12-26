@@ -23,11 +23,11 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         e.doc.set_cursor(1, 29);
         s.act(Action::RemoteIntel(true), cx);
         assert!(
-            s.operation.is_none()
+            s.jobs.operation.is_none()
                 && matches!(s.prompt.as_ref().map(|p| &p.mode), Some(Mode::Intel(_)))
         );
         s.prompt_key("escape", cx);
-        assert!(s.prompt.is_none() && s.operation.is_none());
+        assert!(s.prompt.is_none() && s.jobs.operation.is_none());
         s.act(Action::RemoteIntel(true), cx);
         s.submit(cx);
     })
@@ -74,7 +74,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         s.insert("ignored");
         s.submit(cx);
         s.act(Action::Select(0), cx);
-        assert!(s.operation.is_none() && s.picker.is_none());
+        assert!(s.jobs.operation.is_none() && s.picker.is_none());
     })
     .unwrap();
     settle(window, view, cx).await;

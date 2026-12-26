@@ -21,8 +21,8 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         .update(cx, |s, _| {
             assert_eq!(s.appearance.backdrop.preset(), Some(0));
             assert!(s.appearance.backdrop.work_opacity(s.theme) > 0);
-            s.section = Section::Sessions;
-            s.sidebar_hidden = false;
+            s.panels.section = Section::Sessions;
+            s.panels.sidebar_hidden = false;
             s.prefs.reduce_motion = false;
             s.appearance.backdrop.minimal_tabs = false;
             for i in s.tabs.len()..COUNT {
@@ -66,7 +66,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
                         } else {
                             24.
                         };
-                        s.motion.scroll_list(&ScrollWheelEvent {
+                        s.paint.motion.scroll_list(&ScrollWheelEvent {
                             delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
                             ..Default::default()
                         });
@@ -83,14 +83,16 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
                 }
                 if mode == "scroll" {
                     let offset = view
-                        .update(cx, |s, _| -f32::from(s.motion.scroll.offset().y))
+                        .update(cx, |s, _| -f32::from(s.paint.motion.scroll.offset().y))
                         .unwrap();
                     range = (range.0.min(offset), range.1.max(offset));
                 }
             }
             if mode == "scroll" {
                 let limit = view
-                    .update(cx, |s, _| f32::from(s.motion.scroll.max_offset().height))
+                    .update(cx, |s, _| {
+                        f32::from(s.paint.motion.scroll.max_offset().height)
+                    })
                     .unwrap();
                 assert!(
                     range.0 <= 7. && range.1 > 2000. && range.1 >= limit - 7.,
@@ -106,11 +108,13 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
             );
         }
     }
-    let (lookups, hits) = view.update(cx, |s, _| s.shapes.borrow().stats()).unwrap();
+    let (lookups, hits) = view
+        .update(cx, |s, _| s.paint.shapes.borrow().stats())
+        .unwrap();
     #[cfg(windows)]
     {
         let (spans, builds) = view
-            .update(cx, |s, _| s.shapes.borrow().ascii_stats())
+            .update(cx, |s, _| s.paint.shapes.borrow().ascii_stats())
             .unwrap();
         assert!(spans > builds && builds > 0, "expected a warm ASCII table");
         eprintln!("motion: ASCII spans={spans} tables={builds}");
@@ -125,7 +129,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     let strip = crate::motion::Strip::new(f32::from(size.width) - view::ICONS, COUNT);
     for (from, to) in [(0, COUNT - 1), (COUNT - 1, 0)] {
         view.update(cx, |s, _| {
-            s.sidebar_hidden = true;
+            s.panels.sidebar_hidden = true;
             s.prefs.reduce_motion = true;
             s.select(from);
         })
@@ -138,7 +142,9 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         .unwrap();
         draw(window, cx);
         let left = view
-            .update(cx, |s, _| s.motion.indicator() - s.motion.offset() + 12.)
+            .update(cx, |s, _| {
+                s.paint.motion.indicator() - s.paint.motion.offset() + 12.
+            })
             .unwrap();
         let visible = left >= 0. && left + 24. <= strip.width;
         assert!(visible, "marker outside strip on first frame {from}->{to}");
@@ -148,9 +154,9 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         );
     }
     view.update(cx, |s, _| {
-        s.sidebar_hidden = false;
+        s.panels.sidebar_hidden = false;
         s.select(1);
-        s.motion.count_paints();
+        s.paint.motion.count_paints();
     })
     .unwrap();
     draw(window, cx);
@@ -160,7 +166,9 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         Timer::after(Duration::from_millis(320)).await;
         draw(window, cx);
         if !view
-            .update(cx, |s, _| s.motion.animating() || s.syntax_jobs != 0)
+            .update(cx, |s, _| {
+                s.paint.motion.animating() || s.jobs.syntax_jobs != 0
+            })
             .unwrap()
         {
             break;

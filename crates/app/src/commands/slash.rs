@@ -191,7 +191,7 @@ impl Workspace {
                         "全屏终端程序运行中，未清屏"
                     }
                     .into();
-                    self.selection = None;
+                    self.interaction.selection = None;
                 }
             }
             SlashAction::Commands => self.show_commands(cx),

@@ -106,7 +106,7 @@ impl Workspace {
         let Page::History(search) = &self.hub.page else {
             return;
         };
-        if !self.hub_open() || !self.marked.is_empty() {
+        if !self.hub_open() || !self.interaction.marked.is_empty() {
             return;
         }
         let Some((sh, results)) = self.history_results(search) else {

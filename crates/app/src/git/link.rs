@@ -159,7 +159,8 @@ impl Workspace {
     }
 
     pub(super) fn git_mounted(&self, repo: &Rc<Repo>) -> bool {
-        self.git_drawer
+        self.panels
+            .git_drawer
             .as_ref()
             .is_some_and(|r| Rc::ptr_eq(r, repo))
             || self
@@ -169,7 +170,7 @@ impl Workspace {
     }
     pub(super) fn git_current(&self, repo: &Rc<Repo>) -> bool {
         self.active_git()
-            .or_else(|| self.git_drawer.clone())
+            .or_else(|| self.panels.git_drawer.clone())
             .is_some_and(|r| Rc::ptr_eq(&r, repo))
             && repo.check(self)
             && self.git_source().is_some_and(|src| src.same(&repo.source))
@@ -187,8 +188,13 @@ impl Workspace {
                 graph = true;
             }
         }
-        if self.git_drawer.as_ref().is_some_and(|g| Rc::ptr_eq(g, old)) {
-            self.git_drawer = Some(next.clone());
+        if self
+            .panels
+            .git_drawer
+            .as_ref()
+            .is_some_and(|g| Rc::ptr_eq(g, old))
+        {
+            self.panels.git_drawer = Some(next.clone());
         }
         graph
     }
@@ -218,6 +224,7 @@ impl Workspace {
         // Includes pinned editor history and the drawer, even when hidden.
         let mut affected: Vec<Rc<Repo>> = Vec::new();
         for g in self
+            .panels
             .git_drawer
             .iter()
             .chain(self.tabs.iter().filter_map(|t| match &t.content {

@@ -176,7 +176,7 @@ fn probe(flags: u32) -> Result<Vec<String>, String> {
     })?;
     {
         // A loaded DLL alone cannot prove that the bundled host started.
-        let guard = term.master.lock().unwrap();
+        let guard = term.master.lock();
         let master: &dyn portable_pty::MasterPty = guard.as_deref().unwrap();
         let actual = master.downcast_ref::<super::Master>().unwrap();
         if !std::ptr::eq(actual.api, host::modern().unwrap_or(&host::SYSTEM)) {
@@ -281,7 +281,7 @@ fn drop_reaps_a_running_console_and_closes_the_reader() {
     let master = term.master.clone();
     drop(term);
     let deadline = Instant::now() + Duration::from_secs(8);
-    while master.lock().unwrap().is_some() || screen.strong_count() > 0 {
+    while master.lock().is_some() || screen.strong_count() > 0 {
         assert!(Instant::now() < deadline, "leaked master or live reader");
         thread::sleep(TICK);
     }
@@ -304,7 +304,7 @@ fn exited_tab_keeps_scrollback_without_keeping_writer_alive() {
     assert!(term.send(b"echo retains-output\rexit\r"));
     let deadline = Instant::now() + Duration::from_secs(8);
     while !term.exited()
-        || term.master.lock().unwrap().is_some()
+        || term.master.lock().is_some()
         || std::sync::Arc::strong_count(&term.input.pending) >= holders
     {
         assert!(

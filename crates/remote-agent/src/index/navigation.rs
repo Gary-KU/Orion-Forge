@@ -125,6 +125,7 @@ mod tests {
         ));
         assert!(!valid_reply(&q("a.c", Navigation::References), &rename));
         let hits = ResultSet::Matches(Matches {
+            fallback: None,
             source: Provider::Clangd,
             note: String::new(),
             items: vec![],

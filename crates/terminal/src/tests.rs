@@ -253,6 +253,24 @@ fn memory_terminal() -> (Terminal, std::sync::mpsc::Receiver<Vec<u8>>) {
 }
 
 #[test]
+fn failed_worker_does_not_poison_frame_input_or_teardown() {
+    let (mut term, rx) = memory_terminal();
+    let screen = term.screen.clone();
+    let remote = term.remote.clone();
+    let worker = thread::spawn(move || {
+        let _control = remote.lock();
+        let mut grid = screen.term.lock();
+        grid.input('A');
+        panic!("simulated reader failure after a complete character");
+    });
+    assert!(worker.join().is_err());
+    assert_eq!(term.snapshot().lines[0][0].text.trim_end(), "A");
+    assert!(term.send(b"b"));
+    assert_eq!(rx.try_recv().unwrap(), b"b");
+    drop(term);
+}
+
+#[test]
 fn silent_open_is_opt_in_coalesced_and_wakes_even_with_a_dirty_frame() {
     let stream = concat!(
         "\x1b]7;file://localhost/home/test\x07",
@@ -396,8 +414,8 @@ fn themed_ansi_does_not_recolor_truecolor_or_osc_overrides() {
 fn live_history_resizes_the_primary_buffer_even_from_an_alternate_screen() {
     let (terminal, _rx) = memory_terminal();
     let mut parser: Processor = Processor::default();
-    let mut feed = |bytes: &[u8]| parser.advance(&mut *terminal.screen.term.lock().unwrap(), bytes);
-    let history = || terminal.screen.term.lock().unwrap().history_size();
+    let mut feed = |bytes: &[u8]| parser.advance(&mut *terminal.screen.term.lock(), bytes);
+    let history = || terminal.screen.term.lock().history_size();
     assert_eq!(terminal_config(usize::MAX).scrolling_history, MAX_HISTORY);
     assert_eq!(terminal_config(50_000).osc52, Osc52::Disabled);
     terminal.set_history(5);
@@ -423,7 +441,7 @@ fn repeated_edge_scroll_never_changes_the_frame_or_schedules_a_wake() {
     let (mut term, rx) = memory_terminal();
     let mut parser: Processor = Processor::default();
     parser.advance(
-        &mut *term.screen.term.lock().unwrap(),
+        &mut *term.screen.term.lock(),
         b"0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9",
     );
     term.changed();
@@ -444,7 +462,7 @@ fn repeated_edge_scroll_never_changes_the_frame_or_schedules_a_wake() {
         assert_eq!(term.snapshot(), frame);
         assert!(term.wakeups.try_recv().is_err());
     }
-    parser.advance(&mut *term.screen.term.lock().unwrap(), b"\x1b[?1049h");
+    parser.advance(&mut *term.screen.term.lock(), b"\x1b[?1049h");
     for delta in [0, 100, -100] {
         assert_eq!(term.scroll_with_edges(delta), ScrollState::default());
     }
@@ -455,10 +473,7 @@ fn repeated_edge_scroll_never_changes_the_frame_or_schedules_a_wake() {
 fn terminal_line_numbers_follow_scrollback_and_hide_in_alt_screen() {
     let (mut terminal, _rx) = memory_terminal();
     let mut parser: Processor = Processor::default();
-    parser.advance(
-        &mut *terminal.screen.term.lock().unwrap(),
-        &b"line\r\n".repeat(12),
-    );
+    parser.advance(&mut *terminal.screen.term.lock(), &b"line\r\n".repeat(12));
     terminal.changed();
     let (top, rows) = terminal.line_number_range();
     assert!(top >= 1 && rows == 4);
@@ -466,7 +481,7 @@ fn terminal_line_numbers_follow_scrollback_and_hide_in_alt_screen() {
     terminal.scroll(3);
     let (scrolled, _) = terminal.line_number_range();
     assert!(scrolled < top);
-    parser.advance(&mut *terminal.screen.term.lock().unwrap(), b"\x1b[?1049h");
+    parser.advance(&mut *terminal.screen.term.lock(), b"\x1b[?1049h");
     let (_, rows) = terminal.line_number_range();
     assert_eq!(rows, 4);
 }
@@ -475,10 +490,7 @@ fn terminal_line_numbers_follow_scrollback_and_hide_in_alt_screen() {
 fn clear_view_retains_scrollback_and_never_writes_to_a_child() {
     let (mut terminal, rx) = memory_terminal();
     let mut parser: Processor = Processor::default();
-    parser.advance(
-        &mut *terminal.screen.term.lock().unwrap(),
-        b"first\r\nsecond",
-    );
+    parser.advance(&mut *terminal.screen.term.lock(), b"first\r\nsecond");
     terminal.changed();
     assert!(terminal.clear_view());
     assert!(terminal.changed());
@@ -499,10 +511,7 @@ fn clear_view_retains_scrollback_and_never_writes_to_a_child() {
     assert!(terminal.scroll_with_edges(3).moved);
     assert_eq!(terminal.scroll_position(), (0, 2));
     assert!(terminal.snapshot().lines[0][0].text.starts_with("first"));
-    parser.advance(
-        &mut *terminal.screen.term.lock().unwrap(),
-        b"\x1b[?1049halt",
-    );
+    parser.advance(&mut *terminal.screen.term.lock(), b"\x1b[?1049halt");
     let alt = terminal.snapshot();
     assert!(!terminal.clear_view());
     assert_eq!(terminal.snapshot(), alt);
@@ -533,7 +542,7 @@ fn pty_clear_tracks_absolute_echo_damage_and_scrollback_with_full_history() {
     let mut parser: Processor = Processor::default();
     let mut frame = Frame::default();
     let mut feed = |terminal: &Terminal, bytes: &[u8], frame: &mut Frame| {
-        parser.advance(&mut *terminal.screen.term.lock().unwrap(), bytes);
+        parser.advance(&mut *terminal.screen.term.lock(), bytes);
         terminal.update_frame(frame);
         assert_eq!(*frame, terminal.snapshot());
     };
@@ -545,19 +554,7 @@ fn pty_clear_tracks_absolute_echo_damage_and_scrollback_with_full_history() {
         assert!(frame.lines[1..].iter().all(Vec::is_empty));
     }
     assert!(frame.lines[0][0].text.starts_with("$ hu"));
-    assert_eq!(
-        terminal
-            .screen
-            .term
-            .lock()
-            .unwrap()
-            .grid()
-            .cursor
-            .point
-            .line
-            .0,
-        3
-    );
+    assert_eq!(terminal.screen.term.lock().grid().cursor.point.line.0, 3);
     assert!(terminal.clear_display(true));
     terminal.scroll(1);
     feed(&terminal, b"", &mut frame);
@@ -582,7 +579,7 @@ fn pty_clear_preserves_wrapped_input_then_yields_to_fullscreen_and_home() {
     let mut parser: Processor = Processor::default();
     let screen = terminal.screen.clone();
     let mut feed = |bytes: &[u8]| {
-        parser.advance(&mut *screen.term.lock().unwrap(), bytes);
+        parser.advance(&mut *screen.term.lock(), bytes);
     };
     feed(b"prev\r\n$ 01234567890123456789");
     assert!(terminal.clear_display(true));

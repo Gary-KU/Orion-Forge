@@ -533,19 +533,22 @@ fn local_scope(body: &Value) -> Option<i64> {
 mod tests {
     use super::*;
 
-    fn launch() -> Launch {
+    fn launch(dir: &Path) -> Launch {
+        let source = dir.join("debug.rs");
+        std::fs::write(&source, "fn main() {}").unwrap();
         let exe = std::env::current_exe().unwrap();
         Launch {
             adapter: exe.clone(),
             program: exe,
-            source: Path::new(env!("CARGO_MANIFEST_DIR")).join("src/debug.rs"),
+            source,
             lines: vec![1],
         }
     }
 
     #[test]
     fn verify_all_paths_and_one_based_lines_before_launch() {
-        let config = launch();
+        let dir = tempfile::tempdir().unwrap();
+        let config = launch(dir.path());
         config.validate().unwrap();
         for lines in [
             vec![],
@@ -592,7 +595,8 @@ mod tests {
 
     #[test]
     fn cancelled_start_does_not_validate_or_launch() {
-        let mut config = launch();
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = launch(dir.path());
         config.lines.clear();
         let cancel = Arc::new(AtomicBool::new(true));
         assert!(matches!(Session::start_cancellable(config,cancel), Err(e) if e==CANCELLED));

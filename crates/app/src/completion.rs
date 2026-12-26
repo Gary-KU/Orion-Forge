@@ -93,7 +93,7 @@ impl Workspace {
         self.audio.completed(c.code == 0);
         sh.timing.notified = None;
         let info = format!("终端 {}  ·  {}", index + 1, summary(c));
-        if self.status.is_empty() && self.prompt.is_none() && self.operation.is_none() {
+        if self.status.is_empty() && self.prompt.is_none() && self.jobs.operation.is_none() {
             self.status = format!("命令完成  ·  {info}");
         }
         cx.notify();
@@ -146,7 +146,7 @@ impl Workspace {
                 .on_click(cx.listener(|s, _, w, cx| {
                     if s.prompt.is_none()
                         && s.picker.is_none()
-                        && s.operation.is_none()
+                        && s.jobs.operation.is_none()
                         && let Some(Content::Shell(sh)) =
                             s.tabs.get_mut(s.active).map(|t| &mut t.content)
                     {

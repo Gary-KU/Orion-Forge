@@ -1,6 +1,7 @@
 //! Language and debug protocol clients for stdio child processes.
 pub mod debug;
 pub mod lsp;
+pub mod process;
 pub mod transport;
 pub mod workspace;
 

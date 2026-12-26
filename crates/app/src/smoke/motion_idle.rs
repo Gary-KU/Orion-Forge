@@ -14,9 +14,9 @@ fn snapshot(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp
     cx.update_window(window, |_, w, app| {
         let s = view.read(app);
         Snapshot {
-            paints: s.motion.paint_count(),
-            animating: s.motion.animating(),
-            syntax_jobs: s.syntax_jobs,
+            paints: s.paint.motion.paint_count(),
+            animating: s.paint.motion.animating(),
+            syntax_jobs: s.jobs.syntax_jobs,
             context: format!(
                 "tab={} grid_scroll={} viewport={:?} active={} hovered={} pointer={:?}",
                 s.active,

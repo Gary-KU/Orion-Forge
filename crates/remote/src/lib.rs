@@ -4,6 +4,8 @@ use std::{collections::BTreeMap, fs, net::Ipv6Addr};
 
 pub mod bootstrap;
 pub mod bundle;
+pub mod diagnostics;
+pub mod index_error;
 pub mod toolchain;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

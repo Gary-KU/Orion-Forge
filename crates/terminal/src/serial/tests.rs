@@ -17,7 +17,7 @@ fn windows_dcb_uses_rts_handshake_preserves_other_bits_and_never_toggles_rts() {
     }
     let (term, _) = test_session();
     let link = term.screen.serial.get().unwrap();
-    link.state.lock().unwrap().config.flow_control = FlowControl::RtsCts;
+    link.state.lock().config.flow_control = FlowControl::RtsCts;
     for on in [true, false] {
         assert!(term.serial_control(SerialControl::Rts(on)).is_err());
     }
@@ -196,7 +196,6 @@ fn command_newlines_are_coalesced_but_hex_is_byte_exact_and_bounded() {
             .unwrap()
             .state
             .lock()
-            .unwrap()
             .config
             .line_ending = ending;
         assert!(t.send(b"one\r\ntwo\rthree\n"));
@@ -229,7 +228,7 @@ fn line_controls_are_applied_once_with_feedback_and_hardware_rts_protection() {
     }
     impl DeviceWriter for Signals {
         fn set_line(&self, pin: SerialControl) -> io::Result<()> {
-            self.0.lock().unwrap().push(pin);
+            self.0.lock().push(pin);
             if pin == SerialControl::Rts(true) {
                 Err(ErrorKind::Unsupported.into())
             } else {
@@ -242,20 +241,20 @@ fn line_controls_are_applied_once_with_feedback_and_hardware_rts_protection() {
     let mut applied = (false, false);
     let link = t.screen.serial.get().unwrap();
     sync_lines(&dev, &t.screen, link, &mut applied);
-    assert!(dev.0.lock().unwrap().is_empty());
+    assert!(dev.0.lock().is_empty());
     t.serial_control(SerialControl::Dtr(true)).unwrap();
     t.serial_control(SerialControl::Rts(true)).unwrap();
     for _ in 0..2 {
         sync_lines(&dev, &t.screen, link, &mut applied);
     }
     assert_eq!(
-        *dev.0.lock().unwrap(),
+        *dev.0.lock(),
         [SerialControl::Dtr(true), SerialControl::Rts(true)]
     );
     let cfg = t.serial_config().unwrap();
     assert!(cfg.dtr && !cfg.rts);
     assert!(t.take_io_error().unwrap().contains("RTS"));
-    link.state.lock().unwrap().config.flow_control = FlowControl::RtsCts;
+    link.state.lock().config.flow_control = FlowControl::RtsCts;
     assert!(t.serial_control(SerialControl::Rts(true)).is_err());
 }
 
@@ -293,10 +292,34 @@ fn local_echo_never_generates_control_replies_and_stays_out_of_receive_log() {
 }
 
 #[test]
+fn worker_unwind_preserves_the_serial_generation_gate() {
+    let (mut term, rx) = test_session();
+    let old = term.serial_generation().unwrap();
+    let screen = term.screen.clone();
+    let worker = thread::spawn(move || {
+        let link = screen.serial.get().unwrap();
+        link.lost(&screen);
+        let _guard = link.state.lock();
+        panic!("simulated supervisor failure after disconnect");
+    });
+    assert!(worker.join().is_err());
+    assert!(!term.send_raw_for(b"offline", Some(old)));
+    term.serial_control(SerialControl::Reconnect).unwrap();
+    let link = term.screen.serial.get().unwrap();
+    assert_eq!(
+        link.reopen(&term.screen, Duration::ZERO, |_| Ok(())),
+        Some(())
+    );
+    assert!(!term.send_raw_for(b"stale", Some(old)));
+    assert!(term.send_raw_for(b"fresh", term.serial_generation()));
+    assert_eq!(rx.try_recv().unwrap(), b"fresh");
+}
+
+#[test]
 fn reconnect_discards_a_stale_open_and_manual_disconnect_blocks_commands() {
     let (mut t, rx) = test_session();
     let link = t.screen.serial.get().unwrap();
-    link.state.lock().unwrap().config.auto_reconnect = false;
+    link.state.lock().config.auto_reconnect = false;
     assert_eq!(t.serial_state(), Some(SerialState::Connected));
     link.lost(&t.screen);
     assert_eq!(t.serial_state(), Some(SerialState::Disconnected));
@@ -399,7 +422,7 @@ fn short_write_then_immediate_reconnect_drops_tail_and_old_queue() {
     }
     impl Write for Writer {
         fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-            self.bytes.lock().unwrap().push(data[0]);
+            self.bytes.lock().push(data[0]);
             if std::mem::take(&mut self.unplug) {
                 let link = self.screen.serial.get().unwrap();
                 link.control(&self.screen, SerialControl::Disconnect)
@@ -425,7 +448,7 @@ fn short_write_then_immediate_reconnect_drops_tail_and_old_queue() {
             if let Some(input) = self.input.take() {
                 assert!(self.screen.queue_input_for(None, || input.enqueue(b"NEW")));
             }
-            if self.received.lock().unwrap().len() >= 3 {
+            if self.received.lock().len() >= 3 {
                 self.screen.exited.store(true, Ordering::Release);
                 return Ok(0);
             }
@@ -463,21 +486,13 @@ fn short_write_then_immediate_reconnect_drops_tail_and_old_queue() {
         |_| {
             assert_eq!(pending.load(Ordering::Relaxed), 0);
             // At 50 baud even a single byte takes longer than the poll interval.
-            term.screen
-                .serial
-                .get()
-                .unwrap()
-                .state
-                .lock()
-                .unwrap()
-                .config
-                .baud = 50;
+            term.screen.serial.get().unwrap().state.lock().config.baud = 50;
             Ok(pair(false))
         },
         Duration::ZERO,
     );
-    assert_eq!(&*old.lock().unwrap(), b"O");
-    assert_eq!(&*new.lock().unwrap(), b"NEW");
+    assert_eq!(&*old.lock(), b"O");
+    assert_eq!(&*new.lock(), b"NEW");
     assert_eq!(pending.load(Ordering::Relaxed), 0);
 }
 
@@ -487,7 +502,7 @@ fn long_progress_rewrites_preserve_older_timestamps_and_every_log_record() {
     let log = term.serial_log().unwrap();
     let mut parser: crate::Processor = crate::Processor::default();
     let mut receive = |bytes: &[u8], ms: u64| {
-        parser.advance(&mut *term.screen.term.lock().unwrap(), bytes);
+        parser.advance(&mut *term.screen.term.lock(), bytes);
         log.receive_at(bytes, ms);
     };
     term.set_serial_timestamps(true);
@@ -533,7 +548,7 @@ fn receive_timestamps_follow_scroll_and_soft_wrap_without_changing_vt_or_selecti
     let link = t.screen.serial.get().unwrap();
     let mut parser: crate::Processor = crate::Processor::default();
     let mut feed = |data: &[u8], ms: u64| {
-        parser.advance(&mut *t.screen.term.lock().unwrap(), data);
+        parser.advance(&mut *t.screen.term.lock(), data);
         link.log.receive_at(data, ms);
     };
     feed(b"\x1b[31mboot", 101);
@@ -559,11 +574,7 @@ fn receive_timestamps_follow_scroll_and_soft_wrap_without_changing_vt_or_selecti
     );
     assert_eq!(crate::serial_timestamp(90_123_004), "[01:02:03.004]");
     feed(b"\r\none\r\ntwo\r\nthree\r\n", 505);
-    t.screen
-        .term
-        .lock()
-        .unwrap()
-        .scroll_display(crate::Scroll::Delta(2));
+    t.screen.term.lock().scroll_display(crate::Scroll::Delta(2));
     let back = t.snapshot();
     assert_eq!(
         &back.serial_timestamps[..4],
@@ -581,7 +592,7 @@ fn timestamps_skip_local_echo_and_account_for_carriage_return_rewrites() {
     t.set_serial_timestamps(true);
     let mut parser: crate::Processor = crate::Processor::default();
     let mut feed = |data: &[u8], stamp: u64| {
-        parser.advance(&mut *t.screen.term.lock().unwrap(), data);
+        parser.advance(&mut *t.screen.term.lock(), data);
         link.log.receive_at(data, stamp);
     };
     feed(b"header\r\n", 11);
@@ -695,15 +706,7 @@ fn read_failure_retries_same_port_keeps_grid_and_recording_and_resets_parsers() 
     let pending = term.input.pending.clone();
     let log = term.serial_log().unwrap();
     log.export(io::sink(), true, false, String::new()).unwrap();
-    screen
-        .serial
-        .get()
-        .unwrap()
-        .state
-        .lock()
-        .unwrap()
-        .config
-        .baud = 1_500_000;
+    screen.serial.get().unwrap().state.lock().config.baud = 1_500_000;
     let mut attempts = 0;
     supervise(
         &screen,
@@ -793,7 +796,7 @@ fn identical_echo_never_steals_rx_timestamp_even_when_scrolled_past() {
     let log = &t.screen.serial.get().unwrap().log;
     let mut parser: crate::Processor = crate::Processor::default();
     let mut receive = |bytes: &[u8], ms: u64| {
-        parser.advance(&mut *t.screen.term.lock().unwrap(), bytes);
+        parser.advance(&mut *t.screen.term.lock(), bytes);
         log.receive_at(bytes, ms);
     };
     let repeated = b"\x1b[32mfoo\x1b[0m\r\n";
@@ -813,11 +816,7 @@ fn identical_echo_never_steals_rx_timestamp_even_when_scrolled_past() {
         [Some(22), Some(33), None, None, None, Some(44)]
     );
     assert_eq!(log.since(0).lines.len(), 3);
-    t.screen
-        .term
-        .lock()
-        .unwrap()
-        .scroll_display(crate::Scroll::Delta(2));
+    t.screen.term.lock().scroll_display(crate::Scroll::Delta(2));
     let back = t.snapshot();
     assert_eq!(
         back.serial_timestamps,
@@ -828,11 +827,7 @@ fn identical_echo_never_steals_rx_timestamp_even_when_scrolled_past() {
 
     // An incoming line that shared a row with echo must not shift the
     // timestamp of an earlier incoming line with identical text.
-    t.screen
-        .term
-        .lock()
-        .unwrap()
-        .scroll_display(crate::Scroll::Bottom);
+    t.screen.term.lock().scroll_display(crate::Scroll::Bottom);
     receive(b"\r\nfoo\r\n", 55);
     echo(&t.screen, b"f");
     receive(b"foo\r\n", 66);
@@ -866,7 +861,7 @@ fn non_serial_terminal_supports_lazy_live_timestamps() {
     let log = t.session_log().expect("timestamp toggle enables log tap");
     let mut parser: crate::Processor = crate::Processor::default();
     let mut feed = |data: &[u8], ms: u64| {
-        parser.advance(&mut *t.screen.term.lock().unwrap(), data);
+        parser.advance(&mut *t.screen.term.lock(), data);
         log.receive_at(data, ms);
     };
     feed(b"hello ssh\r\n", 1001);

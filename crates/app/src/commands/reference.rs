@@ -258,72 +258,111 @@ fn resolved(
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RightPanel {
+    Sessions,
+    Shortcuts,
+}
+
 impl Workspace {
     pub(crate) fn toggle_shortcut_rail(&mut self, cx: &mut Context<Self>) {
         if self.prompt.is_none() && self.picker.is_none() && self.welcome.is_none() {
-            self.zen_restore = None;
-            self.shortcut_rail = !(self.shortcut_rail && self.right_expanded());
-            self.request_right(self.shortcut_rail || self.right_tools);
+            self.panels.zen_restore = None;
+            self.panels.shortcut_rail = !(self.panels.shortcut_rail && self.right_expanded());
+            self.request_right(self.panels.shortcut_rail || self.panels.right_tools);
             cx.notify();
         }
     }
 
-    /// A full-height layout sibling, never a mouse target above terminal text.
-    pub(crate) fn shortcut_tab(&self, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn set_right_panel(&mut self, panel: Option<RightPanel>, cx: &mut Context<Self>) {
+        if self.prompt.is_some() || self.picker.is_some() || self.welcome.is_some() {
+            return;
+        }
+        self.panels.zen_restore = None;
+        self.panels.right_tools = panel == Some(RightPanel::Sessions);
+        self.panels.shortcut_rail = panel == Some(RightPanel::Shortcuts);
+        self.request_right(panel.is_some());
+        cx.notify();
+    }
+
+    fn panel_tabs(&self, vertical: bool, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
+        div()
+            .flex()
+            .gap_1()
+            .when(vertical, |d| d.flex_col())
+            .children([RightPanel::Sessions, RightPanel::Shortcuts].map(|panel| {
+                let (id, name, icon) = match panel {
+                    RightPanel::Sessions => ("show-sessions", "会话", "terminal"),
+                    RightPanel::Shortcuts => ("show-shortcuts", "快捷键", "bolt"),
+                };
+                let selected =
+                    !vertical && (panel == RightPanel::Shortcuts) == self.panels.shortcut_rail;
+                div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(view::R_SM))
+                    .cursor_pointer()
+                    .text_color(rgb(if selected { p.primary } else { p.secondary }))
+                    .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                    .when(vertical, |d| {
+                        d.w_full()
+                            .flex_col()
+                            .gap_1()
+                            .py_2()
+                            .text_size(px(12.))
+                            .child(crate::icons::icon(
+                                icon,
+                                crate::icons::IconSize::Small,
+                                p.secondary,
+                            ))
+                            .children(name.chars().map(|c| c.to_string()))
+                    })
+                    .when(!vertical, |d| {
+                        d.h(px(28.))
+                            .px_1()
+                            .text_size(px(13.))
+                            .child(name)
+                            .when(selected, |d| d.bg(rgba(p.soft)))
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| s.set_right_panel(Some(panel), cx)))
+            }))
+    }
+
+    pub(crate) fn shortcut_tab(&self, width: f32, cx: &mut Context<Self>) -> Div {
         div()
             .w(px(width))
             .flex_none()
             .h_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(p.surface))
+            .bg(rgb(self.theme.palette().surface))
             .pt_1()
-            .child(
-                div()
-                    .id("show-shortcuts")
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_1()
-                    .py(px(8.))
-                    .text_size(px(12.))
-                    .text_color(rgb(p.secondary))
-                    .rounded(px(view::R_SM))
-                    .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
-                    .cursor_pointer()
-                    .child(crate::icons::icon(
-                        "bolt",
-                        crate::icons::IconSize::Small,
-                        p.secondary,
-                    ))
-                    .children(["快", "捷", "键"])
-                    .on_click(cx.listener(|s, _, _, cx| s.toggle_shortcut_rail(cx))),
-            )
+            .child(self.panel_tabs(true, cx))
     }
 
-    pub(crate) fn shortcut_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn right_header(&self, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
         div()
-            .id("show-shortcuts")
             .flex()
             .items_center()
-            .gap_1()
-            .px_1()
-            .py(px(2.))
-            .rounded(px(view::R_SM))
-            .text_size(px(12.))
-            .text_color(rgb(p.secondary))
-            .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
-            .cursor_pointer()
-            .child(crate::icons::icon(
-                "bolt",
-                crate::icons::IconSize::Small,
-                p.secondary,
-            ))
-            .child("快捷键")
-            .on_click(cx.listener(|s, _, _, cx| s.toggle_shortcut_rail(cx)))
+            .justify_between()
+            .flex_none()
+            .child(self.panel_tabs(false, cx))
+            .child(
+                div()
+                    .id("hide-right")
+                    .cursor_pointer()
+                    .rounded(px(view::R_SM))
+                    .px_1()
+                    .py_1()
+                    .text_size(px(13.))
+                    .text_color(rgb(p.secondary))
+                    .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                    .child("收起")
+                    .on_click(cx.listener(|s, _, _, cx| s.set_right_panel(None, cx))),
+            )
     }
 
     pub(crate) fn shortcut_reference(&self, width: f32, cx: &mut Context<Self>) -> Div {
@@ -354,7 +393,7 @@ impl Workspace {
             split: self.split.is_some(),
             managed: self.config_file.controls_theme(),
         };
-        let mut cache = self.shortcut_list.borrow_mut();
+        let mut cache = self.panels.shortcut_list.borrow_mut();
         if cache.as_ref().is_some_and(|entity| {
             let old = entity.read(cx);
             old.state != state || old.keys != self.keys
@@ -383,35 +422,7 @@ impl Workspace {
             .text_size(px(13.))
             .line_height(px(19.))
             .text_color(rgb(p.primary))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .flex_none()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("快捷键"),
-                    )
-                    .child(
-                        div()
-                            .id("hide-shortcuts")
-                            .cursor_pointer()
-                            .rounded(px(view::R_SM))
-                            .px_2()
-                            .py_1()
-                            .text_color(rgb(p.secondary))
-                            .hover(move |d| d.bg(rgb(p.hover)))
-                            .child(if self.right_tools {
-                                "返回会话"
-                            } else {
-                                "收起"
-                            })
-                            .on_click(cx.listener(|s, _, _, cx| s.toggle_shortcut_rail(cx))),
-                    ),
-            )
+            .child(self.right_header(cx))
             .child(list)
             .child(
                 div()
@@ -428,7 +439,7 @@ impl Workspace {
                     .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
                     .child("自定义快捷键")
                     .on_click(cx.listener(|s, _, w, cx| {
-                        if s.prompt.is_none() && s.picker.is_none() && s.operation.is_none() {
+                        if s.prompt.is_none() && s.picker.is_none() && s.jobs.operation.is_none() {
                             w.focus(&s.focus);
                             s.open_appearance(cx);
                             s.style_choice(appearance::Choice::Page(2), cx);

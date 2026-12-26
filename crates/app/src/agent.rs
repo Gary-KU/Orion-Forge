@@ -154,7 +154,7 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |s, cx| {
-                s.operation = None;
+                s.jobs.operation = None;
                 cx.notify();
                 if matches!(&origin, Search::Mounted(b) if !b.current(s)) {
                     s.status = STALE.into();

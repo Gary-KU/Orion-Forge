@@ -584,7 +584,7 @@ mod tests {
 
     #[test]
     fn only_distinct_in_project_ordered_locations() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let root = std::env::temp_dir().join("src");
         let file = root.join("中文 #%.rs");
         let uri = Url::from_file_path(&file).unwrap();
         let sibling = Url::from_file_path(root.with_file_name("src_other").join("a.rs")).unwrap();
@@ -615,7 +615,8 @@ mod tests {
 
     #[test]
     fn never_silently_truncate_locations() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dir = std::env::temp_dir();
+        let root = dir.as_path();
         let uri = Url::from_file_path(root.join("a.rs")).unwrap();
         let mut entries: Vec<_> = (0..101)
             .map(|row| {

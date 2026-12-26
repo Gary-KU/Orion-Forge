@@ -616,7 +616,9 @@ async fn run_session(
     output: &mut RemoteOutput,
     remote_input: RemoteInput,
 ) -> Result<(), String> {
-    let tcp = connect_tcp_happy_eyeballs(&cfg.hostname, cfg.port, cfg.connect_timeout).await?;
+    use crate::diagnostics::{Operation, Timer};
+    let tcp = Timer::start(Operation::SshConnect)
+        .result(connect_tcp_happy_eyeballs(&cfg.hostname, cfg.port, cfg.connect_timeout).await)?;
 
     let mut preferred = russh::Preferred::default();
     if !cfg.compression {
@@ -653,14 +655,18 @@ async fn run_session(
         .ok_or_else(|| "服务端未提供主机公钥".to_owned())?;
 
     let shared_input = Arc::new(Mutex::new(Some(remote_input)));
-    if let Err(err) = check_and_confirm_host_key(&cfg, &presented, output, &shared_input).await {
+    if let Err(err) = Timer::start(Operation::HostVerification)
+        .result(check_and_confirm_host_key(&cfg, &presented, output, &shared_input).await)
+    {
         let _ = handle
             .disconnect(Disconnect::HostKeyNotVerifiable, "host key rejected", "en")
             .await;
         return Err(err);
     }
 
-    if let Err(err) = authenticate_session(&cfg, &mut handle, output, &shared_input).await {
+    if let Err(err) = Timer::start(Operation::Authentication)
+        .result(authenticate_session(&cfg, &mut handle, output, &shared_input).await)
+    {
         let _ = handle
             .disconnect(Disconnect::ByApplication, "auth failed", "en")
             .await;

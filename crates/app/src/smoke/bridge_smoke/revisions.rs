@@ -64,7 +64,7 @@ pub(super) async fn run(
                 .any(|e| e.name == NAME && e.size == review.edited.as_ref().unwrap().len() as u64)
         );
         s.open_entry(&before, 0, cx);
-        assert!(s.operation.is_none());
+        assert!(s.jobs.operation.is_none());
         // A different desk on the same alias must not receive the update.
         s.tabs[0].desk_mut().unwrap().folder = Some(before.clone());
         s.select(0);
@@ -101,7 +101,7 @@ pub(super) async fn run(
         assert_eq!(folder.entries.len(), before.entries.len() + 2);
         assert!(folder.entries.iter().any(|e| e.name == NAME));
         assert!(folder.entries.iter().any(|e| e.name == EXTRA));
-        assert_eq!(s.file_worker.connections(), 1);
+        assert_eq!(s.jobs.file_worker.connections(), 1);
         s.act(Action::Close, cx);
         s.select(1);
     })

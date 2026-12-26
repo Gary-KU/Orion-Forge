@@ -77,6 +77,7 @@ pub(crate) enum Command {
     Website,
     Email,
     CopyMail,
+    Diagnostics,
     Issue,
 }
 #[derive(Default)]
@@ -135,6 +136,44 @@ fn check(cli: bool) -> Result<Option<Release>, String> {
         updates::check()
     }
 }
+fn export_diagnostics(path: &std::path::Path) -> Result<(), String> {
+    use std::io::Write;
+    let path = serial_log::output::local_path(path)?;
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+    {
+        return Err("请使用 .json 文件名".into());
+    }
+    layout::inspect(path, true, true)?;
+    let parent = path.parent().ok_or("请选择本地目录")?;
+    let report = forge_remote::diagnostics::snapshot().map_err(|_| "诊断生成失败")?;
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|_| "无法创建诊断文件")?;
+    file.write_all(&report)
+        .and_then(|_| file.as_file().sync_all())
+        .map_err(|_| "无法写入诊断文件")?;
+    file.persist_noclobber(path)
+        .map_err(|_| "请使用新的文件名并检查目录权限")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::{export_diagnostics, fs};
+    #[test]
+    fn export_only_creates_new_local_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.json");
+        export_diagnostics(&path).unwrap();
+        let saved = fs::read(&path).unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(report["schema"], 1);
+        assert!(report["events"].is_array());
+        assert!(export_diagnostics(&path).is_err());
+        assert_eq!(saved, fs::read(&path).unwrap());
+        assert!(export_diagnostics(&dir.path().join("other.exe")).is_err());
+    }
+}
 fn download(
     release: &Release,
     cli: bool,
@@ -174,6 +213,32 @@ impl Workspace {
             Command::Cli => self.appearance.updates.cli ^= true,
             Command::Email => cx.open_url(&email()),
             Command::Issue => cx.open_url(ISSUES),
+            Command::Diagnostics => {
+                let chosen = cx.prompt_for_new_path(&self.cwd, Some("ForgeTerm-diagnostics.json"));
+                cx.spawn(async move |this, cx| {
+                    let result = match chosen.await {
+                        Ok(Ok(Some(path))) => {
+                            cx.background_executor()
+                                .spawn(async move { export_diagnostics(&path) })
+                                .await
+                        }
+                        Ok(Ok(None)) => return,
+                        _ => Err("无法选择诊断文件".into()),
+                    };
+                    let _ = this.update(cx, |s, cx| {
+                        let message = result
+                            .err()
+                            .unwrap_or_else(|| "脱敏诊断已保存到本地".into());
+                        if s.appearance_open() {
+                            s.appearance.notice = message;
+                        } else {
+                            s.status = message;
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
             Command::CopyMail => {
                 cx.write_to_clipboard(ClipboardItem::new_string(MAIL.into()));
                 self.appearance.notice = "反馈邮箱已复制".into();
@@ -290,9 +355,9 @@ impl Workspace {
             return;
         };
         if self.tabs.iter().any(|t| t.dirty() || t.writing_log())
-            || self.transfers.pending() != 0
-            || self.copying
-            || self.preparing_upload
+            || self.jobs.transfers.pending() != 0
+            || self.jobs.copying
+            || self.jobs.preparing_upload
         {
             self.support.message = "请先完成保存、日志写入与文件传输".into();
             return;

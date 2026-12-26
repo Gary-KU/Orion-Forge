@@ -122,7 +122,7 @@ impl Workspace {
         if self.config_file.pending.is_none() || self.appearance_open() || self.appearance.saving {
             return;
         }
-        if self.saving_theme {
+        if self.jobs.saving_theme {
             // The standalone theme shortcut coalesces writes by observing
             // self.theme. Let that transaction finish before changing it.
             cx.spawn(async move |this, cx| {
@@ -141,7 +141,7 @@ impl Workspace {
         }
         if prefs != self.prefs {
             self.prefs = prefs;
-            self.reveal_layout = true;
+            self.layout.reveal_layout = true;
         }
         if self.config_file.error.is_none() && self.status.starts_with(FILE) {
             self.status.clear();

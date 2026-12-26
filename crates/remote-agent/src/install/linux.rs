@@ -297,27 +297,29 @@ fn test_version(tree: &File, m: &Manifest) -> Result<()> {
     } else {
         None
     };
-    let mut child = command
-        .arg(if java { "-version" } else { "--version" })
-        .env_clear()
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            if e.raw_os_error() == Some(8) {
-                Fault::Arch
-            } else {
-                Fault::Version
-            }
-        })?;
+    let mut child = forge_tools::process::ChildGuard::new(
+        command
+            .arg(if java { "-version" } else { "--version" })
+            .env_clear()
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| {
+                if e.raw_os_error() == Some(8) {
+                    Fault::Arch
+                } else {
+                    Fault::Version
+                }
+            })?,
+    );
     // Bound each output stream. A full pipe cannot stall the parent.
     let deadline = Instant::now() + Duration::from_secs(8);
     let (tx, rx) = mpsc::sync_channel(2);
     let streams: [Box<dyn Read + Send>; 2] = [
-        Box::new(child.stdout.take().unwrap()),
-        Box::new(child.stderr.take().unwrap()),
+        Box::new(child.take_stdout().ok_or(Fault::Version)?),
+        Box::new(child.take_stderr().ok_or(Fault::Version)?),
     ];
     for stream in streams {
         let tx = tx.clone();
@@ -329,23 +331,14 @@ fn test_version(tree: &File, m: &Manifest) -> Result<()> {
             })
             .is_err()
         {
-            let _ = child.kill();
-            let _ = child.wait();
             return Err(Fault::Version);
         }
     }
     drop(tx);
-    let ok = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Fault::Timeout);
-            }
-        }
-    };
+    let ok = child
+        .wait_until(deadline)
+        .map_err(|_| Fault::Timeout)?
+        .success();
     let mut output = String::new();
     for _ in 0..2 {
         let bytes = rx

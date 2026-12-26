@@ -268,7 +268,7 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |s, cx| {
-                s.operation = None;
+                s.jobs.operation = None;
                 s.status.clear();
                 if let Some(program) = program {
                     s.confirm_debug(target, adapter, program, cx);
@@ -301,7 +301,7 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |s, cx| {
-                s.operation = None;
+                s.jobs.operation = None;
                 match result {
                     Ok(launch) if s.valid_debug_target(&target) => {
                         s.status = "请核对程序路径，默认取消".into();

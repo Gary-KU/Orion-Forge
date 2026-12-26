@@ -216,7 +216,9 @@ pub(super) async fn run(
             local(s, bash);
             // Copy, paste, find output, clear. Verify the target before dispatch.
             for k in ["down", "down", "down", "enter"] {
-                if k == "enter" { assert!(s.clear_menu_selected()); }
+                if k == "enter" {
+                    assert!(s.clear_menu_selected());
+                }
                 assert!(s.hub_open());
                 key(s, w, cx, k);
             }

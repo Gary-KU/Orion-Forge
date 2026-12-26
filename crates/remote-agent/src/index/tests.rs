@@ -151,7 +151,8 @@ fn git_rpc_rejects_options_tools_legacy_version_and_traversal_before_execution()
         assert_eq!(
             Server::default()
                 .run(r, || panic!("should not reach Git"))
-                .unwrap_err(),
+                .unwrap_err()
+                .message,
             INVALID
         );
     };
@@ -233,11 +234,15 @@ fn language_matrix_gates_process_launch_and_falls_back() {
         assert_eq!(preferred(f), Ctags);
     }
     assert_eq!(
-        semantic_tools(Clangd, false, true, |_| panic!()).unwrap_err(),
-        DATABASE
+        semantic_tools(Clangd, false, true, |_| panic!())
+            .unwrap_err()
+            .code,
+        ErrorCode::DatabaseMissing
     );
     assert_eq!(
-        semantic_tools(Jdtls, true, false, |_| panic!()).unwrap_err(),
+        semantic_tools(Jdtls, true, false, |_| panic!())
+            .unwrap_err()
+            .message,
         JAVA_PROJECT
     );
 }
@@ -292,6 +297,7 @@ fn picker_only_accepts_bounded_relative_source_locations() {
     let query = Action::Outline("drivers/usb.c".into());
     let reply = |src, path: &str, line, n| {
         ResultSet::Matches(Matches {
+            fallback: None,
             source: src,
             note: String::new(),
             items: vec![
@@ -461,6 +467,7 @@ fn alternating_git_and_index_queries_preserve_both_warm_pipes() {
                 let result = match req.action {
                     Action::Git(Query::Log { .. }) => Ok(ResultSet::Git(Reply::Log(vec![]))),
                     Action::Fuzzy(_) => Ok(ResultSet::Matches(Matches {
+                        fallback: None,
                         source: Provider::Ctags,
                         note: String::new(),
                         items: vec![],
@@ -468,6 +475,7 @@ fn alternating_git_and_index_queries_preserve_both_warm_pipes() {
                     _ => Err("unexpected helper action".into()),
                 };
                 let resp = Response {
+                    code: None,
                     version: VERSION,
                     id: req.id,
                     result,
@@ -542,4 +550,58 @@ fn alternating_git_and_index_queries_preserve_both_warm_pipes() {
         )
         .unwrap();
     assert_eq!(spawns.get(), 3);
+}
+
+#[test]
+fn recovery_depends_on_wire_code_and_not_localized_diagnostics() {
+    for code in [
+        ErrorCode::DatabaseMissing,
+        ErrorCode::DatabaseInvalid,
+        ErrorCode::CompileEntryMissing,
+    ] {
+        for text in [DATABASE, "text changed", "No such entry"] {
+            let response = Response::from_result(7, Err(IndexError::new(code, text)));
+            let raw = serde_json::to_vec(&response).unwrap();
+            let reply = serde_json::from_slice::<Response>(&raw)
+                .unwrap()
+                .into_result()
+                .unwrap_err();
+            assert_eq!(reply.code, code);
+            assert_eq!(reply.message, text);
+        }
+    }
+    let mut old = serde_json::json!({"version":VERSION,"id":7,"result":{"Err":DATABASE}});
+    for unknown in [false, true] {
+        if unknown {
+            old["code"] = "future_error".into();
+        }
+        let error = serde_json::from_value::<Response>(old.clone())
+            .unwrap()
+            .into_result()
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Other);
+        assert_eq!(error.message, DATABASE);
+    }
+}
+
+#[test]
+fn fallback_code_survives_a_successful_ctags_reply() {
+    let hits = Matches {
+        source: Provider::Ctags,
+        note: "diagnostic".into(),
+        items: vec![],
+        fallback: Some(ErrorCode::CompileEntryMissing),
+    };
+    let mut value = serde_json::to_value(hits).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Matches>(value.clone())
+            .unwrap()
+            .fallback,
+        Some(ErrorCode::CompileEntryMissing)
+    );
+    value.as_object_mut().unwrap().remove("fallback");
+    assert_eq!(
+        serde_json::from_value::<Matches>(value).unwrap().fallback,
+        None
+    );
 }

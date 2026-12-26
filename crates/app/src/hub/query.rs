@@ -43,7 +43,7 @@ impl Workspace {
     }
 
     pub(super) fn search_action(&mut self, action: SearchAction, cx: &mut Context<Self>) {
-        if !self.marked.is_empty() {
+        if !self.interaction.marked.is_empty() {
             return;
         }
         let Some(p) = &self.prompt else { return };

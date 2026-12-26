@@ -2,14 +2,14 @@
 //! ends. Advertise only a configured RFC 1091 terminal type when requested.
 //! Reject BINARY, NAWS, LINEMODE and all other options.
 //! Do not locally echo user input, which may include an unmasked password.
-use super::{Input, Screen, Size, Terminal};
+use super::{Input, Mutex, Screen, Size, Terminal};
 use std::{
     io::{self, Read, Write},
     net::{IpAddr, Shutdown, TcpStream, ToSocketAddrs},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
-        mpsc::{RecvTimeoutError, sync_channel},
+        mpsc::sync_channel,
     },
     thread,
     time::{Duration, Instant},
@@ -188,7 +188,7 @@ impl Read for Reader<'_> {
             }
             let visible = self.decoder.filter(&mut buf[..n], &mut replies);
             if !replies.is_empty() {
-                self.writer.lock().unwrap().write_all(&replies)?;
+                self.writer.lock().write_all(&replies)?;
                 replies.clear();
             }
             if visible != 0 {
@@ -303,6 +303,7 @@ pub(super) fn open(
     };
 
     let incoming = screen.clone();
+    let wake_writer = terminal.input.sender.clone();
     let replies = writer.clone();
     thread::Builder::new()
         .name("telnet-read".into())
@@ -320,6 +321,9 @@ pub(super) fn open(
                 },
                 false,
             );
+            // read() published exited. Wake an idle writer even if the
+            // disconnected tab stays open. A full channel already wakes it.
+            let _ = wake_writer.try_send(Vec::new());
             let _ = socket.shutdown(Shutdown::Both);
         })
         .map_err(|e| e.to_string())?;
@@ -327,14 +331,13 @@ pub(super) fn open(
         .name("telnet-write".into())
         .spawn(move || {
             while !screen.exited.load(Ordering::Acquire) {
-                let data = match rx.recv_timeout(Duration::from_millis(100)) {
-                    Ok(data) => data,
-                    Err(RecvTimeoutError::Timeout) => continue,
-                    Err(RecvTimeoutError::Disconnected) => break,
-                };
+                let Ok(data) = rx.recv() else { break };
                 pending.fetch_sub(data.len(), Ordering::Relaxed);
+                if screen.exited.load(Ordering::Acquire) {
+                    break;
+                }
                 let encoded = encode(&data);
-                if writer.lock().unwrap().write_all(&encoded).is_err() {
+                if writer.lock().write_all(&encoded).is_err() {
                     screen.write_failed();
                     let _ = screen.socket.as_ref().unwrap().shutdown(Shutdown::Both);
                     break;

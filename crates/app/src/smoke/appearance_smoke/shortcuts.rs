@@ -24,7 +24,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     draw(window, cx);
     let (active, grid) = view
         .update(cx, |s, cx| {
-            assert!(s.shortcut_rail && !s.right_tools && s.right_expanded());
+            assert!(s.panels.shortcut_rail && !s.panels.right_tools && s.right_expanded());
             assert!(matches!(s.tabs[s.active].content, Content::Shell(_)));
             s.toggle_shortcut_rail(cx);
             (s.active, s.grid)
@@ -38,31 +38,33 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     .unwrap();
     draw(window, cx);
     view.update(cx, |s, _| {
-        assert!(s.right_expanded() && s.shortcut_rail && s.grid.0 == grid.0);
+        assert!(s.right_expanded() && s.panels.shortcut_rail && s.grid.0 == grid.0);
         // Existing three-column users start on session tools.
-        s.right_tools = true;
-        s.shortcut_rail = false;
+        s.panels.right_tools = true;
+        s.panels.shortcut_rail = false;
     })
     .unwrap();
     draw(window, cx);
     for shortcuts in [true, false] {
         view.update(cx, |s, cx| {
             s.toggle_shortcut_rail(cx);
-            assert!(s.right_expanded() && s.right_tools && s.shortcut_rail == shortcuts);
+            assert!(
+                s.right_expanded() && s.panels.right_tools && s.panels.shortcut_rail == shortcuts
+            );
         })
         .unwrap();
         draw(window, cx);
     }
     view.update(cx, |s, _| {
-        s.right_tools = false;
-        s.shortcut_rail = true;
+        s.panels.right_tools = false;
+        s.panels.shortcut_rail = true;
     })
     .unwrap();
     resize(window, size(px(730.), initial.height), cx).await;
     let left = view
         .update(cx, |s, cx| {
-            assert!(!s.right_expanded() && s.shortcut_rail);
-            assert!(s.grid.0 > 30 && !s.sidebar_hidden);
+            assert!(!s.right_expanded() && s.panels.shortcut_rail);
+            assert!(s.grid.0 > 30 && !s.panels.sidebar_hidden);
             s.toggle_shortcut_rail(cx);
             s.rail_width()
         })
@@ -76,13 +78,13 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     .unwrap();
     draw(window, cx);
     view.update(cx, |s, _| {
-        assert!(!s.right_expanded() && !s.sidebar_hidden);
+        assert!(!s.right_expanded() && !s.panels.sidebar_hidden);
         assert_eq!(s.rail_width(), left);
     })
     .unwrap();
     resize(window, initial, cx).await;
     view.update(cx, |s, _| {
-        assert!(s.shortcut_rail && s.right_expanded());
+        assert!(s.panels.shortcut_rail && s.right_expanded());
         assert_eq!(s.active, active);
         assert!(s.prompt.is_none() && s.picker.is_none());
     })

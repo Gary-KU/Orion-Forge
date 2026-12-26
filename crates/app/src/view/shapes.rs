@@ -74,6 +74,7 @@ impl Cache {
         let set = &mut self.sets[hasher.finish() as usize % SETS];
         self.lookups += 1;
         let mut victim = 0;
+        let mut hit = false;
         let mut oldest = u64::MAX;
         for (i, slot) in set.iter().enumerate() {
             let Some(e) = slot else {
@@ -81,29 +82,36 @@ impl Cache {
                 break;
             };
             if e.fg == fg && e.face == face && e.line.text.as_ref() == text {
-                self.hits += 1;
-                let entry = set[i].as_mut().unwrap();
-                entry.used = self.lookups;
-                return &entry.line;
+                victim = i;
+                hit = true;
+                break;
             }
             if e.used < oldest {
                 victim = i;
                 oldest = e.used;
             }
         }
-        let entry = Entry {
-            line: shape(),
-            face,
-            fg,
-            used: self.lookups,
-        };
         let slot = &mut set[victim];
-        if let Some(old) = slot {
-            **old = entry;
-        } else {
-            *slot = Some(Box::new(entry));
-        }
-        &slot.as_ref().unwrap().line
+        let entry = match slot {
+            Some(entry) => {
+                if hit {
+                    self.hits += 1;
+                } else {
+                    entry.line = shape();
+                    entry.face = face;
+                    entry.fg = fg;
+                }
+                entry.used = self.lookups;
+                entry
+            }
+            None => slot.insert(Box::new(Entry {
+                line: shape(),
+                face,
+                fg,
+                used: self.lookups,
+            })),
+        };
+        &entry.line
     }
 
     pub(super) fn paint_text(
@@ -231,6 +239,17 @@ mod tests {
         cache.begin(1.5);
         sample(&mut cache, "编译", f, 0xabcdef);
         assert_eq!(cache.stats(), (18, 9));
+    }
+
+    #[test]
+    fn cached_line_skips_shaping() {
+        let mut cache = Cache::default();
+        cache.begin(1.);
+        sample(&mut cache, "status", Face::default(), 42);
+        let line = cache.resolve("status", Face::default(), 42, || {
+            panic!("a cache hit must not shape the same span again")
+        });
+        assert_eq!(line.text.as_ref(), "status");
     }
 
     #[test]

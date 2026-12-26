@@ -111,7 +111,7 @@ impl Workspace {
                 (0, "u", "上传 U"),
                 (1, "r", "刷新 R"),
                 (2, "n", "新建 N"),
-                (3, "s", self.file_worker.sort_label()),
+                (3, "s", self.jobs.file_worker.sort_label()),
                 (5, "f", "远程搜索 F"),
                 (4, "d", "断开 D"),
             ] {
@@ -215,7 +215,7 @@ impl Workspace {
             .flex()
             .justify_center()
             .items_start()
-            .pt(px((top - self.motion.overlay_y().round()).max(0.)))
+            .pt(px((top - self.paint.motion.overlay_y().round()).max(0.)))
             .occlude()
             .bg(rgba((self.theme.palette().canvas << 8) | 0x62))
             .child(panel.w(px(overlay_width(room))))
@@ -230,11 +230,11 @@ impl Workspace {
         let skin = self.theme.palette();
         let focus = self.focus.clone();
         let entity = cx.entity();
-        let empty = p.value.is_empty() && self.marked.is_empty();
+        let empty = p.value.is_empty() && self.interaction.marked.is_empty();
         let text = if empty {
             hint.to_owned()
         } else {
-            format!("{}{}", p.value, self.marked)
+            format!("{}{}", p.value, self.interaction.marked)
         };
         let field = canvas(
             |_, _, _| (),
@@ -265,7 +265,7 @@ impl Workspace {
                 let origin = point(if empty { x + px(3.) } else { x }, bounds.top());
                 let _ = line.paint(origin, px(H), window, cx);
                 window.paint_quad(fill(caret, rgb(skin.accent)));
-                entity.update(cx, |s, _| s.ime = caret);
+                entity.update(cx, |s, _| s.interaction.ime = caret);
                 window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
             },
         )
@@ -616,7 +616,11 @@ impl Workspace {
             .text_size(px(15.))
             .line_height(px(21.))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(crate::icons::icon(glyph, crate::icons::IconSize::Control, skin.accent))
+            .child(crate::icons::icon(
+                glyph,
+                crate::icons::IconSize::Control,
+                skin.accent,
+            ))
             .child(div().flex_1().min_w_0().child(label));
         let body = div()
             .flex()

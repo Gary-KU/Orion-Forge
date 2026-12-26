@@ -41,7 +41,7 @@ impl Screen {
             }
             let signal = self.observe(&mut observer, bytes);
             {
-                let mut term = self.term.lock().unwrap();
+                let mut term = self.term.lock();
                 if let Some(at) = received {
                     self.timing.received(at);
                 }
@@ -49,7 +49,7 @@ impl Screen {
             }
             self.mark_output(signal);
         };
-        parser.stop_sync(&mut *self.term.lock().unwrap());
+        parser.stop_sync(&mut *self.term.lock());
         if failed && !self.exited.load(Ordering::Acquire) {
             self.errors.fetch_or(READ_FAILED, Ordering::Release);
         }
@@ -90,7 +90,7 @@ mod tests {
         }
         impl Read for Probe {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                assert!(self.screen.term.try_lock().is_ok());
+                assert!(self.screen.term.try_lock().is_some());
                 assert_eq!(buf.len(), 128 * 1024);
                 let address = buf.as_ptr() as usize;
                 assert_eq!(*self.address.get_or_insert(address), address);
@@ -116,7 +116,7 @@ mod tests {
         });
         assert!(screen.dirty.load(Ordering::Acquire));
         assert!(wake.is_empty());
-        let frame = Frame::capture(&screen.term.lock().unwrap(), true);
+        let frame = Frame::capture(&screen.term.lock(), true);
         assert_eq!(frame.selected_text((0, 0), (3, 16)), "a".repeat(256));
     }
 
@@ -196,19 +196,11 @@ mod tests {
             assert_eq!(rx.try_recv().unwrap().code, 127);
             assert_eq!(rx.try_recv().unwrap().code, 0);
             assert!(rx.is_empty());
-            let open = screen
-                .shell
-                .get()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .open
-                .take()
-                .unwrap();
+            let open = screen.shell.get().unwrap().lock().open.take().unwrap();
             assert_eq!(open.path, "/src/a.c");
             assert_eq!(replies.try_recv().unwrap(), b"\x1b[1;9R");
             assert!(replies.try_recv().is_err());
-            let frame = Frame::capture(&screen.term.lock().unwrap(), true);
+            let frame = Frame::capture(&screen.term.lock(), true);
             assert_eq!(frame.selected_text((0, 0), (0, 8)), "中🙂 END");
             let records = log.since(0);
             assert!(records.ended);

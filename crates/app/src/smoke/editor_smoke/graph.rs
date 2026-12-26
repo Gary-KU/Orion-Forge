@@ -101,10 +101,25 @@ pub(super) async fn run(
     })
     .await;
     view.update(cx, |s, cx| {
-        if !s.shortcut_rail || !s.right_expanded() {
+        use crate::commands::RightPanel::*;
+        let active = s.active;
+        for panel in [Sessions, Shortcuts, Sessions] {
+            s.set_right_panel(Some(panel), cx);
+            assert!(s.right_expanded());
+            assert_eq!(s.panels.right_tools, panel == Sessions);
+            assert_eq!(s.panels.shortcut_rail, panel == Shortcuts);
+            s.set_right_panel(None, cx);
+            assert!(!s.right_expanded());
+            s.set_right_panel(Some(panel), cx);
+            assert!(s.right_expanded() && s.active == active);
+            assert_eq!(s.panels.right_tools, panel == Sessions);
+            assert_eq!(s.panels.shortcut_rail, panel == Shortcuts);
+        }
+        eprintln!("right_panel: collapse_restore=true active_preserved=true");
+        if !s.panels.shortcut_rail || !s.right_expanded() {
             s.toggle_shortcut_rail(cx);
         }
-        assert!(s.shortcut_rail && s.right_expanded());
+        assert!(s.panels.shortcut_rail && s.right_expanded());
         let r = s.active_git().unwrap();
         let m = r.model.borrow();
         assert_eq!(m.file.as_deref(), Some("README.md"));

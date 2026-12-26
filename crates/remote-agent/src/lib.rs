@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod capture;
 pub mod git;
 pub mod index;
 pub mod install;
@@ -196,7 +197,8 @@ pub fn search_project(
         dir: dir.into(),
         query: query.into(),
     };
-    match index::Client::default().request(project, &Default::default(), action, cancelled) {
+    match index::Client::default().request_detailed(project, &Default::default(), action, cancelled)
+    {
         Ok(index::ResultSet::TextSearch(report))
             if report
                 .hits
@@ -205,10 +207,10 @@ pub fn search_project(
         {
             Ok(report)
         }
-        Err(e) if e.starts_with("索引代理不可用") => {
+        Err(e) if e.code == index::ErrorCode::AgentUnavailable => {
             Err("挂载目录搜索需要新版代理，请按 Ctrl+Shift+I 检查配套代理和连接".into())
         }
-        Err(e) => Err(e),
+        Err(e) => Err(e.message),
         _ => Err(INVALID.into()),
     }
 }

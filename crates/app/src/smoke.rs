@@ -406,7 +406,7 @@ async fn navigation(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut 
     Timer::after(Duration::from_millis(75)).await;
     let cancelled = view
         .update(cx, |s, _| {
-            s.picker.is_none() && s.active == 0 && s.operation.is_none()
+            s.picker.is_none() && s.active == 0 && s.jobs.operation.is_none()
         })
         .unwrap_or(false);
     eprintln!(
@@ -451,7 +451,7 @@ async fn css(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncAp
     for _ in 0..400 {
         Timer::after(Duration::from_millis(25)).await;
         if view
-            .update(cx, |s, _| s.operation.is_none())
+            .update(cx, |s, _| s.jobs.operation.is_none())
             .unwrap_or(true)
         {
             break;
@@ -523,7 +523,7 @@ async fn css(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncAp
     for _ in 0..400 {
         Timer::after(Duration::from_millis(25)).await;
         if view
-            .update(cx, |s, _| s.operation.is_none())
+            .update(cx, |s, _| s.jobs.operation.is_none())
             .unwrap_or(true)
         {
             break;
@@ -570,7 +570,7 @@ async fn remote_workflow(window: AnyWindowHandle, view: &Entity<Workspace>, cx: 
         assert_eq!(s.active, 1);
         s.insert("x");
         s.act(Action::Save, cx);
-        assert!(s.prompt.is_none() && s.tabs[s.active].dirty() && s.transfers.pending() == 0);
+        assert!(s.prompt.is_none() && s.tabs[s.active].dirty() && s.jobs.transfers.pending() == 0);
         s.act(Action::ReviewRemote, cx);
     })
     .unwrap();
@@ -596,7 +596,7 @@ async fn remote_workflow(window: AnyWindowHandle, view: &Entity<Workspace>, cx: 
     for _ in 0..150 {
         Timer::after(Duration::from_millis(10)).await;
         if view
-            .update(cx, |s, _| s.transfers.pending() == 0)
+            .update(cx, |s, _| s.jobs.transfers.pending() == 0)
             .unwrap_or(true)
         {
             break;
@@ -641,10 +641,10 @@ async fn settle(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut Asyn
         draw(window, cx);
         if view
             .update(cx, |s, _| {
-                !s.saving_layout
-                    && s.operation.is_none()
+                !s.layout.saving_layout
+                    && s.jobs.operation.is_none()
                     && !s.project.tree_busy()
-                    && s.syntax_jobs == 0
+                    && s.jobs.syntax_jobs == 0
             })
             .unwrap_or(false)
         {

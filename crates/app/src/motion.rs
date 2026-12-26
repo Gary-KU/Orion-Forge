@@ -387,7 +387,7 @@ impl Workspace {
     pub(crate) fn slide_frame(&mut self, room: f32, window: &Window) -> (f32, bool) {
         let count = self.tabs.len();
         let now = Instant::now();
-        if let Some(counter) = &mut self.motion.paints {
+        if let Some(counter) = &mut self.paint.motion.paints {
             *counter += 1;
         }
         if self.prefs.rich_motion && !self.prefs.reduce_motion && self.welcome.is_none() {
@@ -396,27 +396,30 @@ impl Workspace {
                 .prompt
                 .as_ref()
                 .filter(|p| {
-                    self.marked.is_empty()
+                    self.interaction.marked.is_empty()
                         && matches!(
                             p.mode,
                             Mode::Search | Mode::Quick(_) | Mode::Switch(_) | Mode::FilterProfiles
                         )
                 })
                 .map(|p| std::mem::discriminant(&p.mode));
-            let old = self.motion.last_view;
+            let old = self.paint.motion.last_view;
             let selected =
                 count != 0 && old.is_some_and(|(i, n, ..)| self.active != i || count != n);
-            let moved =
-                self.sidebar_hidden || old.is_some_and(|(_, _, page, _)| page != self.section);
-            self.motion.details.enabled = true;
-            self.motion.details.update(now, dialog, selected, moved);
-        } else if self.motion.rich() {
-            self.motion.details = Details::default();
+            let moved = self.panels.sidebar_hidden
+                || old.is_some_and(|(_, _, page, _)| page != self.panels.section);
+            self.paint.motion.details.enabled = true;
+            self.paint
+                .motion
+                .details
+                .update(now, dialog, selected, moved);
+        } else if self.paint.motion.rich() {
+            self.paint.motion.details = Details::default();
         }
         let height = f32::from(window.viewport_size().height);
-        let resized = std::mem::replace(&mut self.motion.viewport_height, height) != height;
-        if self.sidebar_hidden {
-            for spring in [&mut self.motion.section, &mut self.motion.list] {
+        let resized = std::mem::replace(&mut self.paint.motion.viewport_height, height) != height;
+        if self.panels.sidebar_hidden {
+            for spring in [&mut self.paint.motion.section, &mut self.paint.motion.list] {
                 spring.value = spring.target;
                 spring.velocity = 0.;
             }
@@ -424,18 +427,19 @@ impl Workspace {
         // Remote only exists when a desk is available. Target visible rows,
         // not enum discriminants, so opening a desk cannot shift the marker.
         let target = self.activity_target();
-        self.motion.activity.point_to(target);
-        if self.motion.last_view.is_none() || self.sidebar_hidden {
-            self.motion.activity.limit_lag(0.);
+        self.paint.motion.activity.point_to(target);
+        if self.paint.motion.last_view.is_none() || self.panels.sidebar_hidden {
+            self.paint.motion.activity.limit_lag(0.);
         }
-        let groups = &self.tab_names.groups;
+        let groups = &self.paint.tab_names.groups;
         let mut strip = Strip::new(room, groups.count(count));
         strip.slot = Some(groups.slot(self.active));
         let animate = self
+            .paint
             .motion
-            .step(now, self.active, count, self.section, strip);
+            .step(now, self.active, count, self.panels.section, strip);
         if self.prefs.reduce_motion && animate {
-            let m = &mut self.motion;
+            let m = &mut self.paint.motion;
             for v in [
                 &mut m.activity,
                 &mut m.pane,
@@ -454,8 +458,8 @@ impl Workspace {
                 .set_offset(gpui::point(px(0.), px(-m.list.value.round())));
             m.previous = None;
         }
-        let again = (self.motion.animating() && !self.prefs.reduce_motion) || resized;
-        (self.motion.pane(), again)
+        let again = (self.paint.motion.animating() && !self.prefs.reduce_motion) || resized;
+        (self.paint.motion.pane(), again)
     }
 }
 

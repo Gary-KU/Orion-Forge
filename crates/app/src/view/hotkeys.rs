@@ -84,7 +84,7 @@ impl Workspace {
             .gap_2()
             .h(px(field_height));
         let can_clear = !prompt.value.is_empty()
-            || (!self.appearance.search_focused && !self.marked.is_empty());
+            || (!self.appearance.search_focused && !self.interaction.marked.is_empty());
         if let Some(&(name, _)) = current.and_then(|i| COMMANDS.get(i)) {
             toolbar
                 .child(
@@ -166,7 +166,11 @@ impl Workspace {
                                 .h_full()
                                 .flex()
                                 .items_center()
-                                .child(icon("search", crate::icons::IconSize::Control, p.secondary)),
+                                .child(icon(
+                                    "search",
+                                    crate::icons::IconSize::Control,
+                                    p.secondary,
+                                )),
                         )
                         .when(can_clear, |d| {
                             d.child(
@@ -181,13 +185,17 @@ impl Workspace {
                                     .flex()
                                     .justify_center()
                                     .items_center()
-                                    .child(icon("close", crate::icons::IconSize::Small, p.secondary))
+                                    .child(icon(
+                                        "close",
+                                        crate::icons::IconSize::Small,
+                                        p.secondary,
+                                    ))
                                     .on_click(cx.listener(|s, _, window, cx| {
                                         if s.appearance_open()
                                             && let Some(prompt) = &mut s.prompt
                                         {
                                             prompt.value.clear();
-                                            s.marked.clear();
+                                            s.interaction.marked.clear();
                                             s.appearance.error.clear();
                                             window.focus(&s.focus);
                                             cx.notify();
@@ -326,7 +334,7 @@ impl Workspace {
             .on_click(cx.listener(move |s, _, window, cx| {
                 if s.appearance_open() {
                     window.focus(&s.focus);
-                    s.marked.clear();
+                    s.interaction.marked.clear();
                     s.appearance.error.clear();
                     s.appearance.search_focused = false;
                     s.appearance.recording = (s.appearance.recording != Some(i)).then_some(i);

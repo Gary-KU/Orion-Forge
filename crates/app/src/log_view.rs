@@ -373,9 +373,11 @@ impl Workspace {
                             if s.log_source().is_none() {
                                 return Err(STALE.to_owned());
                             }
-                            s.file_worker.submit(Some(ticket.clone()), move |session| {
-                                src.read(Some(session), index, follow)
-                            })
+                            s.jobs
+                                .file_worker
+                                .submit(Some(ticket.clone()), move |session| {
+                                    src.read(Some(session), index, follow)
+                                })
                         }) else {
                             return;
                         };
@@ -450,7 +452,7 @@ impl Workspace {
             return false;
         }
         if !read.follow {
-            self.operation = None;
+            self.jobs.operation = None;
         }
         if self.log_source().is_none() {
             self.stop_tail();
@@ -484,7 +486,7 @@ impl Workspace {
                 e.wrap_start = 0;
                 e.colors = Default::default();
                 e.reveal(grid, &prefs);
-                self.bars.reset_grid(self.active);
+                self.paint.bars.reset_grid(self.active);
                 if !read.follow {
                     self.status = if read.scan.is_some() {
                         "F3 下一项 · Shift+F3 上一项 · F8 错误".into()

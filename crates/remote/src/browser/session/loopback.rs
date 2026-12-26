@@ -6,18 +6,11 @@ use std::{
     fs,
     net::{Ipv4Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    thread,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
-struct Server(Child);
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
+use forge_tools::process::ChildGuard;
 
 struct Fixture(Staging);
 impl Drop for Fixture {
@@ -104,18 +97,20 @@ fn encrypted_sftp_with_pinned_host_and_ephemeral_identity() {
         use std::os::windows::process::CommandExt;
         server.creation_flags(0x08000000);
     }
-    let mut server = Server(server.spawn().unwrap());
+    let mut server = ChildGuard::new(server.spawn().unwrap());
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        assert!(
-            server.0.try_wait().unwrap().is_none(),
-            "fixture server exited"
-        );
         if TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_ok() {
             break;
         }
         assert!(Instant::now() < deadline, "fixture did not listen");
-        thread::sleep(Duration::from_millis(20));
+        assert!(
+            server
+                .wait_timeout(Duration::from_millis(20))
+                .unwrap()
+                .is_none(),
+            "fixture server exited"
+        );
     }
     let command = || {
         let ssh = subsystem(&format!("fixture@{addr}")).unwrap();

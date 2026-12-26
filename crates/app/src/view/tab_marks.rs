@@ -73,7 +73,8 @@ impl Workspace {
     /// A running SSH tab may still be waiting for authentication. The dot
     /// makes no statement about network reachability or authentication.
     pub(crate) fn ssh_tab_open(&self, destination: &str) -> bool {
-        self.tab_names
+        self.paint
+            .tab_names
             .marks
             .hosts
             .get(destination)

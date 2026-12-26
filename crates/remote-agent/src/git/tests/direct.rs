@@ -86,7 +86,7 @@ fn git_read_ssh_discovers_an_ancestor_repository_without_reading_it() {
     let root = home.join("project/leaf");
     fs::create_dir_all(&root).unwrap();
     let ask = || request(&home, &root, "", None, "discover");
-    if rustix::process::geteuid() == 0 {
+    if rustix::process::geteuid().is_root() {
         assert_eq!(ask(), "error login");
         return;
     }

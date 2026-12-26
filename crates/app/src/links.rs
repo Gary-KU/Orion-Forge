@@ -343,7 +343,7 @@ impl Workspace {
         let Some(tab) = self.tabs.get(self.active) else {
             return false;
         };
-        if self.operation.is_some() {
+        if self.jobs.operation.is_some() {
             return true;
         }
         let from = self.active;
@@ -459,7 +459,9 @@ impl Workspace {
     }
 
     pub(crate) fn open_link(&mut self, link: Link, cx: &mut Context<Self>) {
-        if self.operation.is_some() || self.link_at(link.row, link.start).as_ref() != Some(&link) {
+        if self.jobs.operation.is_some()
+            || self.link_at(link.row, link.start).as_ref() != Some(&link)
+        {
             return;
         }
         self.dispatch_link(link, cx);

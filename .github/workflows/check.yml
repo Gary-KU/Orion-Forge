@@ -29,6 +29,10 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --all-targets --locked
       - run: cargo build --release --locked -p forgeterm
+      - name: Check settings page CPU timing (release)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/page-timing.ps1
       - run: cargo run --manifest-path fuzz/Cargo.toml --locked --release
   audit:
     runs-on: ubuntu-latest

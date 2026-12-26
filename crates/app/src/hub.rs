@@ -202,9 +202,9 @@ impl Workspace {
         }
         self.hub.page = page;
         self.hub.error.clear();
-        self.marked.clear();
+        self.interaction.marked.clear();
         if !matches!(self.hub.page, Page::Menu { .. }) {
-            self.selection = None;
+            self.interaction.selection = None;
         }
         self.prompt = Some(Prompt {
             mode: Mode::Hub,
@@ -230,7 +230,7 @@ impl Workspace {
         if self.hub_open() {
             self.prompt = None;
         }
-        self.marked.clear();
+        self.interaction.marked.clear();
         self.hub.page = Page::Hosts;
         self.hub.error.clear();
     }
@@ -303,7 +303,7 @@ impl Workspace {
     }
 
     pub(crate) fn accept_hub(&mut self, cx: &mut Context<Self>) {
-        if self.hub.busy || !self.marked.is_empty() {
+        if self.hub.busy || !self.interaction.marked.is_empty() {
             return;
         }
         let Some(prompt) = &self.prompt else { return };
@@ -366,7 +366,7 @@ impl Workspace {
         cx.notify();
     }
     pub(crate) fn cycle_tab(&mut self, previous: bool) {
-        let groups = &self.tab_names.groups;
+        let groups = &self.paint.tab_names.groups;
         let n = groups.count(self.tabs.len());
         if n > 1 {
             let slot = (groups.slot(self.active) + if previous { n - 1 } else { 1 }) % n;
@@ -463,7 +463,7 @@ impl Workspace {
             Op::Cancel => self.close_hub(),
             Op::Search(a) => self.search_action(a, cx),
             Op::Field(to_address) => {
-                if self.marked.is_empty()
+                if self.interaction.marked.is_empty()
                     && let Page::Edit { address, other, .. }
                     | Page::Query {
                         address,
@@ -552,10 +552,10 @@ impl Workspace {
             Op::Clear => {
                 self.close_hub();
                 self.board.scroll = None;
-                self.terminal_drag = false;
+                self.interaction.terminal_drag = false;
                 if let Content::Shell(sh) = &self.tabs[self.active].content {
-                    self.selection = None;
-                    self.link_hover = None;
+                    self.interaction.selection = None;
+                    self.interaction.link_hover = None;
                     self.status = if sh.term.clear_view() {
                         "已清屏 · 回滚记录仍可用"
                     } else {
@@ -589,10 +589,9 @@ impl Workspace {
             }
             Op::RightTools => {
                 self.close_hub();
-                self.right_tools =
-                    !(self.right_tools && self.right_expanded() && !self.shortcut_rail);
-                self.shortcut_rail = false;
-                self.request_right(self.right_tools);
+                let hide =
+                    self.panels.right_tools && self.right_expanded() && !self.panels.shortcut_rail;
+                self.set_right_panel((!hide).then_some(crate::commands::RightPanel::Sessions), cx);
             }
             Op::ShortcutRail => {
                 self.close_hub();
@@ -645,7 +644,7 @@ impl Workspace {
                 if let Some(tiles::Tree::Cut { down, .. }) = &mut self.split {
                     *down = stack;
                 }
-                self.reveal_layout = true;
+                self.layout.reveal_layout = true;
             }
             Op::Divide(down) => {
                 self.close_hub();

@@ -7,6 +7,7 @@ edition = "2024"
 libc = "0.2"
 alacritty_terminal = "0.25"
 portable-pty = "0.9"
+parking_lot = "0.12"
 async-channel = "2"
 regex = "1"
 serial2 = { version = "0.2", features = ["windows"] }

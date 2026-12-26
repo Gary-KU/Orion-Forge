@@ -167,11 +167,11 @@ impl Workspace {
                 guide.error = Some(format!("终端已保存，布局保存失败。{e}。按 Esc 退出引导"));
                 return;
             }
-            self.right_tools = right;
-            self.shortcut_rail = !right;
+            self.panels.right_tools = right;
+            self.panels.shortcut_rail = !right;
         }
         self.welcome = None;
-        self.marked.clear();
+        self.interaction.marked.clear();
         let action = match finish {
             Finish::Return if reopened => return,
             Finish::Start(1) => Action::Ssh,
@@ -330,7 +330,9 @@ impl Guide {
                                         .child(description),
                                 ),
                         )
-                        .when(chosen, |d| d.child(icon("check", crate::icons::IconSize::Control, p.accent)))
+                        .when(chosen, |d| {
+                            d.child(icon("check", crate::icons::IconSize::Control, p.accent))
+                        })
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.guide_action(Intent::Select(index), cx)
                         })),

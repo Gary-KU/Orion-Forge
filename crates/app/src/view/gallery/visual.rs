@@ -123,7 +123,11 @@ impl Workspace {
                                             .justify_center()
                                             .rounded_full()
                                             .bg(rgb(p.accent))
-                                            .child(icon("check", crate::icons::IconSize::Marker, p.canvas)),
+                                            .child(icon(
+                                                "check",
+                                                crate::icons::IconSize::Marker,
+                                                p.canvas,
+                                            )),
                                     )
                                 }),
                         )
@@ -260,7 +264,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Theme,matches_theme,strength};
+    use super::{Theme, matches_theme, strength};
     #[test]
     fn theme_filters_partition_the_catalog() {
         for t in Theme::ALL {

@@ -274,18 +274,18 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if std::mem::take(&mut self.terminal_drag)
+        if std::mem::take(&mut self.interaction.terminal_drag)
             && self.prefs.auto_copy
-            && self.selection.is_some_and(|(a, b)| a != b)
+            && self.interaction.selection.is_some_and(|(a, b)| a != b)
             && self.prompt.is_none()
             && self.picker.is_none()
         {
             self.copy(cx);
             cx.notify();
         }
-        self.edit_drag = None;
-        self.minimap_drag = false;
-        self.minimap_grab = None;
+        self.interaction.edit_drag = None;
+        self.minimap.drag = false;
+        self.minimap.grab = None;
     }
 }
 

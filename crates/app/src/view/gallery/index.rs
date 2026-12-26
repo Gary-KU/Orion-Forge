@@ -23,7 +23,7 @@ impl Workspace {
                 .hover(move |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
                 .child(middle_ellipsis(&label, 25))
                 .on_click(cx.listener(move |s, _, w, cx| {
-                    if s.prompt.is_none() && s.picker.is_none() && s.operation.is_none() {
+                    if s.prompt.is_none() && s.picker.is_none() && s.jobs.operation.is_none() {
                         w.focus(&s.focus);
                         if remote {
                             s.open_dev_tools(cx);
@@ -48,7 +48,11 @@ impl Workspace {
             .gap_3()
             .px_2()
             .flex_none()
-            .child(crate::icons::icon("sliders", crate::icons::IconSize::Control, p.accent))
+            .child(crate::icons::icon(
+                "sliders",
+                crate::icons::IconSize::Control,
+                p.accent,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -144,7 +148,7 @@ impl Workspace {
         };
         let root = desk.bound_project();
         let state = &desk.index;
-        let idle = state.busy.is_none() && !self.tool_change;
+        let idle = state.busy.is_none() && !self.jobs.tool_change;
         let catalog = state.catalog.as_ref();
         let check = state.agent.as_ref();
         let granted = root.is_some_and(|r| {
@@ -675,7 +679,11 @@ impl Workspace {
                                         .hover(move |d| {
                                             d.bg(rgba(p.soft)).text_color(rgb(p.primary))
                                         })
-                                        .child(crate::icons::icon("close", crate::icons::IconSize::Small, p.secondary))
+                                        .child(crate::icons::icon(
+                                            "close",
+                                            crate::icons::IconSize::Small,
+                                            p.secondary,
+                                        ))
                                         .on_click(cx.listener(move |s, _, _, cx| {
                                             if let Some(i) = s.tool_desk_index()
                                                 && let Some(d) = s.tabs[i].desk_mut()
@@ -755,7 +763,7 @@ impl Workspace {
                                                     .hover(move |d| d.bg(rgb(p.hover)))
                                                     .child("一键生成编译库")
                                                     .on_click(cx.listener(|s, _, _, cx| {
-                                                        s.generate_compdb_one_click(false, false, cx);
+                                                        s.generate_compdb_one_click(false, cx);
                                                         cx.notify();
                                                     })),
                                             )

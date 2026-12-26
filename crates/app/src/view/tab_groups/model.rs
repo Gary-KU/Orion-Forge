@@ -246,7 +246,10 @@ impl Groups {
             return Err("每组最多 4 个窗口，可拖到标签边缘排序");
         }
         let moving = if child {
-            self.cards[source] = self.cards[source].without(tab, false).unwrap();
+            let Some(remaining) = self.cards[source].without(tab, false) else {
+                return Ok(None);
+            };
+            self.cards[source] = remaining;
             Card::single(tab)
         } else {
             self.cards.remove(source)

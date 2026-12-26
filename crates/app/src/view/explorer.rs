@@ -228,7 +228,7 @@ impl Workspace {
             .strip_prefix('.')
             .map_or_else(|| path.clone(), |p| format!("~{p}"));
         let count = folder.entries.len();
-        let copied = self.copied_path.as_deref() == Some(display.as_str());
+        let copied = self.interaction.copied_path.as_deref() == Some(display.as_str());
         let mut controls = div()
             .flex()
             .flex_none()
@@ -277,13 +277,13 @@ impl Workspace {
             .on_click(cx.listener(move |s, _, _, cx| {
                 let value = copy_value.clone();
                 cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-                s.copied_path = Some(value.clone());
+                s.interaction.copied_path = Some(value.clone());
                 cx.notify();
                 cx.spawn(async move |this, cx| {
                     Timer::after(Duration::from_millis(1500)).await;
                     let _ = this.update(cx, |s, cx| {
-                        if s.copied_path.as_deref() == Some(value.as_str()) {
-                            s.copied_path = None;
+                        if s.interaction.copied_path.as_deref() == Some(value.as_str()) {
+                            s.interaction.copied_path = None;
                             cx.notify();
                         }
                     });
@@ -311,7 +311,7 @@ impl Workspace {
                     p,
                 )
                 .on_click(cx.listener(|s, _, w, cx| {
-                    s.crumb_menu = false;
+                    s.interaction.crumb_menu = false;
                     w.focus(&s.focus);
                     s.ask_index(crate::language::index::Op::Build, cx);
                     cx.notify();
@@ -322,7 +322,7 @@ impl Workspace {
         controls = controls.child(
             icon_btn("remote-edit-path", "pencil", p.secondary, "输入路径跳转", p).on_click(
                 cx.listener(|s, _, w, cx| {
-                    s.crumb_menu = false;
+                    s.interaction.crumb_menu = false;
                     w.focus(&s.focus);
                     s.remote_prompt(cx);
                     cx.notify();
@@ -355,7 +355,7 @@ impl Workspace {
                         return;
                     }
                     let host = d.host.clone();
-                    s.crumb_menu = false;
+                    s.interaction.crumb_menu = false;
                     w.focus(&s.focus);
                     s.prompt = None;
                     if authorize_up {
@@ -387,7 +387,7 @@ impl Workspace {
         let inner_w = (self.rail_width() - ICONS - 36.).max(140.);
         let (hidden_crumbs, visible_crumbs) = fold_crumbs(ancestors, root_label, inner_w);
         let has_hidden = !hidden_crumbs.is_empty();
-        let menu_open = self.crumb_menu && has_hidden;
+        let menu_open = self.interaction.crumb_menu && has_hidden;
         let scope_root = d.scope.as_ref().map(|s| s.root().to_owned());
         let host = d.host.clone();
         let tip_path = display.clone();
@@ -457,7 +457,7 @@ impl Workspace {
                             })
                             .on_click(cx.listener(|s, _, w, cx| {
                                 w.focus(&s.focus);
-                                s.crumb_menu = !s.crumb_menu;
+                                s.interaction.crumb_menu = !s.interaction.crumb_menu;
                                 cx.notify();
                             })),
                     )
@@ -485,7 +485,7 @@ impl Workspace {
                                 if !d.folder.as_ref().is_some_and(|f| Rc::ptr_eq(f, &listing)) {
                                     return;
                                 }
-                                s.crumb_menu = false;
+                                s.interaction.crumb_menu = false;
                                 w.focus(&s.focus);
                                 s.prompt = None;
                                 if root_within {
@@ -514,7 +514,8 @@ impl Workspace {
                 let host = host.clone();
                 let target_click = target.clone();
                 if i > 0 {
-                    crumb_row = crumb_row.child(icon("chevron", crate::icons::IconSize::Marker, p.muted));
+                    crumb_row =
+                        crumb_row.child(icon("chevron", crate::icons::IconSize::Marker, p.muted));
                 }
                 crumb_row = crumb_row.child(
                     div()
@@ -542,7 +543,7 @@ impl Workspace {
                                 if !d.folder.as_ref().is_some_and(|f| Rc::ptr_eq(f, &listing)) {
                                     return;
                                 }
-                                s.crumb_menu = false;
+                                s.interaction.crumb_menu = false;
                                 w.focus(&s.focus);
                                 s.prompt = None;
                                 if within {
@@ -611,7 +612,7 @@ impl Workspace {
                             if !d.folder.as_ref().is_some_and(|f| Rc::ptr_eq(f, &listing)) {
                                 return;
                             }
-                            s.crumb_menu = false;
+                            s.interaction.crumb_menu = false;
                             w.focus(&s.focus);
                             s.prompt = None;
                             if within {
@@ -675,7 +676,7 @@ impl Workspace {
                                             d.child(icon(
                                                 "folder",
                                                 crate::icons::IconSize::Control,
-                                                if current { p.accent } else { 0xdcb67a },
+                                                if current { p.accent } else { p.folder() },
                                             ))
                                         } else if let Some(badge) =
                                             file_icons::badge_for_name(&item.name)
@@ -698,7 +699,13 @@ impl Workspace {
                                             .text_ellipsis()
                                             .child(item.name.clone()),
                                     )
-                                    .when(item.is_dir, |d| d.child(icon("right", crate::icons::IconSize::Control, p.muted)))
+                                    .when(item.is_dir, |d| {
+                                        d.child(icon(
+                                            "right",
+                                            crate::icons::IconSize::Control,
+                                            p.muted,
+                                        ))
+                                    })
                                     .on_click(cx.listener(move |s, _, w, cx| {
                                         w.focus(&s.focus);
                                         s.prompt = None;

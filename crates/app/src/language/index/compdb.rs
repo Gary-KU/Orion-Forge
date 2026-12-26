@@ -65,31 +65,12 @@ pub(crate) fn detect_module_dir(auth_root: &str, file_path: &str) -> Option<Stri
     crate::language::index::valid_module(parent).then(|| parent.to_owned())
 }
 
-/// Identify legacy remote-agent error text that only checks `<auth_root>/compile_commands.json`
-/// and lacks subproject upward lookup.
-pub(crate) fn is_legacy_compdb_error(error: &str) -> bool {
-    error.contains("Kernel 运行 scripts/clang-tools/gen_compile_commands.py")
-}
-
 /// Build a safe POSIX script that reuses an existing non-empty
 /// `compile_commands.json` (instant), or runs `gen_compile_commands.py` with
-/// automatic `KERNEL_OBJ` discovery under `../out` and `out`. When `sync_root`
-/// is provided and differs from `kernel_dir`, copies the real file (never a
-/// symlink) into `sync_root/compile_commands.json`.
-pub(crate) fn build_script(
-    kernel_dir: &str,
-    sync_root: Option<&str>,
-) -> Result<String, &'static str> {
+/// automatic KERNEL_OBJ discovery. Keep generated files inside the detected
+/// kernel directory. A diagnostic cannot authorize copying to an umbrella root.
+pub(crate) fn build_script(kernel_dir: &str) -> Result<String, &'static str> {
     let q_kernel = posix_quote(kernel_dir)?;
-    let sync_clause = match sync_root.map(|s| s.trim_end_matches('/')) {
-        Some(root) if root != kernel_dir.trim_end_matches('/') => {
-            let q_dest = posix_quote(&format!("{root}/compile_commands.json"))?;
-            format!(
-                "\nif cp compile_commands.json {q_dest}; then echo 'SYNCED=1'; else echo 'ERR:SYNC_FAIL'; exit 6; fi"
-            )
-        }
-        _ => String::new(),
-    };
     Ok(format!(
         "cd {q_kernel} || {{ echo 'ERR:MISSING_DIR'; exit 1; }}\n\
 if [ -f compile_commands.json ] && [ \"$(wc -c < compile_commands.json)\" -gt 1024 ]; then\n\
@@ -107,7 +88,7 @@ else\n\
 fi\n\
 SZ=$(wc -c < compile_commands.json 2>/dev/null || echo 0)\n\
 echo \"SIZE=$SZ\"\n\
-if [ \"$SZ\" -le 10 ]; then echo 'ERR:EMPTY'; exit 5; fi{sync_clause}"
+if [ \"$SZ\" -le 10 ]; then echo 'ERR:EMPTY'; exit 5; fi"
     ))
 }
 
@@ -115,7 +96,6 @@ if [ \"$SZ\" -le 10 ]; then echo 'ERR:EMPTY'; exit 5; fi{sync_clause}"
 pub(crate) struct Summary {
     pub bytes: u64,
     pub reused: bool,
-    pub synced: bool,
     pub obj_dir: Option<String>,
 }
 
@@ -126,17 +106,10 @@ impl Summary {
         } else {
             format!("{} KB", (self.bytes / 1024).max(1))
         };
-        match (self.reused, self.synced) {
-            (true, true) => {
-                format!("已同步现有 compile_commands.json（{size}）到授权项目根，正在自动重试 F12…")
-            }
-            (false, true) => format!(
-                "已生成并同步 compile_commands.json（{size}）到授权项目根，正在自动重试 F12…"
-            ),
-            (true, false) => {
-                format!("检测到已有 compile_commands.json（{size}），正在自动重试 F12…")
-            }
-            (false, false) => format!("已生成 compile_commands.json（{size}），正在自动重试 F12…"),
+        if self.reused {
+            format!("检测到已有 compile_commands.json（{size}），正在自动重试 F12…")
+        } else {
+            format!("已生成 compile_commands.json（{size}），正在自动重试 F12…")
         }
     }
 }
@@ -144,14 +117,11 @@ impl Summary {
 pub(crate) fn parse_output(output: &str) -> Result<Summary, String> {
     let mut bytes = 0u64;
     let mut reused = false;
-    let mut synced = false;
     let mut obj_dir = None;
     for raw in output.lines() {
         let line = raw.trim();
         if line == "REUSED=1" {
             reused = true;
-        } else if line == "SYNCED=1" {
-            synced = true;
         } else if let Some(val) = line.strip_prefix("OBJ=") {
             if !val.is_empty() {
                 obj_dir = Some(val.to_owned());
@@ -165,7 +135,6 @@ pub(crate) fn parse_output(output: &str) -> Result<Summary, String> {
                 "NO_OBJ" => "默认生成为空，且在 ../out 与 out 中未找到 KERNEL_OBJ 编译产物；请先编译内核或手动指定 -d".into(),
                 "GEN_FAIL" => "gen_compile_commands.py 执行失败，请检查 Python3 与 KERNEL_OBJ 目录权限".into(),
                 "EMPTY" => "生成的 compile_commands.json 仍为空（[]），请确认内核已完成一次编译".into(),
-                "SYNC_FAIL" => "已生成内核编译库，但复制到授权根目录失败，请检查目录写权限".into(),
                 _ => "生成 compile_commands.json 失败".into(),
             });
         }
@@ -181,7 +150,6 @@ pub(crate) fn parse_output(output: &str) -> Result<Summary, String> {
     Ok(Summary {
         bytes,
         reused,
-        synced,
         obj_dir,
     })
 }
@@ -218,18 +186,17 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_paths_and_parses_markers() {
-        assert!(build_script("/mnt/a'b/kernel-5.10", None).is_err());
-        assert!(build_script("/mnt/../kernel-5.10", None).is_err());
-        let script = build_script("/mnt/alps/kernel-5.10", Some("/mnt/alps")).unwrap();
+        assert!(build_script("/mnt/a'b/kernel-5.10").is_err());
+        assert!(build_script("/mnt/../kernel-5.10").is_err());
+        let script = build_script("/mnt/alps/kernel-5.10").unwrap();
         assert!(script.contains("cd '/mnt/alps/kernel-5.10'"));
-        assert!(script.contains("cp compile_commands.json '/mnt/alps/compile_commands.json'"));
-        let ok = parse_output("REUSED=1\nSIZE=16777216\nSYNCED=1\n").unwrap();
+        assert!(!script.contains("cp compile_commands.json"));
+        let ok = parse_output("REUSED=1\nSIZE=16777216\n").unwrap();
         assert_eq!(
             ok,
             Summary {
                 bytes: 16_777_216,
                 reused: true,
-                synced: true,
                 obj_dir: None,
             }
         );
@@ -239,8 +206,5 @@ mod tests {
                 .unwrap_err()
                 .contains("KERNEL_OBJ")
         );
-        assert!(is_legacy_compdb_error(
-            "缺少 compile_commands.json · Kernel 运行 scripts/clang-tools/gen_compile_commands.py"
-        ));
     }
 }

@@ -130,7 +130,7 @@ impl Workspace {
     pub(crate) fn git_side(&self, list: Div, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
         let mut list = list.px(px(8.)).gap_1().text_size(px(13.));
-        let Some(repo) = self.git_drawer.as_ref() else {
+        let Some(repo) = self.panels.git_drawer.as_ref() else {
             return list
                 .child(
                     div()
@@ -327,8 +327,8 @@ impl Workspace {
         if m.revoked {
             return panel.child(div().p_4().child(m.error.clone().unwrap_or_default()));
         }
-        if m.patch.is_some() {
-            return panel.child(self.git_patch(g, &m, cx));
+        if let Some(patch) = &m.patch {
+            return panel.child(self.git_patch(g, patch, cx));
         }
         let compact = w < 600.;
         let mut bar = div()

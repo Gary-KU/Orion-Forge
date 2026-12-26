@@ -215,7 +215,7 @@ impl Workspace {
                 Some(permit)
             }
         };
-        let busy = self.transfers.pending() != 0;
+        let busy = self.jobs.transfers.pending() != 0;
         let edited: Arc<str> = match e.doc.export_text() {
             Err(error) => {
                 if intent == Intent::Save {
@@ -256,7 +256,7 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |s, cx| {
-                s.operation = None;
+                s.jobs.operation = None;
                 match permit {
                     None => s.present_review(review, String::new()),
                     Some(permit)
@@ -264,7 +264,7 @@ impl Workspace {
                             && review.replaceable()
                             && permit.valid(s)
                             && !busy
-                            && s.transfers.pending() == 0 =>
+                            && s.jobs.transfers.pending() == 0 =>
                     {
                         s.verify_review(review, Some(permit), cx);
                     }

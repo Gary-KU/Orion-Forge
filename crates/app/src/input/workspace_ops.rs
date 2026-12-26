@@ -131,15 +131,15 @@ impl Workspace {
     }
 
     pub(crate) fn toggle_broadcast(&mut self, cx: &mut Context<Self>) {
-        if self.broadcast_input {
-            self.broadcast_input = false;
+        if self.interaction.broadcast_input {
+            self.interaction.broadcast_input = false;
             self.status = "已关闭同步输入".into();
         } else {
             let count = self.broadcast_shell_count();
             if count < 2 {
                 self.status = "需要至少 2 个分屏终端才能开启同步输入".into();
             } else {
-                self.broadcast_input = true;
+                self.interaction.broadcast_input = true;
                 self.status = format!("已开启同步输入（{count} 个窗格）· Ctrl+Alt+S 关闭");
             }
         }
@@ -147,7 +147,7 @@ impl Workspace {
     }
 
     pub(crate) fn send_to_shells(&mut self, data: &[u8], raw: bool) -> bool {
-        let targets: Vec<usize> = if self.broadcast_input && self.split.is_some() {
+        let targets: Vec<usize> = if self.interaction.broadcast_input && self.split.is_some() {
             let list: Vec<usize> = self
                 .visible()
                 .into_iter()
@@ -160,7 +160,7 @@ impl Workspace {
                 })
                 .collect();
             if list.len() < 2 {
-                self.broadcast_input = false;
+                self.interaction.broadcast_input = false;
                 vec![self.active]
             } else {
                 list
@@ -187,7 +187,7 @@ impl Workspace {
                 }
             }
         }
-        if self.broadcast_input {
+        if self.interaction.broadcast_input {
             any_ok
         } else {
             active_ok

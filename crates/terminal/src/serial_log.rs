@@ -1,12 +1,12 @@
 //! Session receive tap. The real terminal still sees every original
 //! byte. A bounded text history and an optional independent writer must not
 //! block the device on disk I/O or retain an entire recording in memory.
-use super::Screen;
+use super::{Mutex, Screen};
 use std::{
     collections::VecDeque,
     io::{self, BufWriter, Write},
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Weak,
         mpsc::{self, Receiver, SyncSender},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -51,7 +51,7 @@ fn local_clock(millis: u64) -> u64 {
     {
         return local + sub;
     }
-    let Ok(t) = libc::time_t::try_from(sec) else {
+    let Ok(t) = sec.try_into() else {
         return millis;
     };
     let mut result = std::mem::MaybeUninit::<libc::tm>::uninit();
@@ -234,7 +234,7 @@ impl SerialLog {
     }
 
     pub(super) fn note_echo(&self, breaks: i64, partial: bool) {
-        let mut state = self.0.history.lock().unwrap();
+        let mut state = self.0.history.lock();
         let next = state.visual_line + breaks;
         let before = state.latest;
         for line in state.visual_line..next + i64::from(partial) {
@@ -249,7 +249,7 @@ impl SerialLog {
     }
 
     pub(super) fn receive_at(&self, bytes: &[u8], stamp: u64) {
-        let mut state = self.0.history.lock().unwrap();
+        let mut state = self.0.history.lock();
         if state.ended {
             return;
         }
@@ -278,11 +278,11 @@ impl SerialLog {
     // Keep the log writer running across a UART reconnect, but flush any
     // partial text and discard unfinished ANSI decoder state from the old port.
     pub(super) fn end_stream(&self) {
-        self.0.history.lock().unwrap().end_stream();
+        self.0.history.lock().end_stream();
     }
 
     pub(super) fn finish(&self) {
-        let mut state = self.0.history.lock().unwrap();
+        let mut state = self.0.history.lock();
         state.end_stream();
         state.ended = true;
         if let Some(writer) = &mut state.writer {
@@ -291,21 +291,21 @@ impl SerialLog {
     }
 
     pub fn writing(&self) -> bool {
-        self.0.history.lock().unwrap().writer.is_some()
+        self.0.history.lock().writer.is_some()
     }
 
     pub fn recording(&self) -> bool {
-        self.0.history.lock().unwrap().recording()
+        self.0.history.lock().recording()
     }
 
     pub(super) fn take_error(&self) -> Option<&'static str> {
-        self.0.history.lock().unwrap().error.take()
+        self.0.history.lock().error.take()
     }
 
     /// Clone only newly completed rows. A partial line is provisional and
     /// never advances the caller's cursor.
     pub fn since(&self, after: u64) -> SerialPage {
-        let state = self.0.history.lock().unwrap();
+        let state = self.0.history.lock();
         let count = state
             .latest
             .saturating_sub(after)
@@ -336,7 +336,7 @@ impl SerialLog {
         filter: String,
     ) -> Result<(), String> {
         let (tx, rx) = mpsc::sync_channel(2048);
-        let mut state = self.0.history.lock().unwrap();
+        let mut state = self.0.history.lock();
         if state.writer.is_some() {
             return Err("请先停止上一次记录并等待写入完成".into());
         }
@@ -357,7 +357,7 @@ impl SerialLog {
             .name("session-log".into())
             .spawn(move || {
                 let result = write_log(writer, rows, rx, timestamps, &filter.to_ascii_lowercase());
-                let mut state = log.0.history.lock().unwrap();
+                let mut state = log.0.history.lock();
                 let overflow = state.writer.take().is_some_and(|w| w.overflow);
                 let error = match result {
                     Err(e) if e.kind() == io::ErrorKind::FileTooLarge => {
@@ -400,7 +400,7 @@ impl SerialLog {
 
     /// Flush the current partial row once. The underlying device stays open.
     pub fn stop(&self) {
-        let mut state = self.0.history.lock().unwrap();
+        let mut state = self.0.history.lock();
         let pending = state
             .writer
             .as_ref()
@@ -515,7 +515,7 @@ impl crate::Terminal {
         let mut bottom = grid.cursor.point.line.0;
         let mut text = String::new();
         frame.serial_timestamps.resize(frame.lines.len(), None);
-        let state = log.0.history.lock().unwrap();
+        let state = log.0.history.lock();
         let pending = state.decoder.pending(state.latest + 1);
         let mut visual_line = state.visual_line;
         // A trailing LF leaves a blank cursor row with no received text.

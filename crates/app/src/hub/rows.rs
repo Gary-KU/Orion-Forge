@@ -194,7 +194,7 @@ impl Workspace {
         let collapsed = self.hub.collapsed && !searching;
         let items = &self.hub.host_list.rows;
         let group = SessionGroup::layout(
-            self.motion.session_viewport(),
+            self.paint.motion.session_viewport(),
             top,
             row_h,
             if collapsed || n == 0 { 0 } else { items.len() },
@@ -216,9 +216,12 @@ impl Workspace {
             .when(!searching, |d| {
                 d.cursor_pointer()
                     .hover(move |d| d.text_color(rgb(p.primary)))
-                    .child(self.motion.chevron(!collapsed, crate::icons::IconSize::Control, p.secondary, |b| {
-                        matches!(b, crate::motion::Branch::Hosts)
-                    }))
+                    .child(self.paint.motion.chevron(
+                        !collapsed,
+                        crate::icons::IconSize::Control,
+                        p.secondary,
+                        |b| matches!(b, crate::motion::Branch::Hosts),
+                    ))
             })
             .child(
                 div()
@@ -232,7 +235,8 @@ impl Workspace {
                     return;
                 }
                 s.hub.collapsed = !s.hub.collapsed;
-                s.motion
+                s.paint
+                    .motion
                     .disclose(crate::motion::Branch::Hosts, !s.hub.collapsed);
                 cx.notify();
             }));
@@ -528,7 +532,7 @@ impl Workspace {
     }
 
     pub(crate) fn host_edge_scroll(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let b = self.motion.scroll.bounds();
+        let b = self.paint.motion.scroll.bounds();
         if !b.contains(&position) {
             return;
         }
@@ -539,7 +543,7 @@ impl Workspace {
         } else {
             return;
         };
-        self.motion.scroll_list(&ScrollWheelEvent {
+        self.paint.motion.scroll_list(&ScrollWheelEvent {
             delta: ScrollDelta::Lines(point(0., lines)),
             ..Default::default()
         });

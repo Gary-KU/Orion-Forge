@@ -2,7 +2,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 mod reference;
-pub(crate) use reference::ShortcutList;
+pub(crate) use reference::{RightPanel, ShortcutList};
 pub(crate) mod slash;
 pub(crate) mod suggest;
 const HEADER: &[u8] = b"ForgeTerm/Commands/1\n";
@@ -382,7 +382,7 @@ impl Workspace {
     pub fn suggest_menu(&self) -> Option<suggest::Menu> {
         if self.prompt.is_some()
             || self.picker.is_some()
-            || !self.marked.is_empty()
+            || !self.interaction.marked.is_empty()
             || self.welcome.is_some()
         {
             return None;
@@ -516,7 +516,7 @@ impl Workspace {
         true
     }
     pub fn history_hint(&self) -> Option<String> {
-        if self.prompt.is_some() || self.picker.is_some() || !self.marked.is_empty() {
+        if self.prompt.is_some() || self.picker.is_some() || !self.interaction.marked.is_empty() {
             return None;
         }
         if let Content::Shell(sh) = &self.tabs.get(self.active)?.content {
@@ -530,7 +530,7 @@ impl Workspace {
         if !self.right_expanded() {
             return self.shortcut_tab(width, cx);
         }
-        if self.shortcut_rail {
+        if self.panels.shortcut_rail {
             return self.shortcut_reference(width, cx);
         }
         let p = self.theme.palette();
@@ -540,7 +540,8 @@ impl Workspace {
                 .text_color(rgb(p.secondary))
                 .child(s)
         };
-        let mut side = self.glass_surface(p.surface, 0.)
+        let mut side = self
+            .glass_surface(p.surface, 0.)
             .flex_none()
             .w(px(width))
             .h_full()
@@ -550,30 +551,7 @@ impl Workspace {
             .border_l_1()
             .border_color(rgba(p.hairline))
             .p_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("会话"))
-                    .child(self.shortcut_button(cx))
-                    .child(
-                        div()
-                            .id("hide-right")
-                            .cursor_pointer()
-                            .text_color(rgb(p.secondary))
-                            .px_2()
-                            .py_1()
-                            .rounded(px(crate::view::R_SM))
-                            .hover(move |d| d.bg(rgb(p.hover)))
-                            .child("收起")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.right_tools = false;
-                                s.request_right(false);
-                                cx.notify();
-                            })),
-                    ),
-            )
+            .child(self.right_header(cx))
             .child(
                 div()
                     .id("right-sessions")
@@ -594,7 +572,9 @@ impl Workspace {
                                     .rounded(px(crate::view::R_SM))
                                     .p_2()
                                     .cursor_pointer()
-                                    .when(i == self.active, |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
+                                    .when(i == self.active, |d| {
+                                        d.bg(rgba(p.soft)).text_color(rgb(p.accent))
+                                    })
                                     .hover(move |d| d.bg(rgb(p.hover)))
                                     .child(div().size(px(5.)).rounded_full().bg(rgb(
                                         if i == self.active {
@@ -705,7 +685,7 @@ impl Workspace {
                                         .size(px(5.))
                                         .flex_none()
                                         .rounded_full()
-                                        .bg(rgb(0x5da9f6)),
+                                        .bg(rgb(p.info)),
                                 )
                                 .child(cmd.clone())
                                 .on_click(cx.listener(move |s, _, _, cx| {
@@ -772,7 +752,7 @@ impl Workspace {
                                                     && id.ptr_eq(&Rc::downgrade(&sh.id))
                                                     && sh.term.scroll_to_raw_line(raw)
                                                 {
-                                                    s.selection = None;
+                                                    s.interaction.selection = None;
                                                     s.status = format!("已定位命令：{cmd}");
                                                 }
                                                 cx.notify();

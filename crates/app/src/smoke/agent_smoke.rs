@@ -13,7 +13,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     fs::write(project.join(".env"), "目标").unwrap();
     let worker = files::Worker::local_fixture(&server, &root).unwrap();
     view.update(cx, |s, cx| {
-        s.file_worker = worker;
+        s.jobs.file_worker = worker;
         s.browse("fixture".into(), ".".into(), cx);
     })
     .unwrap();
@@ -51,7 +51,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     settle(window, view, cx).await;
     view.update(cx,|s,cx|{
         assert!(matches!(&s.tabs[s.active].content,Content::Code(e) if e.doc.cursor()==(1,0) && e.doc.line(1)=="目标 🌱"),"{}",s.status);
-        assert_eq!(s.file_worker.connections(),1);
+        assert_eq!(s.jobs.file_worker.connections(),1);
         s.reveal_remote_match(Some((0,"changed".into())));
         assert!(matches!(&s.tabs[s.active].content,Content::Code(e) if e.doc.cursor()==(1,0)));
         s.disconnect_files(cx);

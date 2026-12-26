@@ -34,21 +34,22 @@ fn stream(
     ] {
         cmd.env_remove(name);
     }
-    let mut child = cmd
-        .args(args)
-        .current_dir(exe.parent().ok_or(ERROR)?)
-        .env("GH_HOST", "github.com")
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")
-        .env("GH_PAGER", "")
-        .creation_flags(0x08000000)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|_| ERROR)?;
-    let mut stdout = child.stdout.take().ok_or(ERROR)?;
+    let mut child = forge_tools::process::ChildGuard::new(
+        cmd.args(args)
+            .current_dir(exe.parent().ok_or(ERROR)?)
+            .env("GH_HOST", "github.com")
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("GH_NO_UPDATE_NOTIFIER", "1")
+            .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")
+            .env("GH_PAGER", "")
+            .creation_flags(0x08000000)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|_| ERROR)?,
+    );
+    let mut stdout = child.take_stdout().ok_or(ERROR)?;
     let (tx, rx) = std::sync::mpsc::sync_channel(3);
     let deadline = Instant::now() + Duration::from_secs(timeout);
     let reader = std::thread::Builder::new()
@@ -67,47 +68,33 @@ fn stream(
                 }
             }
         });
-    let result = (|| {
-        let reader = reader.map_err(|_| ERROR)?;
-        let mut total = 0u64;
-        loop {
-            let wait = deadline.saturating_duration_since(Instant::now());
-            if wait.is_zero() {
-                return Err("GitHub CLI 检查超时".into());
-            }
-            match rx.recv_timeout(wait) {
-                Ok(chunk) => {
-                    total += chunk.len() as u64;
-                    if total > limit {
-                        return Err(BAD_SIZE.into());
-                    }
-                    sink(&chunk)?;
+    let reader = reader.map_err(|_| ERROR)?;
+    let mut total = 0u64;
+    loop {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
+            return Err("GitHub CLI 检查超时".into());
+        }
+        match rx.recv_timeout(wait) {
+            Ok(chunk) => {
+                total += chunk.len() as u64;
+                if total > limit {
+                    return Err(BAD_SIZE.into());
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(_) => return Err("GitHub CLI 响应超时".into()),
+                sink(&chunk)?;
             }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(_) => return Err("GitHub CLI 响应超时".into()),
         }
-        if !reader.join().unwrap_or(false) {
-            return Err(ERROR.into());
-        }
-        while Instant::now() < deadline {
-            if let Some(status) = child.try_wait().map_err(|_| ERROR)? {
-                return if status.success() {
-                    Ok(())
-                } else {
-                    Err(ERROR.into())
-                };
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        Err(ERROR.into())
-    })();
-    drop(rx);
-    if result.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
     }
-    result
+    if !reader.join().unwrap_or(false) {
+        return Err(ERROR.into());
+    }
+    if child.wait_until(deadline).map_err(|_| ERROR)?.success() {
+        Ok(())
+    } else {
+        Err(ERROR.into())
+    }
 }
 pub(crate) fn check() -> Result<Option<Release>, String> {
     let mut bytes = Vec::new();

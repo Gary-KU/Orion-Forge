@@ -36,7 +36,7 @@ async fn wait_for_save(view: &Entity<Workspace>, cx: &mut AsyncApp, count: usize
                 assert!(!s.session_open() && s.picker.is_none(), "{}", s.status);
                 assert_eq!(s.tabs.len(), 2);
                 assert!(s.tabs.iter().all(|t| matches!(t.content, Content::Code(_))));
-                assert_eq!(s.file_worker.connections(), 0);
+                assert_eq!(s.jobs.file_worker.connections(), 0);
             })
             .unwrap();
             assert_eq!(disk::load().unwrap().len(), count);
@@ -65,8 +65,8 @@ pub(super) async fn run(
     fs::write(&file, legacy).unwrap();
     view.update(cx, |s, cx| {
         s.set_host_book(Vec::new(), HostBook::default());
-        s.section = Section::Sessions;
-        s.motion = Default::default();
+        s.panels.section = Section::Sessions;
+        s.paint.motion = Default::default();
         s.act(Action::Favorites, cx);
         assert_eq!(s.picker.as_ref().unwrap().len(), 1);
         assert_eq!(fs::read(&file).unwrap(), legacy.as_slice());
@@ -173,7 +173,7 @@ pub(super) async fn run(
         assert_eq!(fs::read(&file).unwrap(), before);
         assert_eq!(s.tabs.len(), 2);
         assert!(s.tabs.iter().all(|t| matches!(t.content, Content::Code(_))));
-        assert_eq!(s.file_worker.connections(), 0);
+        assert_eq!(s.jobs.file_worker.connections(), 0);
         s.status.clear();
     })
     .unwrap();

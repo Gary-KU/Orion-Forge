@@ -89,11 +89,6 @@ fn hsla(rgb: u32, alpha: f32) -> Hsla {
     c
 }
 
-fn luminance(rgb: u32) -> f32 {
-    let c = |s: u32| ((rgb >> s) & 255) as f32 / 255.;
-    0.2126 * c(16) + 0.7152 * c(8) + 0.0722 * c(0)
-}
-
 fn hash2(seed: u32, x: i32, y: i32) -> f32 {
     let v = seed.wrapping_add((x as u32).wrapping_mul(0x9e37_79b9))
         ^ (y as u32).wrapping_mul(0x8da6_b343);
@@ -239,7 +234,7 @@ fn paint_cloud(seed: u32, light: bool) -> RgbaImage {
     let (top_rgb, bot_rgb) = if light {
         ([180., 188., 198.], [118., 128., 142.])
     } else {
-        ([58., 68., 84.], [12., 17., 26.])
+        ([149., 169., 196.], [6., 10., 20.])
     };
     let peak = if light { 0.44 } else { 0.72 };
     let ox = hash2(seed, 9, 10) * 10.;
@@ -258,12 +253,23 @@ fn paint_cloud(seed: u32, light: bool) -> RgbaImage {
                 continue;
             }
             let detail = fbm(seed.wrapping_add(313), u * 5.2 + ox, v * 3.8 + oy, 5);
-            let density = smooth((detail - 0.24) / 0.56) * mask;
+            // Dark canvases need a continuous body behind the silver edge.
+            let opacity = smooth((detail - 0.24) / 0.56);
+            let density = mask
+                * if light {
+                    opacity
+                } else {
+                    0.38 + 0.62 * opacity
+                };
             if density <= 0.003 {
                 continue;
             }
             // Gently flatten the underside and catch subtle silver sheen on top.
-            let shade = smooth((v - 0.12) / 0.68) * 0.72 + (1. - detail) * 0.28;
+            let shade = if light {
+                smooth((v - 0.12) / 0.68) * 0.72 + (1. - detail) * 0.28
+            } else {
+                smooth((v - 0.27 + (0.5 - detail) * 0.45) / 0.32)
+            };
             let rgb = lerp3(top_rgb, bot_rgb, shade);
             let border = (u * PI).sin().max(0.) * (v * PI).sin().max(0.);
             put_bgra(&mut img, x, y, rgb, density * peak * border.powf(0.45));
@@ -411,7 +417,7 @@ impl Weather {
         reduced: bool,
         cx: &mut Context<crate::Workspace>,
     ) -> Option<Div> {
-        let light = luminance(p.canvas) > 0.5;
+        let light = p.is_light();
         if let Some(recipe) = self.request(light, reduced) {
             let job = cx.background_executor().spawn(async move {
                 match recipe.sky {
@@ -488,7 +494,7 @@ impl Weather {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(hsla(if light { 0xffffff } else { 0xcfe8ff }, 0.045 * e)),
+                        .bg(hsla(p.aurora_glow(), 0.045 * e)),
                 );
                 if let Some(tex) = tex {
                     let drift = (t - 0.5) * 0.06;
@@ -510,7 +516,7 @@ impl Weather {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(hsla(if light { 0x26303d } else { 0x05080d }, 0.11 * e)),
+                        .bg(hsla(p.cloud_shadow(), 0.11 * e)),
                 );
                 if let Some(tex) = tex {
                     // Ease in from the left, linger over the moon, drift on.
@@ -644,6 +650,22 @@ mod tests {
         assert_eq!(w.finish(old, image::RgbaImage::new(2, 2)), None);
         assert!(w.texture_probe().is_none());
         assert_eq!(w.request(false, false).unwrap().sky, Sky::Cloud);
+    }
+
+    #[test]
+    fn dark_cloud_has_visible_highlights_over_charcoal() {
+        for seed in [1, 42, 99, 1024, u32::MAX] {
+            let cloud = paint_cloud(seed, false);
+            // Composite the green channel over a representative dark sky.
+            let visible = cloud
+                .pixels()
+                .filter(|p| (i32::from(p[1]) - 36) * i32::from(p[3]) >= 20 * 255)
+                .count();
+            assert!(
+                visible > (CLOUD_W * CLOUD_H / 20) as usize,
+                "seed {seed}: {visible}"
+            );
+        }
     }
 
     #[test]

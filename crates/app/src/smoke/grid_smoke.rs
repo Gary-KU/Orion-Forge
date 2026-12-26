@@ -9,7 +9,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     Timer::after(Duration::from_millis(600)).await;
     draw(window, cx);
     view.update(cx, |s, _| {
-        s.selection = None;
+        s.interaction.selection = None;
         let Content::Shell(sh) = &mut s.tabs[s.active].content else {
             panic!()
         };
@@ -38,8 +38,8 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     draw(window, cx);
     let stats = |cx: &mut AsyncApp| {
         view.update(cx, |s, _| {
-            let grid = s.grid_batches.borrow();
-            (grid.prepared, grid.reused, s.shapes.borrow().stats())
+            let grid = s.paint.grid_batches.borrow();
+            (grid.prepared, grid.reused, s.paint.shapes.borrow().stats())
         })
         .unwrap()
     };
@@ -51,7 +51,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     assert_eq!(same.2, original.2);
     #[cfg(windows)]
     cx.update_window(window, |_, w, cx| {
-        view.update(cx, |s, _| s.grid_batches.borrow().verify_display(w));
+        view.update(cx, |s, _| s.paint.grid_batches.borrow().verify_display(w));
     })
     .unwrap();
     view.update(cx, |s, _| {
@@ -69,7 +69,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     let edit = stats(cx);
     assert_eq!((edit.0 - same.0, edit.1 - same.1), (1, 23));
     assert!(edit.2.0 > same.2.0);
-    view.update(cx, |s, _| s.selection = Some(((5, 2), (7, 0))))
+    view.update(cx, |s, _| s.interaction.selection = Some(((5, 2), (7, 0))))
         .unwrap();
     draw(window, cx);
     let selection = stats(cx);

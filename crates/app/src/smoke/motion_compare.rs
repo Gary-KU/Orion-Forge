@@ -38,7 +38,7 @@ fn draw_us(window: AnyWindowHandle, cx: &mut AsyncApp) -> u64 {
 // Includes both the draws above and platform-driven Workspace renders. Reading
 // the counter must not notify the entity or schedule an idle frame.
 fn paints(view: &Entity<Workspace>, cx: &mut AsyncApp) -> u64 {
-    cx.update(|app| view.read(app).motion.paint_count())
+    cx.update(|app| view.read(app).paint.motion.paint_count())
         .unwrap()
 }
 
@@ -92,10 +92,10 @@ async fn interact(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut As
 }
 
 fn assert_still(s: &Workspace) {
-    assert!(!s.motion.animating());
-    assert_eq!(s.motion.pane(), 0.);
-    assert_eq!(s.motion.side(), 0.);
-    assert_eq!(s.motion.overlay_y(), 0.);
+    assert!(!s.paint.motion.animating());
+    assert_eq!(s.paint.motion.pane(), 0.);
+    assert_eq!(s.paint.motion.side(), 0.);
+    assert_eq!(s.paint.motion.overlay_y(), 0.);
 }
 
 // Keep this separate from the timed series. All three modes exercise the
@@ -120,7 +120,7 @@ async fn check_controls(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     .unwrap();
     draw_us(window, cx);
     view.update(cx, |s, cx| {
-        assert_eq!(s.motion.overlay_y(), 0.);
+        assert_eq!(s.paint.motion.overlay_y(), 0.);
         s.prompt_key("escape", cx);
         s.prefs.rich_motion = true;
     })
@@ -148,21 +148,21 @@ async fn check_controls(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         draw_us(window, cx);
         view.update(cx, |s, _| {
             assert_eq!(s.active, index);
-            assert!(s.section == section);
+            assert!(s.panels.section == section);
             assert_eq!(s.prompt.is_some(), opening);
-            let y = s.motion.overlay_y();
+            let y = s.paint.motion.overlay_y();
             assert!((0.0..=3.0).contains(&y));
             if !opening {
                 assert_eq!(y, 0.);
             } else if step == 0 {
-                assert!(s.motion.animating() && y > 0.);
+                assert!(s.paint.motion.animating() && y > 0.);
             }
         })
         .unwrap();
         Timer::after(Duration::from_millis(8)).await;
     }
     let since = Instant::now();
-    while view.update(cx, |s, _| s.motion.animating()).unwrap() {
+    while view.update(cx, |s, _| s.paint.motion.animating()).unwrap() {
         assert!(
             since.elapsed() < Duration::from_secs(2),
             "motion did not settle"
@@ -181,7 +181,7 @@ async fn check_controls(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     .unwrap();
     draw_us(window, cx);
     view.update(cx, |s, cx| {
-        assert!(s.motion.animating());
+        assert!(s.paint.motion.animating());
         s.prefs.reduce_motion = true;
         s.act(Action::Search, cx);
     })
@@ -450,7 +450,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         s.single();
         s.prefs.reduce_motion = mode == "off";
         s.prefs.rich_motion = mode == "trial";
-        s.motion.count_paints();
+        s.paint.motion.count_paints();
         s.reveal_section(Section::Sessions);
         let source = "fn sample() { let value = 0x3566; }\n".repeat(40);
         for i in 1..100 {

@@ -227,7 +227,7 @@ impl Workspace {
         self.appearance.updates = state.updates;
         self.appearance.audio = state.audio;
         self.audio.update(state.audio, None);
-        self.reveal_layout = true;
+        self.layout.reveal_layout = true;
     }
 
     pub(crate) fn undo_settings(&mut self, cx: &mut Context<Self>) {
@@ -241,7 +241,7 @@ impl Workspace {
         self.appearance.font_editor = None;
         self.appearance.color_editor = None;
         self.appearance.error.clear();
-        self.marked.clear();
+        self.interaction.marked.clear();
         if self.appearance.log_editor
             && let Some(p) = &mut self.prompt
         {
@@ -283,7 +283,7 @@ impl Workspace {
         self.appearance.search.clear();
         self.appearance.search_focused = false;
         self.prompt = None;
-        self.marked.clear();
+        self.interaction.marked.clear();
         self.appearance.recording = None;
         self.appearance.preview.cancel();
         self.appearance.opened = None;

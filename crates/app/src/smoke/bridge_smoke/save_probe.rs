@@ -28,7 +28,7 @@ async fn wait_idle(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut A
                     "unexpected modal: {}",
                     s.status
                 );
-                s.operation.is_none() && s.transfers.pending() == 0
+                s.jobs.operation.is_none() && s.jobs.transfers.pending() == 0
             })
             .unwrap()
         {
@@ -124,8 +124,8 @@ async fn probe(
             desk.probe_project(scope);
         }
         sh.desk = Some(Box::new(desk));
-        s.file_worker = files::Worker::probe_fixture(server).unwrap();
-        s.transfers = Transfers::probe_fixture(wire, move |project| {
+        s.jobs.file_worker = files::Worker::probe_fixture(server).unwrap();
+        s.jobs.transfers = Transfers::probe_fixture(wire, move |project| {
             let mut cmd = wsl(&home);
             if project {
                 cmd.args(["/bin/sh", "-c", forge_remote_agent::save::project_command()]);

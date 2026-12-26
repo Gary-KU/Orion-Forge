@@ -258,8 +258,8 @@ impl Workspace {
         {
             let enabled = !sh.term.serial_timestamps();
             sh.term.set_serial_timestamps(enabled);
-            self.selection = None;
-            self.terminal_drag = false;
+            self.interaction.selection = None;
+            self.interaction.terminal_drag = false;
             self.status = if enabled {
                 "行首显示本地接收时间"
             } else {
@@ -325,8 +325,8 @@ impl Workspace {
             }
             Tool::Time(enabled) => {
                 sh.term.set_serial_timestamps(enabled);
-                self.selection = None;
-                self.terminal_drag = false;
+                self.interaction.selection = None;
+                self.interaction.terminal_drag = false;
                 self.status = if enabled {
                     "行首显示本地接收时间".into()
                 } else {

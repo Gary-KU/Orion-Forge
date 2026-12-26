@@ -149,8 +149,8 @@ impl Hub {
 impl Workspace {
     pub(crate) fn drawer_focused(&self) -> bool {
         self.hub.drawer.focused
-            && self.section == Section::Sessions
-            && !self.sidebar_hidden
+            && self.panels.section == Section::Sessions
+            && !self.panels.sidebar_hidden
             && self.prompt.is_none()
             && self.picker.is_none()
             && self.welcome.is_none()
@@ -166,7 +166,7 @@ impl Workspace {
 
     pub(crate) fn focus_drawer_filter(&mut self) {
         if self.prompt.is_none() && self.picker.is_none() && self.welcome.is_none() {
-            self.marked.clear();
+            self.interaction.marked.clear();
             self.hub.drawer.focused = true;
             self.hub.drawer.caret = self.hub.drawer.value.len();
         }
@@ -174,7 +174,7 @@ impl Workspace {
 
     pub(crate) fn blur_drawer_filter(&mut self) {
         if self.drawer_focused() {
-            self.marked.clear();
+            self.interaction.marked.clear();
         }
         self.hub.drawer.focused = false;
         self.hub.drawer.selected = false;
@@ -183,7 +183,7 @@ impl Workspace {
     fn update_drawer_query(&mut self) {
         self.hub.drawer.update_terms();
         self.hub.refresh_groups(None);
-        self.motion.filter_list(self.hub.drawer.active());
+        self.paint.motion.filter_list(self.hub.drawer.active());
     }
 
     fn clear_drawer_query(&mut self) {
@@ -204,7 +204,7 @@ impl Workspace {
     }
 
     pub(crate) fn drawer_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if !self.marked.is_empty() {
+        if !self.interaction.marked.is_empty() {
             return;
         }
         let k = event.keystroke.key.as_str();
@@ -292,7 +292,7 @@ impl Workspace {
     pub(crate) fn hub_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
-        if !self.marked.is_empty() {
+        if !self.interaction.marked.is_empty() {
             // Let the input method confirm or dismiss its candidate first.
             // No workspace or terminal actions may run during composition.
             return;
@@ -529,21 +529,26 @@ impl Workspace {
                 self.hub.caret,
             )
         };
-        let empty = value.is_empty() && self.marked.is_empty();
+        let empty = value.is_empty() && self.interaction.marked.is_empty();
         let selected = selected && !value.is_empty();
         let caret = floor(value, caret);
-        let start = if selected && !self.marked.is_empty() {
+        let start = if selected && !self.interaction.marked.is_empty() {
             0
         } else {
             caret
         };
-        let end = start + self.marked.len();
+        let end = start + self.interaction.marked.len();
         let text = if empty {
             hint.to_owned()
-        } else if selected && !self.marked.is_empty() {
-            self.marked.clone()
+        } else if selected && !self.interaction.marked.is_empty() {
+            self.interaction.marked.clone()
         } else {
-            format!("{}{}{}", &value[..caret], self.marked, &value[caret..])
+            format!(
+                "{}{}{}",
+                &value[..caret],
+                self.interaction.marked,
+                &value[caret..]
+            )
         };
         // Match hit testing to the exact glyph advances and horizontal scroll
         // used by this paint. No second shaping pass or global geometry state.
@@ -595,7 +600,7 @@ impl Workspace {
                     cx,
                 );
                 window.paint_quad(fill(cursor, rgb(skin.accent)));
-                entity.update(cx, |s, _| s.ime = cursor);
+                entity.update(cx, |s, _| s.interaction.ime = cursor);
                 window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
                 *painted.borrow_mut() = Some((x, line));
             },
@@ -636,7 +641,7 @@ impl Workspace {
                 cx.listener(move |s, e: &MouseDownEvent, w, cx| {
                     w.focus(&s.focus);
                     cx.stop_propagation();
-                    if !s.marked.is_empty() || (!drawer && s.hub.busy) {
+                    if !s.interaction.marked.is_empty() || (!drawer && s.hub.busy) {
                         return;
                     }
                     if drawer {

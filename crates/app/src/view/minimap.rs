@@ -28,8 +28,7 @@ const CHAR_PX_H: usize = 4;
 const STEP_PX_Y: usize = 6;
 const IMG_W: usize = MAX_COLS * CHAR_PX_W;
 
-const COMMENT_TOKEN: u32 = 0x8298ad;
-const TEXT_TOKEN: u32 = 0xd7dfeb;
+use forge_editor::token::{COMMENT as COMMENT_TOKEN, TEXT as TEXT_TOKEN};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Layout {

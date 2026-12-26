@@ -1,8 +1,9 @@
 //! Bounded, bidirectional Content-Length framing over an owned tool process.
 
+use crate::process::ChildGuard;
 use std::{
     io::{self, BufReader, Read, Write},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::mpsc::{self, Receiver, SyncSender},
     thread,
     time::Duration,
@@ -65,7 +66,7 @@ pub fn write_frame(writer: &mut impl Write, body: &[u8]) -> io::Result<()> {
 }
 
 enum Backend {
-    Child(Child),
+    Child(ChildGuard),
     Streams {
         closer: Option<Box<dyn FnOnce() + Send>>,
     },
@@ -101,17 +102,19 @@ impl ToolProcess {
     }
 
     fn spawn_inner(command: &mut Command, private_group: bool) -> io::Result<Self> {
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(if private_group {
-                Stdio::null()
-            } else {
-                Stdio::inherit()
-            })
-            .spawn()?;
-        let input = child.stdin.take().expect("piped stdin");
-        let output = child.stdout.take().expect("piped stdout");
+        let mut child = ChildGuard::new(
+            command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(if private_group {
+                    Stdio::null()
+                } else {
+                    Stdio::inherit()
+                })
+                .spawn()?,
+        );
+        let input = child.take_stdin().expect("piped stdin");
+        let output = child.take_stdout().expect("piped stdout");
         Self::start_workers(Backend::Child(child), private_group, input, output)
     }
 
@@ -186,7 +189,7 @@ impl ToolProcess {
         {
             let mut process = process;
             if let Backend::Child(ref child) = process.backend {
-                process.job = Some(project_job(child).map_err(|e| {
+                process.job = Some(project_job(child.child()).map_err(|e| {
                     io::Error::other(format!("Windows Job Object 进程绑定失败 ({e})"))
                 })?);
             }
@@ -224,20 +227,14 @@ impl ToolProcess {
                 "stream transport has no OS child exit status",
             ));
         };
-        let start = std::time::Instant::now();
-        loop {
-            if let Some(status) = child.try_wait()? {
-                #[cfg(target_os = "linux")]
-                {
-                    self.private_group = false;
-                }
-                return Ok(status);
-            }
-            let remaining = timeout
-                .checked_sub(start.elapsed())
-                .ok_or(io::ErrorKind::TimedOut)?;
-            thread::sleep(remaining.min(Duration::from_millis(10)));
+        let status = child
+            .wait_timeout(timeout)?
+            .ok_or(io::ErrorKind::TimedOut)?;
+        #[cfg(target_os = "linux")]
+        {
+            self.private_group = false;
         }
+        Ok(status)
     }
 
     pub fn close(&mut self) -> io::Result<()> {
@@ -248,15 +245,12 @@ impl ToolProcess {
                 // (including a zombie), its PID cannot be reused as another PGID.
                 #[cfg(target_os = "linux")]
                 if std::mem::take(&mut self.private_group)
-                    && child.id() > 1
-                    && let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32)
+                    && child.child().id() > 1
+                    && let Some(pid) = rustix::process::Pid::from_raw(child.child().id() as i32)
                 {
                     let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
                 }
-                if child.try_wait()?.is_none() {
-                    child.kill()?;
-                    child.wait()?;
-                }
+                child.terminate()?;
             }
             Backend::Streams { closer } => {
                 if let Some(close) = closer.take() {
@@ -275,7 +269,7 @@ impl Drop for ToolProcess {
 }
 
 #[cfg(windows)]
-fn project_job(child: &Child) -> io::Result<std::os::windows::io::OwnedHandle> {
+fn project_job(child: &std::process::Child) -> io::Result<std::os::windows::io::OwnedHandle> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,

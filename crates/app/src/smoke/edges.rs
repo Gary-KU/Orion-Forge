@@ -94,8 +94,8 @@ fn wheel(
             ..Default::default()
         };
         view.update(cx, |s, cx| {
-            if s.motion.scroll.bounds().contains(&position) {
-                s.motion.scroll_list(&event);
+            if s.paint.motion.scroll.bounds().contains(&position) {
+                s.paint.motion.scroll_list(&event);
             } else {
                 s.wheel(&event, w, cx);
             }
@@ -243,7 +243,11 @@ fn check_thumb(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut Async
     view.update(cx, |s, _| {
         bottom(s);
         assert!(!s.scroll_rows(s.active, 0, s.grid).can_down);
-        assert!(s.edit_drag.is_none() && s.selection.is_none() && s.board.scroll.is_none());
+        assert!(
+            s.interaction.edit_drag.is_none()
+                && s.interaction.selection.is_none()
+                && s.board.scroll.is_none()
+        );
     })
     .unwrap();
     mouse(window, cx, point(x, track_bottom - px(4.)), Mouse::Down);
@@ -270,7 +274,7 @@ fn check_thumb(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut Async
             };
             assert!(ed.left > 0);
             assert_eq!(position(s), vertical, "horizontal drag moved vertically");
-            assert!(s.selection.is_none() && s.edit_drag.is_none());
+            assert!(s.interaction.selection.is_none() && s.interaction.edit_drag.is_none());
         })
         .unwrap();
         mouse(window, cx, point(right, y), Mouse::Down);
@@ -286,7 +290,7 @@ fn check_thumb(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut Async
     }
     view.update(cx, |s, _| {
         assert!(at_top(s));
-        assert!(s.selection.is_none() && !s.terminal_drag);
+        assert!(s.interaction.selection.is_none() && !s.interaction.terminal_drag);
         if let Content::Code(e) = &s.tabs[s.active].content {
             assert_eq!(e.doc.cursor(), (0, 0));
             assert!(e.doc.selection().is_none());
@@ -299,13 +303,13 @@ fn check_sidebar(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut Asy
     let position = view
         .update(cx, |s, _| {
             s.prefs.reduce_motion = true;
-            s.motion.scroll.bounds().center()
+            s.paint.motion.scroll.bounds().center()
         })
         .unwrap();
     wheel(window, view, cx, position, lines(-250.));
     let offset = view
         .update(cx, |s, _| {
-            let list = &s.motion.scroll;
+            let list = &s.paint.motion.scroll;
             let max = f32::from(list.max_offset().height);
             let offset = list.offset().y;
             assert!(max > 0. && (max + f32::from(offset)).abs() <= 1.);
@@ -323,8 +327,10 @@ fn check_sidebar(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut Asy
         }
         for i in 0..REPEATS {
             wheel(window, view, cx, position, outward(i, direction));
-            view.update(cx, |s, _| assert_eq!(s.motion.scroll.offset().y, expected))
-                .unwrap();
+            view.update(cx, |s, _| {
+                assert_eq!(s.paint.motion.scroll.offset().y, expected)
+            })
+            .unwrap();
         }
     }
 }
@@ -337,8 +343,8 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     view.update(cx, |s, cx| {
         assert_eq!(s.tabs.len(), 1);
         s.attach("Edge fixture".into(), Ok(term), cx);
-        s.sidebar_hidden = false;
-        s.section = Section::Sessions;
+        s.panels.sidebar_hidden = false;
+        s.panels.section = Section::Sessions;
         for i in 2..42 {
             let file = RemoteFile {
                 host: "fixture.invalid".into(),
@@ -383,7 +389,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
                 s.prefs.reduce_motion = true;
                 s.prefs.wrap = wrap;
                 s.select(index);
-                s.reveal_layout = true;
+                s.layout.reveal_layout = true;
             })
             .unwrap();
             check_grid(window, view, cx);
@@ -396,14 +402,14 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         view.update(cx, |s, _| {
             s.prefs.terminal_numbers = false;
             s.select(1);
-            s.reveal_layout = true;
+            s.layout.reveal_layout = true;
         })
         .unwrap();
         draw(window, cx);
         let plain = view.update(cx, |s, _| s.grid.0).unwrap();
         view.update(cx, |s, _| {
             s.prefs.terminal_numbers = true;
-            s.reveal_layout = true;
+            s.layout.reveal_layout = true;
         })
         .unwrap();
         draw(window, cx);

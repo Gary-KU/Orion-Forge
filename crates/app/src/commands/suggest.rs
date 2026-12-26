@@ -20,14 +20,6 @@ impl Kind {
             Self::Subcommand => "s",
         }
     }
-
-    pub fn color(self) -> u32 {
-        match self {
-            Self::Command => 0xd96ba8,
-            Self::History => 0xe0746a,
-            Self::Subcommand => 0xb37ee0,
-        }
-    }
 }
 
 pub struct Menu {

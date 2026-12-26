@@ -1,6 +1,7 @@
 //! Opt-in diagnostics. No text, host names or input values are collected.
 //! Keep the leading read of a burst, not the last read before presentation.
-use std::{sync::Mutex, time::Instant};
+use super::Mutex;
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FrameTiming {
@@ -29,19 +30,19 @@ impl Trace {
     }
     pub fn received(&self, at: Instant) {
         if let Some(pending) = &self.0 {
-            pending.lock().unwrap().first.get_or_insert(at);
+            pending.lock().first.get_or_insert(at);
         }
     }
     pub fn wake(&self) {
         if let Some(pending) = &self.0 {
-            let mut p = pending.lock().unwrap();
+            let mut p = pending.lock();
             if p.first.is_some() {
                 p.wake.get_or_insert_with(Instant::now);
             }
         }
     }
     pub fn pull(&self) -> Option<FrameTiming> {
-        let mut pending = self.0.as_ref()?.lock().unwrap();
+        let mut pending = self.0.as_ref()?.lock();
         let first = pending.first.take()?;
         let now = Instant::now();
         Some(FrameTiming {

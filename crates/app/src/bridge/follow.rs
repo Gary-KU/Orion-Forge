@@ -113,8 +113,8 @@ impl Workspace {
         }
     }
     fn follow_visible(&self) -> bool {
-        !self.sidebar_hidden
-            && self.section == Section::Remote
+        !self.panels.sidebar_hidden
+            && self.panels.section == Section::Remote
             && self.welcome.is_none()
             && self.picker.is_none()
             && self.prompt.is_none()
@@ -140,7 +140,7 @@ impl Workspace {
         }
     }
     pub(crate) fn schedule_follow(&mut self, cx: &mut Context<Self>) {
-        if self.operation.is_some() || self.follow_target().is_none() {
+        if self.jobs.operation.is_some() || self.follow_target().is_none() {
             return;
         }
         // Coalesce a burst of prompts. Ordinary navigation cancels this
@@ -152,7 +152,7 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |s, cx| {
-                s.operation = None;
+                s.jobs.operation = None;
                 s.status.clear();
                 cx.notify();
                 let Some(path) = s.follow_target() else {

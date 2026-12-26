@@ -148,7 +148,7 @@ impl Workspace {
                         assert_eq!(e.doc.completion_text().unwrap(), doc.text);
                     }
                     Err(reason) => {
-                        self.finish_index(req.binding, Err(reason.clone()), jump, false, cx);
+                        self.finish_index(req.binding, Err(reason.clone().into()), jump, false, cx);
                         assert_eq!(self.status, reason);
                         eprintln!("recorded {file} {name} diagnostic: {reason}");
                     }
@@ -156,7 +156,9 @@ impl Workspace {
                 }
                 eprintln!("recorded index menu {file} {name}: OK");
                 assert_eq!(self.active, active);
-                assert!(self.prompt.is_none() && self.picker.is_none() && self.operation.is_none());
+                assert!(
+                    self.prompt.is_none() && self.picker.is_none() && self.jobs.operation.is_none()
+                );
                 let state = &mut self.tabs[i].desk_mut().unwrap().index;
                 state.revoke();
                 state.source = None;
@@ -206,7 +208,7 @@ impl Workspace {
             false,
             cx,
         );
-        assert!(self.prompt.is_none() && !self.tool_change);
+        assert!(self.prompt.is_none() && !self.jobs.tool_change);
         self.select(active);
         for (name, mask) in [("clangd", JAVA), ("jdtls", 0)] {
             let key = request(self);
@@ -228,7 +230,7 @@ impl Workspace {
             assert!(p.tool_confirmation() && p.value.contains(name));
             self.prompt_key("escape", cx);
             let desk = self.desk().unwrap();
-            assert!(!self.tool_change && !desk.index.authorized(&desk.owner()));
+            assert!(!self.jobs.tool_change && !desk.index.authorized(&desk.owner()));
             assert_eq!(desk.index.suggested_tools, mask);
         }
         self.tabs[i].desk_mut().unwrap().index.catalog = None;

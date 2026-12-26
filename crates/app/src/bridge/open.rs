@@ -464,7 +464,7 @@ impl Workspace {
     fn ready_shell(&self) -> bool {
         self.prompt.is_none()
             && self.picker.is_none()
-            && self.operation.is_none()
+            && self.jobs.operation.is_none()
             && self.welcome.is_none()
             && matches!(self.tabs.get(self.active).map(|t| &t.content), Some(Content::Shell(sh)) if !sh.frame.exited && !sh.term.exited() && sh.desk.is_some())
     }
@@ -487,7 +487,7 @@ impl Workspace {
             );
             ed.reveal(self.grid, &self.prefs);
         }
-        self.reveal_layout = true;
+        self.layout.reveal_layout = true;
     }
     pub(crate) fn open_hint(&mut self, target: OpenTarget, cx: &mut Context<Self>) {
         if let Some(Mode::ConfirmFtProject(request)) = self.prompt.as_mut().map(|p| &mut p.mode) {
@@ -498,7 +498,7 @@ impl Workspace {
             return;
         }
         if !self.ready_shell() {
-            if self.operation.is_some() {
+            if self.jobs.operation.is_some() {
                 self.status = "当前正在处理远程操作，完成后请再运行 ft".into();
             }
             return;

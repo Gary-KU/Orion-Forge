@@ -74,7 +74,7 @@ impl Workspace {
             Log::Edit => {
                 *editor = RuleEditor::default();
                 self.appearance.log_editor = true;
-                self.marked.clear();
+                self.interaction.marked.clear();
                 self.ask(Mode::Keys);
             }
             Log::Ssh => prefs.ssh = !prefs.ssh,
@@ -89,7 +89,7 @@ impl Workspace {
                 if let Some(rule) = prefs.terms.get(index)
                     && let Some(prompt) = &mut self.prompt
                 {
-                    self.marked.clear();
+                    self.interaction.marked.clear();
                     editor.close_palette(prompt);
                     editor.editing = Some(index);
                     editor.regex = rule.regex;
@@ -98,7 +98,7 @@ impl Workspace {
             }
             Log::CancelEdit => {
                 *editor = RuleEditor::default();
-                self.marked.clear();
+                self.interaction.marked.clear();
                 if let Some(prompt) = &mut self.prompt {
                     prompt.value.clear();
                 }
@@ -107,7 +107,7 @@ impl Workspace {
                 if let Some(prompt) = &mut self.prompt
                     && prefs.color(slot).is_some()
                 {
-                    self.marked.clear();
+                    self.interaction.marked.clear();
                     editor.open_palette(slot, prompt);
                 }
             }
@@ -115,14 +115,14 @@ impl Workspace {
                 if let Some(slot) = editor.palette
                     && let Some(prompt) = &mut self.prompt
                 {
-                    self.marked.clear();
+                    self.interaction.marked.clear();
                     prefs.assign(slot, color);
                     editor.close_palette(prompt);
                 }
             }
             Log::CancelColor => {
                 if let Some(prompt) = &mut self.prompt {
-                    self.marked.clear();
+                    self.interaction.marked.clear();
                     editor.close_palette(prompt);
                 }
             }
@@ -133,7 +133,7 @@ impl Workspace {
                     editor.close_palette(prompt);
                     if let Some(i) = editor.editing {
                         if index == i {
-                            self.marked.clear();
+                            self.interaction.marked.clear();
                             prompt.value.clear();
                             *editor = RuleEditor::default();
                         } else if index < i {

@@ -424,7 +424,7 @@ impl Workspace {
                 MouseButton::Left,
                 cx.listener(|s, _, w, cx| {
                     w.focus(&s.focus);
-                    s.marked.clear();
+                    s.interaction.marked.clear();
                     s.appearance.search_focused = false;
                     cx.notify();
                 }),
@@ -512,7 +512,7 @@ impl Workspace {
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     w.focus(&s.focus);
                                     s.appearance.search.clear();
-                                    s.marked.clear();
+                                    s.interaction.marked.clear();
                                     s.focus_settings_search(cx);
                                     cx.notify();
                                 })),

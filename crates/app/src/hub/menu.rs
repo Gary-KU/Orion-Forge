@@ -134,7 +134,7 @@ impl Workspace {
             "{name} · {}",
             self.status
         );
-        assert!(self.operation.is_none());
+        assert!(self.jobs.operation.is_none());
     }
 
     pub(crate) fn open_menu(&mut self, kind: Menu, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -216,14 +216,14 @@ impl Workspace {
         let many = self.tabs.len() > 1;
         let command = |id| self.menu_command(id);
         let sidebar = || {
-            command(Cmd::Sidebar).named(if self.sidebar_hidden {
+            command(Cmd::Sidebar).named(if self.panels.sidebar_hidden {
                 "显示侧栏"
             } else {
                 "隐藏侧栏"
             })
         };
         let minimap = || {
-            command(Cmd::Minimap).named(if self.minimap_hidden {
+            command(Cmd::Minimap).named(if self.minimap.hidden {
                 "显示代码缩略图"
             } else {
                 "隐藏代码缩略图"
@@ -341,7 +341,7 @@ impl Workspace {
                     I::new("左右分屏", "split", Op::Split(false)),
                     I::new("上下分屏", "stack", Op::Split(true)),
                     I::new(
-                        if self.broadcast_input {
+                        if self.interaction.broadcast_input {
                             "关闭同步输入"
                         } else {
                             "同步输入（分屏终端）"
@@ -350,7 +350,7 @@ impl Workspace {
                         Op::Broadcast,
                     )
                     .key(fixed("Ctrl+Alt+S"))
-                    .when(self.broadcast_input || self.broadcast_shell_count() >= 2),
+                    .when(self.interaction.broadcast_input || self.broadcast_shell_count() >= 2),
                     command(Cmd::OpenRemote)
                         .named("打开远程目录")
                         .line()
@@ -504,7 +504,7 @@ impl Workspace {
                     .when(split)
                     .key(fixed("Ctrl+Alt+→")),
                 I::new(
-                    if self.maximized {
+                    if self.layout.maximized {
                         "还原窗格"
                     } else {
                         "最大化窗格"
@@ -534,7 +534,7 @@ impl Workspace {
             Menu::Bar(_) => vec![
                 I::new("快捷命令", "terminal", Op::Commands).key(fixed("Ctrl+Shift+K")),
                 I::new(
-                    if self.shortcut_rail && self.right_expanded() {
+                    if self.panels.shortcut_rail && self.right_expanded() {
                         "收起快捷键速查"
                     } else {
                         "快捷键速查"
@@ -543,7 +543,10 @@ impl Workspace {
                     Op::ShortcutRail,
                 ),
                 I::new(
-                    if self.right_tools && self.right_expanded() && !self.shortcut_rail {
+                    if self.panels.right_tools
+                        && self.right_expanded()
+                        && !self.panels.shortcut_rail
+                    {
                         "收起会话工具栏"
                     } else {
                         "展开会话工具栏"

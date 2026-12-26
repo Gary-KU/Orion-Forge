@@ -81,10 +81,10 @@ impl Workspace {
     }
 
     pub(crate) fn home_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) -> bool {
-        match home_action(self.motion.home_index, key, shift) {
-            Some(HomeKey::Focus(index)) => self.motion.focus_home(index),
+        match home_action(self.paint.motion.home_index, key, shift) {
+            Some(HomeKey::Focus(index)) => self.paint.motion.focus_home(index),
             Some(HomeKey::Activate(index)) => {
-                self.motion.focus_home(None);
+                self.paint.motion.focus_home(None);
                 self.act(self.home_items()[index].3.clone(), cx);
             }
             None => return false,
@@ -163,7 +163,7 @@ impl Workspace {
                 .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
                     if s.prompt.is_some()
                         || s.picker.is_some()
-                        || s.operation.is_some()
+                        || s.jobs.operation.is_some()
                         || !s.tabs.is_empty()
                         || s.recents.items.get(i) != Some(&item)
                         || !s
@@ -173,7 +173,7 @@ impl Workspace {
                         return;
                     }
                     w.focus(&s.focus);
-                    s.motion.focus_home(None);
+                    s.paint.motion.focus_home(None);
                     match &item {
                         Entry::Host(_) => {
                             if !s.hub.busy
@@ -213,7 +213,7 @@ impl Workspace {
                 return;
             }
             let _ = this.update(cx, |s, cx| {
-                s.operation = None;
+                s.jobs.operation = None;
                 match result {
                     Err(error) => s.status = format!("最近项目无法打开 · {error}"),
                     Ok(()) if file => s.open(path, cx),
@@ -238,7 +238,11 @@ impl Workspace {
                 .gap(px(9.))
                 .h(px(if compact { 32. } else { 40. }))
                 .mb(px(if compact { 8. } else { 16. }))
-                .child(icon("terminal", crate::icons::IconSize::Feature, p.secondary))
+                .child(icon(
+                    "terminal",
+                    crate::icons::IconSize::Feature,
+                    p.secondary,
+                ))
                 .child(
                     div()
                         .text_size(px(18.))
@@ -260,8 +264,8 @@ impl Workspace {
             let mut line = div().flex().gap(px(gap));
             for (column, (glyph, title, hint, action)) in pair.iter().cloned().enumerate() {
                 let i = 2 * row + column;
-                let focused = self.motion.home_index == Some(i);
-                let level = self.motion.home_level(i).clamp(0., 1.);
+                let focused = self.paint.motion.home_index == Some(i);
+                let level = self.paint.motion.home_level(i).clamp(0., 1.);
                 let surface = if focused {
                     p.active
                 } else if scene {
@@ -332,16 +336,16 @@ impl Workspace {
                         .active(|d| d.opacity(0.84))
                         .on_hover(cx.listener(move |s, hovered: &bool, _, cx| {
                             if *hovered {
-                                s.motion.focus_home(Some(i));
-                            } else if s.motion.home_index == Some(i) {
-                                s.motion.focus_home(None);
+                                s.paint.motion.focus_home(Some(i));
+                            } else if s.paint.motion.home_index == Some(i) {
+                                s.paint.motion.focus_home(None);
                             }
                             cx.notify();
                         }))
                         .child(card)
                         .on_click(cx.listener(move |s, _, w, cx| {
                             w.focus(&s.focus);
-                            s.motion.focus_home(None);
+                            s.paint.motion.focus_home(None);
                             s.act(action.clone(), cx);
                         })),
                 );

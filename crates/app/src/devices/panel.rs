@@ -91,14 +91,14 @@ impl Library {
 
 impl Workspace {
     pub(crate) fn can_edit_device(&self) -> bool {
-        !self.device_deleting
+        !self.jobs.device_deleting
     }
 
     pub(crate) fn remove_saved_device(&mut self, device: Device, cx: &mut Context<Self>) {
         if !self.can_edit_device() || self.prompt.is_some() {
             return;
         }
-        self.device_deleting = true;
+        self.jobs.device_deleting = true;
         let mut library = self.devices.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -109,7 +109,7 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
-                s.device_deleting = false;
+                s.jobs.device_deleting = false;
                 s.status = match result {
                     Ok((items, name)) => {
                         // Keep the live filter and any disclosure changes while writing.
@@ -153,7 +153,7 @@ impl Workspace {
         let failed = library.error.is_some();
         let rows = &list.rows;
         let group = SessionGroup::layout(
-            self.motion.session_viewport(),
+            self.paint.motion.session_viewport(),
             top,
             h,
             if folded || failed { 0 } else { rows.len() },
@@ -251,32 +251,35 @@ impl Workspace {
                 Row::Group(path, count) => {
                     let label = path.clone();
                     let open = searching || !list.closed.contains(path);
-                    side =
-                        side.child(
-                            common
-                                .text_size(px(12.))
-                                .text_color(rgb(p.secondary))
-                                .when(!searching, |d| {
-                                    d.cursor_pointer().hover(move |d| d.bg(rgb(p.hover))).child(
-                                        icon(if open { "down" } else { "right" }, crate::icons::IconSize::Control, p.secondary),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .child(path.clone()),
-                                )
-                                .child(count.to_string())
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    if !searching {
-                                        s.devices.toggle_group(&label);
-                                        cx.notify();
-                                    }
-                                })),
-                        );
+                    side = side.child(
+                        common
+                            .text_size(px(12.))
+                            .text_color(rgb(p.secondary))
+                            .when(!searching, |d| {
+                                d.cursor_pointer()
+                                    .hover(move |d| d.bg(rgb(p.hover)))
+                                    .child(icon(
+                                        if open { "down" } else { "right" },
+                                        crate::icons::IconSize::Control,
+                                        p.secondary,
+                                    ))
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(path.clone()),
+                            )
+                            .child(count.to_string())
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                if !searching {
+                                    s.devices.toggle_group(&label);
+                                    cx.notify();
+                                }
+                            })),
+                    );
                 }
                 Row::Entry(index) => {
                     let device = &library.items[*index];

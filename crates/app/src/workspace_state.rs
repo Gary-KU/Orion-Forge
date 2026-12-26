@@ -1,0 +1,91 @@
+//! State owned by a single window. Keep disjoint borrows available in event handlers.
+use super::*;
+
+pub(super) struct PaintState {
+    #[cfg(windows)]
+    pub(super) output_paint: win_paint::OutputPaint,
+    pub(super) bars: view::Scrollbars,
+    pub(super) motion: motion::Motion,
+    pub(super) tab_names: view::Captions,
+    pub(super) shapes: view::Shapes,
+    pub(super) grid_batches: view::Grids,
+    pub(super) visible_editors: Option<[Option<usize>; 4]>,
+}
+
+#[derive(Default)]
+pub(super) struct Panels {
+    pub(super) section: Section,
+    pub(super) sidebar_hidden: bool,
+    pub(super) rail: view::Rail,
+    pub(super) right_tools: bool,
+    pub(super) shortcut_rail: bool,
+    pub(super) shortcut_list: std::cell::RefCell<Option<Entity<commands::ShortcutList>>>,
+    pub(super) zen_restore: Option<(bool, bool, bool)>,
+    pub(super) git_drawer: Option<Rc<git::Repo>>,
+}
+
+#[derive(Default)]
+pub(super) struct Jobs {
+    pub(super) file_worker: files::Worker,
+    pub(super) language_worker: language::Worker,
+    pub(super) syntax_jobs: usize,
+    pub(super) preparing_upload: bool,
+    pub(super) copying: bool,
+    pub(super) transfers: Transfers,
+    pub(super) operation: Option<std::sync::Arc<()>>,
+    pub(super) tool_change: bool,
+    pub(super) device_deleting: bool,
+    pub(super) saving_theme: bool,
+}
+
+#[derive(Default)]
+pub(super) struct LayoutState {
+    pub(super) restoring: bool,
+    pub(super) reveal_layout: bool,
+    pub(super) saving_layout: bool,
+    pub(super) maximized: bool,
+    pub(super) divider_drag: Option<tiles::Drag>,
+    pub(super) split_faces: [Option<appearance::Face>; 2],
+    pub(super) split_zoom_manual: [bool; 2],
+}
+
+#[derive(Default)]
+pub(super) struct Interaction {
+    pub(super) term_search: view::TermSearch,
+    pub(super) broadcast_input: bool,
+    pub(super) link_hover: Option<links::Link>,
+    pub(super) terminal_drag: bool,
+    pub(super) edit_drag: Option<input::EditDrag>,
+    pub(super) jump_hint: Option<JumpHint>,
+    pub(super) crumb_menu: bool,
+    pub(super) copied_path: Option<String>,
+    pub(super) marked: String,
+    pub(super) ime: Bounds<Pixels>,
+    pub(super) selection: Option<((usize, usize), (usize, usize))>,
+}
+
+#[derive(Default)]
+pub(super) struct MinimapState {
+    pub(super) drag: bool,
+    pub(super) hover: bool,
+    pub(super) hidden: bool,
+    pub(super) grab: Option<f32>,
+    pub(super) rect: Rc<std::cell::Cell<Option<[f32; 4]>>>,
+    pub(super) layout: Rc<std::cell::Cell<Option<view::minimap::Layout>>>,
+    pub(super) cache: Rc<view::minimap::MinimapCache>,
+}
+
+impl PaintState {
+    pub(super) fn new(_window: &mut Window) -> Self {
+        Self {
+            #[cfg(windows)]
+            output_paint: win_paint::OutputPaint::new(_window),
+            bars: Default::default(),
+            motion: Default::default(),
+            tab_names: Default::default(),
+            shapes: Default::default(),
+            grid_batches: Default::default(),
+            visible_editors: None,
+        }
+    }
+}

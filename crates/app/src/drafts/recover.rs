@@ -140,8 +140,8 @@ impl Workspace {
     pub(super) fn offer_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.prompt.is_some()
             || self.picker.is_some()
-            || self.operation.is_some()
-            || self.restoring
+            || self.jobs.operation.is_some()
+            || self.layout.restoring
             || self.welcome.is_some()
         {
             return false;

@@ -10,8 +10,6 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc,
-    thread,
     time::{Duration, Instant},
 };
 
@@ -375,7 +373,7 @@ impl Reader for Run<'_> {
     }
     fn output(&self, args: &[&str], limit: usize, no_index: bool) -> Result<String, String> {
         self.check()?;
-        let mut child = command(self.root, self.metadata, self.external)?
+        let child = command(self.root, self.metadata, self.external)?
             .args(args)
             .spawn()
             .map_err(|err| {
@@ -385,53 +383,29 @@ impl Reader for Run<'_> {
                 }
                 git_launch_error(err)
             })?;
-        let result = (|| {
-            let pipe = child.stdout.take().ok_or(FAILED)?;
-            let (sender, receiver) = mpsc::sync_channel(1);
-            thread::Builder::new()
-                .name("git-output".into())
-                .spawn(move || {
-                    let mut bytes = Vec::new();
-                    let result = pipe
-                        .take(limit as u64 + 1)
-                        .read_to_end(&mut bytes)
-                        .map(|_| bytes);
-                    let _ = sender.send(result);
-                })
-                .map_err(|_| FAILED)?;
-            let bytes = loop {
-                self.check()?;
-                match receiver.recv_timeout(Duration::from_millis(20)) {
-                    Ok(Ok(data)) => break data,
-                    Err(mpsc::RecvTimeoutError::Timeout) => (),
-                    _ => return Err(FAILED.into()),
+        let (bytes, status) = crate::capture::run(
+            child,
+            FAILED,
+            self.end,
+            || self.check(),
+            move |pipe| {
+                let mut bytes = Vec::new();
+                pipe.take(limit as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| FAILED)?;
+                if bytes.len() > limit {
+                    return Err(LARGE.into());
                 }
-            };
-            if bytes.len() > limit {
-                return Err(LARGE.into());
-            }
-            loop {
-                self.check()?;
-                if let Some(status) = child.try_wait().map_err(|_| FAILED)? {
-                    if self.external && status.code() == Some(127) {
-                        return Err(
-                            "隔离环境无法运行 /usr/bin/git，请检查系统 Git 及其动态库".into()
-                        );
-                    }
-                    if !status.success() && !(no_index && status.code() == Some(1)) {
-                        return Err(FAILED.into());
-                    }
-                    break;
-                }
-                thread::sleep(Duration::from_millis(2));
-            }
-            String::from_utf8(bytes).map_err(|_| BAD.into())
-        })();
-        if result.is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
+                Ok(bytes)
+            },
+        )?;
+        if self.external && status.code() == Some(127) {
+            return Err("隔离环境无法运行 /usr/bin/git，请检查系统 Git 及其动态库".into());
         }
-        result
+        if !status.success() && !(no_index && status.code() == Some(1)) {
+            return Err(FAILED.into());
+        }
+        String::from_utf8(bytes).map_err(|_| BAD.into())
     }
 }
 

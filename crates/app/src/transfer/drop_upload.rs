@@ -165,9 +165,9 @@ impl Workspace {
         if self.prompt.is_some()
             || self.picker.is_some()
             || self.welcome.is_some()
-            || self.operation.is_some()
-            || self.preparing_upload
-            || self.transfers.pending() >= CAPACITY
+            || self.jobs.operation.is_some()
+            || self.jobs.preparing_upload
+            || self.jobs.transfers.pending() >= CAPACITY
         {
             return Err("请先完成当前操作，或在传输队列有空位后重新拖入".into());
         }
@@ -184,7 +184,7 @@ impl Workspace {
         );
         let path = path.clone();
         self.select(index);
-        self.preparing_upload = true;
+        self.jobs.preparing_upload = true;
         let ticket = self.ticket("正在准备本地快照，确认前不会上传  ·  Esc 取消");
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -192,11 +192,11 @@ impl Workspace {
                 .spawn(async move { prepare(path) })
                 .await;
             let _ = this.update(cx, |s, cx| {
-                s.preparing_upload = false;
+                s.jobs.preparing_upload = false;
                 if ticket.upgrade().is_none() {
                     return;
                 }
-                s.operation = None;
+                s.jobs.operation = None;
                 if s.prompt.is_some()
                     || s.picker.is_some()
                     || s.drop_desk(s.active, &owner).is_none()
