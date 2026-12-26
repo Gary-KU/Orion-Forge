@@ -71,7 +71,8 @@ impl Face {
 /// split so ~80 columns fit comfortably without altering saved preferences.
 pub(crate) fn fit_split(base: Face, width: f32, editor: bool) -> Face {
     let target_cols = if editor { 82.0 } else { 80.0 };
-    let floor = if editor { 12u8 } else { 11u8 };
+    // Never shrink code below the editor default unless the user chose a smaller size.
+    let floor = if editor { Face::default().size } else { 11 };
     let min_size = base.size.saturating_sub(3).max(floor).min(base.size);
     let mut face = base;
     let usable = (width - 28.0).max(0.0);
@@ -198,9 +199,19 @@ mod tests {
         assert!((600. - 28.) / narrow.cell() >= 80.);
         let tiny = fit_split(term, 240., false);
         assert_eq!(tiny.size, 11);
-        let code = Face::default(); // 15px
-        assert_eq!(fit_split(code, 960., true), code);
-        let narrow_code = fit_split(code, 540., true);
-        assert!(narrow_code.size < code.size && narrow_code.size >= 12);
+    }
+
+    #[test]
+    fn editor_defaults_and_resets_to_14_even_in_narrow_splits() {
+        let mut code = Typography::default().editor;
+        assert_eq!(code.size, 14);
+        for width in [960., 540., 240.] {
+            assert_eq!(fit_split(code, width, true), code);
+        }
+        code.zoom(2);
+        assert_eq!(fit_split(code, 240., true).size, 14);
+        code.reset_zoom(true);
+        assert_eq!(code.size, 14);
+        assert_eq!(fit_split(Face::COMPACT, 240., true), Face::COMPACT);
     }
 }
