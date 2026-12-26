@@ -129,6 +129,30 @@ pub(crate) fn insert(
     Ok(())
 }
 
+fn menu_page(
+    index: usize,
+    count: usize,
+    page: usize,
+    down: bool,
+    enabled: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    // Clamp at the edge while skipping disabled entries, unlike cyclic arrows.
+    let last = count.checked_sub(1)?;
+    let index = index.min(last);
+    if down {
+        let target = index.saturating_add(page).min(last);
+        (target..count)
+            .find(|&i| enabled(i))
+            .or_else(|| (index..target).rev().find(|&i| enabled(i)))
+    } else {
+        let target = index.saturating_sub(page);
+        (0..=target)
+            .rev()
+            .find(|&i| enabled(i))
+            .or_else(|| (target + 1..=index).find(|&i| enabled(i)))
+    }
+}
+
 fn menu_step(
     index: usize,
     count: usize,
@@ -394,7 +418,37 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if let Page::Query { replace, .. } = &self.hub.page
+        if let Page::Query { replace, .. } = &mut self.hub.page
+            && !self.hub.busy
+            && !event.is_held
+            && !m.platform
+            && m.control
+            && matches!(
+                self.keys
+                    .resolve(key, m.shift, m.alt, crate::bindings::KeyContext::Editor),
+                crate::bindings::Resolution::Command(crate::bindings::CommandId::Replace)
+            )
+        {
+            *replace = true;
+            self.hub_action(Op::Field(true), cx);
+            self.hub.selected = self.prompt.as_ref().is_some_and(|p| !p.value.is_empty());
+            self.hub.error.clear();
+        } else if matches!(self.hub.page, Page::Query { .. })
+            && !self.hub.busy
+            && !m.platform
+            && !m.alt
+            && !m.control
+            && key == "f3"
+        {
+            self.hub_action(
+                Op::Search(if m.shift {
+                    SearchAction::Previous
+                } else {
+                    SearchAction::Next
+                }),
+                cx,
+            );
+        } else if let Page::Query { replace, .. } = &self.hub.page
             && !event.is_held
             && !m.platform
             && !m.shift
@@ -417,12 +471,14 @@ impl Workspace {
             }
         } else if let Page::Menu { kind, .. } = &self.hub.page
             && (!matches!(kind, Menu::Bar(_))
-                || matches!(key, "up" | "down" | "tab")
-                || (matches!(key, "left" | "right")
+                || matches!(key, "up" | "down" | "tab" | "pageup" | "pagedown")
+                || (matches!(key, "left" | "right" | "home" | "end")
                     && self.prompt.as_ref().is_none_or(|p| p.value.is_empty())))
         {
-            if matches!(key, "up" | "down" | "tab" | "home" | "end")
-                && !m.control
+            if matches!(
+                key,
+                "up" | "down" | "tab" | "home" | "end" | "pageup" | "pagedown"
+            ) && !m.control
                 && !m.alt
                 && !m.platform
             {
@@ -433,7 +489,16 @@ impl Workspace {
                     "end" => 0,
                     _ => self.hub.menu_index,
                 };
-                if let Some(i) = menu_step(start, items.len(), forward, |i| items[i].enabled) {
+                let next = if matches!(key, "pageup" | "pagedown") {
+                    let h = f32::from(self.hub.menu_scroll.bounds().size.height);
+                    let page = ((h / menu::MENU_ROW) as usize).saturating_sub(1).max(1);
+                    menu_page(start, items.len(), page, key == "pagedown", |i| {
+                        items[i].enabled
+                    })
+                } else {
+                    menu_step(start, items.len(), forward, |i| items[i].enabled)
+                };
+                if let Some(i) = next {
                     self.hub.menu_index = i;
                     // Separators are list children too, while the heading stays pinned.
                     self.hub
@@ -442,6 +507,7 @@ impl Workspace {
                 }
             } else if let Menu::Bar(index) = kind
                 && matches!(key, "left" | "right")
+                && !m.modified()
                 && let Page::Menu { at, .. } = &self.hub.page
             {
                 let n = menu::HEADINGS.len();
@@ -842,6 +908,16 @@ mod tests {
         assert!(!selected);
     }
 
+    #[test]
+    fn menu_pages_clamp_and_skip_disabled_items() {
+        use super::menu_page;
+        assert_eq!(menu_page(0, 0, 8, true, |_| true), None);
+        assert_eq!(menu_page(1, 10, 4, true, |i| i != 5), Some(6));
+        assert_eq!(menu_page(9, 10, 4, true, |_| true), Some(9));
+        assert_eq!(menu_page(6, 10, 4, false, |i| i != 2), Some(1));
+        assert_eq!(menu_page(4, 8, 5, true, |i| i < 6), Some(5));
+        assert_eq!(menu_page(5, 8, 5, false, |i| i > 2), Some(3));
+    }
     #[test]
     fn menu_wraps_and_never_selects_unavailable_commands() {
         assert_eq!(menu_step(0, 0, true, |_| true), None);

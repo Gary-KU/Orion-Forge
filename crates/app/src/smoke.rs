@@ -1,5 +1,5 @@
-//! Local windows by default. Only --smoke-bridge --live-read-only with
-//! explicit environment parameters opts into real SSH and SFTP reads.
+//! Local by default. Live probes require explicit flags and a configured target.
+//! --smoke-grid --ssh-vim uses a disposable Vim buffer over a real SSH PTY.
 use super::*;
 use std::time::Duration;
 fn draw(window: AnyWindowHandle, cx: &mut AsyncApp) {
@@ -111,6 +111,11 @@ pub fn run(
             }
             let result_us=started.elapsed().as_micros();
             draw(window, cx);
+            if std::env::args().skip(1).eq(["--smoke-grid","--ssh-vim"]) {
+                ssh_vim::run(window,&view,cx).await;
+                let _=cx.update(|cx|cx.quit());
+                return;
+            }
             if std::env::args().skip(1).eq(["--smoke-appearance", "--kits"]) {
                 appearance_smoke::check_tools(window, &view, cx);
                 let _ = cx.update(|cx| cx.quit());
@@ -633,6 +638,7 @@ mod keyboard;
 mod live_ssh;
 #[cfg(windows)]
 mod pull_smoke;
+mod ssh_vim;
 pub(crate) fn live_ssh_enabled() -> bool {
     std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-bridge"))
         && std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--live-read-only"))

@@ -82,6 +82,14 @@ const GRAPH: Group = &[
     ("搜索提交", "Ctrl+F"),
     ("刷新", "F5"),
     ("选择提交", "↑ / ↓"),
+    ("提交与文件", "Tab"),
+    ("打开差异", "Enter"),
+    ("分支范围", "B"),
+    ("路径筛选", "P"),
+    ("当前文件 / 清除", "X"),
+    ("更多提交", "M"),
+    ("复制提交 ID", "Ctrl+C"),
+    ("返回提交", "Esc"),
 ];
 const PATCH: Group = &[
     ("搜索提交", "Ctrl+F"),
@@ -554,10 +562,23 @@ mod tests {
         assert!(REMOTE.contains(&("查找符号", "Ctrl+T")));
         assert_eq!(Focus::Graph.primary().unwrap().1, GRAPH);
         assert_eq!(Focus::Patch.primary().unwrap().1, PATCH);
-        for key in ["Ctrl+F", "F5", "↑ / ↓"] {
+        for key in [
+            "Ctrl+F",
+            "F5",
+            "↑ / ↓",
+            "Tab",
+            "Enter",
+            "Esc",
+            "P",
+            "B",
+            "M",
+            "X",
+            "Ctrl+C",
+        ] {
             assert!(GRAPH.iter().any(|(_, k)| *k == key));
         }
-        for key in ["F7", "Shift+F7", "Esc"] {
+        assert!(PATCH.iter().any(|(_, k)| *k == "Esc"));
+        for key in ["F7", "Shift+F7"] {
             assert!(!GRAPH.iter().any(|(_, k)| *k == key));
             assert!(PATCH.iter().any(|(_, k)| *k == key));
         }

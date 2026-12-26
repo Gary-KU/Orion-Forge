@@ -50,5 +50,22 @@ pub(super) fn regions(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mu
         .unwrap();
         draw(window, cx);
     }
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |s, cx| {
+            s.ask(Mode::SerialTools(Box::new(
+                crate::serial_tools::Tools::new(std::rc::Weak::new()),
+            )));
+            s.key(
+                &KeyDownEvent {
+                    keystroke: Keystroke::parse("escape").unwrap(),
+                    is_held: false,
+                },
+                w,
+                cx,
+            );
+            assert_eq!(s.focus_route(), Route::Workspace);
+        });
+    })
+    .unwrap();
     eprintln!("keyboard regions: forward/reverse, preview and held Escape passed");
 }

@@ -115,7 +115,7 @@ impl Hosts {
         self.policy == Policy::LegacyAllowlist && !self.enabled(host)
     }
 
-    fn set(dir: &Path, host: &str, enable: bool) -> Result<Self, String> {
+    pub(super) fn set(dir: &Path, host: &str, enable: bool) -> Result<Self, String> {
         remote::ssh(host)?;
         let _guard = layout::lock(dir, true)?;
         let (mut updated, previous) = Self::read(dir)?;

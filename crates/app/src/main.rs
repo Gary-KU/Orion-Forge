@@ -341,6 +341,13 @@ fn main() {
             .prefix("bridge-probe-")
             .tempdir()
             .unwrap();
+        // This probe supplies its own remote command, so opt out of ft
+        // startup only in the newly allocated disposable profile.
+        if std::env::args().skip(1).eq(["--smoke-grid", "--ssh-vim"]) {
+            let host = std::env::var("FORGETERM_VIM_HOST").expect("set FORGETERM_VIM_HOST");
+            ft_hosts::Hosts::set(&sandbox.path().join("bridge-probe-profile"), &host, false)
+                .unwrap();
+        }
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(std::env::args_os().skip(1))
             .env("FORGETERM_BRIDGE_PROBE", "1")

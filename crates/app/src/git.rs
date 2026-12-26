@@ -15,6 +15,7 @@ use std::{
 
 mod actions;
 mod link;
+mod navigation;
 pub(crate) use link::{LinkRequest, SessionLink};
 #[cfg(test)]
 mod tests;
@@ -261,6 +262,9 @@ pub(crate) struct Model {
     pub search: String,
     pub selected: Option<String>,
     pub detail: Option<Detail>,
+    pub file_cursor: Option<usize>,
+    pub file_scroll: UniformListScrollHandle,
+    pub info_scroll: ScrollHandle,
     pub patch: Option<Patch>,
     pub more: bool,
     pub error: Option<String>,
@@ -464,6 +468,9 @@ impl Model {
         self.patch = None;
         self.selected = None;
         self.detail = None;
+        self.file_cursor = None;
+        self.file_scroll = Default::default();
+        self.info_scroll = Default::default();
     }
     fn reset(&mut self) {
         self.jobs[LOG].cancel();

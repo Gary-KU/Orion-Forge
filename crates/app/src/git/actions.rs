@@ -292,44 +292,6 @@ impl Workspace {
         drop(m);
         g.reload(cx);
     }
-    pub(crate) fn git_key(&mut self, k: &str, m: Modifiers, cx: &mut Context<Self>) -> bool {
-        let Some(repo) = self.active_git() else {
-            return false;
-        };
-        let op = match (k, m.control, m.shift) {
-            ("f", true, false) => Op::Filter(false),
-            ("f5", false, false) => Op::Refresh,
-            ("f7", false, shift) if repo.model.borrow().patch.is_some() => Op::Hunk(!shift),
-            ("escape", false, false)
-                if repo.model.borrow().patch.is_some()
-                    || repo.model.borrow().jobs[DIFF].0.is_some() =>
-            {
-                Op::Back
-            }
-            ("up" | "down", false, false) if repo.model.borrow().patch.is_none() => {
-                let m = repo.model.borrow();
-                if m.rows.is_empty() {
-                    return true;
-                }
-                let pos = m
-                    .rows
-                    .iter()
-                    .position(|r| Some(&r.0.sha) == m.selected.as_ref())
-                    .unwrap_or_default();
-                let target = if k == "down" {
-                    (pos + 1).min(m.rows.len() - 1)
-                } else {
-                    pos.saturating_sub(1)
-                };
-                m.scroll.scroll_to_item(target, ScrollStrategy::Center);
-                self.show_git_bars(&m.scroll, cx);
-                Op::Select(m.rows[target].0.sha.clone())
-            }
-            _ => return false,
-        };
-        self.git_op(&repo, op, cx);
-        true
-    }
     pub(crate) fn git_op(&mut self, repo: &Rc<Repo>, op: Op, cx: &mut Context<Self>) {
         if self.prompt.is_some() || self.picker.is_some() || self.welcome.is_some() {
             return;

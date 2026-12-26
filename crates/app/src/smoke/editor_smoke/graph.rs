@@ -133,11 +133,11 @@ pub(super) async fn run(
         );
         let d = m.detail.as_ref().unwrap();
         assert_eq!(d.files[0].path, "README.md");
-        let sha = d.commit.sha.clone();
-        drop(m);
-        s.git_op(&r, GitOp::Patch(Some(sha), "README.md".into()), cx);
     })
     .unwrap();
+    press(window, view, cx, "tab", false, false);
+    draw(window, cx);
+    press(window, view, cx, "enter", false, false);
     ready(window, view, cx, |m| m.patch.is_some()).await;
     press(window, view, cx, "f7", false, false);
     draw(window, cx);

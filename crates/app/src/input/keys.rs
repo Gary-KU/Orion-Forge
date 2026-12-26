@@ -1,6 +1,52 @@
 use super::*;
 
+/// Full-screen apps need the same control bytes as on a native terminal.
+/// Query terminal state only for ambiguous shortcuts, never for plain typing.
+fn tty_override(
+    key: &str,
+    m: Modifiers,
+    alternate: impl FnOnce() -> bool,
+) -> Option<&'static [u8]> {
+    if m.alt || m.platform {
+        return None;
+    }
+    let data: &'static [u8] = match (key, m.control, m.shift) {
+        ("o", true, false) => b"\x0f",
+        ("p", true, false) => b"\x10",
+        ("k", true, false) => b"\x0b",
+        ("f8", false, false) => b"\x1b[19~",
+        ("f8", false, true) => b"\x1b[19;2~",
+        _ => return None,
+    };
+    alternate().then_some(data)
+}
+
+// Windows GPUI translates shifted punctuation (Ctrl+Shift+6 becomes Ctrl+^).
+// Keep Ctrl+1..9, Ctrl+Tab and Ctrl+F6 in the workspace navigation layer.
+fn tty_control(key: &str, m: Modifiers) -> Option<&'static [u8]> {
+    if !m.alt && !m.platform {
+        match (key, m.control, m.shift) {
+            ("tab", false, true) => return Some(b"\x1b[Z"),
+            ("space" | "@", true, false) | ("2", true, true) => return Some(b"\x00"),
+            ("[", true, false) => return Some(b"\x1b"),
+            ("\\", true, false) => return Some(b"\x1c"),
+            ("]", true, false) => return Some(b"\x1d"),
+            ("^", true, false) | ("6", true, true) => return Some(b"\x1e"),
+            ("_" | "/", true, false) | ("-", true, true) => return Some(b"\x1f"),
+            _ => {}
+        }
+    }
+    None
+}
+
 impl Workspace {
+    fn send_terminal_key(&mut self, data: &[u8], raw: bool) {
+        self.interaction.selection = None;
+        if !self.send_to_shells(data, raw) {
+            self.status = "终端忙或已退出".into();
+        }
+    }
+
     pub(super) fn route_key(
         &mut self,
         route: Route,
@@ -11,11 +57,34 @@ impl Workspace {
         let k = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
         let bare_escape = k == "escape" && !m.modified();
-        if route == Route::Prompt && self.serial_tools_key(event, cx) {
+        if route == Route::Prompt
+            && (self.serial_tools_key(event, cx) || self.session_log_key(event, cx))
+        {
             return;
         }
         if route.is_hub() {
             self.hub_key(event, cx);
+            return;
+        }
+        // A composition owns Enter, Esc, Tab, arrows and number selection.
+        // Let the platform finish it; only committed text goes to the PTY.
+        if !editor
+            && matches!(route, Route::Workspace | Route::TerminalSearch)
+            && !self.interaction.marked.is_empty()
+        {
+            return;
+        }
+        if route == Route::Workspace
+            && !editor
+            && let Some(data) = tty_override(
+                k,
+                m,
+                || matches!(self.tabs.get(self.active).map(|t| &t.content), Some(Content::Shell(sh)) if sh.term.alternate_screen()),
+            )
+        {
+            self.send_terminal_key(data, true);
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         // Preserve bare F1 in running shells and full-screen terminal applications.
@@ -77,7 +146,7 @@ impl Workspace {
                 cx.stop_propagation();
                 return;
             }
-            if self.git_key(k, m, cx) {
+            if self.git_key(k, m, event.is_held, cx) {
                 cx.stop_propagation();
                 cx.notify();
                 return;
@@ -498,6 +567,15 @@ impl Workspace {
                 }
                 _ => {}
             }
+        } else if !editor
+            && route == Route::Workspace
+            && let Some(data) = tty_control(k, m)
+            && matches!(
+                self.tabs.get(self.active).map(|t| &t.content),
+                Some(Content::Shell(_))
+            )
+        {
+            self.send_terminal_key(data, true);
         } else if m.control && (m.shift || editor || matches!(k, "o" | "tab")) {
             match k {
                 "home" | "end" if editor && m.shift => {
@@ -567,16 +645,12 @@ impl Workspace {
                     } else {
                         return;
                     };
-                    self.interaction.selection = None;
                     if k == "enter" && !m.control && !m.alt {
                         s.capture_line();
                     }
                     // Enter and command shortcuts follow the configured serial
                     // line ending. Other control keys remain literal bytes.
-                    let queued = self.send_to_shells(data, k != "enter");
-                    if !queued {
-                        self.status = "终端忙或已退出".into();
-                    }
+                    self.send_terminal_key(data, k != "enter");
                 }
                 Content::Code(e) => {
                     let ty = e.typography(self.prefs.ty);
@@ -602,5 +676,71 @@ impl Workspace {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{tty_control, tty_override};
+    use gpui::{Keystroke, Modifiers};
+    #[test]
+    fn vim_keeps_jump_completion_digraph_and_function_keys() {
+        for (key, data) in [
+            ("ctrl-o", b"\x0f".as_slice()),
+            ("ctrl-p", b"\x10"),
+            ("ctrl-k", b"\x0b"),
+            ("f8", b"\x1b[19~"),
+            ("shift-f8", b"\x1b[19;2~"),
+        ] {
+            let k = Keystroke::parse(key).unwrap();
+            assert_eq!(tty_override(&k.key, k.modifiers, || true), Some(data));
+            assert_eq!(tty_override(&k.key, k.modifiers, || false), None);
+        }
+    }
+    #[test]
+    fn ordinary_keys_and_app_chords_do_not_lock_the_screen() {
+        for key in [
+            "a",
+            "i",
+            "escape",
+            "tab",
+            "f6",
+            "ctrl-c",
+            "ctrl-r",
+            "ctrl-shift-k",
+            "ctrl-f6",
+            "ctrl-shift-f6",
+            "ctrl-tab",
+            "ctrl-1",
+            "ctrl-alt-p",
+        ] {
+            let k = Keystroke::parse(key).unwrap();
+            assert_eq!(tty_override(&k.key, k.modifiers, || panic!("{key}")), None);
+        }
+    }
+    #[test]
+    fn vim_control_bytes_and_backtab() {
+        let ctrl = Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        for (key, byte) in [
+            ("space", 0),
+            ("@", 0),
+            ("[", 27),
+            ("\\", 28),
+            ("]", 29),
+            ("^", 30),
+            ("_", 31),
+            ("/", 31),
+        ] {
+            assert_eq!(tty_control(key, ctrl), Some(&[byte][..]));
+        }
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(tty_control("tab", shift), Some(&b"\x1b[Z"[..]));
+        assert_eq!(tty_control("tab", Modifiers::default()), None);
     }
 }

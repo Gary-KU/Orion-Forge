@@ -2,7 +2,7 @@ use super::*;
 use crate::bindings::CommandId as Cmd;
 use std::borrow::Cow;
 
-const MENU_ROW: f32 = 30.;
+pub(super) const MENU_ROW: f32 = 30.;
 const BAR_HEADER: f32 = 44. + MENU_ROW + 6.;
 pub(super) const HEADINGS: [&str; 6] = ["会话", "文件", "编辑", "查看", "窗口", "工具"];
 

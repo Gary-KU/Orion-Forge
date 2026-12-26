@@ -180,8 +180,10 @@ impl Workspace {
             ..
         } = &detail.commit;
         let repo = g.clone();
+        let model = g.model.borrow();
         let info = div()
             .id(SharedString::from(format!("git-info-{sha}")))
+            .track_scroll(&model.info_scroll)
             .overflow_y_scroll()
             .flex_1()
             .min_w_0()
@@ -237,11 +239,22 @@ impl Workspace {
             .w(px((w * 0.4).max(136.)))
             .min_w_0()
             .child(
-                label(format!("变更文件   {}", detail.files.len()), p.secondary)
+                div()
+                    .w_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
                     .text_size(px(12.))
+                    .text_color(rgb(p.secondary))
                     .py_1()
                     .px_2()
-                    .flex_none(),
+                    .child(format!("文件 {}", detail.files.len()))
+                    .child(if model.file_cursor.is_some() {
+                        "Enter 查看"
+                    } else {
+                        "Tab"
+                    }),
             )
             .child(
                 uniform_list(
@@ -254,18 +267,29 @@ impl Workspace {
                         };
                         range
                             .filter_map(|i| {
-                                Some(change(
-                                    detail.files.get(i)?,
-                                    i,
-                                    Some(&detail.commit.sha),
-                                    &repo,
-                                    p,
-                                    cx,
-                                ))
+                                Some(
+                                    change(
+                                        detail.files.get(i)?,
+                                        i,
+                                        Some(&detail.commit.sha),
+                                        &repo,
+                                        p,
+                                        cx,
+                                    )
+                                    .when(
+                                        m.file_cursor == Some(i),
+                                        |d| {
+                                            d.bg(rgb(p.active))
+                                                .border_1()
+                                                .border_color(rgb(p.accent))
+                                        },
+                                    ),
+                                )
                             })
                             .collect::<Vec<_>>()
                     }),
                 )
+                .track_scroll(model.file_scroll.clone())
                 .flex_1()
                 .min_h_0(),
             );

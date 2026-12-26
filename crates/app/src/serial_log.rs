@@ -15,6 +15,8 @@ pub(crate) struct Panel {
     rows: RefCell<rows::Visible>,
     timestamps: bool,
     choosing: bool,
+    capacity: std::cell::Cell<usize>,
+    recording: std::cell::Cell<bool>,
     note: String,
 }
 
@@ -26,6 +28,21 @@ enum Control {
     Record,
     Folder,
     Close,
+}
+
+fn log_offset(key: &str, offset: usize, count: usize, capacity: usize) -> usize {
+    let last = count.saturating_sub(capacity);
+    let page = capacity.saturating_sub(1).max(1);
+    match key {
+        "home" => last,
+        "end" => 0,
+        "up" => offset.saturating_add(1),
+        "down" => offset.saturating_sub(1),
+        "pageup" => offset.saturating_add(page),
+        "pagedown" => offset.saturating_sub(page),
+        _ => offset,
+    }
+    .min(last)
 }
 
 impl Workspace {
@@ -165,10 +182,65 @@ impl Workspace {
                 rows: RefCell::default(),
                 timestamps: self.logging.prefs.timestamps,
                 choosing: false,
+                capacity: Default::default(),
+                recording: Default::default(),
                 note: String::new(),
             })),
             value: String::new(),
         });
+    }
+
+    pub(crate) fn session_log_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(Prompt {
+            mode: Mode::SerialLog(panel),
+            value,
+        }) = &self.prompt
+        else {
+            return false;
+        };
+        let m = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        if m.control || m.platform || m.shift || !self.interaction.marked.is_empty() {
+            return false;
+        }
+        let capacity = panel.capacity.get();
+        if !m.alt {
+            if !matches!(key, "up" | "down" | "pageup" | "pagedown" | "home" | "end") {
+                return false;
+            }
+            let mut rows = panel.rows.borrow_mut();
+            rows.offset = log_offset(key, rows.offset, rows.count(), capacity);
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
+        let action = match key {
+            "t" => Control::Time,
+            "r" => Control::Record,
+            "f" => Control::Folder,
+            "e" => Control::Export,
+            _ => return false,
+        };
+        cx.stop_propagation();
+        if event.is_held || capacity == 0 || panel.choosing {
+            return true;
+        }
+        let pending = self.log_session().is_some_and(|s| s.log_pending);
+        let state = panel.log.since(u64::MAX);
+        // Pending native dialogs and a changed recording state can invalidate
+        // a rendered button. Never turn a stale stop request into a new file.
+        if action == Control::Record && (panel.recording.get() != state.recording || pending) {
+            return true;
+        }
+        if action == Control::Export
+            && (pending
+                || panel.rows.borrow().count() == 0
+                || !panel.rows.borrow().filter().eq_ignore_ascii_case(value))
+        {
+            return true;
+        }
+        self.log_control(action, cx);
+        true
     }
 
     fn log_control(&mut self, action: Control, cx: &mut Context<Self>) {
@@ -275,6 +347,8 @@ impl Workspace {
         let capacity = (((height - fixed - 12.) / 22.).floor() as usize).clamp(1, 32);
         let mut cache = panel.rows.borrow_mut();
         let info = cache.refresh(&panel.log, &p.value, capacity);
+        panel.capacity.set(capacity);
+        panel.recording.set(info.recording);
         let session = self.log_session();
         let pending = session.is_some_and(|s| s.log_pending);
         let busy = pending || info.busy || panel.choosing;
@@ -497,5 +571,21 @@ impl Workspace {
                 }
                 cx.stop_propagation();
             }))
+    }
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use super::log_offset;
+    #[test]
+    fn scroll_relative_to_latest_preserves_page_overlap() {
+        assert_eq!(log_offset("home", 0, 100, 10), 90);
+        assert_eq!(log_offset("pageup", 0, 100, 10), 9);
+        assert_eq!(log_offset("pagedown", 90, 100, 10), 81);
+        assert_eq!(log_offset("up", 90, 100, 10), 90);
+        assert_eq!(log_offset("down", 0, 100, 10), 0);
+        assert_eq!(log_offset("end", 90, 100, 10), 0);
+        assert_eq!(log_offset("pageup", 0, 3, 1), 1);
+        assert_eq!(log_offset("up", 2, 0, 3), 0);
     }
 }

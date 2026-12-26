@@ -26,7 +26,7 @@ pub(super) struct Tools {
 }
 
 impl Tools {
-    fn new(owner: Weak<()>) -> Self {
+    pub(super) fn new(owner: Weak<()>) -> Self {
         Self {
             owner,
             actions: Default::default(),
@@ -363,7 +363,7 @@ impl Workspace {
         let k = event.keystroke.key.as_str();
         if !m.control && !m.alt && !m.platform {
             match k {
-                "escape" => self.dismiss(),
+                "escape" => self.prompt_key("escape", cx),
                 "tab" | "left" | "right" | "up" | "down" => {
                     nav.step(m.shift || matches!(k, "left" | "up"))
                 }

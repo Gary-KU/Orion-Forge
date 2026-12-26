@@ -1,5 +1,6 @@
 //! Keep one logical cursor for the active panel. Only the focused panel retains
-//! its visible callbacks. A virtual file list occupies a single registry slot.
+//! the current keyboard action. Other rows use GPUI mouse listeners directly.
+//! A virtual file list occupies a single registry slot.
 use super::*;
 use commands::RightPanel;
 use std::cell::{Cell, RefCell};
@@ -8,7 +9,9 @@ type Invoke = dyn Fn(&mut Workspace, &ClickEvent, &mut Window, &mut Context<Work
 
 #[derive(Default)]
 pub(crate) struct PanelKeys {
-    rows: RefCell<Vec<(ElementId, Rc<Invoke>)>>,
+    count: Cell<usize>,
+    selected: RefCell<Option<ElementId>>,
+    action: RefCell<Option<Rc<Invoke>>>,
     pos: Cell<usize>,
     wanted: RefCell<Option<ElementId>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -61,17 +64,40 @@ fn advance(pos: usize, len: usize, key: &str, back: bool) -> Option<usize> {
 impl PanelKeys {
     fn select(&self, pos: usize) {
         self.rendered.set(false);
+        self.action.take();
+        self.selected.take();
         self.pos.set(pos);
         self.wanted.replace(None);
         self.reveal.set(true);
     }
 
     pub(crate) fn begin_content(&self) {
-        self.content.set(self.rows.borrow().len());
+        self.content.set(self.count.get());
         if self.first_content.replace(false) {
             self.select(self.content.get());
         }
     }
+    fn register(&self, id: ElementId) -> bool {
+        let i = self.count.get();
+        self.count.set(i + 1);
+        // Filtering must jump past folding controls and "add host" buttons.
+        if self.result.get() && is_result(&id) {
+            self.result.set(false);
+            self.select(i);
+        }
+        let matched = self.wanted.borrow().as_ref() == Some(&id);
+        if matched {
+            self.pos.set(i);
+        }
+        let active = !self.first_content.get()
+            && !self.result.get()
+            && (matched || (self.wanted.borrow().is_none() && self.pos.get() == i));
+        if active {
+            self.selected.replace(Some(id));
+        }
+        active
+    }
+
     fn selected_row(&self) -> Option<usize> {
         let (pos, count) = self.list.get()?;
         (pos == self.pos.get()).then(|| self.index.get().min(count - 1))
@@ -81,7 +107,8 @@ impl PanelKeys {
 impl Workspace {
     pub(crate) fn enter_panel(&mut self, right: bool, _: &mut Context<Self>) {
         let k = &self.panels.keyboard;
-        k.rows.borrow_mut().clear();
+        k.count.set(0);
+        k.selected.take();
         k.list.set(None);
         k.index.set(0);
         k.result.set(false);
@@ -102,37 +129,18 @@ impl Workspace {
     pub(crate) fn begin_panel(&self, right: bool) {
         let k = &self.panels.keyboard;
         if self.panel_focused(right) {
-            let mut rows = k.rows.borrow_mut();
-            if k.rendered.replace(false)
-                && let Some((id, _)) = rows.get(k.pos.get())
-            {
-                k.wanted.replace(Some(id.clone()));
+            k.action.take();
+            if k.rendered.replace(false) {
+                k.wanted.replace(k.selected.take());
             }
-            rows.clear();
+            k.count.set(0);
             k.list.set(None);
             k.content.set(3);
         } else if !self.region_active() {
-            k.rows.borrow_mut().clear();
+            k.count.set(0);
+            k.selected.take();
+            k.action.take();
         }
-    }
-
-    fn panel_register(&self, id: ElementId, action: Rc<Invoke>) -> bool {
-        let k = &self.panels.keyboard;
-        let mut rows = k.rows.borrow_mut();
-        let i = rows.len();
-        // Filtering must jump past folding controls and "add host" buttons.
-        if k.result.get() && is_result(&id) {
-            k.result.set(false);
-            k.select(i);
-        }
-        let matched = k.wanted.borrow().as_ref() == Some(&id);
-        if matched {
-            k.pos.set(i);
-        }
-        rows.push((id, action));
-        !k.first_content.get()
-            && !k.result.get()
-            && (matched || (k.wanted.borrow().is_none() && k.pos.get() == i))
     }
 
     pub(crate) fn panel_button(
@@ -148,10 +156,14 @@ impl Workspace {
         let Some(id) = Element::id(&d) else {
             return d.on_click(cx.listener(f));
         };
+        let k = &self.panels.keyboard;
+        if !k.register(id) {
+            return d.on_click(cx.listener(f));
+        }
         let f = Rc::new(f);
-        let active = self.panel_register(id, f.clone());
+        k.action.replace(Some(f.clone()));
         d.on_click(cx.listener(move |s, e, w, cx| f(s, e, w, cx)))
-            .when(active, |d| self.panel_ring(d, right, cx))
+            .map(|d| self.panel_ring(d, right, cx))
     }
 
     pub(crate) fn panel_list(
@@ -163,15 +175,14 @@ impl Workspace {
             return;
         }
         let k = &self.panels.keyboard;
-        k.list.set(Some((k.rows.borrow().len(), count)));
-        self.panel_register(
-            "panel-virtual-list".into(),
-            Rc::new(move |s, _, w, cx| {
+        k.list.set(Some((k.count.get(), count)));
+        if k.register("panel-virtual-list".into()) {
+            k.action.replace(Some(Rc::new(move |s, _, w, cx| {
                 if let Some(i) = s.panels.keyboard.selected_row() {
                     f(s, i, w, cx);
                 }
-            }),
-        );
+            })));
+        }
     }
 
     pub(crate) fn panel_row(
@@ -181,7 +192,9 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         d.when(
-            self.panel_focused(false) && self.panels.keyboard.selected_row() == Some(i),
+            self.panel_focused(false)
+                && self.panels.keyboard.action.borrow().is_some()
+                && self.panels.keyboard.selected_row() == Some(i),
             |d| self.panel_ring(d, false, cx),
         )
     }
@@ -216,8 +229,8 @@ impl Workspace {
         }
         let k = &self.panels.keyboard;
         let pos = k.pos.get();
-        let rows = k.rows.borrow();
-        let Some((id, _)) = rows.get(pos) else {
+        let selected = k.selected.borrow();
+        let Some(id) = selected.as_ref() else {
             return;
         };
         let handle = if right {
@@ -281,7 +294,7 @@ impl Workspace {
             return;
         }
         let k = &self.panels.keyboard;
-        let len = k.rows.borrow().len();
+        let len = k.count.get();
         if len == 0 {
             return;
         }
@@ -387,7 +400,9 @@ impl Workspace {
             return;
         }
         if activate {
-            let action = k.rows.borrow()[pos].1.clone();
+            let Some(action) = k.action.borrow().clone() else {
+                return;
+            };
             let click = ClickEvent::Keyboard(KeyboardClickEvent {
                 bounds: k.bounds.get(),
                 ..Default::default()
@@ -441,7 +456,22 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{advance, is_result};
+    use super::{PanelKeys, advance, is_result};
+    #[test]
+    fn only_the_matching_item_registers_an_action() {
+        let keys = PanelKeys::default();
+        keys.select(37);
+        let count = (0..100usize)
+            .filter(|&i| keys.register(("command", i).into()))
+            .count();
+        assert_eq!(count, 1);
+        keys.count.set(0);
+        keys.wanted.replace(Some(("command", 37usize).into()));
+        assert!(!(100..200usize).any(|i| keys.register(("command", i).into())));
+        assert!(keys.register(("command", 37usize).into()));
+        assert_eq!(keys.pos.get(), 100);
+    }
+
     #[test]
     fn filter_skips_actions_and_headers() {
         for kind in [
