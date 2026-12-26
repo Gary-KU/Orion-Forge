@@ -178,6 +178,9 @@ impl Workspace {
     }
     fn insert_text(&mut self, text: &str, typing: bool) {
         let route = self.focus_route();
+        if route == Route::Workspace && self.region_active() {
+            return;
+        }
         match route {
             Route::Preview | Route::Welcome | Route::Picker => return,
             Route::Session => {
@@ -185,8 +188,19 @@ impl Workspace {
                 return;
             }
             Route::Settings => {
-                if self.appearance.search_focused && self.appearance.recording.is_none() {
-                    self.append_settings_search(text);
+                let a = &self.appearance;
+                if a.recording.is_none() && !a.controls.focused() {
+                    if a.search_focused {
+                        self.append_settings_search(text);
+                    } else if (a.font_editor.is_some()
+                        || a.color_editor.is_some()
+                        || (a.search.is_empty() && (a.page == 2 || a.log_editor)))
+                        && let Some(p) = &mut self.prompt
+                        && !text.contains(char::is_control)
+                        && p.value.len().saturating_add(text.len()) <= 1024
+                    {
+                        p.value.push_str(text);
+                    }
                 }
                 return;
             }
@@ -254,7 +268,7 @@ impl Workspace {
     }
     pub(crate) fn paste_text(&mut self, text: String) {
         let route = self.focus_route();
-        if route == Route::Preview {
+        if route == Route::Preview || (route == Route::Workspace && self.region_active()) {
             return;
         }
         // A rejected paste must disarm the old endpoint even above the
@@ -350,6 +364,9 @@ impl Workspace {
     }
     pub fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let route = self.focus_route();
+        if self.region_input(route, event, window, cx) {
+            return;
+        }
         if route == Route::Preview {
             window.prevent_default();
             cx.stop_propagation();
@@ -528,6 +545,9 @@ mod tests {
     }
     #[test]
     fn special_keys() {
+        assert_eq!(special("f6"), Some(&b"\x1b[17~"[..]));
+        assert_eq!(special("tab"), Some(&b"\t"[..]));
+        assert_eq!(special("escape"), Some(&b"\x1b"[..]));
         assert_eq!(special("up"), Some(&b"\x1b[A"[..]));
         assert_eq!(special("a"), None);
     }

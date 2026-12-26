@@ -11,6 +11,9 @@ impl Workspace {
         let k = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
         let bare_escape = k == "escape" && !m.modified();
+        if route == Route::Prompt && self.serial_tools_key(event, cx) {
+            return;
+        }
         if route.is_hub() {
             self.hub_key(event, cx);
             return;
@@ -29,6 +32,11 @@ impl Workspace {
                 self.show_hub(hub::Page::Guide, String::new(), cx);
             }
             cx.stop_propagation();
+            return;
+        }
+        if matches!(self.prompt.as_ref().map(|p| &p.mode), Some(Mode::DevTools))
+            && self.settings_navigation(event, cx)
+        {
             return;
         }
         if route == Route::Settings {
@@ -133,7 +141,16 @@ impl Workspace {
             return;
         }
         if route == Route::Picker {
-            self.picker_key(k, cx);
+            let navigation = matches!(k, "up" | "down" | "pageup" | "pagedown" | "home" | "end");
+            if !m.control
+                && !m.platform
+                && !m.alt
+                && (!m.shift || k == "tab")
+                && (!event.is_held || navigation)
+                && self.interaction.marked.is_empty()
+            {
+                self.picker_key(if m.shift { "backtab" } else { k }, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -472,15 +489,14 @@ impl Workspace {
                 },
                 cx,
             );
-        } else if m.control
-            && !m.alt
-            && !m.shift
-            && !m.platform
-            && let [digit @ b'1'..=b'9'] = k.as_bytes()
-        {
-            let index = (digit - b'1') as usize;
-            if index < self.tabs.len() {
-                self.act(Action::Select(index), cx);
+        } else if let Some(nav) = crate::bindings::Navigation::resolve(k, m) {
+            use crate::bindings::Navigation;
+            match nav {
+                Navigation::Previous if !self.tabs.is_empty() => self.cycle_tab(true),
+                Navigation::Number(index) if index < self.tabs.len() => {
+                    self.act(Action::Select(index), cx)
+                }
+                _ => {}
             }
         } else if m.control && (m.shift || editor || matches!(k, "o" | "tab")) {
             match k {
@@ -504,7 +520,6 @@ impl Workspace {
                         e.reveal(self.grid, &self.prefs);
                     }
                 }
-                "tab" if m.shift && !self.tabs.is_empty() => self.cycle_tab(true),
                 "left" | "right" if editor && !m.alt => {
                     if let Content::Code(e) = &mut self.tabs[self.active].content {
                         e.doc.move_word(k == "right", m.shift);

@@ -14,6 +14,10 @@ pub(super) struct PaintState {
 
 #[derive(Default)]
 pub(super) struct Panels {
+    pub(super) region: focus::Region,
+    pub(super) tab_cursor: usize,
+    pub(super) keyboard: panel_keys::PanelKeys,
+    pub(super) guard_repeat: bool,
     pub(super) section: Section,
     pub(super) sidebar_hidden: bool,
     pub(super) rail: view::Rail,

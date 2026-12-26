@@ -196,6 +196,9 @@ pub fn run(
                 let _ = cx.update(|cx| cx.quit());
                 return;
             }
+            if std::env::args().nth(1).as_deref()==Some("--smoke-settings") {
+                keyboard::regions(window,&view,cx);
+            }
             remote_workflow(window, &view, cx).await;
             if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--smoke-backdrop")){
                 appearance_smoke::backdrop(window,&view,cx).await;
@@ -438,6 +441,7 @@ async fn css(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncAp
                 doc,
                 origin: Origin::Local(path),
                 read_id: Rc::new(()),
+                jump_mark: None,
                 left: 0,
                 wrap_start: 0,
                 wrap_column: 0,
@@ -485,15 +489,10 @@ async fn css(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncAp
     if !ok {
         std::process::exit(28)
     }
-    let text = std::fs::read_to_string(definition).expect("definition.css");
-    let mut tab = Tab::from_remote(
-        RemoteFile {
-            host: "-fixture".into(),
-            path: "./definition.css".into(),
-        },
-        text,
-    )
-    .unwrap();
+    // A local CSS language server must not receive an offline SSH snapshot.
+    let definition = definition.canonicalize().expect("local CSS fixture");
+    let doc = Document::open(&definition).expect("definition.css");
+    let mut tab = Tab::local_document(definition, doc);
     let Content::Code(e) = &mut tab.content else {
         unreachable!()
     };
@@ -532,11 +531,19 @@ async fn css(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncAp
     draw(window, cx);
     let result=view.update(cx,|s,_|{
         eprintln!("definition: {}",s.status);
-        matches!(&s.tabs[s.active].content,Content::Code(e) if e.doc.cursor()==(0,14) && !e.doc.dirty())
+        matches!(&s.tabs[s.active].content,Content::Code(e) if e.doc.cursor()==(0,14) && e.visible_mark().is_some() && e.doc.selection().is_none() && !e.doc.dirty())
     }).unwrap_or(false);
     if !result {
         std::process::exit(29);
     }
+    view.update(cx,|s,_|{
+        let file=RemoteFile{host:"-fixture".into(),path:"./demo.c".into()};
+        s.tabs.push(Tab::from_remote(file,"void init_more();\nint init() {}".into()).unwrap());
+        s.select(s.tabs.len()-1);
+        s.reveal_remote_match(Some(agent::RemoteLocation::Definition(1,"init".into())));
+        assert!(matches!(&s.tabs[s.active].content,Content::Code(e) if e.doc.cursor()==(1,4) && e.visible_mark().is_some_and(|m|m.start==4&&m.end==8) && e.doc.selection().is_none()));
+        eprintln!("remote definition fixture: target=true selection=false");
+    }).unwrap();
 }
 
 // Exercise GPUI panel navigation, publication failure, tab protection and
@@ -622,6 +629,7 @@ mod agent_smoke;
 mod appearance_smoke;
 mod bridge_smoke;
 mod grid_smoke;
+mod keyboard;
 mod live_ssh;
 #[cfg(windows)]
 mod pull_smoke;

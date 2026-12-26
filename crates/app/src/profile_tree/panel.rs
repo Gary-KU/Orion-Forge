@@ -220,20 +220,22 @@ impl Workspace {
                             .ml_1()
                             .child(tree.matches.to_string()),
                     )
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if filtering {
-                            return;
-                        }
-                        if s.saved.failed {
-                            s.load_profiles(cx);
-                        } else {
-                            s.saved.folded = !s.saved.folded;
-                            s.paint
-                                .motion
-                                .disclose(crate::motion::Branch::Favorites, !s.saved.folded);
-                        }
-                        cx.notify();
-                    })),
+                    .map(|button| {
+                        self.panel_button(button, false, cx, move |s, _, _, cx| {
+                            if filtering {
+                                return;
+                            }
+                            if s.saved.failed {
+                                s.load_profiles(cx);
+                            } else {
+                                s.saved.folded = !s.saved.folded;
+                                s.paint
+                                    .motion
+                                    .disclose(crate::motion::Branch::Favorites, !s.saved.folded);
+                            }
+                            cx.notify();
+                        })
+                    }),
             );
         for (i, glyph) in ["plus", "search"].into_iter().enumerate() {
             if filtering && glyph == "search" {
@@ -251,23 +253,25 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(move |d| d.bg(rgb(p.hover)))
                     .child(icon(glyph, crate::icons::IconSize::Control, p.secondary))
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        if s.prompt.is_some() || s.picker.is_some() {
-                            return;
-                        }
-                        w.focus(&s.focus);
-                        s.saved.folded = false;
-                        if i == 0 {
-                            s.act(Action::AddSsh, cx);
-                        } else {
-                            s.dismiss();
-                            s.prompt = Some(Prompt {
-                                mode: Mode::FilterProfiles,
-                                value: s.saved.applied.clone(),
-                            });
-                        }
-                        cx.notify();
-                    })),
+                    .map(|button| {
+                        self.panel_button(button, false, cx, move |s, _, w, cx| {
+                            if s.prompt.is_some() || s.picker.is_some() {
+                                return;
+                            }
+                            w.focus(&s.focus);
+                            s.saved.folded = false;
+                            if i == 0 {
+                                s.act(Action::AddSsh, cx);
+                            } else {
+                                s.dismiss();
+                                s.prompt = Some(Prompt {
+                                    mode: Mode::FilterProfiles,
+                                    value: s.saved.applied.clone(),
+                                });
+                            }
+                            cx.notify();
+                        })
+                    }),
             );
         }
         side = side.child(header);
@@ -291,18 +295,20 @@ impl Workspace {
                     .child(icon("search", crate::icons::IconSize::Small, p.accent))
                     .child(clipped(tree.query.clone()))
                     .child(icon("close", crate::icons::IconSize::Small, p.secondary))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        if let Some(Prompt {
-                            mode: Mode::FilterProfiles,
-                            value,
-                        }) = &mut s.prompt
-                        {
-                            value.clear();
-                        } else {
-                            s.saved.set_filter(String::new());
-                        }
-                        cx.notify();
-                    })),
+                    .map(|button| {
+                        self.panel_button(button, false, cx, |s, _, _, cx| {
+                            if let Some(Prompt {
+                                mode: Mode::FilterProfiles,
+                                value,
+                            }) = &mut s.prompt
+                            {
+                                value.clear();
+                            } else {
+                                s.saved.set_filter(String::new());
+                            }
+                            cx.notify();
+                        })
+                    }),
             );
         }
         let std::ops::Range { start, end } = group.rows;
@@ -371,7 +377,7 @@ impl Workspace {
                                         .text_color(rgb(p.secondary))
                                         .child(count.to_string()),
                                 )
-                                .on_click(cx.listener(move |s, _, _, cx| {
+                                .map(|button| self.panel_button(button,false,cx,move |s, _, _, cx| {
                                     s.saved.toggle(&key);
                                     s.paint.motion.disclose(crate::motion::Branch::Group(key.clone()), opening);
                                     cx.notify();
@@ -389,7 +395,7 @@ impl Workspace {
                                 .cursor_pointer()
                                 .hover(move |d| d.bg(rgb(p.active)))
                                 .child(icon("plus", crate::icons::IconSize::Control, p.secondary))
-                                .on_click(cx.listener(move |s, _, w, cx| {
+                                .map(|button| self.panel_button(button,false,cx,move |s, _, w, cx| {
                                     if s.prompt.is_some() || s.picker.is_some() {
                                         return;
                                     }
@@ -453,7 +459,7 @@ impl Workspace {
                                 .text_color(rgb(p.secondary))
                                 .child(if item.sftp { "SFTP" } else { "SSH" }),
                         )
-                        .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                        .map(|button| self.panel_button(button,false,cx,move |s, e: &ClickEvent, w, cx| {
                             if s.prompt.is_some()
                                 || s.picker.is_some()
                                 || !s.hub.accept_connection_click(e, std::time::Instant::now())

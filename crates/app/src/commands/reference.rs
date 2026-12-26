@@ -1,12 +1,14 @@
 //! A passive key reference. The terminal/editor retains focus; this panel
 //! neither registers shortcuts nor injects keystrokes.
 use super::*;
-use crate::bindings::Bindings;
 use crate::bindings::CommandId;
+use crate::bindings::{Bindings, Navigation};
 
 type Group = &'static [(&'static str, &'static str)];
 
 const WORKSPACE: Group = &[
+    Navigation::NEXT_REGION,
+    Navigation::PREV_REGION,
     ("操作菜单", "Ctrl+K"),
     ("Git Graph", "Ctrl+Shift+G"),
     ("快速打开", "Ctrl+P"),
@@ -14,6 +16,8 @@ const WORKSPACE: Group = &[
     ("全文搜索", CommandId::Search.default_label()),
     ("新建终端", CommandId::NewTerminal.default_label()),
     ("切换标签", CommandId::SwitchTab.default_label()),
+    Navigation::NUMBER,
+    Navigation::PREVIOUS,
     ("下个标签", CommandId::NextTab.default_label()),
     ("关闭标签", CommandId::Close.default_label()),
     ("左侧栏", CommandId::Sidebar.default_label()),
@@ -130,6 +134,7 @@ struct ReferenceState {
 }
 
 pub(crate) struct ShortcutList {
+    scroll: ScrollHandle,
     state: ReferenceState,
     keys: Bindings,
 }
@@ -187,6 +192,7 @@ impl Render for ShortcutList {
         let mut list = div()
             .id(("shortcut-reference", focus as usize))
             .size_full()
+            .track_scroll(&self.scroll)
             .overflow_y_scroll();
         if let Some((title, rows)) = focus.primary() {
             list = list.child(group(title, rows));
@@ -328,7 +334,11 @@ impl Workspace {
                             .child(name)
                             .when(selected, |d| d.bg(rgba(p.soft)))
                     })
-                    .on_click(cx.listener(move |s, _, _, cx| s.set_right_panel(Some(panel), cx)))
+                    .map(|button| {
+                        self.panel_button(button, true, cx, move |s, _, _, cx| {
+                            s.set_right_panel(Some(panel), cx)
+                        })
+                    })
             }))
     }
 
@@ -361,7 +371,11 @@ impl Workspace {
                     .text_color(rgb(p.secondary))
                     .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
                     .child("收起")
-                    .on_click(cx.listener(|s, _, _, cx| s.set_right_panel(None, cx))),
+                    .map(|button| {
+                        self.panel_button(button, true, cx, |s, _, _, cx| {
+                            s.set_right_panel(None, cx)
+                        })
+                    }),
             )
     }
 
@@ -402,6 +416,7 @@ impl Workspace {
         }
         let entity = cache.get_or_insert_with(|| {
             cx.new(|_| ShortcutList {
+                scroll: self.panels.keyboard.reference.clone(),
                 state,
                 keys: self.keys.clone(),
             })
@@ -438,13 +453,18 @@ impl Workspace {
                     .text_color(rgb(p.accent))
                     .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
                     .child("自定义快捷键")
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        if s.prompt.is_none() && s.picker.is_none() && s.jobs.operation.is_none() {
-                            w.focus(&s.focus);
-                            s.open_appearance(cx);
-                            s.style_choice(appearance::Choice::Page(2), cx);
-                        }
-                    })),
+                    .map(|button| {
+                        self.panel_button(button, true, cx, |s, _, w, cx| {
+                            if s.prompt.is_none()
+                                && s.picker.is_none()
+                                && s.jobs.operation.is_none()
+                            {
+                                w.focus(&s.focus);
+                                s.open_appearance(cx);
+                                s.style_choice(appearance::Choice::Page(2), cx);
+                            }
+                        })
+                    }),
             )
     }
 }

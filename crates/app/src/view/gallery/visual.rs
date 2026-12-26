@@ -49,11 +49,10 @@ impl Workspace {
                             .hover(move |d| d.bg(rgb(p.hover)))
                     })
                     .child(label)
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        w.focus(&s.focus);
+                    .setting_click(self, cx, move |s, cx| {
                         s.appearance.theme_filter = index as u8;
                         cx.notify();
-                    })),
+                    }),
             );
         }
         tiles = tiles.child(header);
@@ -131,10 +130,9 @@ impl Workspace {
                                     )
                                 }),
                         )
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            w.focus(&s.focus);
+                        .setting_click(self, cx, move |s, cx| {
                             s.style_choice(Choice::Theme(theme), cx);
-                        })),
+                        }),
                 );
             }
             // Keep the last row aligned if the catalog grows by one theme.
@@ -253,9 +251,9 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(move |d| d.bg(rgb(p.hover)))
                     .child(if delta < 0 { "−" } else { "+" })
-                    .on_click(
-                        cx.listener(move |s, _, _, cx| s.style_choice(Choice::Strength(next), cx)),
-                    ),
+                    .setting_click(self, cx, move |s, cx| {
+                        s.style_choice(Choice::Strength(next), cx)
+                    }),
             );
         }
         line.child(div().w(px(42.)).text_right().child(format!("{value}%")))

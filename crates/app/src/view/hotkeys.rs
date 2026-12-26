@@ -1,6 +1,7 @@
 //! Shortcut editing shares the settings draft. Capturing and persistence are
 //! handled by the workspace keyboard and preference handlers.
 use super::*;
+use crate::appearance::SettingClick;
 use crate::{bindings::COMMANDS, icons::icon};
 
 use crate::bindings::GROUPS;
@@ -136,13 +137,12 @@ impl Workspace {
                         .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
                         .child("取消")
                         .child(keycap("Esc", p, compact))
-                        .on_click(cx.listener(|s, _, window, cx| {
-                            window.focus(&s.focus);
+                        .setting_click(self, cx, move |s, cx| {
                             s.appearance.recording = None;
                             s.appearance.error.clear();
                             cx.notify();
                             cx.stop_propagation();
-                        })),
+                        }),
                 )
         } else {
             toolbar
@@ -190,18 +190,17 @@ impl Workspace {
                                         crate::icons::IconSize::Small,
                                         p.secondary,
                                     ))
-                                    .on_click(cx.listener(|s, _, window, cx| {
+                                    .setting_click(self, cx, move |s, cx| {
                                         if s.appearance_open()
                                             && let Some(prompt) = &mut s.prompt
                                         {
                                             prompt.value.clear();
                                             s.interaction.marked.clear();
                                             s.appearance.error.clear();
-                                            window.focus(&s.focus);
                                             cx.notify();
                                         }
                                         cx.stop_propagation();
-                                    })),
+                                    }),
                             )
                         }),
                 )
@@ -221,16 +220,15 @@ impl Workspace {
                         .when(custom > 0, |d| {
                             d.cursor_pointer()
                                 .hover(move |s| s.bg(rgb(p.hover)))
-                                .on_click(cx.listener(|s, _, window, cx| {
+                                .setting_click(self, cx, move |s, cx| {
                                     if s.appearance_open() {
-                                        window.focus(&s.focus);
                                         s.keys = Default::default();
                                         s.save_settings(cx);
                                         s.appearance.error.clear();
                                         cx.notify();
                                     }
                                     cx.stop_propagation();
-                                }))
+                                })
                         }),
                 )
         }
@@ -316,9 +314,8 @@ impl Workspace {
                             .text_color(rgb(p.secondary))
                             .child("还原")
                             .hover(move |h| h.bg(rgb(p.active)).text_color(rgb(p.primary)))
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .setting_click(self, cx, move |s, cx| {
                                 if s.appearance_open() {
-                                    window.focus(&s.focus);
                                     s.appearance.recording = None;
                                     s.appearance.error = s.keys.reset(i).err().unwrap_or_default();
                                     if s.appearance.error.is_empty() {
@@ -327,13 +324,12 @@ impl Workspace {
                                     cx.notify();
                                 }
                                 cx.stop_propagation();
-                            })),
+                            }),
                     )
                 },
             ))
-            .on_click(cx.listener(move |s, _, window, cx| {
+            .setting_click(self, cx, move |s, cx| {
                 if s.appearance_open() {
-                    window.focus(&s.focus);
                     s.interaction.marked.clear();
                     s.appearance.error.clear();
                     s.appearance.search_focused = false;
@@ -341,7 +337,7 @@ impl Workspace {
                     cx.notify();
                 }
                 cx.stop_propagation();
-            }))
+            })
     }
 
     pub(crate) fn hotkeys_panel(&self, compact: bool, cx: &mut Context<Self>) -> Div {
@@ -368,6 +364,53 @@ impl Workspace {
         }
         let mut count = 0usize;
         let mut children: Vec<AnyElement> = Vec::with_capacity(COMMANDS.len() + GROUPS.len());
+        let heading = |title: &'static str, first: bool| {
+            div()
+                .flex_none()
+                .px_2()
+                .pt(px(if first { 4. } else { 12. }))
+                .pb(px(4.))
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.secondary))
+                .child(title)
+                .into_any_element()
+        };
+        // Navigation is routed before editable bindings. Show the same keycaps
+        // without registering capture or reset actions for these fixed chords.
+        for &(name, label) in crate::bindings::Navigation::FIXED {
+            if !matches_query(&query, &format!("固定导航 {name}"), label) {
+                continue;
+            }
+            if count == 0 {
+                children.push(heading("固定导航 · 只读", true));
+            }
+            count += 1;
+            children.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .w_full()
+                    .flex_none()
+                    .h(px(if compact { 36. } else { 43. }))
+                    .px_2()
+                    .gap_2()
+                    .overflow_hidden()
+                    .child(div().flex_none().w(px(2.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(name),
+                    )
+                    .child(shortcut(label, p, compact))
+                    .child(div().flex_none().w(px(46.)))
+                    .into_any_element(),
+            );
+        }
         for &(group, indices) in GROUPS {
             let mut section_rows = Vec::new();
             for &i in indices {
@@ -382,18 +425,7 @@ impl Workspace {
             }
             if !section_rows.is_empty() {
                 count += section_rows.len();
-                children.push(
-                    div()
-                        .flex_none()
-                        .px_2()
-                        .pt(px(if children.is_empty() { 4. } else { 12. }))
-                        .pb(px(4.))
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.secondary))
-                        .child(group)
-                        .into_any_element(),
-                );
+                children.push(heading(group, children.is_empty()));
                 for row in section_rows {
                     children.push(row.into_any_element());
                 }
@@ -435,6 +467,7 @@ impl Workspace {
         panel.child(
             div()
                 .id(("shortcut-list", count))
+                .track_scroll(&self.appearance.controls.scroll)
                 .flex_1()
                 .min_h_0()
                 .flex()
@@ -449,6 +482,13 @@ impl Workspace {
 mod tests {
     use super::matches_query;
 
+    #[test]
+    fn fixed_navigation_can_be_found_by_name_or_chord() {
+        for &(name, chord) in crate::bindings::Navigation::FIXED {
+            assert!(matches_query(&name.to_ascii_lowercase(), name, chord));
+            assert!(matches_query(&chord.to_ascii_lowercase(), name, chord));
+        }
+    }
     #[test]
     fn filter_matches_tokens_in_any_order_without_confusing_modifiers() {
         assert!(matches_query("shift 终端", "打开终端", "Ctrl+Shift+T"));

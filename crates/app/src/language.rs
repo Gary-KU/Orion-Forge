@@ -542,6 +542,7 @@ impl Workspace {
                 };
                 self.status = match e.doc.jump_utf16(row, col) {
                     Ok(()) => {
+                        e.mark_definition(None);
                         e.reveal(self.grid, &self.prefs);
                         self.navigation.record(origin);
                         format!("已定位定义   行 {}   列 {}", row + 1, e.doc.cursor().1 + 1)
@@ -677,6 +678,7 @@ impl Workspace {
             Some(Content::Code(e)) => (Some(Place::at(e)), e.doc.syntax_input()),
             _ => (None, None),
         };
+        let definition = kind.feature() == Feature::Definition;
         let noun = kind.noun();
         let ticket = self.ticket("正在核对目标…");
         let was_open = opened.is_some();
@@ -723,6 +725,9 @@ impl Workspace {
                 s.select(i);
                 if let Content::Code(e) = &mut s.tabs[i].content {
                     e.doc.set_cursor(hit.row, hit.column);
+                    if definition {
+                        e.mark_definition(None);
+                    }
                     e.reveal(s.grid, &s.prefs);
                     s.status = format!(
                         "已定位{noun}   行 {}   列 {}    Alt ← 返回",

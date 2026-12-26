@@ -310,6 +310,7 @@ impl Workspace {
                 }
                 let count = items.len();
                 let results = Symbols {
+                    definition: true,
                     binding,
                     hits: Matches {
                         fallback: None,
@@ -943,7 +944,11 @@ impl Workspace {
                     return;
                 }
                 self.interaction.jump_hint = None;
-                let results = Symbols { binding: key, hits };
+                let results = Symbols {
+                    binding: key,
+                    hits,
+                    definition,
+                };
                 if definition && count == 1 {
                     self.pick_symbol(results, 0, cx);
                     if !note.is_empty() {

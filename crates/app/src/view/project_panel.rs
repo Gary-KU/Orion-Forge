@@ -49,12 +49,14 @@ impl Workspace {
                             } else {
                                 "刷新"
                             })
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                w.focus(&s.focus);
-                                if !s.project.tree_busy() {
-                                    s.open_project(s.cwd.clone(), cx);
-                                }
-                            })),
+                            .map(|button| {
+                                self.panel_button(button, false, cx, |s, _, w, cx| {
+                                    w.focus(&s.focus);
+                                    if !s.project.tree_busy() {
+                                        s.open_project(s.cwd.clone(), cx);
+                                    }
+                                })
+                            }),
                     ),
             )
             .child(self.button(31, "全文搜索".into(), "Ctrl ⇧ F", Action::Search, cx));
@@ -62,6 +64,9 @@ impl Workspace {
         if self.project.rows.is_empty() {
             panel = panel.child(div().flex_1().child(self.header("没有可见文件")));
         } else {
+            self.panel_list(self.project.rows.len(), |s, i, _, cx| {
+                s.activate_tree(i, cx)
+            });
             panel = panel.child(
                 uniform_list(
                     "project-rows",
@@ -97,7 +102,7 @@ impl Workspace {
                             };
                             items.push(
                                 div()
-                                    .id(("project-row", i))
+                                    .id(("project-row", i)).map(|d|s.panel_row(d,i,cx))
                                     .flex()
                                     .items_center()
                                     .gap_1()
@@ -132,7 +137,7 @@ impl Workspace {
                         items
                     }),
                 )
-                .w_full()
+                .track_scroll(self.panels.keyboard.tree.clone()).w_full()
                 .flex_1()
                 .min_h_0(),
             );

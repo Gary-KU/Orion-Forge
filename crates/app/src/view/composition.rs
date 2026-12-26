@@ -279,6 +279,11 @@ impl Render for Workspace {
             .text_size(px(13.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .map(|d| self.bind_jump_mark(d, cx))
+            .when(
+                self.region_active() && self.focus_route() == crate::focus::Route::Workspace,
+                |d| d.capture_any_mouse_down(cx.listener(|s, _, _, cx| s.return_to_content(cx))),
+            )
             .map(|d| symbols.bind(d, cx))
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),

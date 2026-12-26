@@ -1,6 +1,44 @@
 use super::{Field, Form, Intent, Kind, Plan, Target, ports};
 
 #[test]
+fn traversal_wraps_without_editing_the_hidden_field_or_running_a_stale_action() {
+    use super::navigation::List;
+    let mut f = Form::new(Kind::Ssh, 1);
+    let mut value = "build".to_string();
+    f.nav.order.borrow_mut().extend([
+        Intent::Focus(Field::Address),
+        Intent::List(List::Hosts),
+        Intent::Focus(Field::User),
+        Intent::Connect,
+    ]);
+    f.nav.lengths[List::Hosts as usize].set(15);
+    f.cycle(false, &mut value);
+    assert!(!f.editable());
+    f.insert(&mut value, "x");
+    assert_eq!(value, "build");
+    assert!(f.nav.move_row("end"));
+    assert_eq!(f.nav.row, 14);
+    assert!(f.nav.selected().is_none());
+    f.nav
+        .rendered
+        .replace(Some(Intent::Alias("host".to_string())));
+    assert!(matches!(f.nav.selected(), Some(Intent::Alias(_))));
+    assert!(f.nav.move_row("up"));
+    assert!(f.nav.selected().is_none());
+    f.cycle(false, &mut value);
+    assert!(f.editable());
+    assert_eq!(f.active, Field::User);
+    f.cycle(false, &mut value);
+    assert!(matches!(f.nav.selected(), Some(Intent::Connect)));
+    f.cycle(false, &mut value);
+    assert_eq!(value, "build");
+    f.cycle(true, &mut value);
+    assert!(matches!(f.nav.selected(), Some(Intent::Connect)));
+    f.nav.order.borrow_mut().clear();
+    assert!(f.nav.selected().is_none());
+}
+
+#[test]
 fn port_click_tracks_identity_across_device_changes_and_offline_presets() {
     let mut f = Form::new(Kind::Serial, 1);
     let mut text = String::new();

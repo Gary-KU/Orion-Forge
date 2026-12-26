@@ -158,7 +158,7 @@ impl Strip {
             slot: None,
         }
     }
-    fn reveal(self, active: usize, offset: f32) -> f32 {
+    pub(crate) fn reveal(self, active: usize, offset: f32) -> f32 {
         let x = active as f32 * self.tab;
         let offset = (offset / self.tab).round() * self.tab;
         offset
@@ -255,6 +255,15 @@ impl Motion {
             self.precise = precise;
         }
         changed
+    }
+    pub(crate) fn panel_scroll(&mut self, dy: f32) {
+        self.list.scroll_by(
+            dy,
+            f32::from(self.scroll.max_offset().height).max(0.),
+            Some(0.),
+        );
+        self.scroll
+            .set_offset(gpui::point(px(0.), px(-self.list.value)));
     }
     pub(crate) fn scroll_list(&mut self, event: &ScrollWheelEvent) -> bool {
         let max = f32::from(self.scroll.max_offset().height).max(0.);

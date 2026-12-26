@@ -70,7 +70,11 @@ impl Workspace {
                 .floor()
                 .max(5.) as usize,
         );
-        let offset = self.paint.motion.offset().min(g.limit);
+        let mut offset = self.paint.motion.offset().min(g.limit);
+        let cursor = self.focused_tab_slot();
+        if let Some(slot) = cursor {
+            offset = g.reveal(slot, offset);
+        }
         let start = (offset / g.tab) as usize;
         let end = (((offset + g.width) / g.tab).ceil() as usize).min(count);
         let mut strip = div()
@@ -300,6 +304,16 @@ impl Workspace {
                     }
                     s.act(Action::Select(i), cx);
                 }));
+            let tab = tab.when(cursor == Some(slot), |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(R_MD))
+                        .border_2()
+                        .border_color(rgb(p.accent)),
+                )
+            });
             let left = self.rail_width() + 8. + slot as f32 * g.tab - offset;
             strip = strip.child(self.draggable_tab(tab, i, left, g.tab - 4., cx));
         }

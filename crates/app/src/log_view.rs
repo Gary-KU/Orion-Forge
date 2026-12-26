@@ -232,6 +232,7 @@ impl Workspace {
                                 colors: Default::default(),
                                 doc,
                                 read_id: Rc::new(()),
+                                jump_mark: None,
                                 origin: Origin::Log { file, owner, root },
                                 top: 0,
                                 left: 0,

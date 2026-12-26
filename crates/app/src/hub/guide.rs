@@ -2,6 +2,17 @@
 use super::*;
 
 impl Workspace {
+    pub(super) fn ft_guide_action(&mut self, cx: &mut Context<Self>) {
+        let available = self.ft_destination().is_some();
+        self.close_hub();
+        if available {
+            self.toggle_auto_ft(false, cx);
+        } else {
+            self.act(Action::Ssh, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn ft_guide(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
         let compact = width < 760. || height < 560.;
@@ -147,6 +158,7 @@ impl Workspace {
                     .id("ft-guide-steps")
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.hub.guide_scroll)
                     .child(body),
             )
             .child(
@@ -178,15 +190,9 @@ impl Workspace {
                             .text_color(rgb(p.canvas))
                             .font_weight(FontWeight::SEMIBOLD)
                             .hover(|d| d.opacity(0.9))
-                            .child(action)
+                            .child(format!("{action}  Ctrl+Enter"))
                             .on_click(cx.listener(move |s, _, _, cx| {
-                                s.close_hub();
-                                if available {
-                                    s.toggle_auto_ft(false, cx);
-                                } else {
-                                    s.act(Action::Ssh, cx);
-                                }
-                                cx.notify();
+                                s.ft_guide_action(cx);
                             })),
                     ),
             )

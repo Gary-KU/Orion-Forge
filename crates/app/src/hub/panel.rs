@@ -99,30 +99,38 @@ impl Workspace {
             }))
     }
 
-    fn directory(&self, hidden: bool, cx: &mut Context<Self>) -> Div {
-        let p = self.theme.palette();
+    pub(super) fn directory_rows(&self, hidden: bool) -> impl Iterator<Item = (usize, &HostEntry)> {
         let q = self
             .prompt
             .as_ref()
             .map(|p| p.value.trim().to_lowercase())
             .unwrap_or_default();
-        let count = self.hub.entries.iter().filter(|e| e.hidden).count();
-        let mut list = div()
-            .id(("host-entries", hidden as usize))
-            .overflow_y_scroll()
-            .min_h_0()
-            .flex_1();
-        let mut empty = true;
-        for (i, e) in self.hub.entries.iter().enumerate().filter(|(_, h)| {
+        self.hub.entries.iter().enumerate().filter(move |(_, h)| {
             h.hidden == hidden
                 && (q.is_empty()
                     || h.label.to_lowercase().contains(&q)
                     || h.destination.to_lowercase().contains(&q))
-        }) {
+        })
+    }
+
+    fn directory(&self, hidden: bool, cx: &mut Context<Self>) -> Div {
+        let p = self.theme.palette();
+        let count = self.hub.entries.iter().filter(|e| e.hidden).count();
+        let mut list = div()
+            .id(("host-entries", hidden as usize))
+            .track_scroll(&self.hub.directory_scroll)
+            .overflow_y_scroll()
+            .min_h_0()
+            .flex_1();
+        let mut empty = true;
+        for (i, e) in self.directory_rows(hidden) {
             empty = false;
             let base = 32 + i * 4;
             let mut row = div()
                 .id(("entry", i))
+                .when(self.hub.directory_id.as_ref() == Some(&e.id), |d| {
+                    d.bg(rgb(p.active))
+                })
                 .flex()
                 .items_center()
                 .gap(px(10.))
@@ -200,7 +208,11 @@ impl Workspace {
                     .text_color(rgb(p.secondary))
                     .child(if self.hub.busy {
                         "正在读取…"
-                    } else if !q.is_empty() {
+                    } else if self
+                        .prompt
+                        .as_ref()
+                        .is_some_and(|p| !p.value.trim().is_empty())
+                    {
                         "没有匹配的主机"
                     } else if hidden {
                         "没有已移除的导入主机"

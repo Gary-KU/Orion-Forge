@@ -414,6 +414,7 @@ impl Tab {
                 colors: Default::default(),
                 doc,
                 read_id: Rc::new(()),
+                jump_mark: None,
                 top: 0,
                 left: 0,
                 wrap_start: 0,

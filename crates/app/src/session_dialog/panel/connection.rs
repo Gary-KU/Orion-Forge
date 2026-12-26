@@ -25,6 +25,7 @@ impl Sheet<'_> {
     pub(super) fn group_picker(&self, cx: &Context<Workspace>) -> Div {
         self.picker_rows(
             "ssh-groups",
+            List::Groups,
             self.ws.saved.groups().len() + 1,
             cx,
             |ui, i, cx| {
@@ -149,12 +150,16 @@ impl Sheet<'_> {
                     format!("{} 台主机 · 点选填入连接信息", matches.len()),
                     p,
                 ))
-                .child(
-                    self.picker_rows("ssh-hosts", matches.len(), cx, move |ui, i, cx| {
+                .child(self.picker_rows(
+                    "ssh-hosts",
+                    List::Hosts,
+                    matches.len(),
+                    cx,
+                    move |ui, i, cx| {
                         let host = ui.ws.hub.entries.get(*matches.get(i)?)?;
                         (!host.hidden).then(|| ui.host_row(host, cx))
-                    }),
-                );
+                    },
+                ));
         } else if !address.is_empty() && self.ws.hub.entries.iter().any(|host| !host.hidden) {
             body = body.child(caption("无匹配主机，可输入地址", p));
         }

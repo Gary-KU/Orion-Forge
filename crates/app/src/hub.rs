@@ -36,6 +36,9 @@ pub(crate) struct Hub {
     selected: bool,
     menu_index: usize,
     menu_scroll: ScrollHandle,
+    guide_scroll: ScrollHandle,
+    directory_scroll: ScrollHandle,
+    directory_id: Option<String>,
     entrance: Option<std::time::Instant>,
     pub(crate) progress: f32,
 }
@@ -120,6 +123,8 @@ pub(crate) enum Op {
     Preset(bool),
     Single,
     FocusPeer,
+    SerialControls,
+    Region(crate::focus::Region),
     Cycle(bool),
     Files(String),
     Move(String, bool),
@@ -181,6 +186,10 @@ impl Workspace {
         self.hub.caret = value.len();
         self.hub.selected = false;
         self.hub.menu_index = 0;
+        self.hub.directory_id = None;
+        if matches!(page, Page::Guide) {
+            self.hub.guide_scroll = ScrollHandle::default();
+        }
         let switch_heading = self.hub_open()
             && matches!(
                 self.hub.page,
@@ -665,6 +674,14 @@ impl Workspace {
             Op::Preset(triple) => {
                 self.close_hub();
                 self.preset(triple);
+            }
+            Op::SerialControls => {
+                self.close_hub();
+                self.open_serial_tools();
+            }
+            Op::Region(region) => {
+                self.close_hub();
+                self.focus_region(region, cx);
             }
             Op::FocusPeer => {
                 self.close_hub();

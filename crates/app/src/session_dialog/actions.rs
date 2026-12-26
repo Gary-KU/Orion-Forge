@@ -186,6 +186,11 @@ impl Workspace {
         }
         match k {
             "escape" => self.session_action(Intent::Cancel, cx),
+            "enter" | "space" if form.nav.focus.is_some() && !event.is_held && !m.modified() => {
+                if let Some(intent) = form.nav.selected() {
+                    self.session_action(intent, cx);
+                }
+            }
             "enter" if !event.is_held && !m.modified() => {
                 let intent = if form.save_on_enter() {
                     Intent::Save
@@ -197,7 +202,7 @@ impl Workspace {
             "s" if m.secondary() && !m.alt && !event.is_held && form.save() => {
                 self.session_action(Intent::Save, cx)
             }
-            "tab" if m.control && form.can_switch_protocol() => {
+            "tab" if m.control && !m.alt && !m.platform && form.can_switch_protocol() => {
                 let i = form.kind as usize;
                 let n = Kind::ALL.len();
                 self.session_action(
@@ -205,8 +210,17 @@ impl Workspace {
                     cx,
                 );
             }
-            "tab" if form.busy == Busy::Idle => form.cycle(m.shift, value),
-            "v" if m.secondary() && !m.alt => self.paste(cx),
+            "tab" if form.busy == Busy::Idle && !m.control && !m.alt && !m.platform => {
+                form.cycle(m.shift, value)
+            }
+            "up" | "down" | "home" | "end"
+                if form.busy == Busy::Idle && !m.modified() && form.nav.move_row(k) => {}
+            "up" | "down" | "left" | "right"
+                if form.busy == Busy::Idle && !m.modified() && form.nav.focus.is_some() =>
+            {
+                form.cycle(matches!(k, "left" | "up"), value)
+            }
+            "v" if m.secondary() && !m.alt && form.editable() => self.paste(cx),
             "a" if m.secondary() && form.editable() => {
                 form.selected = !value.is_empty();
                 form.caret = value.len();
@@ -249,6 +263,23 @@ impl Workspace {
         }
         if form.busy != Busy::Idle || !self.interaction.marked.is_empty() {
             return;
+        }
+        if matches!(
+            intent,
+            Intent::Page(_)
+                | Intent::Focus(_)
+                | Intent::Connect
+                | Intent::Save
+                | Intent::Alias(_)
+                | Intent::Port(_)
+                | Intent::Group(_)
+                | Intent::SaveToggle
+                | Intent::Baud(_)
+                | Intent::ChooseDirectory
+        ) {
+            form.nav.focus = None;
+            form.nav.order.borrow_mut().clear();
+            form.nav.reveal.set(true);
         }
         match intent {
             Intent::Connect | Intent::Save => {

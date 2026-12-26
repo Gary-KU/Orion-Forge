@@ -197,14 +197,16 @@ impl Workspace {
                             "本地与设备"
                         })
                         .child(list.matches.to_string())
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            if failed {
-                                s.refresh_devices();
-                            } else if !searching {
-                                s.devices.panel.folded = !s.devices.panel.folded;
-                            }
-                            cx.notify();
-                        })),
+                        .map(|button| {
+                            self.panel_button(button, false, cx, move |s, _, _, cx| {
+                                if failed {
+                                    s.refresh_devices();
+                                } else if !searching {
+                                    s.devices.panel.folded = !s.devices.panel.folded;
+                                }
+                                cx.notify();
+                            })
+                        }),
                 )
                 .child(
                     div()
@@ -218,13 +220,15 @@ impl Workspace {
                         .cursor_pointer()
                         .hover(move |d| d.bg(rgb(p.hover)))
                         .child(icon("plus", crate::icons::IconSize::Control, p.secondary))
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            if s.prompt.is_none() && s.picker.is_none() {
-                                s.blur_drawer_filter();
-                                w.focus(&s.focus);
-                                s.act(Action::Serial, cx);
-                            }
-                        })),
+                        .map(|button| {
+                            self.panel_button(button, false, cx, |s, _, w, cx| {
+                                if s.prompt.is_none() && s.picker.is_none() {
+                                    s.blur_drawer_filter();
+                                    w.focus(&s.focus);
+                                    s.act(Action::Serial, cx);
+                                }
+                            })
+                        }),
                 ),
         );
         if folded || failed {
@@ -237,7 +241,14 @@ impl Workspace {
         }
         for (pos, row) in rows.iter().enumerate().take(end).skip(start) {
             let common = div()
-                .id(("saved-device", pos))
+                .id((
+                    if matches!(row, Row::Entry(_)) {
+                        "saved-device"
+                    } else {
+                        "device-group"
+                    },
+                    pos,
+                ))
                 .h(px(h))
                 .mx(px(8.))
                 .flex_none()
@@ -273,12 +284,14 @@ impl Workspace {
                                     .child(path.clone()),
                             )
                             .child(count.to_string())
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                if !searching {
-                                    s.devices.toggle_group(&label);
-                                    cx.notify();
-                                }
-                            })),
+                            .map(|button| {
+                                self.panel_button(button, false, cx, move |s, _, _, cx| {
+                                    if !searching {
+                                        s.devices.toggle_group(&label);
+                                        cx.notify();
+                                    }
+                                })
+                            }),
                     );
                 }
                 Row::Entry(index) => {
@@ -332,17 +345,24 @@ impl Workspace {
                                     cx.stop_propagation();
                                 }),
                             )
-                            .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-                                if s.prompt.is_none()
-                                    && s.picker.is_none()
-                                    && s.hub.accept_connection_click(e, Instant::now())
-                                    && s.devices.items.contains(&entry)
-                                {
-                                    s.blur_drawer_filter();
-                                    w.focus(&s.focus);
-                                    s.connect_device(entry.clone(), cx);
-                                }
-                            })),
+                            .map(|button| {
+                                self.panel_button(
+                                    button,
+                                    false,
+                                    cx,
+                                    move |s, e: &ClickEvent, w, cx| {
+                                        if s.prompt.is_none()
+                                            && s.picker.is_none()
+                                            && s.hub.accept_connection_click(e, Instant::now())
+                                            && s.devices.items.contains(&entry)
+                                        {
+                                            s.blur_drawer_filter();
+                                            w.focus(&s.focus);
+                                            s.connect_device(entry.clone(), cx);
+                                        }
+                                    },
+                                )
+                            }),
                     );
                 }
             }

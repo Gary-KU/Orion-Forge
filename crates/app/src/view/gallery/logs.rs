@@ -40,10 +40,9 @@ impl Workspace {
                     .bg(rgb(color.resolve(&p.ansi()))),
             )
             .child(title)
-            .on_click(cx.listener(move |s, _, w, cx| {
-                w.focus(&s.focus);
+            .setting_click(self, cx, move |s, cx| {
                 s.style_choice(Choice::Log(Log::Palette(slot)), cx);
-            }))
+            })
     }
 
     fn rule_color_picker(&self, slot: usize, prompt: &Prompt, cx: &mut Context<Self>) -> Div {
@@ -85,10 +84,9 @@ impl Workspace {
                             .rounded_full()
                             .bg(rgb(color.resolve(&p.ansi()))),
                     )
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        w.focus(&s.focus);
+                    .setting_click(self, cx, move |s, cx| {
                         s.style_choice(Choice::Log(Log::Color(color)), cx);
-                    })),
+                    }),
             );
         }
         picker =

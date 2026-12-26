@@ -527,6 +527,7 @@ impl Workspace {
         }
     }
     pub fn right_column(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        self.begin_panel(true);
         if !self.right_expanded() {
             return self.shortcut_tab(width, cx);
         }
@@ -555,6 +556,7 @@ impl Workspace {
             .child(
                 div()
                     .id("right-sessions")
+                    .track_scroll(&self.panels.keyboard.sessions)
                     .min_h_0()
                     .max_h(relative(0.36))
                     .overflow_y_scroll()
@@ -592,15 +594,17 @@ impl Workspace {
                                             .text_ellipsis()
                                             .child(t.name.clone()),
                                     )
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        if s.picker.is_none()
-                                            && s.prompt.is_none()
-                                            && i < s.tabs.len()
-                                        {
-                                            s.select(i);
-                                            cx.notify();
-                                        }
-                                    }))
+                                    .map(|button| {
+                                        self.panel_button(button, true, cx, move |s, _, _, cx| {
+                                            if s.picker.is_none()
+                                                && s.prompt.is_none()
+                                                && i < s.tabs.len()
+                                            {
+                                                s.select(i);
+                                                cx.notify();
+                                            }
+                                        })
+                                    })
                             }),
                     ),
             )
@@ -617,7 +621,9 @@ impl Workspace {
                     .hover(move |d| d.bg(rgb(p.hover)))
                     .child("快捷命令")
                     .child(label("Ctrl+Shift+K"))
-                    .on_click(cx.listener(|s, _, _, cx| s.show_commands(cx))),
+                    .map(|button| {
+                        self.panel_button(button, true, cx, |s, _, _, cx| s.show_commands(cx))
+                    }),
             )
             .child(
                 div()
@@ -652,14 +658,17 @@ impl Workspace {
                         } else {
                             "启用 · 仅保存在内存"
                         })
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.toggle_recall();
-                            cx.notify();
-                        })),
+                        .map(|button| {
+                            self.panel_button(button, true, cx, |s, _, _, cx| {
+                                s.toggle_recall();
+                                cx.notify();
+                            })
+                        }),
                 )
                 .child(
                     div()
                         .id("current-history")
+                        .track_scroll(&self.panels.keyboard.history)
                         .min_h_0()
                         .flex_1()
                         .overflow_y_scroll()
@@ -688,19 +697,21 @@ impl Workspace {
                                         .bg(rgb(p.info)),
                                 )
                                 .child(cmd.clone())
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    if s.prompt.is_none()
-                                        && s.picker.is_none()
-                                        && let Some(Content::Shell(sh)) =
-                                            s.tabs.get_mut(s.active).map(|t| &mut t.content)
-                                        && id.ptr_eq(&Rc::downgrade(&sh.id))
-                                        && sh.recall.enabled
-                                        && let Err(error) = sh.fill_history(&cmd)
-                                    {
-                                        s.status = error.into();
-                                    }
-                                    cx.notify();
-                                }))
+                                .map(|button| {
+                                    self.panel_button(button, true, cx, move |s, _, _, cx| {
+                                        if s.prompt.is_none()
+                                            && s.picker.is_none()
+                                            && let Some(Content::Shell(sh)) =
+                                                s.tabs.get_mut(s.active).map(|t| &mut t.content)
+                                            && id.ptr_eq(&Rc::downgrade(&sh.id))
+                                            && sh.recall.enabled
+                                            && let Err(error) = sh.fill_history(&cmd)
+                                        {
+                                            s.status = error.into();
+                                        }
+                                        cx.notify();
+                                    })
+                                })
                         }))
                         .when(!scrolled_cmds.is_empty(), |d| {
                             d.child(
@@ -741,22 +752,29 @@ impl Workspace {
                                                     .bg(rgb(p.accent)),
                                             )
                                             .child(cmd.clone())
-                                            .on_click(cx.listener(move |s, _, w, cx| {
-                                                w.focus(&s.focus);
-                                                if s.prompt.is_none()
-                                                    && s.picker.is_none()
-                                                    && let Some(Content::Shell(sh)) = s
-                                                        .tabs
-                                                        .get_mut(s.active)
-                                                        .map(|t| &mut t.content)
-                                                    && id.ptr_eq(&Rc::downgrade(&sh.id))
-                                                    && sh.term.scroll_to_raw_line(raw)
-                                                {
-                                                    s.interaction.selection = None;
-                                                    s.status = format!("已定位命令：{cmd}");
-                                                }
-                                                cx.notify();
-                                            }))
+                                            .map(|button| {
+                                                self.panel_button(
+                                                    button,
+                                                    true,
+                                                    cx,
+                                                    move |s, _, w, cx| {
+                                                        w.focus(&s.focus);
+                                                        if s.prompt.is_none()
+                                                            && s.picker.is_none()
+                                                            && let Some(Content::Shell(sh)) = s
+                                                                .tabs
+                                                                .get_mut(s.active)
+                                                                .map(|t| &mut t.content)
+                                                            && id.ptr_eq(&Rc::downgrade(&sh.id))
+                                                            && sh.term.scroll_to_raw_line(raw)
+                                                        {
+                                                            s.interaction.selection = None;
+                                                            s.status = format!("已定位命令：{cmd}");
+                                                        }
+                                                        cx.notify();
+                                                    },
+                                                )
+                                            })
                                     }),
                             )
                         }),

@@ -251,7 +251,7 @@ impl Workspace {
     pub fn read_remote(
         &mut self,
         file: RemoteFile,
-        location: Option<(usize, String)>,
+        location: Option<agent::RemoteLocation>,
         cx: &mut Context<Self>,
     ) {
         let owner = self.remote_owner(&file.host);

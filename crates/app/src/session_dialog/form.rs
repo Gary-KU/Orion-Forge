@@ -58,8 +58,9 @@ struct Favorite {
     group: String,
     description: String,
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Intent {
+    List(navigation::List),
     Page(Kind),
     Focus(Field),
     Save,
@@ -104,6 +105,7 @@ pub(crate) struct Form {
     pub(crate) error: Option<String>,
     pub(crate) caret: usize,
     pub(crate) selected: bool,
+    pub(super) nav: navigation::Navigation,
     pub(super) active: Field,
     pub(super) config: SerialConfig,
     pub(super) shell: u8,
@@ -173,6 +175,7 @@ impl Form {
             ports: None,
             scan: Rc::new(()),
             id: Rc::new(()),
+            nav: Default::default(),
             busy: Busy::Idle,
             rejected: Vec::new(),
         };
@@ -303,7 +306,7 @@ impl Form {
         self.busy == Busy::Saving
     }
     pub(crate) fn editable(&self) -> bool {
-        self.busy == Busy::Idle && self.active != Field::None
+        self.busy == Busy::Idle && self.active != Field::None && self.nav.focus.is_none()
     }
     pub(super) fn save(&self) -> bool {
         self.favorites[self.kind as usize].enabled
@@ -410,6 +413,14 @@ impl Form {
         });
     }
     pub(super) fn cycle(&mut self, back: bool, current: &mut String) {
+        // Before the first layout, only the protocol's fields are known.
+        if !self.nav.order.borrow().is_empty() {
+            let active = self.active;
+            if let Some(field) = self.nav.step(active, back) {
+                self.change(Intent::Focus(field), current);
+            }
+            return;
+        }
         let mut fields = match self.kind {
             Kind::Ssh => vec![Field::Address, Field::User, Field::SshPort],
             Kind::Shell => vec![Field::Directory],

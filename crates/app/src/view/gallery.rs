@@ -1,5 +1,6 @@
 //! Native preferences sheet. Controls use the same actions in categories and search results.
 use super::*;
+use crate::appearance::SettingClick;
 use crate::appearance::{Choice, MotionLevel};
 use crate::icons::icon;
 use crate::theme::Theme;
@@ -132,12 +133,11 @@ impl Workspace {
             })
             .active(|d| d.opacity(0.74))
             .child(label.to_owned())
-            .on_click(cx.listener(move |s, _, w, cx| {
-                w.focus(&s.focus);
+            .setting_click(self, cx, move |s, cx| {
                 if !(active && matches!(op, Choice::Crlf | Choice::FtTab)) {
                     s.style_choice(op, cx);
                 }
-            }))
+            })
     }
     fn motion_row(&self, h: f32, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
@@ -395,7 +395,7 @@ impl Workspace {
         hint: &'static str,
         cx: &mut Context<Self>,
     ) -> Div {
-        if !self.appearance.search_focused {
+        if !self.appearance.search_focused && !self.appearance.controls.focused() {
             return self.prompt_input(prompt, hint, cx);
         }
         let p = self.theme.palette();
@@ -426,6 +426,7 @@ impl Workspace {
                     w.focus(&s.focus);
                     s.interaction.marked.clear();
                     s.appearance.search_focused = false;
+                    s.appearance.controls.blur();
                     cx.notify();
                 }),
             )
@@ -591,7 +592,7 @@ impl Workspace {
                 return preferences::scroll(
                     "log-settings",
                     list.child(self.log_preferences(compact, cx)),
-                    None,
+                    Some(&self.appearance.controls.scroll),
                 );
             }
         }
@@ -649,7 +650,7 @@ impl Workspace {
         } else if page == 8 {
             Some(&self.appearance.motion_scroll)
         } else {
-            None
+            Some(&self.appearance.controls.scroll)
         };
         preferences::scroll(id, list, handle)
     }
@@ -738,6 +739,7 @@ impl Workspace {
         let query = self.appearance.search.trim().to_ascii_lowercase();
         let compact = content < 455.;
         self.appearance.compact_gallery.set(compact);
+        self.appearance.controls.begin(false);
         div()
             .id("settings-sheet")
             .w(px(width))
@@ -766,7 +768,10 @@ impl Workspace {
                             .opacity(1. - 0.28 * self.page_position().1),
                     ),
             )
-            .child(self.settings_footer(!query.is_empty(), cx))
+            .child({
+                self.appearance.controls.footer.set(true);
+                self.settings_footer(!query.is_empty(), cx)
+            })
     }
 }
 #[cfg(test)]

@@ -75,6 +75,7 @@ impl Workspace {
                         }
                     })),
             );
+        self.appearance.controls.begin(true);
         let content = self.index_preferences(42., cx);
         let body = div()
             .flex()
@@ -94,6 +95,7 @@ impl Workspace {
             .child(
                 div()
                     .id("tools-body")
+                    .track_scroll(&self.appearance.controls.scroll)
                     .min_w_0()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -652,7 +654,7 @@ impl Workspace {
                                         .cursor_pointer()
                                         .hover(move |d| d.text_color(rgb(p.accent)))
                                         .child(name.clone())
-                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                        .setting_click(self, cx, move |s, cx| {
                                             if let Some(i) = s.tool_desk_index()
                                                 && let Some(d) = s.tabs[i].desk_mut()
                                             {
@@ -663,7 +665,7 @@ impl Workspace {
                                                 prompt.value = name.clone();
                                             }
                                             cx.notify();
-                                        })),
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -684,14 +686,14 @@ impl Workspace {
                                             crate::icons::IconSize::Small,
                                             p.secondary,
                                         ))
-                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                        .setting_click(self, cx, move |s, cx| {
                                             if let Some(i) = s.tool_desk_index()
                                                 && let Some(d) = s.tabs[i].desk_mut()
                                             {
                                                 d.index.forget_module(&remove_name);
                                             }
                                             cx.notify();
-                                        })),
+                                        }),
                                 ),
                         );
                     }
@@ -762,10 +764,10 @@ impl Workspace {
                                                     .cursor_pointer()
                                                     .hover(move |d| d.bg(rgb(p.hover)))
                                                     .child("一键生成编译库")
-                                                    .on_click(cx.listener(|s, _, _, cx| {
+                                                    .setting_click(self, cx, move |s,cx| {
                                                         s.generate_compdb_one_click(false, cx);
                                                         cx.notify();
-                                                    })),
+                                                    }),
                                             )
                                             .child(
                                                 div()
@@ -779,14 +781,14 @@ impl Workspace {
                                                     .cursor_pointer()
                                                     .hover(move |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
                                                     .child("复制命令")
-                                                    .on_click(cx.listener(|s, _, _, cx| {
+                                                    .setting_click(self, cx, move |s,cx| {
                                                         let cmd = crate::language::index::KERNEL_COMPDB_CMD;
                                                         cx.write_to_clipboard(
                                                             ClipboardItem::new_string(cmd.into()),
                                                         );
                                                         s.status = "已复制自动探测命令：若生成为 2 字节 []，会自动查找 ../out/KERNEL_OBJ 重跑".into();
                                                         cx.notify();
-                                                    })),
+                                                    }),
                                             )
                                             .child(note(p, "自动探测 kernel-* 与 out/KERNEL_OBJ；CMake 加 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON")),
                                     )

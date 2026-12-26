@@ -274,22 +274,24 @@ impl Workspace {
                 },
                 p,
             )
-            .on_click(cx.listener(move |s, _, _, cx| {
-                let value = copy_value.clone();
-                cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-                s.interaction.copied_path = Some(value.clone());
-                cx.notify();
-                cx.spawn(async move |this, cx| {
-                    Timer::after(Duration::from_millis(1500)).await;
-                    let _ = this.update(cx, |s, cx| {
-                        if s.interaction.copied_path.as_deref() == Some(value.as_str()) {
-                            s.interaction.copied_path = None;
-                            cx.notify();
-                        }
-                    });
+            .map(|button| {
+                self.panel_button(button, false, cx, move |s, _, _, cx| {
+                    let value = copy_value.clone();
+                    cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                    s.interaction.copied_path = Some(value.clone());
+                    cx.notify();
+                    cx.spawn(async move |this, cx| {
+                        Timer::after(Duration::from_millis(1500)).await;
+                        let _ = this.update(cx, |s, cx| {
+                            if s.interaction.copied_path.as_deref() == Some(value.as_str()) {
+                                s.interaction.copied_path = None;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
                 })
-                .detach();
-            })),
+            }),
         );
         // Quick-add current directory to the Ctags module index (when inside a valid module).
         let indexable = d
@@ -310,24 +312,26 @@ impl Workspace {
                     "索引此目录 (Ctags)",
                     p,
                 )
-                .on_click(cx.listener(|s, _, w, cx| {
-                    s.interaction.crumb_menu = false;
-                    w.focus(&s.focus);
-                    s.ask_index(crate::language::index::Op::Build, cx);
-                    cx.notify();
-                })),
+                .map(|button| {
+                    self.panel_button(button, false, cx, |s, _, w, cx| {
+                        s.interaction.crumb_menu = false;
+                        w.focus(&s.focus);
+                        s.ask_index(crate::language::index::Op::Build, cx);
+                        cx.notify();
+                    })
+                }),
             );
         }
         // Edit / jump to any directory directly.
         controls = controls.child(
-            icon_btn("remote-edit-path", "pencil", p.secondary, "输入路径跳转", p).on_click(
-                cx.listener(|s, _, w, cx| {
+            icon_btn("remote-edit-path", "pencil", p.secondary, "输入路径跳转", p).map(|button| {
+                self.panel_button(button, false, cx, |s, _, w, cx| {
                     s.interaction.crumb_menu = false;
                     w.focus(&s.focus);
                     s.remote_prompt(cx);
                     cx.notify();
-                }),
-            ),
+                })
+            }),
         );
         let at_root = d.scope.as_ref().is_some_and(|s| s.root() == path);
         let parent = path
@@ -346,8 +350,8 @@ impl Workspace {
         ] {
             let Some(dir) = dir else { continue };
             let listing = folder.clone();
-            controls = controls.child(icon_btn(id, glyph, p.secondary, tip, p).on_click(
-                cx.listener(move |s, _, w, cx| {
+            controls = controls.child(icon_btn(id, glyph, p.secondary, tip, p).map(|button| {
+                self.panel_button(button, false, cx, move |s, _, w, cx| {
                     let Some(d) = s.desk() else {
                         return;
                     };
@@ -363,8 +367,8 @@ impl Workspace {
                     } else {
                         s.open_directory(host, dir.clone(), cx);
                     }
-                }),
-            ));
+                })
+            }));
         }
         let mut ancestors: Vec<Crumb> = Vec::new();
         let root_label = if path.starts_with('/') { "/" } else { "~" };
@@ -455,11 +459,13 @@ impl Workspace {
                                 })
                                 .into()
                             })
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                w.focus(&s.focus);
-                                s.interaction.crumb_menu = !s.interaction.crumb_menu;
-                                cx.notify();
-                            })),
+                            .map(|button| {
+                                self.panel_button(button, false, cx, |s, _, w, cx| {
+                                    w.focus(&s.focus);
+                                    s.interaction.crumb_menu = !s.interaction.crumb_menu;
+                                    cx.notify();
+                                })
+                            }),
                     )
                     .child(icon("chevron", crate::icons::IconSize::Marker, p.muted));
             } else {
@@ -480,24 +486,26 @@ impl Workspace {
                             .cursor_pointer()
                             .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
                             .child(root_label)
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                let Some(d) = s.desk() else { return };
-                                if !d.folder.as_ref().is_some_and(|f| Rc::ptr_eq(f, &listing)) {
-                                    return;
-                                }
-                                s.interaction.crumb_menu = false;
-                                w.focus(&s.focus);
-                                s.prompt = None;
-                                if root_within {
-                                    s.open_directory(root_host.clone(), root_target.into(), cx);
-                                } else {
-                                    s.authorize_project_ancestor(
-                                        root_host.clone(),
-                                        root_target.into(),
-                                        cx,
-                                    );
-                                }
-                            })),
+                            .map(|button| {
+                                self.panel_button(button, false, cx, move |s, _, w, cx| {
+                                    let Some(d) = s.desk() else { return };
+                                    if !d.folder.as_ref().is_some_and(|f| Rc::ptr_eq(f, &listing)) {
+                                        return;
+                                    }
+                                    s.interaction.crumb_menu = false;
+                                    w.focus(&s.focus);
+                                    s.prompt = None;
+                                    if root_within {
+                                        s.open_directory(root_host.clone(), root_target.into(), cx);
+                                    } else {
+                                        s.authorize_project_ancestor(
+                                            root_host.clone(),
+                                            root_target.into(),
+                                            cx,
+                                        );
+                                    }
+                                })
+                            }),
                     )
                     .child(icon("chevron", crate::icons::IconSize::Marker, p.muted));
             }
@@ -538,24 +546,26 @@ impl Workspace {
                         })
                         .child(div().min_w_0().truncate().child(label))
                         .when(!current, |d| {
-                            d.on_click(cx.listener(move |s, _, w, cx| {
-                                let Some(d) = s.desk() else { return };
-                                if !d.folder.as_ref().is_some_and(|f| Rc::ptr_eq(f, &listing)) {
-                                    return;
-                                }
-                                s.interaction.crumb_menu = false;
-                                w.focus(&s.focus);
-                                s.prompt = None;
-                                if within {
-                                    s.open_directory(host.clone(), target_click.clone(), cx);
-                                } else {
-                                    s.authorize_project_ancestor(
-                                        host.clone(),
-                                        target_click.clone(),
-                                        cx,
-                                    );
-                                }
-                            }))
+                            d.map(|button| {
+                                self.panel_button(button, false, cx, move |s, _, w, cx| {
+                                    let Some(d) = s.desk() else { return };
+                                    if !d.folder.as_ref().is_some_and(|f| Rc::ptr_eq(f, &listing)) {
+                                        return;
+                                    }
+                                    s.interaction.crumb_menu = false;
+                                    w.focus(&s.focus);
+                                    s.prompt = None;
+                                    if within {
+                                        s.open_directory(host.clone(), target_click.clone(), cx);
+                                    } else {
+                                        s.authorize_project_ancestor(
+                                            host.clone(),
+                                            target_click.clone(),
+                                            cx,
+                                        );
+                                    }
+                                })
+                            })
                         }),
                 );
             }
@@ -607,24 +617,26 @@ impl Workspace {
                         .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
                         .child(icon("folder", crate::icons::IconSize::Small, p.muted))
                         .child(div().min_w_0().flex_1().truncate().child(label))
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            let Some(d) = s.desk() else { return };
-                            if !d.folder.as_ref().is_some_and(|f| Rc::ptr_eq(f, &listing)) {
-                                return;
-                            }
-                            s.interaction.crumb_menu = false;
-                            w.focus(&s.focus);
-                            s.prompt = None;
-                            if within {
-                                s.open_directory(host.clone(), target_click.clone(), cx);
-                            } else {
-                                s.authorize_project_ancestor(
-                                    host.clone(),
-                                    target_click.clone(),
-                                    cx,
-                                );
-                            }
-                        })),
+                        .map(|button| {
+                            self.panel_button(button, false, cx, move |s, _, w, cx| {
+                                let Some(d) = s.desk() else { return };
+                                if !d.folder.as_ref().is_some_and(|f| Rc::ptr_eq(f, &listing)) {
+                                    return;
+                                }
+                                s.interaction.crumb_menu = false;
+                                w.focus(&s.focus);
+                                s.prompt = None;
+                                if within {
+                                    s.open_directory(host.clone(), target_click.clone(), cx);
+                                } else {
+                                    s.authorize_project_ancestor(
+                                        host.clone(),
+                                        target_click.clone(),
+                                        cx,
+                                    );
+                                }
+                            })
+                        }),
                 );
             }
             panel = panel.child(dropdown);
@@ -645,6 +657,10 @@ impl Workspace {
                 format!("remote-entries:{}", folder.path).into(),
                 d.owner().as_ptr() as usize as u64,
             );
+            let listing = folder.clone();
+            self.panel_list(count, move |s, i, w, cx| {
+                s.open_entry_as(&listing, i, w.modifiers().shift, cx)
+            });
             panel = panel.child(
                 uniform_list(
                     key,
@@ -661,6 +677,7 @@ impl Workspace {
                                 let listing = folder.clone();
                                 div()
                                     .id(("remote-entry", idx))
+                                    .map(|d| s.panel_row(d, idx, cx))
                                     .w_full()
                                     .h(px(32.))
                                     .px(px(15.))
@@ -715,6 +732,7 @@ impl Workspace {
                             .collect()
                     }),
                 )
+                .track_scroll(self.panels.keyboard.remote.clone())
                 .w_full()
                 .flex_1()
                 .min_h_0(),

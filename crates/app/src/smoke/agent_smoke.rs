@@ -52,7 +52,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     view.update(cx,|s,cx|{
         assert!(matches!(&s.tabs[s.active].content,Content::Code(e) if e.doc.cursor()==(1,0) && e.doc.line(1)=="目标 🌱"),"{}",s.status);
         assert_eq!(s.jobs.file_worker.connections(),1);
-        s.reveal_remote_match(Some((0,"changed".into())));
+        s.reveal_remote_match(Some(agent::RemoteLocation::Search(0,"changed".into())));
         assert!(matches!(&s.tabs[s.active].content,Content::Code(e) if e.doc.cursor()==(1,0)));
         s.disconnect_files(cx);
     }).unwrap();

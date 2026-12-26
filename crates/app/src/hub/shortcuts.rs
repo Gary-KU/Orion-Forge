@@ -233,8 +233,27 @@ impl Workspace {
             self.dispatch_command(Do::Back, cx);
             return true;
         }
-        if event.is_held && k == "enter" {
+        if event.is_held && matches!(k, "enter" | "f2") {
             return true;
+        }
+        if m.alt
+            && !m.control
+            && !m.shift
+            && !m.platform
+            && !event.is_held
+            && self.hub.shortcuts.pending.is_none()
+            && !self.hub.shortcuts.damaged
+        {
+            let action = match (self.hub.shortcuts.edit.is_some(), k) {
+                (true, "f") => Some(Do::Fill),
+                (true, "c") => Some(Do::Confirm),
+                (false, "i") => Some(Do::Samples),
+                _ => None,
+            };
+            if let Some(action) = action {
+                self.dispatch_command(action, cx);
+                return true;
+            }
         }
         if self.hub.shortcuts.pending.is_some() {
             if k == "enter" && !m.alt && !m.shift && !m.control {
@@ -259,11 +278,25 @@ impl Workspace {
             let n = ids.len().max(1);
             let i = q.index.min(n - 1);
             match k {
-                "up" | "down" => {
-                    q.index = (i + if k == "up" { n - 1 } else { 1 }) % n;
+                "up" | "down" | "tab" if !m.control && !m.alt && !m.platform => {
+                    q.index = (i + if k == "up" || (k == "tab" && m.shift) {
+                        n - 1
+                    } else {
+                        1
+                    }) % n;
                     q.scroll.scroll_to_item(q.index);
                 }
-                "enter" => {
+                "f2" if !m.modified() => {
+                    if let Some(id) = ids.get(i) {
+                        self.dispatch_command(Do::Edit(*id), cx);
+                    }
+                }
+                "delete" if m.control && !m.alt && !m.shift && !m.platform && !event.is_held => {
+                    if let Some(id) = ids.get(i) {
+                        self.dispatch_command(Do::Delete(*id), cx);
+                    }
+                }
+                "enter" if !m.modified() => {
                     if let Some(id) = ids.get(i) {
                         self.dispatch_command(Do::Chosen(*id), cx);
                     }

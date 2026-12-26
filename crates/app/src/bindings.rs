@@ -4,6 +4,43 @@ mod dispatch;
 use crate::layout;
 use std::path::Path;
 
+/// Fixed workspace navigation is outside the persisted, editable command order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Navigation {
+    CycleRegion(bool),
+    Previous,
+    Number(usize),
+}
+
+impl Navigation {
+    pub(crate) const NEXT_REGION: (&str, &str) = ("下个区域", "Ctrl+F6");
+    pub(crate) const PREV_REGION: (&str, &str) = ("上个区域", "Ctrl+Shift+F6");
+    pub(crate) const PREVIOUS: (&str, &str) = ("上一个标签", "Ctrl+Shift+Tab");
+    pub(crate) const NUMBER: (&str, &str) = ("按编号切换", "Ctrl+1…9");
+    pub(crate) const FIXED: &'static [(&'static str, &'static str)] = &[
+        Self::NEXT_REGION,
+        Self::PREV_REGION,
+        Self::PREVIOUS,
+        Self::NUMBER,
+    ];
+
+    pub(crate) fn resolve(k: &str, m: gpui::Modifiers) -> Option<Self> {
+        if !m.control || m.alt || m.platform {
+            return None;
+        }
+        match k {
+            "f6" => Some(Self::CycleRegion(m.shift)),
+            "tab" if m.shift => Some(Self::Previous),
+            _ if !m.shift
+                && let [digit @ b'1'..=b'9'] = k.as_bytes() =>
+            {
+                Some(Self::Number((digit - b'1') as usize))
+            }
+            _ => None,
+        }
+    }
+}
+
 const FILE: &str = "shortcuts-v4";
 const MAGIC: &str = "ForgeTerm/Shortcuts/4\n";
 const V3_FILE: &str = "shortcuts-v3";

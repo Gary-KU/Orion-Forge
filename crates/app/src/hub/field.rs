@@ -222,7 +222,8 @@ impl Workspace {
             "b" if accel && m.shift && !event.is_held => self.toggle_sidebar(cx),
             // Never run a command or auto-connect an SSH match on Enter.
             "enter" => {}
-            "tab" => self.blur_drawer_filter(),
+            "down" | "tab" if !m.shift => self.focus_panel_results(cx),
+            "tab" => self.focus_region(crate::focus::Region::Left, cx),
             "a" if accel => {
                 d.selected = !d.value.is_empty();
                 d.caret = d.value.len();
@@ -289,12 +290,67 @@ impl Workspace {
         self.reset_menu_selection();
     }
 
+    fn directory_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let m = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        let hidden = matches!(self.hub.page, Page::Hidden);
+        if self.hub.busy || m.alt || m.platform || (m.shift && key != "tab") {
+            return false;
+        }
+        let op = match (key, m.control) {
+            ("tab", true) => Op::Directory(!hidden),
+            ("n", true) => Op::Edit(None),
+            ("f5", false) => Op::Reload,
+            ("tab" | "up" | "down", false) => {
+                let rows: Vec<_> = self.directory_rows(hidden).map(|(_, h)| h).collect();
+                let n = rows.len();
+                if n > 0 {
+                    let current = rows
+                        .iter()
+                        .position(|h| Some(&h.id) == self.hub.directory_id.as_ref());
+                    let i = if key == "up" || m.shift {
+                        current.unwrap_or(n).checked_sub(1).unwrap_or(n - 1)
+                    } else {
+                        current.map_or(0, |i| (i + 1) % n)
+                    };
+                    self.hub.directory_id = Some(rows[i].id.clone());
+                    self.hub.directory_scroll.scroll_to_item(i);
+                }
+                return true;
+            }
+            ("enter" | "f2", false) | ("delete", true) => {
+                let Some((_, h)) = self
+                    .directory_rows(hidden)
+                    .find(|(_, h)| Some(&h.id) == self.hub.directory_id.as_ref())
+                else {
+                    return true;
+                };
+                match (hidden, key) {
+                    (true, "enter") => Op::Restore(h.id.clone()),
+                    (true, _) => return true,
+                    (false, "delete") => Op::Remove(h.clone()),
+                    _ => Op::Edit(Some(h.clone())),
+                }
+            }
+            _ => return false,
+        };
+        if !event.is_held {
+            self.hub_action(op, cx);
+        }
+        true
+    }
+
     pub(crate) fn hub_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
         if !self.interaction.marked.is_empty() {
             // Let the input method confirm or dismiss its candidate first.
             // No workspace or terminal actions may run during composition.
+            return;
+        }
+        if matches!(self.hub.page, Page::Hosts | Page::Hidden) && self.directory_key(event, cx) {
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         if matches!(self.hub.page, Page::History(_)) && self.history_key(event, cx) {
@@ -311,11 +367,47 @@ impl Workspace {
             if matches!(key, "escape" | "f1") && !event.is_held {
                 self.close_hub();
                 cx.notify();
+            } else if key == "enter"
+                && !event.is_held
+                && m.control
+                && !m.shift
+                && !m.alt
+                && !m.platform
+            {
+                self.ft_guide_action(cx);
+            } else if !m.modified() {
+                let scroll = &self.hub.guide_scroll;
+                let mut offset = scroll.offset();
+                let page = scroll.bounds().size.height;
+                offset.y = match key {
+                    "up" => offset.y + px(36.),
+                    "down" => offset.y - px(36.),
+                    "pageup" => offset.y + page,
+                    "pagedown" => offset.y - page,
+                    "home" => px(0.),
+                    "end" => -scroll.max_offset().height,
+                    _ => offset.y,
+                };
+                scroll.set_offset(offset);
+                cx.notify();
             }
             cx.stop_propagation();
             return;
         }
-        if key == "escape" {
+        if let Page::Query { replace, .. } = &self.hub.page
+            && !event.is_held
+            && !m.platform
+            && !m.shift
+            && !self.hub.busy
+            && let Some(action) = match (key, m.alt, m.control) {
+                ("c", true, false) => Some(SearchAction::Case),
+                ("enter", false, true) if *replace => Some(SearchAction::Replace),
+                ("enter", true, true) if *replace => Some(SearchAction::All),
+                _ => None,
+            }
+        {
+            self.hub_action(Op::Search(action), cx);
+        } else if key == "escape" {
             self.hub_action(Op::Cancel, cx);
         } else if key == "enter" {
             if m.shift && matches!(self.hub.page, Page::Query { .. }) {
@@ -325,15 +417,23 @@ impl Workspace {
             }
         } else if let Page::Menu { kind, .. } = &self.hub.page
             && (!matches!(kind, Menu::Bar(_))
-                || matches!(key, "up" | "down")
+                || matches!(key, "up" | "down" | "tab")
                 || (matches!(key, "left" | "right")
                     && self.prompt.as_ref().is_none_or(|p| p.value.is_empty())))
         {
-            if matches!(key, "up" | "down") {
+            if matches!(key, "up" | "down" | "tab" | "home" | "end")
+                && !m.control
+                && !m.alt
+                && !m.platform
+            {
                 let items = self.menu_items(kind);
-                if let Some(i) = menu_step(self.hub.menu_index, items.len(), key == "down", |i| {
-                    items[i].enabled
-                }) {
+                let forward = matches!(key, "down" | "home") || (key == "tab" && !m.shift);
+                let start = match key {
+                    "home" => items.len().saturating_sub(1),
+                    "end" => 0,
+                    _ => self.hub.menu_index,
+                };
+                if let Some(i) = menu_step(start, items.len(), forward, |i| items[i].enabled) {
                     self.hub.menu_index = i;
                     // Separators are list children too, while the heading stays pinned.
                     self.hub

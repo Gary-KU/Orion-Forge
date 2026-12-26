@@ -230,16 +230,18 @@ impl Workspace {
                     .child("SSH 主机"),
             )
             .child(div().font_family(fonts::mono()).child(format!("({n:02})")))
-            .on_click(cx.listener(move |s, _, _, cx| {
-                if searching {
-                    return;
-                }
-                s.hub.collapsed = !s.hub.collapsed;
-                s.paint
-                    .motion
-                    .disclose(crate::motion::Branch::Hosts, !s.hub.collapsed);
-                cx.notify();
-            }));
+            .map(|button| {
+                self.panel_button(button, false, cx, move |s, _, _, cx| {
+                    if searching {
+                        return;
+                    }
+                    s.hub.collapsed = !s.hub.collapsed;
+                    s.paint
+                        .motion
+                        .disclose(crate::motion::Branch::Hosts, !s.hub.collapsed);
+                    cx.notify();
+                })
+            });
         let mut head = div()
             .flex()
             .flex_none()
@@ -265,10 +267,12 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(move |d| d.bg(rgb(p.hover)))
                     .child(icon(glyph, crate::icons::IconSize::Control, p.secondary))
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        w.focus(&s.focus);
-                        s.hub_action(op.clone(), cx);
-                    })),
+                    .map(|button| {
+                        self.panel_button(button, false, cx, move |s, _, w, cx| {
+                            w.focus(&s.focus);
+                            s.hub_action(op.clone(), cx);
+                        })
+                    }),
             );
         }
         side = side.child(head);
@@ -297,16 +301,18 @@ impl Workspace {
                     } else {
                         "管理已移除的主机"
                     })
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.hub_action(
-                            if s.hub.entries.is_empty() {
-                                Op::Edit(None)
-                            } else {
-                                Op::Directory(true)
-                            },
-                            cx,
-                        )
-                    })),
+                    .map(|button| {
+                        self.panel_button(button, false, cx, |s, _, _, cx| {
+                            s.hub_action(
+                                if s.hub.entries.is_empty() {
+                                    Op::Edit(None)
+                                } else {
+                                    Op::Directory(true)
+                                },
+                                cx,
+                            )
+                        })
+                    }),
             );
         }
         let n = items.len();
@@ -370,16 +376,18 @@ impl Workspace {
                                     .text_color(rgb(p.muted))
                                     .child(count.to_string()),
                             )
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                if searching {
-                                    return;
-                                }
-                                if !s.hub.expanded.remove(&key_for_click) {
-                                    s.hub.expanded.insert(key_for_click.clone());
-                                }
-                                s.hub.refresh_groups(None);
-                                cx.notify();
-                            })),
+                            .map(|button| {
+                                self.panel_button(button, false, cx, move |s, _, _, cx| {
+                                    if searching {
+                                        return;
+                                    }
+                                    if !s.hub.expanded.remove(&key_for_click) {
+                                        s.hub.expanded.insert(key_for_click.clone());
+                                    }
+                                    s.hub.refresh_groups(None);
+                                    cx.notify();
+                                })
+                            }),
                     );
                     continue;
                 }
@@ -476,7 +484,7 @@ impl Workspace {
                 )
                 .child(
                     div()
-                        .id("connect-host")
+                        .id(("connect-host", i))
                         .flex_1()
                         .min_w_0()
                         .h_full()
@@ -495,20 +503,22 @@ impl Workspace {
                                 .font_family(fonts::mono())
                                 .child(crate::view::labels::fit(short.unwrap_or(&entry.label), 17)),
                         )
-                        .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-                            if s.prompt.is_some()
-                                || s.picker.is_some()
-                                || !s.hub.accept_connection_click(e, Instant::now())
-                            {
-                                return;
-                            }
-                            w.focus(&s.focus);
-                            s.hub_action(action.clone(), cx);
-                        })),
+                        .map(|button| {
+                            self.panel_button(button, false, cx, move |s, e: &ClickEvent, w, cx| {
+                                if s.prompt.is_some()
+                                    || s.picker.is_some()
+                                    || !s.hub.accept_connection_click(e, Instant::now())
+                                {
+                                    return;
+                                }
+                                w.focus(&s.focus);
+                                s.hub_action(action.clone(), cx);
+                            })
+                        }),
                 )
                 .child(
                     div()
-                        .id("host-more")
+                        .id(("host-more", i))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -520,11 +530,13 @@ impl Workspace {
                         .group_hover("host-row", |s| s.opacity(1.))
                         .hover(move |d| d.bg(rgb(p.active)))
                         .child(icon("more", crate::icons::IconSize::Control, p.secondary))
-                        .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-                            w.focus(&s.focus);
-                            s.open_menu(Menu::Host(more.clone()), e.position(), cx);
-                            cx.stop_propagation();
-                        })),
+                        .map(|button| {
+                            self.panel_button(button, false, cx, move |s, e: &ClickEvent, w, cx| {
+                                w.focus(&s.focus);
+                                s.open_menu(Menu::Host(more.clone()), e.position(), cx);
+                                cx.stop_propagation();
+                            })
+                        }),
                 );
             side = side.child(row);
         }

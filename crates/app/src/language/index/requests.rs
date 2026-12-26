@@ -231,7 +231,12 @@ impl Workspace {
             self.status = "跳转目标超出已确认项目".into();
             return;
         }
-        let location = Some((hit.line as usize - 1, String::new()));
+        let row = hit.line as usize - 1;
+        let location = Some(if results.definition {
+            crate::agent::RemoteLocation::Definition(row, hit.name.clone())
+        } else {
+            crate::agent::RemoteLocation::Line(row)
+        });
         if let Some(i) = self
             .tabs
             .iter()

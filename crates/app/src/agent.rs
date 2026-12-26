@@ -112,6 +112,12 @@ pub(super) fn fixture_root() -> PathBuf {
     std::env::temp_dir().join(format!("ft-agent-ui-{}", std::process::id()))
 }
 
+pub(crate) enum RemoteLocation {
+    Line(usize),
+    Search(usize, String),
+    Definition(usize, String),
+}
+
 impl Workspace {
     pub(super) fn search_remote(&mut self, origin: Search, query: String, cx: &mut Context<Self>) {
         let Some((host, dir)) = origin.target() else {
@@ -213,7 +219,7 @@ impl Workspace {
             self.status = STALE.into();
             return;
         }
-        let location = Some((hit.line as usize - 1, results.query));
+        let location = Some(RemoteLocation::Search(hit.line as usize - 1, results.query));
         if let Some(i) = self
             .tabs
             .iter()
@@ -226,16 +232,27 @@ impl Workspace {
             self.read_remote(file, location, cx);
         }
     }
-    pub fn reveal_remote_match(&mut self, location: Option<(usize, String)>) {
-        let Some((row, query)) = location else { return };
+    pub fn reveal_remote_match(&mut self, location: Option<RemoteLocation>) {
+        let Some(location) = location else { return };
+        let (row, query, name) = match location {
+            RemoteLocation::Line(row) => (row, None, None),
+            RemoteLocation::Search(row, q) => (row, Some(q), None),
+            RemoteLocation::Definition(row, name) => (row, None, Some(name)),
+        };
         if let Some(Tab {
             content: Content::Code(editor),
             ..
         }) = self.tabs.get(self.active)
             && row < editor.doc.line_count()
-            && editor.doc.line(row).contains(&query)
+            && query.is_none_or(|q| editor.doc.line(row).contains(&q))
         {
             self.goto(Some(row));
+            if let Some(name) = name
+                && let Content::Code(editor) = &mut self.tabs[self.active].content
+            {
+                editor.mark_definition(Some(&name));
+                editor.reveal(self.grid, &self.prefs);
+            }
             self.status = format!("已定位远程文件   行 {}", row + 1);
         } else {
             self.status = "当前文本与搜索结果不符，已保留光标位置".into();

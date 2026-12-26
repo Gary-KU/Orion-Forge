@@ -41,9 +41,9 @@ impl Workspace {
                             .border_color(rgba(p.edge))
                             .bg(rgb(color)),
                     )
-                    .on_click(cx.listener(move |s, _, _, cx| {
+                    .setting_click(self, cx, move |s, cx| {
                         s.style_choice(Choice::SelectionSet(part, Some(color)), cx);
-                    })),
+                    }),
             );
         }
         list
@@ -93,10 +93,9 @@ impl Workspace {
                 "{title} {}",
                 value.map_or_else(|| "跟随主题".into(), |c| format!("#{c:06X}"))
             ))
-            .on_click(cx.listener(move |s, _, w, cx| {
-                w.focus(&s.focus);
+            .setting_click(self, cx, move |s, cx| {
                 s.style_choice(Choice::SelectionEdit(part), cx);
-            }))
+            })
     }
 
     pub(super) fn selection_controls(&self, compact: bool, cx: &mut Context<Self>) -> Div {

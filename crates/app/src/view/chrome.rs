@@ -343,14 +343,16 @@ impl Workspace {
                     )
                 },
             )
-            .on_click(cx.listener(move |s, _, w, cx| {
-                w.focus(&s.focus);
-                if let Some(id) = command {
-                    s.execute_command(id, cx);
-                } else {
-                    s.act(action.clone(), cx);
-                }
-            }))
+            .map(|button| {
+                self.panel_button(button, false, cx, move |s, _, w, cx| {
+                    w.focus(&s.focus);
+                    if let Some(id) = command {
+                        s.execute_command(id, cx);
+                    } else {
+                        s.act(action.clone(), cx);
+                    }
+                })
+            })
     }
 }
 mod rows;

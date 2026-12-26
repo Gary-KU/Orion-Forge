@@ -74,17 +74,19 @@ impl Workspace {
                 })
                 .into()
             })
-            .on_click(cx.listener(move |s, _, w, cx| {
-                // A different search may have replaced this index since mouse-down.
-                if s.project
-                    .hits
-                    .get(index)
-                    .is_some_and(|h| Arc::ptr_eq(h, &target))
-                {
-                    w.focus(&s.focus);
-                    s.act(Action::Hit(index), cx);
-                }
-            }))
+            .map(|button| {
+                self.panel_button(button, false, cx, move |s, _, w, cx| {
+                    // A different search may have replaced this index since mouse-down.
+                    if s.project
+                        .hits
+                        .get(index)
+                        .is_some_and(|h| Arc::ptr_eq(h, &target))
+                    {
+                        w.focus(&s.focus);
+                        s.act(Action::Hit(index), cx);
+                    }
+                })
+            })
     }
 }
 

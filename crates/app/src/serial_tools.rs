@@ -18,7 +18,40 @@ fn split_width(cols: u16, enabled: bool) -> (u16, u16) {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
+pub(super) struct Tools {
+    owner: Weak<()>,
+    actions: std::cell::RefCell<Vec<Tool>>,
+    selected: Option<Tool>,
+}
+
+impl Tools {
+    fn new(owner: Weak<()>) -> Self {
+        Self {
+            owner,
+            actions: Default::default(),
+            selected: None,
+        }
+    }
+    fn step(&mut self, back: bool) {
+        let actions = self.actions.borrow();
+        let len = actions.len();
+        if len == 0 {
+            self.selected = None;
+            return;
+        }
+        let current = actions.iter().position(|&a| Some(a) == self.selected);
+        let i = match current {
+            None if back => len - 1,
+            None => 0,
+            Some(i) if back => (i + len - 1) % len,
+            Some(i) => (i + 1) % len,
+        };
+        self.selected = Some(actions[i]);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
 enum Tool {
     Wire(SerialControl),
     Hex,
@@ -56,11 +89,15 @@ impl Controls {
 
     fn actions(
         &self,
-        panel: bool,
+        navigation: Option<&Tools>,
         room: f32,
         p: theme::Palette,
         cx: &mut Context<Workspace>,
     ) -> Div {
+        let panel = navigation.is_some();
+        if let Some(nav) = navigation {
+            nav.actions.borrow_mut().clear();
+        }
         let mut group = div()
             .flex()
             .items_center()
@@ -70,6 +107,11 @@ impl Controls {
         let mut index = 0usize;
         let mut button =
             |title: &str, action: Tool, active: bool, enabled: bool, dot: Option<u32>| {
+                let focused = enabled
+                    && navigation.is_some_and(|nav| {
+                        nav.actions.borrow_mut().push(action);
+                        nav.selected == Some(action)
+                    });
                 let owner = self.owner.clone();
                 let id = (if panel { "uart-menu" } else { "uart-foot" }, index);
                 index += 1;
@@ -117,6 +159,7 @@ impl Controls {
                             .text_ellipsis()
                             .child(title.to_owned()),
                     )
+                    .when(focused, |d| d.border_1().border_color(rgb(p.accent)))
                     .when(enabled, |d| {
                         d.cursor_pointer()
                             .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
@@ -296,12 +339,55 @@ impl Workspace {
         ((cols, full.1), pixels, prefix)
     }
 
+    pub(crate) fn open_serial_tools(&mut self) {
+        if let Some(sh) = self.serial_session() {
+            self.ask(Mode::SerialTools(Box::new(Tools::new(Rc::downgrade(
+                &sh.id,
+            )))));
+        }
+    }
+
+    pub(crate) fn serial_tools_key(
+        &mut self,
+        event: &KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(Prompt {
+            mode: Mode::SerialTools(nav),
+            ..
+        }) = &mut self.prompt
+        else {
+            return false;
+        };
+        let m = event.keystroke.modifiers;
+        let k = event.keystroke.key.as_str();
+        if !m.control && !m.alt && !m.platform {
+            match k {
+                "escape" => self.dismiss(),
+                "tab" | "left" | "right" | "up" | "down" => {
+                    nav.step(m.shift || matches!(k, "left" | "up"))
+                }
+                "enter" | "space" if !event.is_held => {
+                    if let Some(action) = nav.selected.filter(|a| nav.actions.borrow().contains(a))
+                    {
+                        let owner = nav.owner.clone();
+                        self.serial_action(&owner, true, action, cx);
+                    }
+                }
+                _ => {}
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+        true
+    }
+
     fn serial_action(&mut self, owner: &Weak<()>, panel: bool, op: Tool, cx: &mut Context<Self>) {
         let valid = match &self.prompt {
             Some(Prompt {
                 mode: Mode::SerialTools(id),
                 ..
-            }) => panel && owner.ptr_eq(id),
+            }) => panel && owner.ptr_eq(&id.owner),
             None => !panel,
             _ => false,
         };
@@ -342,7 +428,7 @@ impl Workspace {
                     log.stop();
                 }
             }
-            Tool::More => self.ask(Mode::SerialTools(owner.clone())),
+            Tool::More => self.ask(Mode::SerialTools(Box::new(Tools::new(owner.clone())))),
             Tool::Close => self.prompt = None,
             Tool::Log => self.open_serial_log(),
             Tool::Hex => self.open_hex(),
@@ -372,7 +458,7 @@ impl Workspace {
             .overflow_hidden()
             .text_size(px(12.))
             .bg(rgb(p.surface))
-            .when_some(controls, |d, c| d.child(c.actions(false, room, p, cx)))
+            .when_some(controls, |d, c| d.child(c.actions(None, room, p, cx)))
             .child(
                 div()
                     .min_w_0()
@@ -387,7 +473,7 @@ impl Workspace {
 
     pub(super) fn serial_tool_panel(
         &self,
-        owner: &Weak<()>,
+        nav: &Tools,
         room: f32,
         height: f32,
         cx: &mut Context<Self>,
@@ -396,7 +482,7 @@ impl Workspace {
         let controls = self
             .serial_session()
             .and_then(Controls::from_session)
-            .filter(|c| owner.ptr_eq(&c.owner));
+            .filter(|c| nav.owner.ptr_eq(&c.owner));
         let panel = div().rounded(px(R_XL)).bg(rgb(p.elevated)).p_3().child(
             div()
                 .id("uart-scroll")
@@ -410,7 +496,7 @@ impl Workspace {
                     div()
                         .text_color(rgb(p.primary))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("串口控制"),
+                        .child("串口控制   ·   Tab 切换   Enter 执行   Esc 返回"),
                 )
                 .when_some(controls, |d, c| {
                     let ending = match c.cfg.line_ending {
@@ -426,7 +512,7 @@ impl Workspace {
                     d.child(div().text_color(rgb(p.secondary)).child(format!(
                         "{state}    ·    回车 {ending}    ·    HEX 原样发送"
                     )))
-                    .child(c.actions(true, room, p, cx))
+                    .child(c.actions(Some(nav), room, p, cx))
                     .child(
                         div()
                             .bg(rgb(p.surface))
@@ -450,7 +536,26 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::split_width;
+    use super::{Tool, Tools, Weak, split_width};
+
+    #[test]
+    fn serial_navigation_keeps_the_action_when_device_state_changes() {
+        let mut nav = Tools::new(Weak::new());
+        nav.step(false);
+        assert!(nav.selected.is_none());
+        nav.actions
+            .replace(vec![Tool::Hex, Tool::Record, Tool::Close]);
+        nav.step(true);
+        assert!(nav.selected == Some(Tool::Close));
+        nav.step(false);
+        nav.step(false);
+        assert!(nav.selected == Some(Tool::Record));
+        nav.actions
+            .replace(vec![Tool::Hex, Tool::Stop, Tool::Close]);
+        assert!(!nav.actions.borrow().contains(&nav.selected.unwrap()));
+        nav.step(true);
+        assert!(nav.selected == Some(Tool::Close));
+    }
 
     #[test]
     fn timestamp_gutter_preserves_a_real_grid_and_never_wraps_u16() {

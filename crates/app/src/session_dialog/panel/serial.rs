@@ -83,12 +83,16 @@ impl Sheet<'_> {
                     body = body.child(caption("无在线串口，接入后自动刷新", p))
                 }
                 body.when(!ports.is_empty(), |d| {
-                    d.child(
-                        self.picker_rows("detected-ports", ports.len(), cx, |ui, i, cx| {
+                    d.child(self.picker_rows(
+                        "detected-ports",
+                        List::Ports,
+                        ports.len(),
+                        cx,
+                        |ui, i, cx| {
                             let item = ui.f.ports.as_ref()?.as_ref().ok()?.get(i)?;
                             Some(ui.port_row(item, cx))
-                        }),
-                    )
+                        },
+                    ))
                 })
             }
         };

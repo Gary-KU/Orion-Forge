@@ -111,10 +111,9 @@ impl Workspace {
                         p.secondary
                     }))),
             )
-            .on_click(cx.listener(move |s, _, w, cx| {
-                w.focus(&s.focus);
+            .setting_click(self, cx, move |s, cx| {
                 s.style_choice(op, cx);
-            }))
+            })
     }
 
     pub(super) fn log_settings_link(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -136,15 +135,14 @@ impl Workspace {
             })
             .hover(move |d| d.bg(rgb(p.hover)))
             .child("高亮与日志")
-            .on_click(cx.listener(|s, _, w, cx| {
-                w.focus(&s.focus);
+            .setting_click(self, cx, move |s, cx| {
                 if s.appearance.page != 3 || !s.appearance.search.is_empty() {
                     s.style_choice(Choice::Page(3), cx);
                 }
                 if !s.appearance.log_editor {
                     s.style_choice(Choice::Log(Log::Edit), cx);
                 }
-            }))
+            })
     }
 
     pub(super) fn terminal_nav(&self, cx: &mut Context<Self>) -> Div {
@@ -313,10 +311,9 @@ impl Workspace {
                 .active(|d| d.opacity(0.76))
                 .child(icon(glyph, crate::icons::IconSize::Control, p.secondary))
                 .child(title)
-                .on_click(cx.listener(move |s, _, w, cx| {
-                    w.focus(&s.focus);
+                .setting_click(self, cx, move |s, cx| {
                     s.style_choice(op, cx);
-                }))
+                })
         };
         let label = |name: &'static str| {
             div()
@@ -411,9 +408,9 @@ impl Workspace {
                 .bg(rgb(if strong { p.accent } else { p.elevated }))
                 .text_color(rgb(if strong { p.canvas } else { p.primary }))
                 .hover(|d| d.opacity(0.78))
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .setting_click(self, cx, move |s, cx| {
                     s.style_choice(Choice::Support(op), cx);
-                }))
+                })
         };
         if card == Card::Updates {
             let title = row(h)

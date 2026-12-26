@@ -69,10 +69,12 @@ impl Workspace {
                             .into()
                         })
                     })
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        w.focus(&s.focus);
-                        s.open_menu(crate::hub::Menu::Bar(0), point(px(8.), px(TOP)), cx);
-                    })),
+                    .map(|button| {
+                        self.panel_button(button, false, cx, |s, _, w, cx| {
+                            w.focus(&s.focus);
+                            s.open_menu(crate::hub::Menu::Bar(0), point(px(8.), px(TOP)), cx);
+                        })
+                    }),
             )
             .child(div().h(px(ACTIVITY_TOP - 40.)).flex_none());
         let remote = self.desk().is_some();
@@ -144,22 +146,24 @@ impl Workspace {
                             .into()
                         })
                     })
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        w.focus(&s.focus);
-                        if s.panels.section == section
-                            && !s.panels.sidebar_hidden
-                            && !s.panels.rail.folded_left
-                        {
-                            s.toggle_sidebar(cx);
-                        } else {
-                            s.reveal_section(section);
-                            if section == Section::Git {
-                                s.show_git_drawer(cx);
+                    .map(|button| {
+                        self.panel_button(button, false, cx, move |s, _, w, cx| {
+                            w.focus(&s.focus);
+                            if s.panels.section == section
+                                && !s.panels.sidebar_hidden
+                                && !s.panels.rail.folded_left
+                            {
+                                s.toggle_sidebar(cx);
+                            } else {
+                                s.reveal_section(section);
+                                if section == Section::Git {
+                                    s.show_git_drawer(cx);
+                                }
+                                s.layout.reveal_layout = true;
+                                cx.notify();
                             }
-                            s.layout.reveal_layout = true;
-                            cx.notify();
-                        }
-                    })),
+                        })
+                    }),
             );
         }
         rail.child(
@@ -197,15 +201,18 @@ impl Workspace {
                         .into()
                     })
                 })
-                .on_click(cx.listener(|s, _, w, cx| {
-                    w.focus(&s.focus);
-                    s.open_appearance(cx);
-                })),
+                .map(|button| {
+                    self.panel_button(button, false, cx, |s, _, w, cx| {
+                        w.focus(&s.focus);
+                        s.open_appearance(cx);
+                    })
+                }),
         )
     }
 
     pub(in crate::view) fn sidebar(&self, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
+        self.begin_panel(false);
         let outer = self
             .glass_surface(p.surface, 0.)
             .flex()
@@ -258,10 +265,12 @@ impl Workspace {
                                 crate::icons::IconSize::Control,
                                 p.secondary,
                             ))
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                w.focus(&s.focus);
-                                s.toggle_sidebar(cx);
-                            })),
+                            .map(|button| {
+                                self.panel_button(button, false, cx, |s, _, w, cx| {
+                                    w.focus(&s.focus);
+                                    s.toggle_sidebar(cx);
+                                })
+                            }),
                     ),
             );
         if self.panels.section == Section::Sessions {
@@ -274,6 +283,12 @@ impl Workspace {
                     .child(
                         self.drawer_filter(cx)
                             .id("session-filter")
+                            .map(|d| {
+                                self.panel_button(d, false, cx, |s, _, _, cx| {
+                                    s.focus_drawer_filter();
+                                    cx.notify();
+                                })
+                            })
                             .flex_1()
                             .min_w_0(),
                     )
@@ -290,13 +305,16 @@ impl Workspace {
                             .cursor_pointer()
                             .hover(move |d| d.bg(rgb(p.hover)))
                             .child(icon("plus", crate::icons::IconSize::Control, p.secondary))
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                w.focus(&s.focus);
-                                s.act(Action::Ssh, cx);
-                            })),
+                            .map(|button| {
+                                self.panel_button(button, false, cx, |s, _, w, cx| {
+                                    w.focus(&s.focus);
+                                    s.act(Action::Ssh, cx);
+                                })
+                            }),
                     ),
             );
         }
+        self.panels.keyboard.begin_content();
         if self.panels.section == Section::Remote && self.desk().is_some() {
             return outer.child(
                 side.child(

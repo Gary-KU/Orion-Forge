@@ -170,7 +170,12 @@ impl Editor {
         let pair = self.colors.pair(&self.doc, &path);
         let marks = self.colors.gutter(&self.doc);
         let pair_bg = mix(skin.canvas, skin.accent, 96);
-        let current_bg = mix(skin.canvas, skin.primary, 8);
+        let jump = self.visible_mark();
+        let current_bg = if jump.is_some() {
+            mix(skin.canvas, skin.accent, 40)
+        } else {
+            mix(skin.canvas, skin.primary, 8)
+        };
         let bracket_palette = skin.brackets();
         let mut depth = bracket_depth_before(&self.doc, self.top);
         let mut depth_line = self.top;
@@ -195,6 +200,7 @@ impl Editor {
                 )
             };
             let n = r.line;
+            let jump = jump.filter(|_| n == row);
             let background = if n == row { current_bg } else { skin.canvas };
             let right = left.saturating_add(room);
             let mut line = Vec::new();
@@ -334,6 +340,8 @@ impl Editor {
                         colors
                     } else if extra == Some(false) {
                         (skin.primary, skin.active)
+                    } else if jump.is_some_and(|m| m.start <= pos.1 && pos.1 < m.end) {
+                        (skin.canvas, skin.accent)
                     } else if pair.is_some_and(|(a, b)| a == pos || b == pos) {
                         (bracket_tint.unwrap_or(skin.primary), pair_bg)
                     } else {
@@ -432,6 +440,33 @@ mod tests {
             tab_width: 4,
             auto_indent: false,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn definition_is_paint_only_and_uses_scalar_columns() {
+        let skin = theme::Theme::Graphite.palette();
+        for (name, source, col) in [
+            (Some("init"), "初始化 init_more init()", 14),
+            (None, "int init()", 4),
+        ] {
+            let mut ed = editor(source);
+            if name.is_none() {
+                ed.doc.set_cursor(0, col);
+            }
+            ed.mark_definition(name);
+            assert_eq!(ed.doc.cursor(), (0, col));
+            assert!(ed.doc.selection().is_none() && !ed.doc.dirty());
+            let f = ed.frame((40, 3), &[], skin, four(), false);
+            let text: String = f.lines[0]
+                .iter()
+                .filter(|run| run.bg == skin.accent)
+                .map(|r| r.text.as_str())
+                .collect();
+            assert_eq!(text, "init");
+            ed.doc.insert("X");
+            assert!(ed.visible_mark().is_none());
+            assert!(ed.doc.line(0).contains("Xinit"));
         }
     }
 

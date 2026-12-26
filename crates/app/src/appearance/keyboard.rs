@@ -12,6 +12,7 @@ impl Workspace {
         self.appearance.recording = None;
         self.appearance.font_editor = None;
         self.appearance.color_editor = None;
+        self.appearance.controls.blur();
         self.appearance.search_focused = true;
         self.interaction.marked.clear();
         cx.notify();
@@ -50,6 +51,8 @@ impl Workspace {
                     Err(e) => self.appearance.error = e,
                 }
             }
+        } else if k == "tab" && m.control && !m.alt && !m.platform {
+            self.style_choice(Choice::Page(next_page(self.appearance.page, m.shift)), cx);
         } else if ctrl && k == "z" {
             if !event.is_held {
                 self.undo_settings(cx);
@@ -95,8 +98,8 @@ impl Workspace {
             if !event.is_held {
                 self.close_settings(cx);
             }
-        } else if k == "tab" {
-            self.style_choice(Choice::Page(next_page(self.appearance.page, m.shift)), cx);
+        } else if self.settings_navigation(event, cx) {
+            return;
         } else if self.appearance.search_focused {
             match k {
                 "backspace" => {
@@ -115,7 +118,7 @@ impl Workspace {
                 }
                 _ => return, // GPUI delivers committed text through the IME input handler.
             }
-        } else if !self.appearance.search.is_empty() {
+        } else if self.appearance.controls.focused() || !self.appearance.search.is_empty() {
             cx.stop_propagation();
             return;
         } else if self.appearance.log_editor

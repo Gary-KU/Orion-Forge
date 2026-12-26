@@ -477,6 +477,69 @@ pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, 
         .unwrap();
         return;
     }
+    let press =
+        |s: &mut Workspace, cx: &mut Context<Workspace>, key: &str, control: bool, shift: bool| {
+            s.settings_key(
+                &KeyDownEvent {
+                    keystroke: Keystroke {
+                        key: key.into(),
+                        key_char: None,
+                        modifiers: Modifiers {
+                            control,
+                            shift,
+                            ..Default::default()
+                        },
+                    },
+                    is_held: false,
+                },
+                cx,
+            );
+        };
+    view.update(cx, |s, cx| {
+        s.open_appearance(cx);
+        s.style_choice(Choice::Page(0), cx);
+    })
+    .unwrap();
+    for &page in crate::view::gallery::PAGE_ORDER {
+        draw(window, cx);
+        view.update(cx, |s, cx| {
+            assert_eq!(s.appearance.page, page);
+            press(s, cx, "tab", false, false);
+            assert!(
+                s.appearance.controls.focused(),
+                "no mounted controls on settings page {page}"
+            );
+            if page == 0 {
+                press(s, cx, "right", false, false);
+                press(s, cx, "space", false, false);
+                assert_eq!(s.appearance.theme_filter, 1);
+                press(s, cx, "left", false, false);
+                press(s, cx, "enter", false, false);
+                assert_eq!(s.appearance.theme_filter, 0);
+            }
+            press(s, cx, "tab", false, true);
+            assert!(!s.appearance.controls.focused());
+            press(s, cx, "tab", true, false);
+        })
+        .unwrap();
+    }
+    view.update(cx, |s, cx| {
+        assert_eq!(s.appearance.page, 0);
+        press(s, cx, "tab", true, true);
+        assert_eq!(
+            Some(&s.appearance.page),
+            crate::view::gallery::PAGE_ORDER.last()
+        );
+        press(s, cx, "tab", true, false);
+        press(s, cx, "f", true, false);
+        assert!(s.appearance.search_focused);
+    })
+    .unwrap();
+    draw(window, cx);
+    view.update(cx, |s, cx| press(s, cx, "tab", false, false))
+        .unwrap();
+    show(window, cx, "settings-focus").await;
+    eprintln!("settings keyboard: categories=true focus_cycle=true activate=true search=true");
     // Smoke workspaces have no output worker. Render the live pages and
     // exercise the same choices as the switches without audible playback.
     view.update(cx, |s, cx| {

@@ -2254,7 +2254,7 @@ dependencies = [
 
 [[package]]
 name = "forgeterm"
-version = "0.14.23"
+version = "0.14.25"
 dependencies = [
  "async-channel 2.5.0",
  "base64",

@@ -125,12 +125,22 @@ impl Workspace {
             false,
             50,
         );
+        // Both fixture tabs are editors. A wide pane has a minimap; the
+        // grid reports editable columns, not the width of the whole pane.
+        let expected = |i, area| {
+            let face = self.face(i);
+            let (cols, rows) = Panes::extent(area, face);
+            let map = (minimap::WIDTH / face.cell()).ceil() as u16;
+            let reserved = if !self.minimap.hidden && cols > 44 + map {
+                map
+            } else {
+                0
+            };
+            (cols - reserved, rows)
+        };
         [
-            Panes::extent(halves.active.size, self.face(0)),
-            Panes::extent(
-                halves.peer.expect("smoke pair requires a split").size,
-                self.face(1),
-            ),
+            expected(0, halves.active.size),
+            expected(1, halves.peer.expect("smoke pair requires a split").size),
         ]
     }
 

@@ -141,10 +141,9 @@ impl Workspace {
                         })
                         .hover(move |d| d.bg(rgb(p.hover)))
                         .active(|d| d.opacity(0.72))
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            w.focus(&s.focus);
+                        .setting_click(self, cx, move |s, cx| {
                             s.style_choice(Choice::Face(editor, next), cx);
-                        }))
+                        })
                 })
         };
         div()

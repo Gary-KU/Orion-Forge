@@ -7,6 +7,7 @@ use crate::{
     view::{R_LG, R_MD, R_SM, R_XL},
 };
 use form::Busy;
+use navigation::List;
 
 mod connection;
 mod serial;
@@ -19,6 +20,7 @@ struct Sheet<'a> {
     current: &'a str,
     p: Palette,
     small: bool,
+    row: Option<(List, usize)>,
 }
 
 fn strip() -> Div {
@@ -39,6 +41,31 @@ fn caption(text: impl Into<SharedString>, p: Palette) -> Div {
         .child(text.into())
 }
 impl Sheet<'_> {
+    // Keep the focused control inside the sheet. Only measure on a key step,
+    // and leave normal wheel scrolling alone once the target is revealed.
+    fn reveal(&self) -> impl IntoElement + use<> {
+        let scroll = self.f.nav.scroll.clone();
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let viewport = scroll.bounds();
+                let delta = if bounds.top() < viewport.top() {
+                    viewport.top() - bounds.top()
+                } else if bounds.bottom() > viewport.bottom() {
+                    viewport.bottom() - bounds.bottom()
+                } else {
+                    return;
+                };
+                let mut offset = scroll.offset();
+                offset.y += delta;
+                scroll.set_offset(offset);
+                window.refresh();
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
     fn action(
         &self,
         base: Div,
@@ -60,7 +87,38 @@ impl Sheet<'_> {
         if disabled {
             return button.opacity(0.52);
         }
+        let nav = &self.f.nav;
+        let focused = if let Some((id, row)) = self.row {
+            let selected = nav.focus == Some(Intent::List(id)) && row == nav.row;
+            if selected {
+                nav.rendered.replace(Some(intent.clone()));
+            }
+            selected
+        } else {
+            nav.order.borrow_mut().push(intent.clone());
+            nav.focus.as_ref() == Some(&intent)
+        };
         button
+            .when(focused, |d| {
+                d.relative()
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(R_SM))
+                            .border_1()
+                            .border_color(rgb(p.accent)),
+                    )
+                    .when(
+                        self.row.is_none()
+                            && nav.reveal.get()
+                            && !matches!(
+                                intent,
+                                Intent::Cancel | Intent::Page(_) | Intent::Save | Intent::Connect
+                            ),
+                        |d| d.child(self.reveal()),
+                    )
+            })
             .cursor_pointer()
             .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
             .on_click(
@@ -78,6 +136,13 @@ impl Sheet<'_> {
                     };
                     if form.kind == kind && s.same_form(&ticket) {
                         w.focus(&s.focus);
+                        if let Some(Prompt {
+                            mode: Mode::Connect(f),
+                            ..
+                        }) = &mut s.prompt
+                        {
+                            f.nav.focus = None;
+                        }
                         s.session_action(intent.clone(), cx);
                     }
                 }),
@@ -149,7 +214,9 @@ impl Sheet<'_> {
         cx: &Context<Workspace>,
     ) -> Div {
         let p = self.p;
-        let active = self.f.active == key;
+        let nav = &self.f.nav;
+        nav.order.borrow_mut().push(Intent::Focus(key));
+        let active = self.f.active == key && nav.focus.is_none();
         let text = self.f.display(key, self.current);
         let mut d = div()
             .flex()
@@ -162,7 +229,9 @@ impl Sheet<'_> {
             .cursor_text()
             .overflow_hidden();
         if active {
-            d = d.child(self.ws.hub_field(hint, cx));
+            d = d
+                .child(self.ws.hub_field(hint, cx))
+                .when(nav.reveal.get(), |d| d.relative().child(self.reveal()));
         } else {
             let value = if text.is_empty() { hint } else { text };
             d = d
@@ -245,6 +314,7 @@ impl Sheet<'_> {
     fn picker_rows(
         &self,
         id: &'static str,
+        list_id: List,
         count: usize,
         cx: &Context<Workspace>,
         row: impl Fn(&Sheet<'_>, usize, &Context<Workspace>) -> Option<Stateful<Div>> + 'static,
@@ -253,6 +323,9 @@ impl Sheet<'_> {
         let small = self.small;
         let ticket = Rc::downgrade(&self.f.id);
         let kind = self.f.kind;
+        let nav = &self.f.nav;
+        nav.order.borrow_mut().push(Intent::List(list_id));
+        nav.lengths[list_id as usize].set(count);
         let list = uniform_list(
             (id, count),
             count,
@@ -267,14 +340,19 @@ impl Sheet<'_> {
                 if f.kind != kind || !ws.same_form(&ticket) {
                     return Vec::new();
                 }
-                let ui = Sheet {
-                    ws,
-                    f,
-                    current: value,
-                    p,
-                    small,
-                };
-                range.filter_map(|i| row(&ui, i, cx)).collect()
+                range
+                    .filter_map(|i| {
+                        let ui = Sheet {
+                            ws,
+                            f,
+                            current: value,
+                            p,
+                            small,
+                            row: Some((list_id, i)),
+                        };
+                        row(&ui, i, cx)
+                    })
+                    .collect()
             }),
         );
         div()
@@ -284,7 +362,14 @@ impl Sheet<'_> {
             .rounded(px(R_MD))
             .bg(rgb(p.surface))
             .overflow_hidden()
-            .child(list.size_full())
+            .child(
+                list.track_scroll(nav.lists[list_id as usize].clone())
+                    .size_full(),
+            )
+            .when(
+                nav.focus == Some(Intent::List(list_id)) && nav.reveal.get(),
+                |d| d.relative().child(self.reveal()),
+            )
     }
 
     fn telnet(&self, cx: &Context<Workspace>) -> Div {
@@ -528,7 +613,11 @@ impl Workspace {
             current: value,
             p,
             small,
+            row: None,
         };
+        f.nav.order.borrow_mut().clear();
+        f.nav.rendered.take();
+        let heading = ui.heading(cx);
         let pad = if small || h < 480. { 12. } else { 20. };
         let avail = (h - 24.).max(120.);
         let content = div()
@@ -540,6 +629,7 @@ impl Workspace {
             .max(68.)))
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&f.nav.scroll)
             .child(ui.contents(cx));
         let card = stack()
             .gap(px(14.))
@@ -552,9 +642,10 @@ impl Workspace {
             .p(px(pad))
             .text_color(rgb(p.primary))
             .text_size(px(13.))
-            .child(ui.heading(cx))
+            .child(heading)
             .child(content)
             .child(ui.footer(cx));
+        f.nav.reveal.set(false);
         Some(
             div()
                 .absolute()

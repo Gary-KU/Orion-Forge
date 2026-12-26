@@ -27,6 +27,18 @@ fn control(
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let repo = repo.clone();
+    control_base(id, text, p).on_click(cx.listener(move |s, _, w, cx| {
+        cx.stop_propagation();
+        w.focus(&s.focus);
+        s.git_op(&repo, op.clone(), cx)
+    }))
+}
+
+fn control_base(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    p: Palette,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -39,13 +51,7 @@ fn control(
         .cursor_pointer()
         .hover(move |d| d.bg(rgb(p.hover)))
         .child(label(text, p.primary))
-        .on_click(cx.listener(move |s, _, w, cx| {
-            cx.stop_propagation();
-            w.focus(&s.focus);
-            s.git_op(&repo, op.clone(), cx)
-        }))
 }
-
 fn inspect_control(
     id: &'static str,
     m: &Model,
@@ -149,15 +155,35 @@ impl Workspace {
                         .rounded(px(R_MD))
                         .cursor_pointer()
                         .child("读取当前项目")
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            if s.desk().is_some() {
-                                s.open_current_git(cx);
-                            } else {
-                                s.show_git_drawer(cx);
-                            }
-                            cx.notify()
-                        })),
+                        .map(|button| {
+                            self.panel_button(button, false, cx, |s, _, _, cx| {
+                                if s.desk().is_some() {
+                                    s.open_current_git(cx);
+                                } else {
+                                    s.show_git_drawer(cx);
+                                }
+                                cx.notify()
+                            })
+                        }),
                 );
+        };
+        let side_control = |id: &'static str,
+                            text: &str,
+                            p: Palette,
+                            repo: &Rc<Repo>,
+                            op: Op,
+                            cx: &Context<Self>| {
+            let repo = repo.clone();
+            self.panel_button(
+                control_base(id, text.to_owned(), p),
+                false,
+                cx,
+                move |s, _, w, cx| {
+                    cx.stop_propagation();
+                    w.focus(&s.focus);
+                    s.git_op(&repo, op.clone(), cx)
+                },
+            )
         };
         let m = repo.model.borrow();
         let (status_label, status_action) = m.status_action(self.active_git().is_some());
@@ -186,7 +212,7 @@ impl Workspace {
                         )
                         .flex_1(),
                     )
-                    .child(control(
+                    .child(side_control(
                         "git-side-refresh",
                         status_label,
                         p,
@@ -197,7 +223,7 @@ impl Workspace {
             )
             .child(label(repo.caption(), p.secondary).text_size(px(11.)).px_1())
             .child(
-                control("git-card", "打开 Git Graph", p, repo, Op::Open, cx)
+                side_control("git-card", "打开 Git Graph", p, repo, Op::Open, cx)
                     .my_2()
                     .flex_none()
                     .bg(rgba(p.soft))
@@ -205,9 +231,18 @@ impl Workspace {
                     .rounded(px(R_LG)),
             );
         if m.blocked {
-            list = list.child(inspect_control("git-side-check", &m, p, repo, cx));
+            list = list.child({
+                let (title, op) = if m.inspecting() {
+                    ("正在核对… 取消", Op::CancelInspect)
+                } else {
+                    ("核对此仓库", Op::InspectLink)
+                };
+                side_control("git-side-check", title, p, repo, op, cx)
+                    .flex_none()
+                    .bg(rgb(p.active))
+            });
         } else if repo.remote() {
-            list = list.child(control(
+            list = list.child(side_control(
                 "git-untracked",
                 if m.tracked_only {
                     "已跟踪文件 · 加载未跟踪"
@@ -241,20 +276,30 @@ impl Workspace {
             // Avoid constructing thousands of elements for a large Android tree.
             let repo = repo.clone();
             let visible = status.files.len().min(12);
+            let target = repo.clone();
+            self.panel_list(status.files.len(), move |s, i, _, cx| {
+                let path = target
+                    .model
+                    .borrow()
+                    .status
+                    .as_ref()
+                    .and_then(|v| v.files.get(i))
+                    .map(|f| f.path.clone());
+                if let Some(path) = path {
+                    s.git_op(&target, Op::Patch(None, path), cx);
+                }
+            });
             list = list.child(
                 uniform_list(
                     "git-worktree-list",
                     status.files.len(),
-                    cx.processor(move |_, range: Range<usize>, _, cx| {
+                    cx.processor(move |s, range: Range<usize>, _, cx| {
                         let m = repo.model.borrow();
                         range
                             .filter_map(|i| {
-                                Some(change(
-                                    m.status.as_ref()?.files.get(i)?,
+                                Some(s.panel_row(
+                                    change(m.status.as_ref()?.files.get(i)?, i, None, &repo, p, cx),
                                     i,
-                                    None,
-                                    &repo,
-                                    p,
                                     cx,
                                 ))
                             })
@@ -262,6 +307,7 @@ impl Workspace {
                     }),
                 )
                 .w_full()
+                .track_scroll(self.panels.keyboard.git.clone())
                 .h(px(visible as f32 * 34.))
                 .flex_none(),
             );

@@ -488,6 +488,24 @@ impl Workspace {
                 command(Cmd::ZoomOut),
                 command(Cmd::ZoomReset),
                 command(Cmd::Settings).line(),
+                I::new(
+                    "聚焦主内容",
+                    "terminal",
+                    Op::Region(crate::focus::Region::Content),
+                )
+                .line(),
+                I::new(
+                    "聚焦左侧栏",
+                    "panel",
+                    Op::Region(crate::focus::Region::Left),
+                ),
+                I::new(
+                    "聚焦右侧栏",
+                    "panel",
+                    Op::Region(crate::focus::Region::Right),
+                ),
+                I::new("聚焦标签栏", "copy", Op::Region(crate::focus::Region::Tabs))
+                    .when(tab.is_some()),
             ],
             Menu::Bar(4) => vec![
                 item("新建窗口", "window", Action::NewWindow),
@@ -518,10 +536,14 @@ impl Workspace {
                 I::new("单栏", "merge", Op::Single).line().when(split),
                 I::new("终端与代码", "split", Op::Preset(false)),
                 I::new("嵌入式三格", "layout", Op::Preset(true)),
-                I::new("上一个标签", "up", Op::Cycle(true))
-                    .when(many)
-                    .key(fixed("Ctrl+Shift+Tab"))
-                    .line(),
+                I::new(
+                    crate::bindings::Navigation::PREVIOUS.0,
+                    "up",
+                    Op::Cycle(true),
+                )
+                .when(many)
+                .key(fixed(crate::bindings::Navigation::PREVIOUS.1))
+                .line(),
                 command(Cmd::NextTab).when(many),
                 item("保存工作区布局", "layout", Action::SaveLayout).line(),
                 item("恢复工作区布局", "clock", Action::RestoreLayout),
@@ -533,6 +555,8 @@ impl Workspace {
             ],
             Menu::Bar(_) => vec![
                 I::new("快捷命令", "terminal", Op::Commands).key(fixed("Ctrl+Shift+K")),
+                I::new("串口控制", "plug", Op::SerialControls)
+                    .when(self.serial_session().is_some()),
                 I::new(
                     if self.panels.shortcut_rail && self.right_expanded() {
                         "收起快捷键速查"

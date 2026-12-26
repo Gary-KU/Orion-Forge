@@ -326,6 +326,7 @@ impl Request {
 }
 
 pub(crate) struct Symbols {
+    definition: bool,
     binding: Binding,
     pub hits: Matches,
 }

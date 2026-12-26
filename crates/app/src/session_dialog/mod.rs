@@ -8,6 +8,7 @@ use form::{Field, Intent, Plan};
 pub(crate) use form::{Form, Kind};
 mod actions;
 mod form;
+mod navigation;
 mod panel;
 mod ports;
 mod smoke;

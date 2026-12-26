@@ -147,10 +147,12 @@ impl Workspace {
                             p.warn
                         })))
                     })
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        w.focus(&s.focus);
-                        s.act(Action::Select(i), cx);
-                    })),
+                    .map(|button| {
+                        self.panel_button(button, false, cx, move |s, _, w, cx| {
+                            w.focus(&s.focus);
+                            s.act(Action::Select(i), cx);
+                        })
+                    }),
             );
         }
         side.when(remaining > 0, |d| d.child(spacer(remaining)))
@@ -329,11 +331,13 @@ impl Workspace {
                             .cursor_pointer()
                             .hover(move |d| d.text_color(rgb(p.primary)))
                             .child("清除")
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                w.focus(&s.focus);
-                                s.project.hits.clear();
-                                cx.notify();
-                            })),
+                            .map(|button| {
+                                self.panel_button(button, false, cx, |s, _, w, cx| {
+                                    w.focus(&s.focus);
+                                    s.project.hits.clear();
+                                    cx.notify();
+                                })
+                            }),
                     ),
             );
             for (i, hit) in self.project.hits.iter().enumerate() {
@@ -361,11 +365,13 @@ impl Workspace {
             .hover(move |d| d.bg(rgb(p.hover)))
             .child(icon("panel", crate::icons::IconSize::Control, p.secondary))
             .child(title)
-            .on_click(cx.listener(|s, _, w, cx| {
-                w.focus(&s.focus);
-                s.project.show_tree = !s.project.show_tree;
-                cx.notify();
-            }))
+            .map(|button| {
+                self.panel_button(button, false, cx, |s, _, w, cx| {
+                    w.focus(&s.focus);
+                    s.project.show_tree = !s.project.show_tree;
+                    cx.notify();
+                })
+            })
     }
     pub(super) fn tool_rows(&self, mut side: Div, cx: &mut Context<Self>) -> Div {
         if self.debugger.active() {

@@ -46,6 +46,7 @@ impl Tab {
                 doc,
                 origin: Origin::Local(path),
                 read_id: Rc::new(()),
+                jump_mark: None,
                 top: 0,
                 left: 0,
                 wrap_start: 0,

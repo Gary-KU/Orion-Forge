@@ -263,10 +263,12 @@ impl Workspace {
             "pagedown" => p.selected = (idx + 6).min(last),
             "home" => p.selected = 0,
             "end" => p.selected = last,
-            "enter" => self.pick(idx, cx),
-            "tab" if !matches!(&p.items, Choices::Trust(_) | Choices::Launch(_)) => {
+            "enter" if idx < p.len() => self.pick(idx, cx),
+            "tab" if matches!(&p.items, Choices::Completions { .. }) && idx < p.len() => {
                 self.pick(idx, cx)
             }
+            "tab" => p.selected = if idx >= last { 0 } else { idx + 1 },
+            "backtab" => p.selected = idx.checked_sub(1).unwrap_or(last),
             "e" => self.edit_remote(idx, cx),
             "l" if matches!(&p.items, Choices::Files { .. }) => {
                 if let Choices::Files { host, dir, entries } = &p.items
@@ -312,7 +314,7 @@ impl Workspace {
                     }
                 }
             }
-            "delete" => {
+            "delete" if idx < p.len() => {
                 if let Choices::Transfers(rows) = &p.items {
                     let id = rows[idx].id;
                     self.cancel_waiting(id);

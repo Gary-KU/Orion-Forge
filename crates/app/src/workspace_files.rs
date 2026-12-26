@@ -31,6 +31,8 @@ impl Workspace {
         self.select(index);
     }
     pub(crate) fn select(&mut self, index: usize) {
+        self.panels.region = focus::Region::Content;
+        self.clear_jump_mark();
         if index != self.active {
             self.stop_tail();
             self.dismiss_autocomplete();

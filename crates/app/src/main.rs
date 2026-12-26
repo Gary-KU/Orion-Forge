@@ -23,12 +23,14 @@ mod hosts;
 mod hub;
 mod icons;
 mod input;
+mod jump_mark;
 mod landscape;
 mod language;
 mod layout;
 mod links;
 mod log_view;
 mod motion;
+mod panel_keys;
 mod picker;
 mod profile_tree;
 mod project;
@@ -89,6 +91,7 @@ struct Editor {
     colors: syntax::Coloring,
     doc: Document,
     read_id: Rc<()>,
+    jump_mark: Option<jump_mark::Mark>,
     origin: Origin,
     wrap_start: usize,
     wrap_column: usize,
@@ -146,7 +149,7 @@ enum Mode {
         generation: Option<u64>,
         error: Option<String>,
     },
-    SerialTools(std::rc::Weak<()>),
+    SerialTools(Box<serial_tools::Tools>),
     Search,
     GitFilter(bool),
     Paste(board::Paste),

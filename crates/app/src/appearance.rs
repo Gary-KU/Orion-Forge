@@ -2,7 +2,9 @@
 use super::*;
 use backdrop::Backdrop;
 use std::sync::{Arc, Mutex, OnceLock};
+mod controls;
 mod keyboard;
+pub(crate) use controls::SettingClick;
 mod logs;
 mod persist;
 mod sounds;
@@ -13,6 +15,7 @@ pub(crate) use logs::Log;
 
 #[derive(Default)]
 pub(super) struct Settings {
+    pub controls: controls::Controls,
     pub audio: ambience::Preferences,
     pub focus_change: Option<bool>,
     pub page: usize,
@@ -208,6 +211,7 @@ impl Workspace {
             self.appearance.initial_fast = self.appearance.fast_save.clone();
             self.appearance.search.clear();
             self.appearance.search_focused = false;
+            self.appearance.controls = Default::default();
             self.appearance.category_scroll = ScrollHandle::default();
             self.appearance.appearance_scroll = ScrollHandle::default();
             self.appearance.results_scroll = ScrollHandle::default();
@@ -370,6 +374,7 @@ impl Workspace {
             Choice::Log(action) => self.log_choice(action, cx),
             Choice::Support(op) => self.support_action(op, cx),
             Choice::Page(page) => {
+                self.appearance.controls.reset();
                 self.appearance.opacity_drag = None;
                 self.appearance.search.clear();
                 self.appearance.search_focused = false;
@@ -584,6 +589,9 @@ impl Workspace {
                 self.appearance.preview.cancel();
                 self.appearance.log_picker = None;
             }
+        }
+        if was_log != self.appearance.log_editor {
+            self.appearance.controls.reset();
         }
         if was_log != self.appearance.log_editor
             && matches!(choice, Choice::Log(Log::Edit) | Choice::Page(3))
