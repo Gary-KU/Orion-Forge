@@ -12,6 +12,67 @@ pub(crate) struct TermSearch {
 }
 
 impl Workspace {
+    pub(super) fn focus_break_card(
+        &self,
+        reveal: f32,
+        skin: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let progress = 1. - (1. - reveal).powi(3);
+        let (_, _, minutes) = self.audio.dial(self.appearance.audio);
+        div()
+            .absolute()
+            .top(px(64. + (1. - progress) * 8.))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id("focus-break-card")
+                    .occlude()
+                    .opacity(progress)
+                    .w(px(330.))
+                    .max_w_full()
+                    .mx_3()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_4()
+                    .rounded(px(14.))
+                    .border_1()
+                    .border_color(rgba(skin.edge))
+                    .bg(rgba((skin.elevated << 8) | 0xe9))
+                    .shadow_lg()
+                    .child(div().text_color(rgb(skin.primary)).child("专注结束"))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(rgb(skin.secondary))
+                            .child(format!("休息 {minutes} 分钟，或开始下一轮专注。")),
+                    )
+                    .child(div().flex().justify_end().gap_2().children(
+                        [(false, "继续工作"), (true, "开始休息")].map(|(rest, label)| {
+                            div()
+                                .id(("focus-break-choice", usize::from(rest)))
+                                .cursor_pointer()
+                                .rounded(px(7.))
+                                .px_3()
+                                .py_1()
+                                .text_size(px(13.))
+                                .text_color(rgb(skin.primary))
+                                .bg(rgba(if rest { skin.soft } else { skin.hairline }))
+                                .hover(move |d| d.bg(rgb(skin.hover)))
+                                .child(label)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    w.focus(&s.focus);
+                                    s.choose_focus_break(rest, cx);
+                                }))
+                        }),
+                    )),
+            )
+    }
+
     pub(crate) fn open_term_search(&mut self, cx: &mut Context<Self>) {
         let Some(Content::Shell(sh)) = self.tabs.get(self.active).map(|t| &t.content) else {
             return;
@@ -474,7 +535,7 @@ impl Workspace {
             cursor: (cur_col, cur_row),
         } = self.suggest_menu()?;
         let skin = self.theme.palette();
-        const ROW_H: f32 = 20.;
+        const ROW_H: f32 = 26.;
         let has_hints = items.iter().any(|it| !it.hint.is_empty());
         let pane_w = f32::from(active_bounds.size.width).min(room);
         let pane_h = f32::from(active_bounds.size.height);
@@ -489,7 +550,7 @@ impl Workspace {
         let content_w = if has_hints {
             (max_text_chars as f32 * 7.5 + 108.).clamp(192., 236.)
         } else {
-            (max_text_chars as f32 * 7.8 + 44.).clamp(124., 224.)
+            (max_text_chars as f32 * 7.8 + 72.).clamp(164., 304.)
         };
         let popup_w = content_w.min(pane_w - 12.);
         let cell_w = face.cell();
@@ -508,13 +569,13 @@ impl Workspace {
         let up = above - upper;
         // Keep keyboard focus in the visible row window; preserve original
         // item indexes for mouse acceptance.
-        let capacity = (((down.max(up) - 6.) / ROW_H) as usize).max(1);
+        let capacity = (((down.max(up) - 10.) / ROW_H) as usize).max(1);
         let count = items.len().min(capacity);
         let start = selected
             .unwrap_or(0)
             .saturating_sub(count / 2)
             .min(items.len() - count);
-        let popup_h = count as f32 * ROW_H + 6.;
+        let popup_h = count as f32 * ROW_H + 10.;
         let top = if popup_h <= down || down >= up {
             below.min(bottom - 4. - popup_h).max(upper)
         } else {
@@ -528,8 +589,12 @@ impl Workspace {
             .map(|(i, item)| {
                 let is_sel = selected == Some(i);
                 let hint = item.hint;
-                let badge = item.kind.badge();
-                let (badge_color, badge_ink) = skin.suggestion_badge(item.kind);
+                let source = if hint.is_empty() {
+                    item.kind.source_label()
+                } else {
+                    hint
+                };
+                let ink = skin.suggestion_ink(if is_sel { skin.active } else { skin.elevated });
                 let mut label = div()
                     .flex_1()
                     .min_w_0()
@@ -540,19 +605,28 @@ impl Workspace {
                     .whitespace_nowrap()
                     .font_family(fonts::mono())
                     .text_size(px(12.));
-                for (bi, ch) in item.text.char_indices() {
-                    let matched = item.matches.binary_search(&bi).is_ok();
-                    let seg = ch.to_string();
-                    label = label.child(
-                        div()
-                            .text_color(rgb(if matched || is_sel {
-                                skin.primary
-                            } else {
-                                skin.secondary
-                            }))
-                            .when(matched, |d| d.font_weight(FontWeight::BOLD))
-                            .child(seg),
-                    );
+                // One element per style run, not per character.
+                let mut from = 0;
+                let mut bold = item.matches.contains(&0);
+                for bi in item
+                    .text
+                    .char_indices()
+                    .map(|(i, _)| i)
+                    .skip(1)
+                    .chain([item.text.len()])
+                {
+                    let next = item.matches.binary_search(&bi).is_ok();
+                    if bi == item.text.len() || next != bold {
+                        label = label.child(
+                            div()
+                                .flex_none()
+                                .text_color(rgb(if bold || is_sel { skin.primary } else { ink }))
+                                .when(bold, |d| d.font_weight(FontWeight::BOLD))
+                                .child(item.text[from..bi].to_owned()),
+                        );
+                        from = bi;
+                        bold = next;
+                    }
                 }
                 div()
                     .id(("ac-item", i))
@@ -560,35 +634,18 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .border_l_2()
-                    .border_color(if is_sel { rgb(skin.accent) } else { rgba(0) })
-                    .when(is_sel, |d| d.bg(rgba((skin.accent << 8) | 0x2e)))
-                    .hover(move |h| h.bg(rgb(skin.hover)))
+                    .rounded(px(R_SM))
+                    .when(is_sel, |d| d.bg(rgb(skin.active)))
+                    .when(!is_sel, |d| d.hover(move |h| h.bg(rgb(skin.hover))))
                     .child(label)
-                    .when(!hint.is_empty() && popup_w >= 168., |d| {
+                    .when(popup_w >= if hint.is_empty() { 132. } else { 168. }, |d| {
                         d.child(
                             div()
                                 .flex_none()
                                 .pr(px(8.))
                                 .text_size(px(11.))
-                                .text_color(rgb(skin.secondary))
-                                .child(hint),
-                        )
-                    })
-                    .when(hint.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .w(px(16.))
-                                .h_full()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .bg(rgb(badge_color))
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(badge_ink))
-                                .child(badge),
+                                .text_color(rgb(ink))
+                                .child(source),
                         )
                     })
                     .on_click(cx.listener(move |s, _, w, cx| {
@@ -604,12 +661,12 @@ impl Workspace {
                 .left(px(left))
                 .w(px(popup_w))
                 .occlude()
-                .py(px(2.))
+                .p(px(4.))
                 .flex()
                 .flex_col()
-                .rounded(px(R_SM))
+                .rounded(px(R_MD))
                 .overflow_hidden()
-                .bg(rgba((skin.elevated << 8) | 0xf2))
+                .bg(rgb(skin.elevated))
                 .border_1()
                 .border_color(rgba(skin.edge))
                 .children(rows),

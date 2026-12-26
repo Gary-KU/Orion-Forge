@@ -1,6 +1,7 @@
 //! One optional, window-bound output. GPUI publishes control changes only.
 //! There is no device or worker until a sound actually needs playback.
 use super::Workspace;
+mod pomodoro;
 use gpui::{Context, Window};
 use serde::{Deserialize, Serialize};
 #[cfg(windows)]
@@ -31,8 +32,8 @@ impl CueStyle {
         match (self, ok) {
             (Self::Marimba, true) => "木琴双音",
             (Self::Marimba, false) => "低音木琴",
-            (Self::WoodStone, true) => "松木轻敲与水声",
-            (Self::WoodStone, false) => "低沉落木声",
+            (Self::WoodStone, true) => "清脆双敲",
+            (Self::WoodStone, false) => "低沉单敲",
         }
     }
 }
@@ -40,8 +41,12 @@ impl CueStyle {
 pub(crate) use chime::CueStyle;
 #[cfg(any(windows, test))]
 mod mixer;
+#[cfg(any(windows, test))]
+pub(crate) mod music;
 #[cfg(windows)]
 mod output;
+#[cfg(any(windows, test))]
+mod recordings;
 #[cfg(any(windows, test))]
 mod scenes;
 
@@ -54,6 +59,30 @@ const HZ: f32 = RATE as f32;
 const BLOCK: usize = RATE / 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FocusSource {
+    Minecraft,
+    #[serde(untagged)]
+    Nature(usize),
+}
+
+impl FocusSource {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Minecraft => "Minecraft 音效",
+            Self::Nature(i) => NAMES[i],
+        }
+    }
+
+    pub(crate) fn valid(self) -> bool {
+        match self {
+            Self::Minecraft => cfg!(windows),
+            Self::Nature(i) => i < NAMES.len(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Preferences {
     pub enabled: [bool; 5],
@@ -64,28 +93,73 @@ pub(crate) struct Preferences {
     pub failure: bool,
     #[serde(default)]
     pub cue_style: CueStyle,
+    // Accept obsolete switches from 0.14.27 without applying or saving them.
+    #[serde(
+        default,
+        skip_serializing,
+        deserialize_with = "discard_switch",
+        rename = "focus_sound"
+    )]
+    legacy_sound: (),
+    #[serde(
+        default,
+        skip_serializing,
+        deserialize_with = "discard_switch",
+        rename = "focus_chime"
+    )]
+    legacy_chime: (),
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_scene: Option<FocusSource>,
     pub minutes: u8,
+    #[serde(default = "default_break")]
+    pub break_minutes: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music_volume: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music_noise: Option<u8>,
+}
+fn discard_switch<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    bool::deserialize(d).map(|_| ())
+}
+fn default_break() -> u8 {
+    5
 }
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             enabled: [false; 5],
             volume: [55; 5],
-            master: 40,
+            master: 30,
             muted: false,
             success: false,
             failure: false,
             cue_style: CueStyle::default(),
+            legacy_sound: (),
+            legacy_chime: (),
+            focus_scene: None,
             minutes: 25,
+            break_minutes: default_break(),
+            music_volume: None,
+            music_noise: None,
         }
     }
 }
 impl Preferences {
+    pub fn music_levels(self) -> [u8; 2] {
+        [
+            self.music_volume.unwrap_or(20),
+            self.music_noise.unwrap_or(7),
+        ]
+    }
+
     pub fn valid(self) -> bool {
-        self.master <= 100
+        self.music_levels().into_iter().all(|level| level <= 100)
+            && self.focus_scene.is_none_or(FocusSource::valid)
+            && self.master <= 100
             && self.volume.iter().all(|v| *v <= 100)
             && self.enabled.into_iter().filter(|v| *v).count() <= 2
-            && matches!(self.minutes, 25 | 50)
+            && (1..=120).contains(&self.minutes)
+            && (1..=60).contains(&self.break_minutes)
     }
     pub fn toggle(&mut self, i: usize) -> Result<(), String> {
         if i >= 5 || !self.enabled[i] && self.enabled.into_iter().filter(|v| *v).count() >= 2 {
@@ -105,8 +179,12 @@ struct Commands {
     prefs: Option<Preferences>,
     cue: Option<bool>,
     preview: Option<Option<usize>>,
-    focus: Option<bool>,
+    focus: Option<Focus>,
+    ring: bool,
+    left: Option<u64>,
+    hold: Option<bool>,
     exit: bool,
+    music: Option<music::Command>,
 }
 
 #[cfg(windows)]
@@ -121,9 +199,16 @@ impl Worker {
             let mut m = self.mailbox.lock().unwrap_or_else(|e| e.into_inner());
             m.prefs = c.prefs.or(m.prefs);
             m.preview = c.preview.or(m.preview);
-            m.focus = c.focus.or(m.focus);
+            if c.focus.is_some() {
+                m.focus = c.focus;
+                m.ring = c.ring;
+                m.left = c.left;
+            }
+
+            m.hold = c.hold.or(m.hold);
             m.cue = c.cue.or(m.cue);
             m.exit |= c.exit;
+            m.music = c.music.or(m.music.take());
         }
         self.thread.thread().unpark();
     }
@@ -131,8 +216,8 @@ impl Worker {
 #[cfg(windows)]
 enum Event {
     Error(String),
-    FocusEnd,
     PreviewEnd(usize),
+    MusicEnd(u64),
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +225,7 @@ pub(crate) enum Focus {
     #[default]
     Off,
     Running,
+    Break,
     Finished,
 }
 
@@ -149,6 +235,17 @@ pub(super) struct Audio {
     current: Preferences,
     pub preview: Option<usize>,
     pub focus: Focus,
+    cycle: Option<pomodoro::Cycle>,
+    pub(super) break_decision: Option<std::time::Instant>,
+    timer_task: Option<gpui::Task<()>>,
+    #[cfg(windows)]
+    pub music_title: Option<String>,
+    #[cfg(windows)]
+    music_playlist: music::Playlist,
+    #[cfg(windows)]
+    pub music_playing: Option<u64>,
+    #[cfg(windows)]
+    music_serial: u64,
     #[cfg(windows)]
     hwnd: isize,
     #[cfg(windows)]
@@ -177,10 +274,12 @@ impl Audio {
                                         s.status = reason;
                                     }
                                     s.audio.preview = None;
+                                    s.audio.music_playing = None;
+                                    s.audio.music_title = None;
                                 }
-                                Event::FocusEnd => {
-                                    if s.audio.focus == Focus::Running {
-                                        s.audio.focus = Focus::Finished;
+                                Event::MusicEnd(id) => {
+                                    if s.audio.music_playing == Some(id) {
+                                        s.audio.next_music(cx);
                                     }
                                 }
                                 Event::PreviewEnd(i) => {
@@ -200,23 +299,30 @@ impl Audio {
             .detach();
         }
         #[cfg(not(windows))]
-        let _ = (window, cx);
-        self.update(prefs, None);
+        let _ = window;
+        self.update(prefs, None, cx);
     }
     #[cfg(windows)]
-    fn send(&mut self, c: Commands) {
+    fn send(&mut self, mut c: Commands) {
         if self.worker.is_none() {
             let Some(tx) = self.events.clone() else {
                 return;
             };
-            if !self.current.audible()
-                || !(self.current.enabled.contains(&true)
-                    || c.cue.is_some()
-                    || self.preview.is_some()
-                    || self.focus == Focus::Running)
-            {
+            let starting_music = matches!(&c.music, Some(music::Command::Play { .. }));
+            let other_audio = (self.focus != Focus::Running
+                && self.current.enabled.contains(&true))
+                || c.cue.is_some()
+                || self.preview.is_some()
+                || (self.focus == Focus::Running
+                    && matches!(self.current.focus_scene, Some(FocusSource::Nature(_)))
+                    && !self.paused())
+                || c.ring;
+            if !starting_music && !(self.current.audible() && other_audio) {
                 return;
             }
+            // A timer can be started while muted, before any worker exists.
+            c.focus = Some(self.focus);
+            c.hold = Some(self.paused());
             let hwnd = self.hwnd;
             let prefs = self.current;
             let mailbox = Arc::new(Mutex::new(Commands::default()));
@@ -233,24 +339,65 @@ impl Audio {
                 }
             }
         }
+        if c.focus == Some(Focus::Running) {
+            c.left = Some(self.dial(self.current).0);
+        }
         if let Some(worker) = &self.worker {
             worker.send(c);
         }
     }
-    pub fn update(&mut self, p: Preferences, focus: Option<bool>) {
+    pub fn update(&mut self, p: Preferences, focus: Option<Focus>, cx: &mut Context<Workspace>) {
+        #[cfg(windows)]
+        let source_changed = self.current.focus_scene != p.focus_scene;
         if let Some(start) = focus {
-            self.focus = if start { Focus::Running } else { Focus::Off };
+            self.focus = start;
         }
         self.current = p;
         self.preview = None;
         #[cfg(windows)]
+        let music = if (matches!(focus, Some(Focus::Off | Focus::Break | Focus::Finished))
+            || (self.focus == Focus::Running && p.focus_scene != Some(FocusSource::Minecraft)))
+            && self.music_playing.take().is_some()
+        {
+            self.music_title = None;
+            Some(music::Command::Stop)
+        } else {
+            None
+        };
+        #[cfg(windows)]
         self.send(Commands {
             prefs: Some(p),
             focus,
+            hold: focus.map(|_| false),
+            ring: matches!(focus, Some(Focus::Break | Focus::Finished)) && p.audible(),
             preview: Some(None),
+            music,
             ..Default::default()
         });
+        #[cfg(windows)]
+        if source_changed || focus == Some(Focus::Running) {
+            self.start_focus_music(cx);
+        }
+        #[cfg(not(windows))]
+        let _ = cx;
     }
+
+    pub(super) fn focus_active(&self) -> bool {
+        matches!(self.focus, Focus::Running | Focus::Break)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn start_focus_music(&mut self, cx: &mut Context<Workspace>) {
+        if self.focus == Focus::Running
+            && self.current.focus_scene == Some(FocusSource::Minecraft)
+            && !self.paused()
+            && self.music_playing.is_none()
+            && self.events.is_some()
+        {
+            self.next_music(cx);
+        }
+    }
+
     pub fn audition(&mut self, i: usize) {
         self.preview = if self.preview == Some(i) {
             None
@@ -282,6 +429,76 @@ impl Audio {
             });
         }
     }
+    #[cfg(windows)]
+    pub fn stop_music(&mut self) {
+        self.music_title = None;
+        if self.music_playing.take().is_some() {
+            self.send(Commands {
+                music: Some(music::Command::Stop),
+                ..Default::default()
+            });
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn play_music(&mut self, cx: &mut Context<Workspace>) -> Result<(), &'static str> {
+        if !self.current.audible() {
+            return Err("请先取消静音，并调高总音量");
+        }
+        if self.current.music_levels() == [0, 0] {
+            return Err("请先调高音乐或白噪声音量");
+        }
+        self.next_music(cx);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn next_music(&mut self, cx: &mut Context<Workspace>) {
+        self.music_serial += 1;
+        let id = self.music_serial;
+        self.music_playing = Some(id);
+        self.music_title = None;
+        let candidates = self.music_playlist.candidates();
+        let load = cx
+            .background_executor()
+            .spawn(async move { music::open_minecraft(candidates) });
+        cx.spawn(async move |this, cx| {
+            let loaded = load.await;
+            let _ = this.update(cx, |workspace, cx| {
+                let audio = &mut workspace.audio;
+                if audio.music_playing != Some(id) {
+                    return;
+                }
+                match loaded {
+                    Ok((index, track)) => {
+                        audio.music_title = Some(
+                            track
+                                .title
+                                .strip_prefix("C418 - ")
+                                .unwrap_or(&track.title)
+                                .to_owned(),
+                        );
+                        audio.music_playlist.started(index);
+                        audio.send(Commands {
+                            music: Some(music::Command::Play { id, track }),
+                            ..Default::default()
+                        });
+                    }
+                    Err(error) => {
+                        audio.music_playing = None;
+                        if workspace.appearance_open() {
+                            workspace.appearance.error = error;
+                        } else {
+                            workspace.status = error;
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn completed(&mut self, ok: bool) {
         let enabled = if ok {
             self.current.success
@@ -380,13 +597,13 @@ fn run(
             check = Instant::now();
             continue;
         }
-        if std::mem::take(&mut mixer.ended) {
-            let _ = events.try_send(Event::FocusEnd);
-        }
         if std::mem::take(&mut mixer.preview_done)
             && let Some(i) = preview.take()
         {
             let _ = events.try_send(Event::PreviewEnd(i));
+        }
+        if let Some(id) = mixer.music_done.take() {
+            let _ = events.try_send(Event::MusicEnd(id));
         }
         if exit {
             if let Some(mut d) = device.take() {

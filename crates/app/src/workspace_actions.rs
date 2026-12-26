@@ -15,7 +15,6 @@ impl Workspace {
             Action::EndDebug => self.end_debug(),
             Action::OpenRemote => self.remote_prompt(cx),
             Action::SwitchPeer => self.switch_peer(cx),
-            Action::PairPeer => self.pair_peer(),
             Action::Follow => self.ask_follow(),
             Action::Switch => {
                 if self.tabs.is_empty() {
@@ -156,17 +155,7 @@ impl Workspace {
                     self.select(i);
                 }
             }
-            Action::Close => {
-                if self.is_publishing() {
-                    self.status = "正在写入远端。请等待完成，或在传输队列取消等待项。".into();
-                } else if self.tabs.get(self.active).is_some_and(Tab::writing_log) {
-                    self.status = "请按 Ctrl+Alt+L 停止会话记录，并等待写入完成".into();
-                } else if self.tabs.get(self.active).is_some_and(Tab::dirty) {
-                    self.ask(Mode::Discard)
-                } else {
-                    self.remove()
-                }
-            }
+            Action::Close => self.close_tab(self.active),
             Action::PreferredShell => {
                 if let Some((name, cmd)) = startup::extra_shell(self.prefs.shell) {
                     self.launch_local(name, cmd, cx)
@@ -193,7 +182,18 @@ impl Workspace {
             Action::Git => self.launch("Git status".into(), Ok(remote::git_status()), cx),
             Action::Adb => self.launch("ADB".into(), Ok(remote::adb_shell()), cx),
             Action::Split => {
-                if self.split.is_some() {
+                if let Some(shell) = self.project_terminal() {
+                    let editor = if shell == self.active {
+                        self.peer_index()
+                    } else {
+                        Some(self.active)
+                    };
+                    if let Some(editor) = editor {
+                        self.split =
+                            Some(tiles::Tree::pair(editor, shell, true, self.split_ratio()));
+                        self.select(editor);
+                    }
+                } else if self.split.is_some() {
                     self.single();
                 } else {
                     if self.tabs.len() == 1 {

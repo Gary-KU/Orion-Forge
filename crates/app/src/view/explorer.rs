@@ -1,7 +1,10 @@
 //! A directory is installed only after the SFTP worker has validated it.
 //! Each visible row captures the same immutable listing and a row index.
 use super::*;
-use crate::icons::icon;
+use crate::{
+    bridge::{GUIDE_LEVELS, TreeRow},
+    icons::icon,
+};
 use std::time::Duration;
 
 pub(crate) struct Tip {
@@ -94,6 +97,48 @@ fn icon_btn(
         })
 }
 
+const TREE_ROW: f32 = 22.;
+const TREE_INDENT: f32 = 13.;
+const TREE_PAD: f32 = 10.;
+
+fn tree_guides(row: &TreeRow, p: Palette) -> Div {
+    let depth = row.depth.min(GUIDE_LEVELS);
+    let mut guides = div().absolute().top_0().left_0().w_full().h_full();
+    for column in 0..depth {
+        let elbow = column + 1 == depth;
+        if elbow || row.rails & (1 << column) != 0 {
+            let x = TREE_PAD + 5. + column as f32 * TREE_INDENT;
+            guides = guides.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(x))
+                    .w(px(1.))
+                    .h(px(if elbow && row.last {
+                        TREE_ROW / 2.
+                    } else {
+                        TREE_ROW
+                    }))
+                    .bg(rgb(p.muted))
+                    .opacity(0.50),
+            );
+            if elbow {
+                guides = guides.child(
+                    div()
+                        .absolute()
+                        .top(px(TREE_ROW / 2.))
+                        .left(px(x))
+                        .h(px(1.))
+                        .w(px(TREE_INDENT - 4.))
+                        .bg(rgb(p.muted))
+                        .opacity(0.58),
+                );
+            }
+        }
+    }
+    guides
+}
+
 impl Workspace {
     pub(super) fn explorer(&self, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
@@ -122,36 +167,21 @@ impl Workspace {
                 ),
         );
         // Group 1: View switching (highest frequency).
-        if let Some(peer) = peer {
-            panel = panel
-                .child(
-                    self.button(
-                        94,
-                        if in_shell {
-                            "返回代码"
-                        } else {
-                            "返回终端"
-                        }
-                        .into(),
-                        "Ctrl+Shift+J",
-                        Action::SwitchPeer,
-                        cx,
-                    ),
-                )
-                .child(
-                    self.button(
-                        95,
-                        if self.visible().contains(&Some(peer)) {
-                            "合并视图"
-                        } else {
-                            "终端与代码并排"
-                        }
-                        .into(),
-                        "",
-                        Action::PairPeer,
-                        cx,
-                    ),
-                );
+        if peer.is_some() {
+            panel = panel.child(
+                self.button(
+                    94,
+                    if in_shell {
+                        "返回代码"
+                    } else {
+                        "切到终端"
+                    }
+                    .into(),
+                    "Ctrl+Shift+J",
+                    Action::SwitchPeer,
+                    cx,
+                ),
+            );
         }
         let Some(folder) = d.folder.clone() else {
             return panel
@@ -651,49 +681,70 @@ impl Workspace {
                     .child("没有可见文件"),
             );
         } else {
-            // Keep the viewport when replacing an immutable listing. Row
-            // clicks still carry the exact snapshot to reject stale indices.
+            let rows = d.tree_rows().expect("directory already selected");
+            let visible = rows.len();
             let key = ElementId::NamedInteger(
                 format!("remote-entries:{}", folder.path).into(),
                 d.owner().as_ptr() as usize as u64,
             );
-            let listing = folder.clone();
-            self.panel_list(count, move |s, i, w, cx| {
-                s.open_entry_as(&listing, i, w.modifiers().shift, cx)
+            let keyboard = rows.clone();
+            self.panel_list(visible, move |s, i, w, cx| {
+                s.open_tree_row(&keyboard, i, w.modifiers().shift, false, cx)
             });
+            let owner_host = d.host.clone();
             panel = panel.child(
                 uniform_list(
                     key,
-                    count,
+                    visible,
                     cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
                         let active = s.tabs.get(s.active).and_then(Tab::remote_file);
                         range
                             .map(|idx| {
-                                let item = &folder.entries[idx];
-                                let current = active.is_some_and(|a| {
-                                    a.path.rsplit_once('/')
-                                        == Some((folder.path.as_str(), item.name.as_str()))
-                                });
-                                let listing = folder.clone();
+                                let row = &rows[idx];
+                                let item = row.entry();
+                                let path = row.path();
+                                let tip = if row.loading {
+                                    format!("{path} · 正在读取…")
+                                } else {
+                                    path.clone()
+                                };
+                                let group =
+                                    row.folder.group_label(row.index).filter(|_| !item.is_dir);
+                                let current =
+                                    active.is_some_and(|a| a.host == owner_host && a.path == path);
+                                let snapshot = rows.clone();
+                                let is_dir = item.is_dir;
                                 div()
-                                    .id(("remote-entry", idx))
+                                    .id(ElementId::Name(path.into()))
                                     .map(|d| s.panel_row(d, idx, cx))
+                                    .relative()
                                     .w_full()
-                                    .h(px(32.))
-                                    .px(px(15.))
+                                    .h(px(TREE_ROW))
+                                    .pl(px(
+                                        TREE_PAD + TREE_INDENT * row.depth.min(GUIDE_LEVELS) as f32
+                                    ))
+                                    .pr(px(8.))
                                     .flex()
                                     .items_center()
-                                    .gap_2()
+                                    .gap(px(4.))
                                     .cursor_pointer()
                                     .rounded(px(R_SM))
                                     .when(current, |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
                                     .hover(move |d| d.bg(rgb(p.hover)))
+                                    .child(tree_guides(row, p))
+                                    .child(div().w(px(12.)).flex_none().when(is_dir, |d| {
+                                        d.child(icon(
+                                            if row.expanded { "down" } else { "chevron" },
+                                            crate::icons::IconSize::Small,
+                                            p.secondary,
+                                        ))
+                                    }))
                                     .map(|d| {
-                                        if item.is_dir {
+                                        if is_dir {
                                             d.child(icon(
                                                 "folder",
                                                 crate::icons::IconSize::Control,
-                                                if current { p.accent } else { p.folder() },
+                                                p.folder(),
                                             ))
                                         } else if let Some(badge) =
                                             file_icons::badge_for_name(&item.name)
@@ -703,7 +754,7 @@ impl Workspace {
                                             d.child(icon(
                                                 "file",
                                                 crate::icons::IconSize::Control,
-                                                if current { p.accent } else { p.secondary },
+                                                p.secondary,
                                             ))
                                         }
                                     })
@@ -711,22 +762,53 @@ impl Workspace {
                                         div()
                                             .min_w_0()
                                             .flex_1()
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
+                                            .truncate()
                                             .child(item.name.clone()),
                                     )
-                                    .when(item.is_dir, |d| {
-                                        d.child(icon(
-                                            "right",
-                                            crate::icons::IconSize::Control,
-                                            p.muted,
-                                        ))
+                                    .when_some(
+                                        if row.loading {
+                                            Some("读取中…".into())
+                                        } else if row.empty {
+                                            Some("空目录".into())
+                                        } else {
+                                            group
+                                        },
+                                        |d, label| {
+                                            d.child(
+                                                div()
+                                                    .flex_none()
+                                                    .max_w(px(54.))
+                                                    .truncate()
+                                                    .text_size(px(10.))
+                                                    .text_color(rgb(p.secondary))
+                                                    .child(label),
+                                            )
+                                        },
+                                    )
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| Tip {
+                                            text: tip.clone(),
+                                            palette: p,
+                                        })
+                                        .into()
                                     })
-                                    .on_click(cx.listener(move |s, _, w, cx| {
-                                        w.focus(&s.focus);
+                                    .on_click(cx.listener(move |s, click: &ClickEvent, w, cx| {
+                                        let count = click.click_count();
+                                        let split = count == 2;
+                                        if count > 2 || (is_dir && split) {
+                                            return;
+                                        }
+                                        if !is_dir {
+                                            w.focus(&s.focus);
+                                        }
                                         s.prompt = None;
-                                        s.open_entry_as(&listing, idx, w.modifiers().shift, cx);
+                                        s.open_tree_row(
+                                            &snapshot,
+                                            idx,
+                                            w.modifiers().shift,
+                                            split,
+                                            cx,
+                                        );
                                     }))
                             })
                             .collect()

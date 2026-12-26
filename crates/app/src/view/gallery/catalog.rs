@@ -11,6 +11,8 @@ pub(super) enum Card {
     Master,
     Cues,
     Beds,
+    #[cfg(windows)]
+    Music,
     Timer,
     Workspace,
     Animation,
@@ -55,7 +57,7 @@ categories! {
     3, "terminal", "终端", [TerminalType, Terminal, Logs];
     4, "code", "编辑器", [EditorType, Editor];
     5, "cloud", "连接与远程", [Shell, Index, Config];
-    #[cfg(windows)] 7, "play", "声音", [Master, Cues, Beds, Timer];
+    #[cfg(windows)] 7, "play", "声音", [Timer, Master, Beds, Music, Cues];
     2, "bolt", "快捷键", [Shortcuts];
     6, "logo", "关于", [Updates, Contact];
 }
@@ -76,6 +78,11 @@ impl Category {
                             .any(|s| s.to_ascii_lowercase().contains(&word))
                             || "自定义字体 customs font".contains(&word)
                     }
+                    #[cfg(windows)]
+                    Music => card
+                        .tags()
+                        .to_ascii_lowercase()
+                        .contains(&word.to_ascii_lowercase()),
                     _ => false,
                 }
         })
@@ -97,8 +104,10 @@ impl Card {
             }
             Master => "音量 总音量 一键静音",
             Cues => "提示音 音色 木琴 毛毡木琴 松木溪石 长命令 成功 失败 试听 保存设置 chime",
-            Beds => "音量 氛围 声景 白噪音 林间微风 小雨 溪流 壁炉 峡湾夜 试听",
-            Timer => "计时器 25 分钟 50 专注 远鸟",
+            Beds => "自然音效 自然声 音量 氛围 声景 白噪音 林间微风 小雨 溪流 壁炉 峡湾夜 试听",
+            #[cfg(windows)]
+            Music => "音乐 音效 歌曲 本地 曲库 随机 播放 白噪声 Minecraft",
+            Timer => "番茄钟 计时器 25 分钟 50 专注 休息 自定义 远鸟",
             Workspace => {
                 "标签与面板 启动与恢复 标签栏样式 圆角滑轨 极简线条 标签编号 显示状态栏 紧凑侧栏 首页插图 恢复上次工作区 分屏"
             }
@@ -169,6 +178,8 @@ mod tests {
         {
             assert_eq!(results("提示音"), [Card::Cues]);
             assert_eq!(results("木琴"), [Card::Cues]);
+            assert_eq!(results("minecraft"), [Card::Music]);
+            assert_eq!(results("自然声"), [Card::Beds]);
         }
         assert_eq!(results("现代暗"), [Card::Themes]);
         assert_eq!(results("modern dark"), [Card::Themes]);

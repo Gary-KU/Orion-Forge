@@ -155,7 +155,7 @@ fn include_cached(
     if value.is_empty() || value.starts_with(['-', '@']) {
         return None;
     }
-    let path = dir.join(value);
+    let path = normalize_lexical(&dir.join(value));
     if !absolute(&path) || !path.starts_with(root) {
         return None;
     }
@@ -195,7 +195,7 @@ fn flags_cached(
         (None, Some(command)) => shlex::split(&command).ok_or(Failure::Database)?,
         _ => return Err(Failure::Database),
     };
-    if args.len() < 2 || args.len() > 4096 || !entry.directory.starts_with(root) {
+    if args.len() < 2 || args.len() > 4096 || !absolute(&entry.directory) {
         return Err(Failure::Database);
     }
     let dir_ok = if let Some(cached) = dir_cache.get(&entry.directory) {
@@ -356,9 +356,16 @@ pub(in crate::intel) fn write_sanitized_db(
                 break;
             }
             cursor = buf.len() - bytes.len() + len;
-            let source = entry.directory.join(&entry.file);
-            if !absolute(&entry.directory)
-                || !entry.directory.starts_with(root)
+            if !absolute(&entry.directory) {
+                continue;
+            }
+            let raw = if absolute(&entry.file) {
+                entry.file.clone()
+            } else {
+                entry.directory.join(&entry.file)
+            };
+            let source = normalize_lexical(&raw);
+            if !absolute(&source)
                 || !source.starts_with(root)
                 || !no_parent_dir(&source)
                 || !is_source_unit(&source)
@@ -690,6 +697,65 @@ mod tests {
         }]);
         let borrowed = select(peer.to_string().as_bytes(), &root, &charger, "c").unwrap();
         assert_eq!(borrowed.file, sibling);
+    }
+
+    #[test]
+    fn builds_flags_and_sanitized_db_for_out_of_tree_kernel_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let alps = canonical(tmp.path()).unwrap();
+        let kernel = alps.join("kernel-5.10");
+        let inc = kernel.join("include");
+        let drv = kernel.join("drivers/i2c");
+        let kdir = kernel.join("kernel");
+        let out_obj = alps.join("out/KERNEL_OBJ");
+        fs::create_dir_all(&inc).unwrap();
+        fs::create_dir_all(&drv).unwrap();
+        fs::create_dir_all(&kdir).unwrap();
+        fs::create_dir_all(&out_obj).unwrap();
+        let i2c_dev = drv.join("i2c-dev.c");
+        let params = kdir.join("params.c");
+        fs::write(&i2c_dev, "int i2c_dev_init(void) { return 0; }").unwrap();
+        fs::write(&params, "int param_set_int(void) { return 0; }").unwrap();
+        let db = kernel.join(DATABASE);
+        let rows = json!([
+            {
+                "directory": out_obj,
+                "file": "../../kernel-5.10/drivers/i2c/i2c-dev.c",
+                "arguments": ["cc", "-I../../kernel-5.10/include", "-I../../external/inc", "-D__KERNEL__", "-c", "../../kernel-5.10/drivers/i2c/i2c-dev.c"]
+            },
+            {
+                "directory": out_obj,
+                "file": "../../kernel-5.10/kernel/params.c",
+                "arguments": ["cc", "-I../../kernel-5.10/include", "-DKERN=1", "-c", "../../kernel-5.10/kernel/params.c"]
+            },
+            {
+                "directory": out_obj,
+                "file": "../../external/escape.c",
+                "arguments": ["cc", "-c", "../../external/escape.c"]
+            }
+        ]);
+        fs::write(&db, serde_json::to_vec(&rows).unwrap()).unwrap();
+
+        let args = arguments(&kernel, &i2c_dev, "c", &|| false).unwrap();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "-I" && pair[1] == inc.display().to_string()),
+            "{args:?}"
+        );
+        assert!(args.contains(&"-D__KERNEL__".to_owned()), "{args:?}");
+        assert!(
+            !args.iter().any(|a| a.contains("external")),
+            "external include leaked: {args:?}"
+        );
+
+        let out_dir = tempfile::tempdir().unwrap();
+        let out_db = out_dir.path().join(DATABASE);
+        let count = write_sanitized_db(&db, &kernel, &i2c_dev, &args, &out_db, &|| false).unwrap();
+        assert_eq!(count, 2);
+        let parsed = fs::read_to_string(&out_db).unwrap();
+        assert!(parsed.contains("params.c"), "{parsed}");
+        assert!(!parsed.contains("escape.c"), "{parsed}");
+        assert!(!parsed.contains("external"), "{parsed}");
     }
 
     #[test]

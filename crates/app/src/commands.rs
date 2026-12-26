@@ -600,7 +600,7 @@ impl Workspace {
                                                 && s.prompt.is_none()
                                                 && i < s.tabs.len()
                                             {
-                                                s.select(i);
+                                                s.select_session(i);
                                                 cx.notify();
                                             }
                                         })

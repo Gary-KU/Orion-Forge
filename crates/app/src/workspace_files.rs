@@ -62,6 +62,9 @@ impl Workspace {
             self.reveal_section(Section::Git);
         }
         self.layout.reveal_layout = true;
+        // Restore the parked panes using the previous focus before recording
+        // the newly selected editor as this session's return target.
+        self.keep_project_terminal();
         self.track_peer();
         self.dismiss();
         self.interaction.selection = None;
@@ -272,24 +275,120 @@ impl Workspace {
             Mode::Paste(paste) => self.confirm_paste(paste, &value),
             Mode::Quick(files) => self.open_quick(files, &value, cx),
             Mode::SerialLog(_) => {}
-            Mode::Discard => self.remove(),
+            Mode::Discard(id) => {
+                if let Some(index) = self.tabs.iter().position(|tab| {
+                    matches!(&tab.content, Content::Code(editor)
+                        if id.ptr_eq(&Rc::downgrade(&editor.read_id)))
+                }) && !self.close_blocked_by_publish(index)
+                {
+                    self.remove_tab(index);
+                }
+            }
         }
     }
-    pub(crate) fn remove(&mut self) {
-        if !self.tabs.is_empty() {
-            self.paint
-                .tab_names
-                .groups
-                .remember(self.active, self.split.as_ref());
-            self.paint.tab_names.groups.close(self.active);
-            self.tabs.remove(self.active);
+
+    fn close_blocked_by_publish(&mut self, index: usize) -> bool {
+        let blocked = self.is_publishing_at(index);
+        if blocked {
+            self.status = "正在写入远端。请等待完成，或在传输队列取消等待项。".into();
         }
-        if self.split.is_some() {
-            self.detach_pane(true);
+        blocked
+    }
+
+    pub(super) fn close_tab(&mut self, index: usize) {
+        if self.close_blocked_by_publish(index) {
+            return;
+        }
+        if let Some(tab) = self.tabs.get(index) {
+            if tab.writing_log() {
+                self.status = "请按 Ctrl+Alt+L 停止会话记录，并等待写入完成".into();
+            } else if let Content::Code(editor) = &tab.content
+                && editor.doc.dirty()
+            {
+                self.ask(Mode::Discard(Rc::downgrade(&editor.read_id)));
+            } else {
+                self.remove_tab(index);
+            }
+        }
+    }
+
+    fn remove_tab(&mut self, index: usize) {
+        let active = self.active;
+        let dock = self.project_terminal();
+        let replacement = self.replacement_editor(index);
+        let next = if active == index {
+            replacement.or_else(|| {
+                self.split.as_ref().map(|tree| {
+                    let next = tree.next(active, false);
+                    // Closing an editor keeps keyboard focus in an editor if the
+                    // project still has an upper pane.
+                    if Some(next) == dock {
+                        tree.leaves()
+                            .into_iter()
+                            .flatten()
+                            .find(|&i| {
+                                i != index && matches!(self.tabs[i].content, Content::Code(_))
+                            })
+                            .unwrap_or(next)
+                    } else {
+                        next
+                    }
+                })
+            })
         } else {
-            self.select(self.active.min(self.tabs.len().saturating_sub(1)));
+            Some(active)
+        };
+        self.paint
+            .tab_names
+            .groups
+            .remember(active, self.split.as_ref());
+        self.paint.tab_names.groups.close(index);
+        self.tabs.remove(index);
+        let remap = |i| (i != index).then(|| i - usize::from(i > index));
+        let reduced = |tree: &tiles::Tree| {
+            tree.remap(&remap)
+                .filter(|tree| matches!(tree, tiles::Tree::Cut { .. }))
+        };
+        for desk in self.tabs.iter_mut().filter_map(Tab::desk_mut) {
+            desk.parked = desk.parked.as_ref().and_then(reduced);
+        }
+        self.split = self.split.as_ref().and_then(|tree| match replacement {
+            Some(editor) => tree.remap(&|i| remap(if i == index { editor } else { i })),
+            None => reduced(tree),
+        });
+        self.layout.maximized &= self.split.is_some();
+        self.layout.divider_drag = None;
+        self.layout.reveal_layout = true;
+        let focus = next
+            .and_then(remap)
+            .unwrap_or_else(|| index.min(self.tabs.len().saturating_sub(1)));
+        // The old index now belongs to a different tab. Do not dismiss its
+        // completion menu or stop its log tail as if we had left that tab.
+        self.active = focus;
+        if active == index {
+            if let Some(Tab {
+                content: Content::Shell(sh),
+                ..
+            }) = self.tabs.get(focus)
+            {
+                sh.term.take_open_target();
+            }
+            // Closing a full-screen session may expose a hidden SSH terminal
+            // at the vacated slot. Restore its project, not the bare PTY.
+            if self.split.is_none()
+                && self
+                    .tabs
+                    .get(focus)
+                    .and_then(Tab::desk)
+                    .is_some_and(|d| d.terminal_pinned)
+            {
+                self.select_session(focus);
+            } else {
+                self.select(focus);
+            }
         }
     }
+
     pub(crate) fn zoom_pane(&mut self, index: usize, delta: i8, reset: bool) {
         let editor = matches!(
             self.tabs.get(index).map(|t| &t.content),

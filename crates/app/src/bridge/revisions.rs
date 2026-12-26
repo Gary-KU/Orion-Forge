@@ -28,7 +28,7 @@ impl Publication {
     fn current(&self, desk: &Desk) -> bool {
         self.owner.ptr_eq(&desk.owner())
             && self.host == desk.host
-            && desk.folder.as_ref().is_some_and(|f| f.path == self.parent)
+            && desk.listing_at(&self.parent).is_some()
             && self.scope.as_deref() == desk.scope.as_ref().map(|s| s.root())
             && self.root.as_ref() == desk.bound_project()
     }
@@ -56,29 +56,21 @@ impl Desk {
     /// A successful publish creates a new regular file and keeps the source.
     /// Use the acknowledged name and exact payload size even when the read
     /// channel expired. Never synthesize a file after an uncertain result.
-    fn add_revision(&mut self, name: &str, size: u64) {
-        let Some(current) = self.folder.as_mut() else {
+    fn add_revision(&mut self, parent: &str, name: &str, size: u64) {
+        let Some(current) = self.listing_at_mut(parent) else {
             return;
         };
         let entries = &current.entries;
-        let idx = entries.partition_point(|e| e.is_dir || e.name.as_str() < name);
-        if entries.len() >= browser::MAX_ENTRIES
-            || entries.get(idx).is_some_and(|e| e.name == name)
-            || entries
-                .iter()
-                .take_while(|e| e.is_dir)
-                .any(|e| e.name == name)
-        {
+        if entries.len() >= browser::MAX_ENTRIES || entries.iter().any(|entry| entry.name == name) {
             return;
         }
-        Rc::make_mut(current).entries.insert(
-            idx,
-            Entry {
-                name: name.to_owned(),
-                size,
-                is_dir: false,
-            },
-        );
+        let entries = &mut Rc::make_mut(current).entries;
+        entries.push(Entry {
+            name: name.to_owned(),
+            size,
+            is_dir: false,
+        });
+        Folder::sort_entries(entries);
     }
 }
 
@@ -96,8 +88,8 @@ impl Workspace {
         let Some(desk) = target.desk(&mut self.tabs) else {
             return;
         };
-        desk.add_revision(name, size);
-        let Some(snapshot) = desk.folder.as_ref().map(Rc::downgrade) else {
+        desk.add_revision(&target.parent, name, size);
+        let Some(snapshot) = desk.listing_at(&target.parent).map(Rc::downgrade) else {
             return;
         };
         // One live refresh per desk. A second receipt supersedes the read
@@ -108,13 +100,17 @@ impl Workspace {
             target.host.clone(),
             target.parent.clone(),
         );
-        let Ok(rx) =
-            self.jobs
-                .file_worker
-                .submit(Some(ticket.clone()), move |session| match root {
-                    Some(root) => session.project_list_connected(&root, &parent),
-                    None => session.list_connected(&host, &parent),
-                })
+        let Ok(rx) = self
+            .jobs
+            .file_worker
+            .submit(Some(ticket.clone()), move |session| {
+                let mut entries = match root {
+                    Some(root) => session.project_list_connected(&root, &parent)?,
+                    None => session.list_connected(&host, &parent)?,
+                };
+                Folder::sort_entries(&mut entries);
+                Ok(entries)
+            })
         else {
             return;
         };
@@ -130,7 +126,7 @@ impl Workspace {
                     return;
                 };
                 desk.revision_read = None;
-                if let Some(folder) = desk.folder.as_mut()
+                if let Some(folder) = desk.listing_at_mut(&target.parent)
                     && snapshot.ptr_eq(&Rc::downgrade(folder))
                     && folder.entries != entries
                 {
@@ -149,9 +145,9 @@ mod tests {
 
     fn desk() -> Desk {
         let mut d = Desk::new("fixture".into());
-        d.folder = Some(Rc::new(Folder {
-            path: "./src".into(),
-            entries: vec![
+        d.folder = Some(Rc::new(Folder::new(
+            "./src".into(),
+            vec![
                 Entry {
                     name: "z".into(),
                     is_dir: true,
@@ -163,7 +159,7 @@ mod tests {
                     size: 7,
                 },
             ],
-        }));
+        )));
         d
     }
 
@@ -190,11 +186,11 @@ mod tests {
     fn published_names_are_sorted_unique_and_do_not_mutate_old_click_snapshots() {
         let mut d = desk();
         let before = d.folder.clone().unwrap();
-        d.add_revision("a.ft-rev-c.rs", 15);
+        d.add_revision("./src", "a.ft-rev-c.rs", 15);
         let pending = Rc::downgrade(d.folder.as_ref().unwrap());
-        d.add_revision("a.ft-rev-b.rs", 19);
-        d.add_revision("a.ft-rev-c.rs", 15);
-        d.add_revision("z", 9);
+        d.add_revision("./src", "a.ft-rev-b.rs", 19);
+        d.add_revision("./src", "a.ft-rev-c.rs", 15);
+        d.add_revision("./src", "z", 9);
         let current = d.folder.as_ref().unwrap();
         assert!(!pending.ptr_eq(&Rc::downgrade(current)));
         assert_eq!(before.entries.len(), 2);
@@ -208,5 +204,47 @@ mod tests {
         );
         assert!(current.entries[0].is_dir);
         assert_eq!(current.entries[1].size, 19);
+    }
+
+    #[test]
+    fn grouping_sorts_extensions_and_ignores_case_in_each_group() {
+        let mut desk = desk();
+        for name in [
+            "z.dts",
+            "a.dtsi",
+            "B.DTS",
+            ".gitignore",
+            "Makefile",
+            "A.tar.gz",
+            "c.",
+        ] {
+            desk.add_revision("./src", name, 1);
+        }
+        desk.add_revision("./src", "z.dts", 100);
+        let folder = desk.folder.unwrap();
+        let names: Vec<_> = folder
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "z",
+                "B.DTS",
+                "z.dts",
+                "a.dtsi",
+                "A.tar.gz",
+                "a.rs",
+                ".gitignore",
+                "c.",
+                "Makefile"
+            ]
+        );
+        assert_eq!(folder.group_label(0).as_deref(), Some("文件夹"));
+        assert_eq!(folder.group_label(1).as_deref(), Some(".dts"));
+        assert_eq!(folder.group_label(2), None);
+        assert_eq!(folder.group_label(3).as_deref(), Some(".dtsi"));
+        assert_eq!(folder.group_label(6).as_deref(), Some("无扩展名"));
     }
 }

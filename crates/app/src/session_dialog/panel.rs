@@ -631,7 +631,11 @@ impl Workspace {
             .overflow_y_scroll()
             .track_scroll(&f.nav.scroll)
             .child(ui.contents(cx));
+        let reveal = self.paint.motion.session_progress;
         let card = stack()
+            .relative()
+            .top(px((1. - reveal) * 6.))
+            .opacity(0.78 + 0.22 * reveal)
             .gap(px(14.))
             .occlude()
             .w(px((w - 24.).clamp(216., 580.)))
@@ -654,7 +658,7 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .occlude()
-                .bg(rgba((p.canvas << 8) | 0x86))
+                .bg(rgba((p.canvas << 8) | (134. * reveal) as u32))
                 .child(card),
         )
     }

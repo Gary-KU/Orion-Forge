@@ -226,12 +226,12 @@ impl Workspace {
         let Some(start) = self.hub.entrance else {
             return;
         };
-        let t = start.elapsed().as_secs_f32() / 0.18;
+        let t = crate::motion::entrance(start.elapsed().as_secs_f32(), self.prefs.rich_motion);
         if !self.hub_open() || self.prefs.reduce_motion || t >= 1. {
             self.hub.entrance = None;
             return;
         }
-        self.hub.progress = 1. - (1. - t).powi(3);
+        self.hub.progress = 0.45 + 0.55 * t;
         window.request_animation_frame();
     }
 
@@ -375,11 +375,17 @@ impl Workspace {
         cx.notify();
     }
     pub(crate) fn cycle_tab(&mut self, previous: bool) {
+        // A docked terminal shares the selected editor's position in the
+        // strip. Walk the same visible cards as mouse and F6 navigation.
+        let entries = self.tab_strip_entries();
+        let n = entries.len();
+        if n < 2 {
+            return;
+        }
         let groups = &self.paint.tab_names.groups;
-        let n = groups.count(self.tabs.len());
-        if n > 1 {
-            let slot = (groups.slot(self.active) + if previous { n - 1 } else { 1 }) % n;
-            self.select(groups.at(slot));
+        let active = groups.slot(self.tab_strip_active());
+        if let Some(pos) = entries.iter().position(|&i| groups.slot(i) == active) {
+            self.select(entries[(pos + if previous { n - 1 } else { 1 }) % n]);
         }
     }
 
@@ -650,8 +656,15 @@ impl Workspace {
                 if self.split.is_none() {
                     self.act(Action::Split, cx);
                 }
-                if let Some(tiles::Tree::Cut { down, .. }) = &mut self.split {
+                let pinned = self.project_terminal().is_some();
+                let target = match &mut self.split {
+                    Some(tiles::Tree::Cut { children, .. }) if pinned => Some(&mut children[0]),
+                    tree => tree.as_mut(),
+                };
+                if let Some(tiles::Tree::Cut { down, .. }) = target {
                     *down = stack;
+                } else if pinned {
+                    self.status = "请先双击另一个文件新增代码窗格".into();
                 }
                 self.layout.reveal_layout = true;
             }
@@ -665,11 +678,15 @@ impl Workspace {
             }
             Op::Single => {
                 self.close_hub();
-                self.single();
+                if self.project_terminal().is_some() {
+                    self.act(Action::Split, cx);
+                } else {
+                    self.single();
+                }
             }
             Op::Detach => {
                 self.close_hub();
-                self.detach_pane(false);
+                self.detach_pane();
             }
             Op::Preset(triple) => {
                 self.close_hub();

@@ -40,7 +40,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.theme.palette();
-        let count = self.paint.tab_names.groups.count(self.tabs.len());
+        let entries = self.tab_strip_entries();
+        let count = entries.len();
         let g = crate::motion::Strip::new(room, count);
         let compact = g.compact;
         let numbers = self.tabs.len() > 1 && !self.prefs.hide_numbers;
@@ -87,11 +88,11 @@ impl Workspace {
         if self.tabs.is_empty() {
             strip = strip.child(div().flex().h_full().items_center().pl_2().child("工作台"));
         }
-        for slot in start..end {
-            let i = self.paint.tab_names.groups.at(slot);
+        let active_slot = self.paint.tab_names.groups.slot(self.tab_strip_active());
+        for (slot, &i) in entries.iter().enumerate().take(end).skip(start) {
             let group = self.paint.tab_names.groups.group(i);
             let t = &self.tabs[i];
-            let active = self.paint.tab_names.groups.slot(self.active) == slot;
+            let active = active_slot == self.paint.tab_names.groups.slot(i);
             let dirty = group.map_or_else(
                 || t.dirty(),
                 |tree| {
@@ -123,7 +124,7 @@ impl Workspace {
                     let budget = label_width;
                     port.detail(budget - title.as_ref().width() as f32 * 7. - gap)
                 });
-            let swatch = tab_swatch(t, title.as_ref(), p);
+            let swatch = tab_swatch(t, &self.paint.tab_names, p);
             let tab = div()
                 .id(("tab", i))
                 .group("top-tab")
@@ -283,17 +284,8 @@ impl Workspace {
                                     return;
                                 }
                                 w.focus(&s.focus);
-                                // Use the normal save/log/publish checks for the target tab.
-                                let previous = s.active;
-                                let count = s.tabs.len();
-                                if previous != i {
-                                    s.select(i);
-                                }
-                                s.act(Action::Close, cx);
-                                if previous != i && s.prompt.is_none() {
-                                    let shifted = s.tabs.len() < count && i < previous;
-                                    s.select(previous - usize::from(shifted));
-                                }
+                                s.close_tab(i);
+                                cx.notify();
                             })),
                     )
                 })

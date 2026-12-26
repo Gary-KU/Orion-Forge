@@ -97,49 +97,6 @@ impl Workspace {
         true
     }
 
-    /// Merge a newly opened `ft` code tab into `shell`'s group so code files
-    /// opened from a terminal always stay grouped with that terminal.
-    pub(crate) fn group_with_terminal(&mut self, shell: usize, code: usize) {
-        if shell == code || shell >= self.tabs.len() || code >= self.tabs.len() {
-            return;
-        }
-        let total = self.tabs.len();
-        let tabs = &self.tabs;
-        let kind_of = |i: usize| match &tabs[i].content {
-            Content::Code(_) => Kind::Editor,
-            Content::Shell(sh) if sh.term.serial_log().is_some() => Kind::Serial,
-            Content::Shell(sh) if sh.desk.is_some() => Kind::Ssh,
-            _ => Kind::Other,
-        };
-        let groups = &mut self.paint.tab_names.groups;
-        groups.remember(self.active, self.split.as_ref());
-        groups.sync(total);
-        if groups.slot(shell) == groups.slot(code) && groups.group(shell).is_some() {
-            groups.focus(code);
-            self.split = groups.group(code).cloned();
-            self.layout.maximized = false;
-            return;
-        }
-        // If shell's group is already at the 4-pane cap, detach its oldest code
-        // pane as a standalone tab so the newly requested file joins the group.
-        if let Some(tree) = groups.group(shell)
-            && tree.leaves().iter().flatten().count() >= 4
-            && let Some(evict) =
-                tree.leaves().into_iter().flatten().find(|&i| {
-                    i != shell && i != code && matches!(tabs[i].content, Content::Code(_))
-                })
-        {
-            let _ = groups.arrange(evict, true, None, Place::After, total, kind_of);
-        }
-        if let Ok(Some(focus)) =
-            groups.arrange(code, false, Some(shell), Place::Merge, total, kind_of)
-        {
-            self.layout.split_zoom_manual = [false, false];
-            self.split = self.paint.tab_names.groups.group(focus).cloned();
-            self.layout.maximized = false;
-        }
-    }
-
     pub(super) fn tab_drag(&self, index: usize, child: bool) -> Drag {
         let groups = &self.paint.tab_names.groups;
         let size = if child {
@@ -265,8 +222,7 @@ impl Workspace {
             // unused tail of the strip appends to the end.
             let x = (f32::from(w.mouse_position().x) - origin).max(0.);
             let slot = (x / tab) as usize;
-            let groups = &s.paint.tab_names.groups;
-            let target = (slot < groups.count(s.tabs.len())).then(|| groups.at(slot));
+            let target = s.tab_strip_entries().get(slot).copied();
             let place = if x % tab < tab * 0.5 {
                 Place::Before
             } else {

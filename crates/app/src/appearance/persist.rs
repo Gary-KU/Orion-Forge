@@ -183,7 +183,6 @@ impl Workspace {
                 }
                 let pending = s.appearance.queued.take();
                 if !errors.is_empty() {
-                    s.appearance.cue_on_save = false;
                     let message = format!("部分偏好未保存 · {}", errors.join(" · "));
                     s.status.clone_from(&message);
                     s.appearance.error = message;
@@ -200,9 +199,6 @@ impl Workspace {
                     s.write_settings(next, cx);
                 } else if s.appearance.original.is_some() {
                     s.appearance.written = Some(saved);
-                }
-                if !s.appearance.saving && std::mem::take(&mut s.appearance.cue_on_save) {
-                    s.audio.cue(true);
                 }
                 s.apply_pending_config(cx);
                 cx.notify();
@@ -226,7 +222,7 @@ impl Workspace {
         self.appearance.log_draft = state.logs.clone();
         self.appearance.updates = state.updates;
         self.appearance.audio = state.audio;
-        self.audio.update(state.audio, None);
+        self.audio.update(state.audio, None, cx);
         self.layout.reveal_layout = true;
     }
 
@@ -261,21 +257,6 @@ impl Workspace {
         let Some((_, bg)) = self.appearance.original.take() else {
             return;
         };
-        // One optional cue at dismissal, only after all writes succeed.
-        if self.appearance.backdrop.chime
-            && self.appearance.error.is_empty()
-            && self
-                .appearance
-                .opened
-                .as_ref()
-                .is_some_and(|initial| !Snapshot::capture(self).matches(initial))
-        {
-            if self.appearance.saving {
-                self.appearance.cue_on_save = true;
-            } else {
-                self.audio.cue(true);
-            }
-        }
         self.appearance.log_picker = None;
         self.appearance.log_editor = false;
         self.appearance.font_editor = None;
@@ -291,10 +272,38 @@ impl Workspace {
         self.appearance.initial_fast = None;
         self.appearance.fast_save = None;
         if self.audio.preview.is_some() {
-            self.audio.update(self.appearance.audio, None);
+            self.audio.update(self.appearance.audio, None, cx);
         }
         discard(&bg, &self.appearance.backdrop, cx);
         self.apply_pending_config(cx);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Snapshot;
+
+    #[test]
+    fn detects_audio_edits_independently_of_the_legacy_chime_setting() {
+        let initial = Snapshot {
+            theme: Default::default(),
+            picture: Default::default(),
+            keys: Default::default(),
+            prefs: Default::default(),
+            for_disk: Default::default(),
+            disk_options: Default::default(),
+            audio: Default::default(),
+            updates: Default::default(),
+            logs: Default::default(),
+            reset: false,
+        };
+        let mut edited = initial.clone();
+        edited.picture.chime = true;
+        let legacy = edited.clone();
+        assert!(edited.matches(&legacy));
+        edited.audio.music_volume = Some(19);
+        edited.audio.music_noise = Some(8);
+        assert!(!edited.matches(&legacy));
     }
 }

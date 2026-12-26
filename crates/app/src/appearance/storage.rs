@@ -434,7 +434,8 @@ mod tests {
         assert_eq!(ambience::Preferences::load_at(&dir).unwrap(), (empty, None));
         assert!(!empty.success && !empty.failure && !empty.enabled.contains(&true));
         let mut p = empty;
-        p.minutes = 50;
+        p.minutes = 37;
+        p.break_minutes = 8;
         p.success = true;
         p.toggle(2).unwrap();
         p.toggle(4).unwrap();
@@ -453,6 +454,13 @@ mod tests {
         .unwrap();
         let legacy = ambience::Preferences::load_at(&dir).unwrap().0;
         assert!(legacy.success && legacy.cue_style == ambience::CueStyle::Marimba);
+        let mut old = serde_json::to_value(legacy).unwrap();
+        old["focus_sound"] = true.into();
+        old["focus_chime"] = false.into();
+        let migrated: ambience::Preferences = serde_json::from_value(old).unwrap();
+        assert_eq!(legacy, migrated);
+        assert!(!serde_json::to_string(&migrated).unwrap().contains("focus_"));
+        assert_eq!(legacy.break_minutes, 5);
         let mut wood = legacy;
         wood.cue_style = ambience::CueStyle::WoodStone;
         wood.save_at(&dir, legacy).unwrap();
@@ -522,8 +530,8 @@ mod tests {
             valid.replace("selection-bg\t-\n", "selection-bg\tGGGGGG\n"),
             valid.replace("terminal-custom\t-\n", "terminal-custom\t\n"),
             valid.replace("\t14\t18", "\t14\t15"),
-            valid.replace("\t14\t20", "\t14\t15"),
-            valid.replace("\t14\t20", "\t0\t20"),
+            valid.replace("\t13\t20", "\t13\t14"),
+            valid.replace("\t13\t20", "\t0\t20"),
             valid.trim_end().to_owned(),
             format!("{valid}extra\n"),
         ] {
@@ -771,13 +779,13 @@ mod tests {
             ..Face::default()
         };
         face.zoom(i8::MAX);
-        assert_eq!((face.size, face.height), (30, 36));
+        assert_eq!((face.size, face.height), (30, 37));
         face.zoom(i8::MIN);
-        assert_eq!((face.size, face.height), (10, 16));
+        assert_eq!((face.size, face.height), (10, 17));
         face.reset_zoom(true);
         assert_eq!(
             (face.size, face.height, face.name()),
-            (14, 20, "Cascadia Mono")
+            (13, 20, "Cascadia Mono")
         );
         face = Face {
             family: 3,

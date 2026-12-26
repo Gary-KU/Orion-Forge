@@ -52,8 +52,34 @@ pub(super) struct Captions {
     marks: tab_marks::Marks,
     pub(crate) groups: tab_groups::Groups,
     numbers: Vec<SharedString>,
+    host_colors: std::collections::HashMap<String, u32>,
 }
 impl Captions {
+    fn refresh_host_colors(&mut self, tabs: &[Tab]) {
+        const COUNT: u32 = theme::Palette::HOST_SWATCH_COUNT;
+        let hosts = tabs.iter().filter_map(labels::remote_host);
+        self.host_colors
+            .retain(|host, _| hosts.clone().any(|seen| seen == host));
+        let mut used = [false; COUNT as usize];
+        for &slot in self.host_colors.values() {
+            used[slot as usize] = true;
+        }
+        for host in hosts {
+            if self.host_colors.contains_key(host) {
+                continue;
+            }
+            let preferred = host.bytes().fold(2166136261u32, |hash, byte| {
+                (hash ^ u32::from(byte)).wrapping_mul(16777619)
+            }) % COUNT;
+            let slot = (0..COUNT)
+                .map(|shift| (preferred + shift) % COUNT)
+                .find(|&slot| !used[slot as usize])
+                .unwrap_or(preferred);
+            used[slot as usize] = true;
+            self.host_colors.insert(host.to_owned(), slot);
+        }
+    }
+
     fn refresh(&mut self, tabs: &[Tab], width: usize) {
         const SIDE_WIDTH: usize = 16;
         let same =
@@ -83,6 +109,7 @@ impl Captions {
                 .collect();
             self.pane_titles = Default::default();
             self.marks.refresh(tabs);
+            self.refresh_host_colors(tabs);
             self.qualified = labels::qualified_names(tabs);
             self.side = captions(&self.qualified, SIDE_WIDTH);
             self.numbers.truncate(tabs.len());
@@ -98,6 +125,38 @@ impl Captions {
         };
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::{Captions, RemoteFile, Tab};
+
+    #[test]
+    fn server_colors_are_shared_and_keep_their_slot_when_another_host_closes() {
+        let remote = |host: &str, path: &str| {
+            Tab::from_remote(
+                RemoteFile {
+                    host: host.into(),
+                    path: path.into(),
+                },
+                "int value;".into(),
+            )
+            .unwrap()
+        };
+        let mut tabs = vec![
+            remote("guhuanfa-112", "./drivers/a.c"),
+            remote("guhuanfa-112", "./drivers/b.c"),
+            remote("guhuanfa-118", "./drivers/a.c"),
+        ];
+        let mut captions = Captions::default();
+        captions.refresh(&tabs, 12);
+        assert_eq!(captions.host_colors.len(), 2);
+        let other = captions.host_colors["guhuanfa-118"];
+        assert_ne!(captions.host_colors["guhuanfa-112"], other);
+        tabs.drain(..2);
+        captions.refresh(&tabs, 12);
+        assert_eq!(captions.host_colors["guhuanfa-118"], other);
+    }
+}
+
 mod home;
 mod hotkeys;
 mod review_panel;

@@ -183,9 +183,21 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .opacity(0.68)
-                .hover(|d| d.opacity(1.))
-                .child(icon("gear", crate::icons::IconSize::Navigation, ink))
+                .opacity(0.68 + 0.32 * self.paint.motion.gear_level())
+                .when(!self.paint.motion.rich(), |d| d.hover(|d| d.opacity(1.)))
+                .active(|d| d.opacity(0.55))
+                .on_hover(cx.listener(|s, on: &bool, _, cx| {
+                    if s.paint.motion.gear_hover(*on) {
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    icon("gear", crate::icons::IconSize::Navigation, ink).with_transformation(
+                        gpui::Transformation::rotate(gpui::radians(
+                            self.paint.motion.gear_level() * std::f32::consts::PI / 10.,
+                        )),
+                    ),
+                )
                 .when(self.prompt.is_none() && self.picker.is_none(), |d| {
                     d.tooltip(move |w, cx| {
                         let y = f32::from(w.viewport_size().height) - 10. - ACTIVITY_HEIGHT * 0.5;

@@ -1,6 +1,6 @@
-//! Continuous stereo sources. No PCM assets, repeated clips or per-frame allocation.
-use super::{HZ, RATE};
-use std::f32::consts::{PI, TAU};
+//! Stereo field recordings and continuously generated spatial layers.
+use super::{HZ, recordings::RecordingBed};
+use std::f32::consts::TAU;
 
 #[derive(Clone)]
 pub(super) struct Noise(u64);
@@ -138,28 +138,17 @@ impl Grains {
             wait: 1,
         }
     }
-    fn tick(&mut self, r: &mut Noise, rain: bool) -> f32 {
+    fn crackle(&mut self, r: &mut Noise, heat: f32) -> f32 {
         if self.wait == 0 {
-            let rate = if rain { 140. } else { 6. };
+            let rate = 2.5 + 5.5 * heat;
             self.wait = (-(1. - r.unit()).ln() * HZ / rate) as usize;
-            if rain {
-                let omega = TAU * (2500. + 4000. * r.unit()) / HZ;
-                let len = (HZ * (0.004 + 0.01 * r.unit())) as usize;
-                let mut amp = 0.05 + 0.25 * r.unit().powi(3);
-                let decay = (-1. / (HZ * 0.003)).exp();
-                for i in 0..len {
-                    self.ring[(self.at + i) & 4095] += (omega * i as f32).sin() * amp;
+            for b in 0..=(4. * r.unit()) as usize {
+                let delay = b * (HZ * (0.004 + 0.02 * r.unit())) as usize;
+                let mut amp = 0.14 + 0.76 * r.unit().powi(3);
+                let decay = (-1. / (HZ * (0.0008 + 0.002 * r.unit()))).exp();
+                for i in 0..576 {
+                    self.ring[(self.at + delay + i) & 4095] += r.white() * amp;
                     amp *= decay;
-                }
-            } else {
-                for b in 0..=(4. * r.unit()) as usize {
-                    let delay = b * (HZ * (0.004 + 0.02 * r.unit())) as usize;
-                    let mut amp = 0.2 + 0.8 * r.unit();
-                    let decay = (-1. / (HZ * (0.0008 + 0.002 * r.unit()))).exp();
-                    for i in 0..576 {
-                        self.ring[(self.at + delay + i) & 4095] += r.white() * amp;
-                        amp *= decay;
-                    }
                 }
             }
         } else {
@@ -204,7 +193,7 @@ impl Grains {
     fn water(&mut self, r: &mut Noise, current: f32) -> f32 {
         if self.wait == 0 {
             // Denser runs of small bubbles alternate with slower, deeper eddies.
-            let rate = 115. + 155. * current;
+            let rate = 82. + 170. * current;
             self.wait = (-(1. - r.unit()).ln() * HZ / rate) as usize;
             let hz = 560. * 6.25_f32.powf(r.unit().powf(0.81));
             let gain = (0.041 + 0.138 * r.unit().powi(3)) * (0.8 + 0.38 * current);
@@ -221,27 +210,11 @@ impl Grains {
     }
 }
 
-// One splash for the notification shares the stream's air-pocket model.
-// The first pocket has weight, the smaller ones break up irregularly.
-pub(super) fn splash(r: &mut Noise) -> Vec<f32> {
-    let mut grains = Grains::new();
-    let first = 405. + 180. * r.unit();
-    grains.bubble(r, 0, first, 0.42);
-    for _ in 0..8 {
-        let offset = (HZ * (0.003 + 0.023 * r.unit())) as usize;
-        let hz = 710. + r.unit() * 1250.;
-        let gain = 0.044 + 0.13 * r.unit();
-        grains.bubble(r, offset, hz, gain);
-    }
-    (0..grains.ring.len()).map(|_| grains.pop()).collect()
-}
-
 enum Texture {
     Wind(Pink, Pink, Filter, Filter),
-    Rain(Filter, Filter, Grains, Walk),
     Creek([Filter; 4], Grains, Walk, Walk),
     Fire(Filter, Filter, Grains, Walk, Walk),
-    Fjord(Filter, Walk, Walk, f32),
+    Fjord(Filter, Walk, Walk),
 }
 struct Channel {
     r: Noise,
@@ -260,15 +233,6 @@ impl Channel {
                     Pink::default(),
                     Filter::new(Band, 900., 0.5),
                     Filter::new(Band, 2600., 0.7),
-                ),
-            ),
-            1 => (
-                250.,
-                Texture::Rain(
-                    Filter::new(High, 1200., 0.6),
-                    Filter::new(Low, 9000., 0.7),
-                    Grains::new(),
-                    Walk::new(0.2, &mut r),
                 ),
             ),
             2 => (
@@ -301,7 +265,6 @@ impl Channel {
                     Filter::new(Band, 380., 0.8),
                     Walk::new(0.07, &mut r),
                     Walk::new(0.12, &mut r),
-                    0.,
                 ),
             ),
         };
@@ -320,13 +283,9 @@ impl Channel {
         };
         match &mut self.texture {
             Texture::Wind(p, q, mid, hi) => {
-                let lo = rumble(r) * 3.;
-                (lo * (0.6 + 0.4 * g) + mid.run(p.run(r)) * g + hi.run(q.run(r)) * g * g * 0.5)
+                let lo = rumble(r) * 0.75;
+                (lo * (0.6 + 0.4 * g) + mid.run(p.run(r)) * g + hi.run(q.run(r)) * g * g * 0.72)
                     * 0.18
-            }
-            Texture::Rain(hp, lp, drops, strength) => {
-                let sheet = lp.run(hp.run(r.white())) * 0.12 * (0.85 + 0.15 * strength.run(r));
-                (sheet + drops.tick(r, true) * 0.35 + self.low.run(r.white()) * 0.25) * 0.83
             }
             Texture::Creek([pool, stones, rapids, spray], bubbles, current, eddies) => {
                 let flow = current.run(r);
@@ -341,132 +300,80 @@ impl Channel {
                 self.low.run(under + wash + air + surface + froth)
             }
             Texture::Fire(bp, hp, cracks, roar, hiss) => {
-                let base = rumble(r) * 3. * (0.7 + 0.3 * roar.run(r));
+                let heat = roar.run(r);
+                let base = rumble(r) * 0.65 * (0.6 + 0.4 * heat);
                 (base
                     + bp.run(r.white()) * 0.025 * hiss.run(r)
-                    + hp.run(cracks.tick(r, false)) * 0.35)
+                    + hp.run(cracks.crackle(r, heat)) * 0.27)
                     * 0.20
             }
-            Texture::Fjord(bp, air, period, phase) => {
-                // A moving period avoids a mechanical repeating swell.
-                *phase += TAU / ((6.8 + 2.4 * period.run(r)) * HZ);
-                if *phase >= TAU {
-                    *phase -= TAU;
-                }
-                let swell = (phase.sin() * 0.5 + 0.5).powi(3);
-                (rumble(r) * 2.2 * (0.5 + 0.5 * air.run(r)) + bp.run(r.white()) * swell * 0.08)
+            Texture::Fjord(bp, air, water) => {
+                let swell = water.run(r).powi(2);
+                (rumble(r) * 0.8 * (0.5 + 0.5 * air.run(r))
+                    + bp.run(r.white()) * (0.012 + 0.075 * swell))
                     * 0.27
             }
         }
     }
 }
 
-pub(super) struct Bird {
-    age: usize,
-    freq: f32,
-    pan: [f32; 2],
-    phase: f32,
-}
-impl Bird {
-    pub(super) fn new(r: &mut Noise) -> Self {
-        Self {
-            age: 0,
-            freq: 2600. + 600. * r.unit(),
-            pan: std::array::from_fn(|_| 0.3 + 0.4 * r.unit()),
-            phase: 0.,
-        }
-    }
-    pub(super) fn tick(&mut self) -> Option<[f32; 2]> {
-        let t = self.age as f32 / HZ;
-        self.age += 1;
-        if t >= 0.44 {
-            return None;
-        }
-        let (u, f, p) = if t < 0.22 {
-            (t / 0.16, self.freq, self.pan[0])
-        } else {
-            ((t - 0.22) / 0.22, self.freq * 0.86, self.pan[1])
-        };
-        if u >= 1. {
-            return Some([0.; 2]);
-        }
-        let arch = (PI * u).sin();
-        self.phase += TAU * f * (1. + 0.06 * arch) / HZ;
-        if self.phase >= TAU {
-            self.phase -= TAU;
-        }
-        let a = self.phase.sin() * arch * arch;
-        Some([a * (1. - p), a * p])
-    }
-}
-pub(super) struct Scene {
+struct Synthesis {
     channels: [Channel; 2],
     wind: bool,
+    creek: bool,
     gust: Walk,
     rand: Noise,
-    until_bird: usize,
-    bird: Option<Bird>,
+    level: f32,
 }
-impl Scene {
-    pub(super) fn new(i: usize, seed: u64) -> Self {
-        let mut rand = Noise::new(seed);
-        Self {
-            channels: std::array::from_fn(|_| Channel::new(i, rand.next())),
-            wind: i == 0,
-            gust: Walk::new(0.12, &mut rand),
-            rand,
-            until_bird: RATE * 4,
-            bird: None,
-        }
-    }
-    pub(super) fn sample(&mut self) -> [f32; 2] {
+impl Synthesis {
+    fn sample(&mut self) -> [f32; 2] {
         let gust = if self.wind {
             0.35 + 0.65 * self.gust.run(&mut self.rand).powf(1.6)
         } else {
             0.
         };
-        let mut out = self.channels.each_mut().map(|c| c.sample(gust));
-        if matches!(self.channels[0].texture, Texture::Creek(..)) {
-            // Keep a common centre on headphones without removing the two
-            // independent banks of water or introducing phase cancellation.
-            let [l, r] = out;
-            out = [0.91 * l + 0.4146 * r, 0.91 * r + 0.4146 * l];
+        let [left, right] = self.channels.each_mut().map(|c| c.sample(gust));
+        if self.creek {
+            [0.91 * left + 0.4146 * right, 0.91 * right + 0.4146 * left]
+        } else {
+            [left, right]
         }
-        if self.wind {
-            if self.until_bird == 0 {
-                self.bird = Some(Bird::new(&mut self.rand));
-                self.until_bird = 30 * RATE + (self.rand.unit() * 25. * HZ) as usize;
-            }
-            self.until_bird -= 1;
-            if let Some(bird) = self.bird.as_mut() {
-                if let Some([l, r]) = bird.tick() {
-                    out[0] += l * 0.0063;
-                    out[1] += r * 0.0063;
-                } else {
-                    self.bird = None;
-                }
-            }
+    }
+}
+
+pub(super) struct Scene {
+    recording: RecordingBed,
+    synthesis: Option<Synthesis>,
+}
+impl Scene {
+    pub(super) fn new(i: usize, seed: u64) -> Self {
+        let mut rand = Noise::new(seed);
+        let recording = RecordingBed::new(i, rand.next());
+        let synthesis = (i != 1).then(|| Synthesis {
+            channels: std::array::from_fn(|_| Channel::new(i, rand.next())),
+            wind: i == 0,
+            creek: i == 2,
+            gust: Walk::new(0.12, &mut rand),
+            rand,
+            level: [0.28, 0., 0.15, 0.20, 0.22][i],
+        });
+        Self {
+            recording,
+            synthesis,
         }
-        out
+    }
+
+    pub(super) fn sample(&mut self) -> [f32; 2] {
+        let [left, right] = self.recording.sample();
+        if let Some(synthesis) = &mut self.synthesis {
+            let [l, r] = synthesis.sample();
+            [left + l * synthesis.level, right + r * synthesis.level]
+        } else {
+            [left, right]
+        }
     }
 }
 
 #[cfg(test)]
 #[path = "tests.rs"]
 mod acoustics;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn wind_whistles_are_spaced_even_across_block_boundaries() {
-        let mut wind = Scene::new(0, 7);
-        assert_eq!(wind.until_bird, 4 * RATE);
-        for _ in 0..50 {
-            wind.until_bird = 0;
-            wind.sample();
-            assert!(wind.bird.is_some());
-            assert!((30 * RATE..55 * RATE).contains(&(wind.until_bird + 1)));
-        }
-    }
-}

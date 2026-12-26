@@ -1,10 +1,8 @@
 //! Short stereo procedural cues (48 kHz), rendered on the audio thread.
-//! Two selectable Nordic voices: felt marimba (`Marimba`) and pine wood &
-//! creek stone (`WoodStone`). Both use cascaded allpass diffusion and a
-//! 4-line Hadamard FDN with air-absorption damping instead of sparse echoes.
+//! Felt marimba with room reverb, and short wood-and-stone contacts.
 use super::{
     HZ, RATE,
-    scenes::{Filter, Kind, Noise, Scene, smooth, splash},
+    scenes::{Filter, Kind, Noise, smooth},
 };
 use serde::{Deserialize, Serialize};
 use std::f32::consts::{FRAC_PI_4, TAU};
@@ -30,8 +28,8 @@ impl CueStyle {
         match (self, ok) {
             (Self::Marimba, true) => "木琴双音",
             (Self::Marimba, false) => "低音木琴",
-            (Self::WoodStone, true) => "松木轻敲与水声",
-            (Self::WoodStone, false) => "低沉落木声",
+            (Self::WoodStone, true) => "清脆双敲",
+            (Self::WoodStone, false) => "低沉单敲",
         }
     }
 }
@@ -298,49 +296,19 @@ fn marimba_failure(pitch: f32, r: &mut Noise) -> Vec<[f32; 2]> {
 }
 
 fn wood_stone_success(pitch: f32, r: &mut Noise) -> Vec<[f32; 2]> {
-    let mut mix = vec![[0.; 2]; RATE * 22 / 10];
-    place(&mut mix, &wood(pitch, false, r), 12, -0.16, 0.);
-
-    // A small splash, then a short wash of water receding over the stones.
-    // Both layers use the creek generator, without a sustained pitched bell.
-    // Leave a brief valley between the wooden contact and the first
-    // bubbles. When they coincide, the much louder wood masks the stream.
-    let onset = 182 + (r.unit() * 28.) as usize;
-    place(&mut mix, &splash(r), onset, 0.20, 2.5);
-    place(&mut mix, &splash(r), onset + 68, 0.05, -4.5);
-    let mut stream = Scene::new(2, r.next());
-    let wash = &mut mix[(onset - 17) * RATE / 1000..][..RATE * 11 / 10];
-    let count = wash.len();
-    for (i, frame) in wash.iter_mut().enumerate() {
-        let t = i as f32 / HZ;
-        let [l, r] = stream.sample();
-        let amplitude = env(t, count, i, 0.039, 0.39, 0.31) * 3.1;
-        frame[0] += amplitude * 0.87 * l;
-        frame[1] += amplitude * r;
-    }
-    fdn_reverb(&mut mix, 0.24, 0.84, 2350.);
-    polish(&mut mix, 410, 95., 5300., -7.);
+    let mut mix = vec![[0.; 2]; RATE * 36 / 100];
+    let wood_tap = wood(pitch * 1.26, false, r);
+    place(&mut mix, &wood_tap, 8, -0.13, -3.);
+    let stone_tap = wood(pitch * 1.86, false, r);
+    place(&mut mix, &stone_tap, 94, 0.10, 0.);
+    polish(&mut mix, 85, 155., 5600., -8.);
     mix
 }
 
 fn wood_stone_failure(pitch: f32, r: &mut Noise) -> Vec<[f32; 2]> {
-    let mut mix = vec![[0.; 2]; RATE * 16 / 10];
-    // The landing and both rebounds share the same resonating body.
-    // The slower, darker residue is ground vibration and displaced needles.
-    place(&mut mix, &wood(pitch, true, r), 18, 0.10, 0.);
-    let mut ground = Filter::new(Kind::Band, 134., 1.12);
-    let mut rustle = Filter::new(Kind::Band, 690., 1.25);
-    let soil = &mut mix[14 * RATE / 1000..][..RATE * 7 / 10];
-    let count = soil.len();
-    for (i, frame) in soil.iter_mut().enumerate() {
-        let t = i as f32 / HZ;
-        let body = ground.run(r.white()) * env(t, count, i, 0.008, 0.047, 0.2);
-        let grain = rustle.run(r.white()) * env(t, count, i, 0.011, 0.021, 0.2);
-        frame[0] += body * 1.15 + grain * 0.21;
-        frame[1] += body * 0.93 + grain * 0.31;
-    }
-    fdn_reverb(&mut mix, 0.19, 0.64, 1250.);
-    polish(&mut mix, 360, 86., 2550., -10.);
+    let mut mix = vec![[0.; 2]; RATE * 29 / 100];
+    place(&mut mix, &wood(pitch * 1.12, true, r), 8, 0.04, 0.);
+    polish(&mut mix, 90, 125., 4100., -11.);
     mix
 }
 

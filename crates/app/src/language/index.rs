@@ -186,6 +186,7 @@ struct Binding {
     // None permits account management only, never a query rooted at HOME.
     root: Option<ProjectRoot>,
     origin: Option<Place>,
+    retry_definition: Option<String>,
 }
 impl Binding {
     fn locate(&self, s: &Workspace) -> Option<usize> {
@@ -362,6 +363,10 @@ fn relative<'a>(root: &ProjectRoot, path: &'a str) -> Option<&'a str> {
         return None;
     }
     path.strip_prefix(root.path())?.strip_prefix('/')
+}
+
+fn physical_file(root: &ProjectRoot, path: &str) -> Option<String> {
+    relative(root, path).map(|file| format!("{}/{file}", root.physical()))
 }
 
 fn device_tree(path: &str) -> bool {

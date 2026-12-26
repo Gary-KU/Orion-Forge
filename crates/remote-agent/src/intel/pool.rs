@@ -317,7 +317,7 @@ impl Pool {
         client
             .did_open(uri.as_str(), language, text)
             .map_err(|e| session.key.error(e))?;
-        let timeout = Duration::from_secs(7);
+        let timeout = Duration::from_secs(20);
         let op = match operation {
             Some(Navigation::Declaration) => Some(SymbolRequest::Declaration),
             Some(Navigation::References) => Some(SymbolRequest::References),

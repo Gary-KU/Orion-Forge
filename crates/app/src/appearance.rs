@@ -18,6 +18,7 @@ pub(super) struct Settings {
     pub controls: controls::Controls,
     pub audio: ambience::Preferences,
     pub focus_change: Option<bool>,
+    pub duration_picker: Option<bool>,
     pub page: usize,
     pub theme_filter: u8,
     pub opacity_drag: Option<u8>,
@@ -48,7 +49,6 @@ pub(super) struct Settings {
     pub page_motion: Option<(std::time::Instant, f32)>,
     pub opened_at: Option<std::time::Instant>,
     disk_options: Options,
-    cue_on_save: bool,
     original: Option<(theme::Theme, Backdrop)>,
     preview: preview::Queue,
     preview_strength: Option<u8>,
@@ -87,7 +87,6 @@ pub(crate) enum Choice {
     Scene(usize),
     Plain,
     Strength(u8),
-    Chime,
     Face(bool, Face),
     Wrap,
     Restore,
@@ -103,7 +102,6 @@ pub(crate) enum Choice {
     Spaces,
     Numbers,
     TerminalNumbers,
-    FtTab,
     CopyIntegration,
     OpenConfig,
     Defaults,
@@ -166,10 +164,8 @@ impl Workspace {
         if !self.prefs.reduce_motion
             && let Some((start, from)) = self.appearance.page_motion
         {
-            let duration = if self.prefs.rich_motion { 0.19 } else { 0.14 };
-            let remaining = (1. - start.elapsed().as_secs_f32() / duration)
-                .max(0.)
-                .powi(3);
+            let remaining =
+                1. - crate::motion::entrance(start.elapsed().as_secs_f32(), self.prefs.rich_motion);
             return (target + (from - target) * remaining, remaining);
         }
         (target, 0.)
@@ -195,6 +191,7 @@ impl Workspace {
             self.appearance.updates = self.support.prefs;
             self.appearance.audio = self.audio.saved;
             self.appearance.focus_change = None;
+            self.appearance.duration_picker = None;
             self.appearance.log_draft = self.logging.prefs.clone();
             self.appearance.log_editor = false;
             self.appearance.font_editor = None;
@@ -370,7 +367,7 @@ impl Workspace {
         let was_log = self.appearance.log_editor;
         match choice {
             Choice::Index(op) => self.ask_index(op, cx),
-            Choice::Sound(op) => self.sound_choice(op),
+            Choice::Sound(op) => self.sound_choice(op, cx),
             Choice::Log(action) => self.log_choice(action, cx),
             Choice::Support(op) => self.support_action(op, cx),
             Choice::Page(page) => {
@@ -379,7 +376,7 @@ impl Workspace {
                 self.appearance.search.clear();
                 self.appearance.search_focused = false;
                 if self.audio.preview.is_some() {
-                    self.audio.update(self.appearance.audio, None);
+                    self.audio.update(self.appearance.audio, None, cx);
                 }
                 self.appearance.log_editor = false;
                 self.appearance.font_editor = None;
@@ -505,7 +502,6 @@ impl Workspace {
             }
             Choice::Numbers => self.prefs.ty.numbers = !self.prefs.ty.numbers,
             Choice::TerminalNumbers => self.prefs.terminal_numbers = !self.prefs.terminal_numbers,
-            Choice::FtTab => self.prefs.ft_tab = !self.prefs.ft_tab,
             Choice::Cursor(value @ 0..=2) => self.prefs.cursor = value,
             Choice::History(value @ (2_000 | 10_000 | 50_000)) => self.prefs.history = value,
             Choice::TabWidth(value @ (2 | 4 | 8)) => {
@@ -532,7 +528,7 @@ impl Workspace {
             Choice::Defaults => {
                 self.appearance.audio = Default::default();
                 self.appearance.focus_change = Some(false);
-                self.audio.update(self.appearance.audio, None);
+                self.audio.update(self.appearance.audio, None, cx);
                 self.appearance.log_draft = Default::default();
                 self.appearance.rule_editor = Default::default();
                 self.appearance.log_picker = None;
@@ -576,7 +572,6 @@ impl Workspace {
                 self.appearance.backdrop.set_opacity(value);
                 self.appearance.preview_strength = Some(self.appearance.backdrop.opacity());
             }
-            Choice::Chime => self.appearance.backdrop.chime = !self.appearance.backdrop.chime,
             Choice::Sky(sky) => {
                 self.weather
                     .preview(sky, self.prefs.motion_level() == MotionLevel::Reduced);
@@ -600,7 +595,7 @@ impl Workspace {
                 .then(|| (std::time::Instant::now(), self.page_position().0));
         }
         if let Some(start) = self.appearance.focus_change.take() {
-            self.audio.update(self.appearance.audio, Some(start));
+            self.set_pomodoro(start, cx);
         }
         if matches!(choice, Choice::FastSave | Choice::Defaults)
             && let Some((owner, enabled)) = self.appearance.fast_save.clone()
@@ -618,7 +613,13 @@ impl Workspace {
                     | Choice::CopyIntegration
                     | Choice::Picture
                     | Choice::StopPreview
-                    | Choice::Sound(Sound::Solo(_) | Sound::Preview(_))
+                    | Choice::Sound(
+                        Sound::Solo(_)
+                            | Sound::Preview(_)
+                            | Sound::Pause
+                            | Sound::PickDuration(_)
+                            | Sound::Stop
+                    )
             )
         {
             self.save_settings(cx);
@@ -818,7 +819,7 @@ impl Default for Face {
         Self {
             family: 0,
             custom: None,
-            size: 14,
+            size: 13,
             height: 20,
         }
     }

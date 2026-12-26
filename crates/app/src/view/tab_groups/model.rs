@@ -200,6 +200,18 @@ impl Groups {
         self.rebuild();
     }
 
+    pub fn extract(&mut self, tab: usize) {
+        if self.group(tab).is_some() {
+            let slot = self.slot(tab);
+            let remaining = self.cards[slot]
+                .without(tab, false)
+                .expect("group has other tabs");
+            self.cards
+                .splice(slot..=slot, [remaining, Card::single(tab)]);
+            self.rebuild();
+        }
+    }
+
     pub fn ungroup(&mut self, tab: usize) {
         if let Some(tree) = self.group(tab) {
             let ids = tree.leaves();

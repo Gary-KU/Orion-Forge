@@ -171,7 +171,7 @@ mod tests {
         assert_eq!((f.name(), f.size, f.height), ("Consolas", 13, 15));
         assert_eq!(f.cell(), 7.);
         assert_eq!(Face { family: 1, ..f }.cell(), 8.);
-        assert_eq!(Face::default().cell(), 8.);
+        assert_eq!(Face::default().cell(), 7.);
         f.zoom(1);
         assert_eq!((f.cell(), f.height), (8., 16));
         f.zoom(-1);
@@ -202,16 +202,16 @@ mod tests {
     }
 
     #[test]
-    fn editor_defaults_and_resets_to_14_even_in_narrow_splits() {
+    fn editor_defaults_and_resets_to_13_even_in_narrow_splits() {
         let mut code = Typography::default().editor;
-        assert_eq!(code.size, 14);
+        assert_eq!(code.size, 13);
         for width in [960., 540., 240.] {
             assert_eq!(fit_split(code, width, true), code);
         }
         code.zoom(2);
-        assert_eq!(fit_split(code, 240., true).size, 14);
+        assert_eq!(fit_split(code, 240., true).size, 13);
         code.reset_zoom(true);
-        assert_eq!(code.size, 14);
+        assert_eq!(code.size, 13);
         assert_eq!(fit_split(Face::COMPACT, 240., true), Face::COMPACT);
     }
 }

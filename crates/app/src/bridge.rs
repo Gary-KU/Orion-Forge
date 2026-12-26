@@ -1,15 +1,18 @@
 //! Bind an editor to a PTY by identity. A label, host or tab number is not
 //! unique: the same login often has several independent build shells.
 use super::*;
+mod closing;
 mod follow;
 mod open;
 mod revisions;
+mod tree;
 use crate::files::Request;
 use crate::picker::{Choices, Picker};
 use forge_remote::browser::Entry;
 pub(super) use open::FtProject;
 pub(crate) use revisions::Publication;
 use std::rc::Weak;
+pub(crate) use tree::{GUIDE_LEVELS, TreeRow};
 
 #[derive(Clone, Copy)]
 pub(super) enum Protocol {
@@ -21,6 +24,55 @@ pub(super) enum Protocol {
 pub(super) struct Folder {
     pub path: String,
     pub entries: Vec<Entry>,
+}
+
+impl Folder {
+    fn new(path: String, mut entries: Vec<Entry>) -> Self {
+        Self::sort_entries(&mut entries);
+        Self { path, entries }
+    }
+
+    fn extension(entry: &Entry) -> Option<&str> {
+        if entry.is_dir {
+            return None;
+        }
+        let (stem, suffix) = entry.name.rsplit_once('.')?;
+        (!stem.is_empty() && !suffix.is_empty()).then_some(suffix)
+    }
+
+    fn group_key(entry: &Entry) -> (u8, String) {
+        if entry.is_dir {
+            (0, String::new())
+        } else if let Some(extension) = Self::extension(entry) {
+            (1, extension.to_lowercase())
+        } else {
+            (2, String::new())
+        }
+    }
+
+    fn sort_entries(entries: &mut [Entry]) {
+        // Fold names once per listing instead of allocating on each comparison.
+        entries.sort_by_cached_key(|entry| {
+            (
+                Self::group_key(entry),
+                entry.name.to_lowercase(),
+                entry.name.clone(),
+            )
+        });
+    }
+
+    pub(super) fn group_label(&self, index: usize) -> Option<String> {
+        let entry = self.entries.get(index)?;
+        let group = Self::group_key(entry);
+        if index > 0 && Self::group_key(&self.entries[index - 1]) == group {
+            return None;
+        }
+        Some(match group.0 {
+            0 => "文件夹".into(),
+            1 => format!(".{}", group.1),
+            _ => "无扩展名".into(),
+        })
+    }
 }
 
 pub(super) struct Desk {
@@ -35,13 +87,54 @@ pub(super) struct Desk {
     pub git_link: Option<crate::git::SessionLink>,
     pub host: String,
     pub folder: Option<Rc<Folder>>,
+    tree: tree::Tree,
     revision_read: Option<std::sync::Arc<()>>,
     last: Weak<()>,
+    // Only ungrouped background projects need a layout. The active project
+    // uses Workspace::split, and manual tab groups own their own trees.
+    pub(super) parked: Option<tiles::Tree>,
+    compile_return: Weak<()>,
+    tree_open: Option<Rc<TreeOpen>>,
+    pub(super) terminal_pinned: bool,
     // Only an untouched split created by ft is temporary. Tab indices can
     // change or be recycled, so compare the editor identity as well.
     ft_pair: Option<(Weak<()>, u8)>,
     returned_by_escape: bool,
     pub scope: Option<follow::Scope>,
+}
+
+pub(super) struct TreeOpen {
+    file: RemoteFile,
+    anchor: Option<Weak<()>>,
+    // A fast read may finish between the two clicks. Retain one clean
+    // predecessor for this gesture so a double click can still split it.
+    replaced: std::cell::RefCell<Option<(Weak<()>, Tab)>>,
+    split: std::cell::Cell<bool>,
+    pub ticket: std::cell::RefCell<std::sync::Weak<()>>,
+}
+
+impl TreeOpen {
+    fn matches_anchor(&self, editor: &Editor) -> bool {
+        self.anchor
+            .as_ref()
+            .is_some_and(|id| id.ptr_eq(&Rc::downgrade(&editor.read_id)))
+    }
+
+    // Closing an editor while its terminal has focus need not change the
+    // active tab or cancel the SSH request. Never reuse a recycled slot.
+    pub(super) fn still_current(&self, workspace: &Workspace) -> bool {
+        let Some(desk) = workspace.desk() else {
+            return false;
+        };
+        desk.tree_open
+            .as_deref()
+            .is_some_and(|current| std::ptr::eq(current, self))
+            && (self.anchor.is_none()
+                || workspace.visible_all().into_iter().flatten().any(|i| {
+                    desk.editor(&workspace.tabs[i])
+                        .is_some_and(|ed| self.matches_anchor(ed))
+                }))
+    }
 }
 
 impl Desk {
@@ -58,8 +151,13 @@ impl Desk {
             git_binding: Weak::new(),
             git_link: None,
             folder: None,
+            tree: Default::default(),
             revision_read: None,
             last: Weak::new(),
+            parked: None,
+            compile_return: Weak::new(),
+            tree_open: None,
+            terminal_pinned: false,
             ft_pair: None,
             returned_by_escape: false,
             scope: None,
@@ -83,6 +181,13 @@ impl Desk {
     }
     fn owns(&self, file: &RemoteFile, owner: &Weak<()>) -> bool {
         file.host == self.host && self.owner().ptr_eq(owner)
+    }
+    fn editor<'a>(&self, tab: &'a Tab) -> Option<&'a Editor> {
+        let Content::Code(editor) = &tab.content else {
+            return None;
+        };
+        let (file, owner) = editor.origin.peer()?;
+        self.owns(file, owner).then_some(editor)
     }
 }
 impl Tab {
@@ -148,7 +253,7 @@ impl Workspace {
     pub(super) fn remote_owner(&self, host: &str) -> Option<Weak<()>> {
         self.desk().filter(|d| d.host == host).map(Desk::owner)
     }
-    pub(super) fn activate_remote(&mut self, i: usize, link: Option<Weak<()>>) -> bool {
+    fn bind_remote_editor(&mut self, i: usize, link: Option<Weak<()>>) -> bool {
         if let Some(link) = link
             && let Some(Tab {
                 content: Content::Code(editor),
@@ -162,12 +267,181 @@ impl Workspace {
             }
             *owner = link;
         }
+        true
+    }
+
+    pub(super) fn activate_remote(&mut self, i: usize, link: Option<Weak<()>>) -> bool {
+        if !self.bind_remote_editor(i, link) {
+            return false;
+        }
         if self.active != i {
             self.remember_location();
         }
         self.select(i);
         true
     }
+
+    fn tree_open_intent(&mut self, file: RemoteFile, split: bool) -> Option<Rc<TreeOpen>> {
+        let shell = self.desk_index()?;
+        let desk = self.tabs[shell].desk()?;
+        if split
+            && let Some(open) = &desk.tree_open
+            && open.file == file
+            && (self.tabs[self.active].remote_file() == Some(&file)
+                || self.jobs.operation.as_ref().is_some_and(|ticket| {
+                    open.ticket
+                        .borrow()
+                        .ptr_eq(&std::sync::Arc::downgrade(ticket))
+                }))
+        {
+            open.split.set(true);
+            return Some(open.clone());
+        }
+        // The last editor can have been closed or moved behind a different
+        // tab while the terminal kept focus. Anchor only to a visible pane.
+        let anchor = self
+            .visible_all()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| {
+                let ed = desk.editor(&self.tabs[i])?;
+                let id = Rc::downgrade(&ed.read_id);
+                Some(((i == self.active, desk.last.ptr_eq(&id)), id))
+            })
+            .max_by_key(|(priority, _)| *priority)
+            .map(|(_, id)| id);
+        let open = Rc::new(TreeOpen {
+            file,
+            anchor,
+            replaced: Default::default(),
+            split: std::cell::Cell::new(split),
+            ticket: Default::default(),
+        });
+        self.tabs[shell].desk_mut()?.tree_open = Some(open.clone());
+        Some(open)
+    }
+
+    pub(super) fn install_tree_editor(&mut self, mut tab: Tab, owner: Weak<()>, open: &TreeOpen) {
+        let Some(shell) = self.desk_index() else {
+            return;
+        };
+        let Some(desk) = self.tabs[shell].desk() else {
+            return;
+        };
+        let anchor = self.visible_all().into_iter().flatten().find(|&i| {
+            desk.editor(&self.tabs[i])
+                .is_some_and(|ed| open.matches_anchor(ed))
+        });
+        if !open.split.get()
+            && let Some(i) = anchor
+            && self.tabs[i].remote_file().is_some()
+            && !self.tabs[i].dirty()
+            && !self.is_publishing_at(i)
+            && let Content::Code(next) = &mut tab.content
+            && let Origin::Remote { owner: link, .. } = &mut next.origin
+        {
+            *link = owner;
+            let id = Rc::downgrade(&next.read_id);
+            self.remember_location();
+            self.dismiss_autocomplete();
+            self.clear_jump_mark();
+            let old = std::mem::replace(&mut self.tabs[i], tab);
+            *open.replaced.borrow_mut() = Some((id, old));
+            self.pin_project_session(shell);
+            self.select(i);
+            return;
+        }
+        self.tabs.push(tab);
+        self.show_tree_editor(self.tabs.len() - 1, owner, open);
+    }
+
+    pub(super) fn show_tree_editor(&mut self, mut index: usize, owner: Weak<()>, open: &TreeOpen) {
+        let Some(shell) = self.desk_index() else {
+            return;
+        };
+        if !self.bind_remote_editor(index, Some(owner)) {
+            return;
+        }
+        if open.split.get()
+            && self.active == index
+            && let Some((id, old)) = open.replaced.take()
+            && matches!(&self.tabs[index].content, Content::Code(ed)
+                if id.ptr_eq(&Rc::downgrade(&ed.read_id)))
+            && !self
+                .tabs
+                .iter()
+                .any(|tab| tab.remote_file() == old.remote_file())
+        {
+            let target = std::mem::replace(&mut self.tabs[index], old);
+            index = self.tabs.len();
+            self.tabs.push(target);
+        }
+        let active = self.active;
+        let panes = self.visible_all();
+        let anchor = self.tabs.iter().position(|tab| {
+            self.tabs[shell]
+                .desk()
+                .and_then(|desk| desk.editor(tab))
+                .is_some_and(|ed| open.matches_anchor(ed))
+        });
+        let anchor = anchor.filter(|&i| i != index);
+        let move_shell = active == shell && self.project_terminal() != Some(shell);
+        let mut tree = self.split.clone().or(Some(tiles::Tree::Leaf(active)));
+        if move_shell {
+            tree = tree.and_then(|tree| tree.remap(&|i| (i != shell).then_some(i)));
+        }
+
+        let mut full = false;
+        if let Some(layout) = &mut tree {
+            if let Some(anchor) = anchor {
+                if open.split.get() {
+                    // The first click may have already filled the pane. Put its
+                    // previous editor back before splitting it with the target.
+                    if !layout.contains(anchor) && layout.contains(index) && active == index {
+                        *layout = layout
+                            .remap(&|i| Some(if i == index { anchor } else { i }))
+                            .expect("all panes retained");
+                    }
+                    if layout.contains(anchor) && !layout.contains(index) {
+                        full = !layout.split(anchor, index, false);
+                    }
+                } else if layout.contains(anchor) && !layout.contains(index) {
+                    *layout = layout
+                        .remap(&|i| Some(if i == anchor { index } else { i }))
+                        .expect("all panes retained");
+                }
+            }
+            if move_shell && !layout.contains(index) && !full {
+                // A previously arranged terminal leaves a slot for the editor.
+                tree = self
+                    .split
+                    .as_ref()
+                    .and_then(|tree| tree.remap(&|i| Some(if i == shell { index } else { i })));
+            }
+        }
+        self.pin_project_session(shell);
+        if let Some(layout) = tree {
+            if layout.contains(index) || full {
+                self.split = matches!(layout, tiles::Tree::Cut { .. }).then_some(layout);
+            }
+        } else {
+            self.split = None;
+        }
+        if full {
+            if let Some(anchor) = anchor {
+                self.select(anchor);
+            }
+            self.status = "最多同时显示四个窗格，文件已保留在标签栏".into();
+            return;
+        }
+
+        if open.split.get() || move_shell || panes[1].is_none() {
+            self.layout.maximized = false;
+        }
+        self.remember_location();
+        self.select(index);
+    }
+
     pub(super) fn track_peer(&mut self) {
         let Some(shell) = self.desk_index() else {
             if self.panels.section == Section::Remote {
@@ -186,6 +460,7 @@ impl Workspace {
             let id = Rc::downgrade(&editor.read_id);
             if let Some(d) = self.tabs[shell].desk_mut() {
                 d.last = id;
+                d.compile_return = Weak::new();
             }
         }
     }
@@ -194,20 +469,73 @@ impl Workspace {
         if shell != self.active {
             return Some(shell);
         }
-        let desk = self.tabs[shell].desk()?;
+        self.last_editor(shell)
+    }
+    fn last_editor(&self, shell: usize) -> Option<usize> {
+        let desk = self.tabs.get(shell)?.desk()?;
+        // A newer tab can be hidden. After closing the focused editor,
+        // prefer a surviving pane before choosing a background document.
+        let layout = self
+            .split
+            .as_ref()
+            .filter(|tree| tree.contains(shell))
+            .or(desk.parked.as_ref());
+        let mut visible = None;
         let mut fallback = None;
         for (i, t) in self.tabs.iter().enumerate() {
-            if let Content::Code(e) = &t.content
-                && let Some((file, owner)) = e.origin.peer()
-                && desk.owns(file, owner)
-            {
-                if desk.last.ptr_eq(&Rc::downgrade(&e.read_id)) {
+            if let Some(e) = desk.editor(t) {
+                let last = desk.last.ptr_eq(&Rc::downgrade(&e.read_id));
+                if layout.is_some_and(|tree| tree.contains(i)) {
+                    if last {
+                        return Some(i);
+                    }
+                    visible.get_or_insert(i);
+                } else if last || fallback.is_none() {
+                    fallback = Some(i);
+                }
+                if last && layout.is_none() {
                     return Some(i);
                 }
-                fallback = Some(i);
             }
         }
-        fallback
+        visible.or(fallback)
+    }
+
+    // Session rows return to the project. Explicit tab selection, Esc and
+    // compile shortcuts must still be able to target the PTY directly.
+    pub(crate) fn select_session(&mut self, index: usize) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        if self.project_terminal() != Some(index)
+            && self.paint.tab_names.groups.group(index).is_none()
+            && let Some(editor) = self.last_editor(index)
+        {
+            self.pin_project_session(index);
+            self.select(editor);
+        } else {
+            self.select(index);
+        }
+    }
+
+    pub(super) fn park_other_project(&mut self, target: usize) -> bool {
+        let Some(shell) = self.project_terminal() else {
+            return false;
+        };
+        let (Some(desk), Some(tab)) = (self.tabs[shell].desk(), self.tabs.get(target)) else {
+            return false;
+        };
+        // Local files and Git views must not replace the pinned PTY either.
+        if desk.editor(tab).is_some() {
+            return false;
+        }
+        let parked = self.split.as_ref().and_then(|tree| {
+            tree.remap(&|i| (i == shell || desk.editor(self.tabs.get(i)?).is_some()).then_some(i))
+        });
+        if let Some(desk) = self.tabs[shell].desk_mut() {
+            desk.parked = parked.filter(|t| matches!(t, tiles::Tree::Cut { .. }));
+        }
+        true
     }
     fn is_ft_pair(&self, shell: usize) -> bool {
         let [Some(left), Some(right), None, None] = self.visible() else {
@@ -268,10 +596,10 @@ impl Workspace {
         true
     }
     pub(super) fn switch_peer(&mut self, cx: &mut Context<Self>) {
-        if self.visible_all()[2].is_some() {
+        if let Some(peer) = self.peer_index() {
+            self.focus_compile_peer(peer);
+        } else if self.visible_all()[2].is_some() {
             self.next_tile(false);
-        } else if let Some(peer) = self.peer_index() {
-            self.select(peer);
         } else if self.desk().is_some() {
             if self.desk().is_some_and(|d| d.folder.is_some()) {
                 self.reveal_section(Section::Remote);
@@ -283,23 +611,196 @@ impl Workspace {
             self.status = "没有关联的 SSH 终端。请从 SSH 标签打开远程项目".into();
         }
     }
-    pub(super) fn pair_peer(&mut self) {
-        if let Some(peer) = self.peer_index() {
-            self.forget_ft_pair();
-            if self.other() == Some(peer) {
-                self.single();
-            } else {
-                self.layout.maximized = false;
-                self.split = Some(tiles::Tree::pair(
-                    self.active,
-                    peer,
-                    false,
-                    self.board.percent(),
-                ));
+    fn focus_compile_peer(&mut self, peer: usize) {
+        let active = self.active;
+        if self.visible_all().contains(&Some(peer)) {
+            self.select(peer);
+            return;
+        }
+
+        if let Content::Code(editor) = &self.tabs[active].content {
+            let editor_id = Rc::downgrade(&editor.read_id);
+            if self.swap_compile_pane(peer)
+                && let Some(desk) = self.tabs[peer].desk_mut()
+            {
+                desk.compile_return = editor_id;
             }
-            self.layout.reveal_layout = true;
+        } else if self.tabs[active].desk().is_some_and(|desk| {
+            matches!(&self.tabs[peer].content, Content::Code(editor)
+                if desk.compile_return.ptr_eq(&Rc::downgrade(&editor.read_id)))
+        }) {
+            self.swap_compile_pane(peer);
+        } else {
+            self.select(peer);
         }
     }
+
+    // A hidden shell borrows the focused editor's pane. Restore that same
+    // pane on return, leaving the other editors and their splits in place.
+    pub(super) fn swap_compile_pane(&mut self, peer: usize) -> bool {
+        let Some(tree) = &self.split else {
+            self.select(peer);
+            return false;
+        };
+        self.split = tree.remap(&|i| Some(if i == self.active { peer } else { i }));
+        self.select(peer);
+        true
+    }
+
+    pub(super) fn project_terminal(&self) -> Option<usize> {
+        let Some(tiles::Tree::Cut {
+            down: true,
+            children,
+            ..
+        }) = &self.split
+        else {
+            return None;
+        };
+        let tiles::Tree::Leaf(shell) = children[1] else {
+            return None;
+        };
+        self.tabs
+            .get(shell)?
+            .desk()?
+            .terminal_pinned
+            .then_some(shell)
+    }
+
+    pub(super) fn pin_project_session(&mut self, shell: usize) {
+        if let Some(desk) = self.tabs[shell].desk_mut() {
+            desk.terminal_pinned = true;
+        }
+        self.paint.tab_names.groups.extract(shell);
+    }
+
+    pub(super) fn keep_project_terminal(&mut self) {
+        let Some(shell) = self.desk_index() else {
+            return;
+        };
+        if !self.tabs[shell]
+            .desk()
+            .is_some_and(|desk| desk.terminal_pinned)
+        {
+            return;
+        }
+        if self.project_terminal() == Some(shell) {
+            self.layout.maximized = false;
+            return;
+        }
+        // Explicit manual terminal groups and full four-pane groups take
+        // precedence. Never evict a member to manufacture a fifth pane.
+        let groups = &self.paint.tab_names.groups;
+        if groups.group(shell).is_some()
+            || groups
+                .group(self.active)
+                .is_some_and(|tree| tree.leaves()[3].is_some())
+            || (shell == self.active && self.split.is_some())
+        {
+            return;
+        }
+        let previous_editor = self.last_editor(shell);
+        let parked = self.tabs[shell].desk_mut().and_then(|d| d.parked.take());
+        if let Some(mut tree) = parked
+            && tree.valid(shell, self.tabs.len())
+            && groups.group(self.active).is_none()
+            && tree
+                .leaves()
+                .into_iter()
+                .flatten()
+                .all(|i| groups.group(i).is_none())
+        {
+            // Clicking a hidden file of a parked session changes only its
+            // formerly focused pane. Keep sibling panes and divider ratios.
+            if !tree.contains(self.active)
+                && let Some(old) = previous_editor
+                && tree.contains(old)
+                && let Some(updated) = tree.remap(&|i| Some(if i == old { self.active } else { i }))
+            {
+                tree = updated;
+            }
+            if tree.contains(self.active) {
+                self.split = Some(tree);
+                self.layout.maximized = false;
+                return;
+            }
+        }
+        if shell == self.active {
+            // Direct terminal shortcuts still focus the PTY, but a pinned
+            // shell cannot be left full-screen with no visible active tab.
+            if let Some(editor) = previous_editor {
+                self.split = Some(tiles::Tree::pair(editor, shell, true, 70));
+                self.layout.maximized = false;
+            }
+            return;
+        }
+        let previous = self.project_terminal();
+        let mut upper = self
+            .split
+            .as_ref()
+            .and_then(|tree| tree.remap(&|i| (i != shell && Some(i) != previous).then_some(i)))
+            .unwrap_or(tiles::Tree::Leaf(self.active));
+        if let Some(last) = upper.leaves()[3] {
+            let spare = if last == self.active {
+                upper.leaves()[2].unwrap_or(last)
+            } else {
+                last
+            };
+            upper = upper
+                .remap(&|i| (i != spare).then_some(i))
+                .expect("three panes retained");
+        }
+        self.split = Some(tiles::Tree::branch(
+            upper,
+            tiles::Tree::Leaf(shell),
+            true,
+            70,
+        ));
+        self.layout.maximized = false;
+    }
+
+    pub(super) fn tab_strip_entries(&self) -> Vec<usize> {
+        let groups = &self.paint.tab_names.groups;
+        // An inactive project's terminal remains represented by its editor
+        // tabs. Session identity distinguishes two connections to one host.
+        let owners: std::collections::HashSet<_> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                let Content::Code(ed) = &tab.content else {
+                    return None;
+                };
+                let (file, owner) = ed.origin.peer()?;
+                Some((file.host.as_str(), owner.as_ptr()))
+            })
+            .collect();
+        (0..groups.count(self.tabs.len()))
+            .map(|slot| groups.at(slot))
+            .filter(|&i| {
+                !self.tabs[i].desk().is_some_and(|desk| {
+                    groups.group(i).is_none()
+                        && desk.terminal_pinned
+                        && owners.contains(&(desk.host.as_str(), Rc::as_ptr(&desk.id)))
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn tab_strip_active(&self) -> usize {
+        let groups = &self.paint.tab_names.groups;
+        if groups.group(self.active).is_none()
+            && self
+                .tabs
+                .get(self.active)
+                .and_then(Tab::desk)
+                .is_some_and(|desk| desk.terminal_pinned)
+            && let Some(editor) = self.peer_index()
+        {
+            groups.at(groups.slot(editor))
+        } else {
+            self.active
+        }
+    }
+
     pub(super) fn remote_prompt(&mut self, cx: &mut Context<Self>) {
         let Some(i) = self.desk_index() else {
             self.act(Action::Browse, cx);
@@ -445,7 +946,7 @@ impl Workspace {
                     Some(r) => session.project_list(&r, &path)?,
                     None => session.list(&dest, &path)?,
                 };
-                Ok(Folder { path, entries })
+                Ok(Folder::new(path, entries))
             },
             move |s, result| {
                 let Some(i) = s.desk_index() else { return };
@@ -465,7 +966,7 @@ impl Workspace {
                                 .filter(|_| folder.path != ".")
                                 .map(|p| follow::Scope::new(p, folder.path.clone()));
                         }
-                        d.folder = Some(Rc::new(folder));
+                        d.install_folder(Some(folder));
                         s.reveal_section(Section::Remote);
                         s.status = format!("已打开远程目录  ·  {count} 项");
                     }
@@ -498,22 +999,45 @@ impl Workspace {
             return;
         };
         let host = d.host.clone();
-        let path = format!("{}/{}", folder.path, entry.name);
+        let path = folder.child_path(&entry.name);
         if entry.is_dir {
             self.open_directory(host, path, cx);
             return;
         }
-        let file = RemoteFile { host, path };
-        if as_log || entry.size > 1024 * 1024 {
+        self.open_listed_file(
+            RemoteFile { host, path },
+            entry.size,
+            d.owner(),
+            (as_log, None),
+            cx,
+        );
+    }
+
+    fn open_listed_file(
+        &mut self,
+        file: RemoteFile,
+        size: u64,
+        owner: Weak<()>,
+        (as_log, split): (bool, Option<bool>),
+        cx: &mut Context<Self>,
+    ) {
+        if as_log || size > 1024 * 1024 {
             self.open_log(file, cx);
-        } else if let Some(i) = self
-            .tabs
-            .iter()
-            .position(|t| t.remote_file() == Some(&file))
-        {
-            self.activate_remote(i, Some(d.owner()));
         } else {
-            self.read_remote(file, None, cx);
+            let open = split.and_then(|split| self.tree_open_intent(file.clone(), split));
+            if let Some(i) = self
+                .tabs
+                .iter()
+                .position(|t| t.remote_file() == Some(&file))
+            {
+                if let Some(open) = open {
+                    self.show_tree_editor(i, owner, &open);
+                } else {
+                    self.activate_remote(i, Some(owner));
+                }
+            } else {
+                self.read_remote_as(file, None, open, cx);
+            }
         }
     }
     pub(super) fn directory_search(&mut self) {

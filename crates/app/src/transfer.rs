@@ -625,8 +625,11 @@ impl Workspace {
         self.jobs.transfers.remember(row);
     }
     pub fn is_publishing(&self) -> bool {
+        self.is_publishing_at(self.active)
+    }
+    pub(super) fn is_publishing_at(&self, index: usize) -> bool {
         self.tabs
-            .get(self.active)
+            .get(index)
             .and_then(Tab::remote_file)
             .is_some_and(|f| self.jobs.transfers.publishing(f))
     }

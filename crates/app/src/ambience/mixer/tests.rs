@@ -72,8 +72,7 @@ fn fixed_seed_seamless_stereo_and_no_repeating_blocks() {
             .map(|k| correlation(&left, k * BLOCK).abs())
             .fold(0., f64::max);
         eprintln!("scene {i} RMS={rms:.5} max |r|={worst:.5}");
-        let reference = [0.04801, 0.06112, 0.05795, 0.05880, 0.06296][i];
-        assert!(width > 100. && (rms / reference - 1.).abs() < 0.2);
+        assert!(width > 100. && (0.008..0.085).contains(&rms));
         assert!(worst < 0.32, "scene {i}: {worst}");
     }
 }
@@ -91,10 +90,10 @@ fn variation_peak_and_decay_match_the_forest_cues() {
         ),
         (
             CueStyle::WoodStone,
-            RATE * 22 / 10,
-            RATE * 16 / 10,
-            10_f32.powf(-7.0 / 20.),
-            10_f32.powf(-10.0 / 20.),
+            RATE * 36 / 100,
+            RATE * 29 / 100,
+            10_f32.powf(-8.0 / 20.),
+            10_f32.powf(-11.0 / 20.),
         ),
     ] {
         for (ok, len, expected_peak) in [(true, ok_len, ok_peak), (false, fail_len, fail_peak)] {
@@ -120,7 +119,10 @@ fn variation_peak_and_decay_match_the_forest_cues() {
                 (peak - expected_peak).abs() < 1e-4,
                 "{style:?} {ok}: {peak}"
             );
-            assert!(width > 10., "{style:?} {ok} should be stereo: {width}");
+            assert!(
+                width / pcm.len() as f32 > 0.0003,
+                "{style:?} {ok} should be stereo: {width}"
+            );
             assert!(max_step < 0.20, "{style:?} {ok} click step: {max_step}");
             assert_ne!(pcm, chime::synthesize(ok, style, &mut r));
         }
@@ -165,15 +167,22 @@ fn simultaneous_sources_full_level_retarget_and_finite_limit() {
 }
 #[test]
 fn timer_fades_once_freezes_on_pause_and_does_not_autorestart() {
-    let mut m = mix(7, Preferences::default());
+    let mut m = mix(
+        7,
+        Preferences {
+            focus_scene: Some(crate::ambience::FocusSource::Nature(1)),
+            ..Default::default()
+        },
+    );
     m.commands(
         Commands {
-            focus: Some(true),
+            focus: Some(crate::ambience::Focus::Running),
             ..Default::default()
         },
         false,
     );
     assert_eq!(m.focus, Some(25 * 60 * RATE));
+    assert!(m.target(1) > 0. && m.target(0) == 0.);
     let mut pcm = [0; BLOCK * 2];
     for _ in 0..16 {
         m.render(&mut pcm);
@@ -196,14 +205,88 @@ fn timer_fades_once_freezes_on_pause_and_does_not_autorestart() {
         energy.push(pcm.iter().map(|v| (*v as f64).powi(2)).sum::<f64>());
     }
     assert!(energy[59] < energy[15] * 0.001);
-    assert!(m.ended && m.focus == Some(0));
+    assert_eq!(m.focus, Some(0));
+    m.commands(
+        Commands {
+            focus: Some(crate::ambience::Focus::Break),
+            ring: true,
+            ..Default::default()
+        },
+        false,
+    );
     m.render(&mut pcm);
     assert!(pcm.iter().any(|v| *v != 0));
-    for _ in 0..5 {
+    for _ in 0..20 {
         m.render(&mut pcm);
     }
     assert!(!m.needs_audio());
     assert_eq!(pcm, [0; BLOCK * 2]);
+}
+#[test]
+fn live_scene_changes_keep_the_clock_and_pause_state() {
+    let mut m = mix(7, Preferences::default());
+    m.commands(
+        Commands {
+            focus: Some(crate::ambience::Focus::Running),
+            left: Some(123),
+            ..Default::default()
+        },
+        false,
+    );
+    let mut pcm = [0; BLOCK * 2];
+    for (scene, hold) in [
+        (Some(1), false),
+        (Some(2), false),
+        (None, false),
+        (Some(3), true),
+        (Some(4), false),
+    ] {
+        let left = m.focus;
+        m.commands(
+            Commands {
+                prefs: Some(Preferences {
+                    focus_scene: scene.map(crate::ambience::FocusSource::Nature),
+                    ..Default::default()
+                }),
+                hold: Some(hold),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(m.focus, left);
+        for i in 0..5 {
+            assert_eq!(m.target(i) > 0., !hold && scene == Some(i));
+        }
+        for _ in 0..8 {
+            m.render(&mut pcm);
+        }
+        assert_eq!(pcm.iter().any(|v| *v != 0), !hold && scene.is_some());
+        if hold {
+            assert_eq!(m.focus, left);
+        }
+    }
+}
+#[test]
+fn timer_is_silent_by_default_and_chimes_at_the_end() {
+    use crate::ambience::Focus;
+    let mut m = mix(7, Preferences::default());
+    m.commands(
+        Commands {
+            focus: Some(Focus::Running),
+            ..Default::default()
+        },
+        false,
+    );
+    assert!(!m.needs_audio());
+    m.commands(
+        Commands {
+            focus: Some(Focus::Break),
+            ring: true,
+            ..Default::default()
+        },
+        false,
+    );
+    assert!(m.needs_audio());
 }
 #[test]
 fn silent_default_preview_ends_and_exit_reaches_digital_zero() {

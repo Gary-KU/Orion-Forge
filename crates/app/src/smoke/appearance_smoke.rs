@@ -570,15 +570,94 @@ pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, 
     view.update(cx, |s, cx| {
         s.undo_settings(cx);
         assert_eq!(s.appearance.audio, ambience::Preferences::default());
+        assert_eq!(s.appearance.audio.master, 30);
         s.style_choice(Choice::Page(7), cx);
         s.style_choice(Choice::Sound(Sound::Success), cx);
+        assert_eq!(
+            (s.appearance.audio.minutes, s.appearance.audio.break_minutes),
+            (25, 5)
+        );
+        s.style_choice(Choice::Sound(Sound::PickDuration(false)), cx);
+        s.style_choice(Choice::Sound(Sound::SetDuration(false, 45)), cx);
+        assert_eq!(s.appearance.audio.minutes, 45);
+        assert!(s.appearance.duration_picker.is_none());
         s.style_choice(Choice::Sound(Sound::Minutes(50)), cx);
+        assert_eq!(s.appearance.audio.break_minutes, 10);
+        s.style_choice(Choice::Sound(Sound::Adjust(true, -1)), cx);
+        s.style_choice(Choice::Sound(Sound::Mute), cx);
+        s.style_choice(Choice::Sound(Sound::Scene(0)), cx);
+        s.style_choice(
+            Choice::Sound(Sound::FocusScene(Some(ambience::FocusSource::Nature(2)))),
+            cx,
+        );
+        s.style_choice(Choice::Sound(Sound::Focus), cx);
+        assert!(s.audio.focus == ambience::Focus::Running);
+        assert!(s.audio.timer_text(true).is_some());
+        s.style_choice(Choice::Sound(Sound::Pause), cx);
+        assert!(s.audio.paused());
+        let before = s.audio.timer_text(true);
+        s.style_choice(
+            Choice::Sound(Sound::FocusScene(Some(ambience::FocusSource::Nature(4)))),
+            cx,
+        );
+        assert!(s.audio.paused());
+        assert_eq!(s.audio.timer_text(true), before);
+        assert_eq!(
+            s.appearance.audio.focus_scene,
+            Some(ambience::FocusSource::Nature(4))
+        );
+        #[cfg(windows)]
+        {
+            let minecraft = Some(ambience::FocusSource::Minecraft);
+            s.style_choice(Choice::Sound(Sound::FocusScene(minecraft)), cx);
+            assert_eq!(s.appearance.audio.focus_scene, minecraft);
+            assert!(s.audio.paused());
+            assert_eq!(s.audio.timer_text(true), before);
+            s.style_choice(Choice::Sound(Sound::MusicVolume(false, -1)), cx);
+            s.style_choice(Choice::Sound(Sound::MusicVolume(true, 1)), cx);
+            assert_eq!(s.appearance.audio.music_levels(), [19, 8]);
+            assert_eq!(s.audio.timer_text(true), before);
+            s.style_choice(Choice::Sound(Sound::ToggleMusic), cx);
+            assert!(s.audio.music_playing.is_none());
+        }
+        s.style_choice(Choice::Sound(Sound::Scene(3)), cx);
+        assert!(!s.appearance.audio.enabled.contains(&true));
+        s.style_choice(Choice::Sound(Sound::Pause), cx);
+        assert!(!s.audio.paused());
+        s.style_choice(Choice::Sound(Sound::Scene(1)), cx);
+        let frozen = s.appearance.audio;
+        assert!(!frozen.enabled.contains(&true));
+        s.style_choice(Choice::Sound(Sound::Volume(Some(1), 5)), cx);
+        assert_eq!(s.appearance.audio, frozen);
+        s.style_choice(Choice::Sound(Sound::FocusScene(None)), cx);
+        assert_eq!(s.appearance.audio.focus_scene, None);
+        assert!(s.audio.focus == ambience::Focus::Running && !s.audio.paused());
+        s.style_choice(
+            Choice::Sound(Sound::FocusScene(Some(ambience::FocusSource::Nature(2)))),
+            cx,
+        );
+        s.advance_pomodoro(ambience::Focus::Break, cx);
+        assert!(s.audio.break_decision.is_some() && s.audio.paused());
+        assert_eq!(s.audio.timer_text(true).as_deref(), Some("专注结束"));
+        s.choose_focus_break(false, cx);
+        assert!(s.audio.break_decision.is_none() && s.audio.focus == ambience::Focus::Running);
+        s.advance_pomodoro(ambience::Focus::Break, cx);
+        s.choose_focus_break(true, cx);
+        assert!(s.audio.break_decision.is_none() && !s.audio.paused());
+        assert!(s.audio.focus == ambience::Focus::Break);
+        s.style_choice(Choice::Sound(Sound::Scene(1)), cx);
+        assert!(!s.appearance.audio.enabled.contains(&true));
+        s.style_choice(Choice::Sound(Sound::Stop), cx);
+        assert!(s.audio.timer_text(true).is_none());
+        s.style_choice(Choice::Sound(Sound::Mute), cx);
         s.close_settings(cx);
     })
     .unwrap();
     wait_settings(view, cx).await;
     let audio = ambience::Preferences::read().unwrap();
-    assert!(audio.success && audio.minutes == 50 && !audio.failure);
+    assert_eq!(audio.focus_scene, Some(ambience::FocusSource::Nature(2)));
+    assert!(!audio.enabled.contains(&true));
+    assert!(audio.success && audio.minutes == 50 && audio.break_minutes == 9 && !audio.failure);
     eprintln!("audio: undo=true limit=2 prefs_reload=true output=disabled");
     let original = view
         .update(cx, |s, cx| {
@@ -645,7 +724,6 @@ pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, 
     show(window, cx, "editor").await;
     view.update(cx, |s, cx| {
         s.style_choice(Choice::Page(5), cx);
-        s.style_choice(Choice::FtTab, cx);
     })
     .unwrap();
     show(window, cx, "remote").await;
@@ -688,7 +766,6 @@ pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, 
                 Choice::TabWidth(2),
                 Choice::AutoCopy,
                 Choice::Restore,
-                Choice::FtTab,
                 Choice::Wrap,
                 Choice::Face(false, appearance::Face::COMPACT),
                 Choice::Face(

@@ -54,6 +54,7 @@ pub(super) struct Details {
     pub(super) enabled: bool,
     pub(super) running: bool,
     tab: Fade,
+    gear: Fade,
     dialog: Option<Discriminant<Mode>>,
     entrance: Fade,
     hover: Option<(usize, Fade)>,
@@ -83,7 +84,9 @@ impl Details {
         if sidebar_changed {
             self.branch = None;
         }
-        let mut running = self.tab.advance(now, 96.) | self.entrance.advance(now, 88.);
+        let mut running = self.tab.advance(now, 96.)
+            | self.entrance.advance(now, 130.)
+            | self.gear.advance(now, 140.);
         if let Some((_, hover)) = &mut self.hover {
             running |= hover.advance(now, 68.);
             if hover.start.is_none() && hover.to == 0. {
@@ -112,6 +115,17 @@ impl Motion {
         self.details.tab.value
     }
 
+    pub(crate) fn gear_hover(&mut self, inside: bool) -> bool {
+        let to = if inside { 1. } else { 0. };
+        if !self.rich() || self.details.gear.to == to {
+            return false;
+        }
+        self.details.gear = Fade::begin(self.details.gear.value, to, Instant::now());
+        true
+    }
+    pub(crate) fn gear_level(&self) -> f32 {
+        self.details.gear.value
+    }
     pub(crate) fn hover_tab(&mut self, i: usize, inside: bool) -> bool {
         if !self.rich() {
             return false;

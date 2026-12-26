@@ -185,17 +185,15 @@ impl Workspace {
         show_dev_tools: bool,
     ) {
         let IndexError { code, message: raw } = error.into();
-        let (auth_root, file_path) = match self.tabs.get(self.active).and_then(Tab::remote_file) {
-            Some(file) => (
-                self.project_for(file).map(|p| p.physical().to_owned()),
-                Some(file.path.clone()),
-            ),
-            None => (None, None),
-        };
-        let ctags_module = auth_root
-            .as_deref()
-            .zip(file_path.as_deref())
-            .and_then(|(root, file)| compdb::detect_module_dir(root, file));
+        let ctags_module = self
+            .tabs
+            .get(self.active)
+            .and_then(Tab::remote_file)
+            .and_then(|file| {
+                let root = self.project_for(file)?;
+                let path = physical_file(&root, &file.path)?;
+                compdb::detect_module_dir(root.physical(), &path)
+            });
         let display_message = if code == ErrorCode::AgentNotInstalled {
             "当前主机未部署代理（无需服务器权限）：点「无代理直找定义」可直接用自带 rg/grep 跳过 extern 直跳 .c 定义，零上传零写入。".into()
         } else {
@@ -298,7 +296,7 @@ impl Workspace {
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.interaction.jump_hint = None;
                         w.focus(&s.focus);
-                        s.quick_ctags_module(module.clone(), cx);
+                        s.quick_ctags_module(module.clone());
                         cx.notify();
                     })),
             );

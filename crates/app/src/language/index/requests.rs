@@ -50,7 +50,7 @@ impl Workspace {
     }
 
     pub(super) fn index_prompt(&self, op: Op) -> Result<Prompt, &'static str> {
-        const PROJECT: &str = "请在原 SSH 标签按 Ctrl+Shift+E 确认具体项目目录，再查询代码";
+        const PROJECT: &str = "请在关联的 SSH 终端按 Ctrl+Shift+E 确认具体项目目录，再查询代码";
         let i = self.tool_desk_index().ok_or(PROJECT)?;
         let Content::Shell(sh) = &self.tabs[i].content else {
             return Err(PROJECT);
@@ -74,7 +74,9 @@ impl Workspace {
             op,
             return_settings: self.appearance_open(),
             return_tools: self.dev_tools_open(),
-            agent: state.and_then(|s| s.agent.clone()).filter(|_| op.account()),
+            agent: state
+                .and_then(|s| s.agent.clone())
+                .filter(|_| op.account() || matches!(op, Op::Build)),
             authorized: state.is_some_and(|s| s.authorized(&owner)),
             binding: Binding {
                 owner,
@@ -82,6 +84,7 @@ impl Workspace {
                 host: desk.host.clone(),
                 root: root.cloned(),
                 origin: None,
+                retry_definition: None,
             },
             file: String::new(),
             symbol: String::new(),

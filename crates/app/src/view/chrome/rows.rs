@@ -150,7 +150,8 @@ impl Workspace {
                     .map(|button| {
                         self.panel_button(button, false, cx, move |s, _, w, cx| {
                             w.focus(&s.focus);
-                            s.act(Action::Select(i), cx);
+                            s.select_session(i);
+                            cx.notify();
                         })
                     }),
             );
@@ -376,52 +377,19 @@ impl Workspace {
     pub(super) fn tool_rows(&self, mut side: Div, cx: &mut Context<Self>) -> Div {
         if self.debugger.active() {
             side = side.child(self.debug_panel(cx));
-        } else if let Some(tab) = self.tabs.get(self.active)
-            && let Content::Code(ed) = &tab.content
-        {
-            if tab.remote_file().is_some() {
-                side = side.child(self.header("远程文件")).child(self.button(
-                    44,
-                    "打开所在目录".into(),
-                    "SFTP",
-                    Action::RemoteParent,
-                    cx,
-                ));
-            } else {
-                let lines = self.debugger.lines(ed);
-                let mark = if lines
-                    .binary_search(&((ed.doc.cursor().0 + 1) as u32))
-                    .is_ok()
-                {
-                    "移除当前断点"
-                } else {
-                    "设置断点"
-                };
-                side = side
-                    .child(self.header("本地调试"))
-                    .child(self.button(39, mark.into(), "F9", Action::Breakpoint, cx))
-                    .when(!lines.is_empty(), |d| {
-                        d.child(self.button(
-                            45,
-                            format!("清除全部 · {}", lines.len()),
-                            "⇧ F9",
-                            Action::ClearBreakpoints,
-                            cx,
-                        ))
-                    })
-                    .child(self.button(40, "选择程序并调试".into(), "F5", Action::Debug, cx));
-            }
         }
-        if !self.tabs.is_empty() {
-            side = side.child(self.header("当前标签"));
-            if let Some(Content::Code(ed)) = self.tabs.get(self.active).map(|t| &t.content) {
+        match self.tabs.get(self.active).map(|tab| &tab.content) {
+            Some(Content::Code(ed)) => {
+                let remote = ed.origin.remote().is_some();
                 side = side
-                    .child(self.button(20, "代码补全".into(), "Ctrl Space", Action::Complete, cx))
-                    .child(self.button(22, "转到定义".into(), "F12", Action::Definition, cx))
-                    .child(self.button(26, "查找引用".into(), "⇧ F12", Action::References, cx))
-                    .child(self.button(25, "返回上一位置".into(), "Alt ←", Action::Back, cx))
+                    .child(self.header(if remote {
+                        "远程文件"
+                    } else {
+                        "本地文件"
+                    }))
                     .child(self.button(8, "保存".into(), "Ctrl+S", Action::Save, cx))
-                    .when(ed.origin.remote().is_some(), |d| {
+                    .child(self.button(23, "另存副本".into(), "Ctrl+Shift+S", Action::SaveCopy, cx))
+                    .when(remote, |d| {
                         d.child(self.button(
                             208,
                             "检查远程更改…".into(),
@@ -429,43 +397,116 @@ impl Workspace {
                             Action::ReviewRemote,
                             cx,
                         ))
+                        .child(self.button(
+                            44,
+                            "打开所在目录".into(),
+                            "SFTP",
+                            Action::RemoteParent,
+                            cx,
+                        ))
                     })
-                    .child(self.button(23, "另存副本".into(), "Ctrl+Shift+S", Action::SaveCopy, cx))
-                    .child(self.button(9, "查找".into(), "Ctrl+F", Action::Find, cx));
-            } else {
-                side = side
-                    .child(self.button(15, "十六进制发送".into(), "HEX", Action::Hex, cx))
-                    .child(self.button(10, "复制选区或屏幕".into(), "Ctrl ⇧ C", Action::Copy, cx));
+                    .child(self.button(11, "关闭文件".into(), "Ctrl+Shift+W", Action::Close, cx))
+                    .child(self.header("代码编辑与导航"))
+                    .child(self.button(9, "文件内查找".into(), "Ctrl+F", Action::Find, cx))
+                    .child(self.button(20, "代码补全".into(), "Ctrl Space", Action::Complete, cx))
+                    .child(self.button(22, "转到定义".into(), "F12", Action::Definition, cx))
+                    .child(self.button(26, "查找引用".into(), "⇧ F12", Action::References, cx))
+                    .child(self.button(25, "返回上一位置".into(), "Alt ←", Action::Back, cx));
+                if !remote && !self.debugger.active() {
+                    let lines = self.debugger.lines(ed);
+                    let mark = if lines
+                        .binary_search(&((ed.doc.cursor().0 + 1) as u32))
+                        .is_ok()
+                    {
+                        "移除当前断点"
+                    } else {
+                        "设置断点"
+                    };
+                    side = side
+                        .child(self.header("本地调试"))
+                        .child(self.button(39, mark.into(), "F9", Action::Breakpoint, cx))
+                        .when(!lines.is_empty(), |d| {
+                            d.child(self.button(
+                                45,
+                                format!("清除全部 · {}", lines.len()),
+                                "⇧ F9",
+                                Action::ClearBreakpoints,
+                                cx,
+                            ))
+                        })
+                        .child(self.button(40, "选择程序并调试".into(), "F5", Action::Debug, cx));
+                }
             }
-            side =
-                side.child(self.button(11, "关闭标签".into(), "Ctrl+Shift+W", Action::Close, cx));
+            Some(Content::Shell(_)) => {
+                side = side
+                    .child(self.header("当前终端"))
+                    .child(self.button(10, "复制选区或屏幕".into(), "Ctrl ⇧ C", Action::Copy, cx))
+                    .child(self.button(15, "十六进制发送".into(), "HEX", Action::Hex, cx))
+                    .child(self.button(11, "关闭终端".into(), "Ctrl+Shift+W", Action::Close, cx));
+            }
+            Some(Content::Graph(_)) => {
+                side = side.child(self.header("Git 历史")).child(self.button(
+                    11,
+                    "关闭标签".into(),
+                    "Ctrl+Shift+W",
+                    Action::Close,
+                    cx,
+                ));
+            }
+            None => {}
         }
 
-        side = side
-            .child(self.header("连接与设备"))
+        if let Some(shell) = self.desk_index() {
+            side = side.child(self.header("远程会话"));
+            if self.peer_index().is_some() {
+                let label = if shell == self.active {
+                    "返回代码"
+                } else {
+                    "切到终端"
+                };
+                side = side.child(self.button(
+                    94,
+                    label.into(),
+                    "Ctrl+Shift+J",
+                    Action::SwitchPeer,
+                    cx,
+                ));
+            }
+            side = side.child(self.button(
+                97,
+                "远端开发工具".into(),
+                "Ctrl+Shift+I",
+                Action::DevTools,
+                cx,
+            ));
+        }
+
+        side = side.child(self.header("窗口与布局")).child(self.button(
+            59,
+            "新窗口".into(),
+            "",
+            Action::NewWindow,
+            cx,
+        ));
+        // A pinned terminal stays visible. Split only merges the upper panes
+        // in this layout, so a single editor has nothing to merge.
+        let split = match self.project_terminal() {
+            Some(_) if self.visible_all()[2].is_some() => Some("合并上方窗格"),
+            Some(_) => None,
+            None if self.split.is_some() => Some("合并视图"),
+            None if !self.tabs.is_empty() => Some("左右分屏"),
+            None => None,
+        };
+        if let Some(label) = split {
+            side = side.child(self.button(60, label.into(), "", Action::Split, cx));
+        }
+        side.child(self.button(61, "保存布局".into(), "", Action::SaveLayout, cx))
+            .child(self.button(62, "恢复布局".into(), "", Action::RestoreLayout, cx))
+            .child(self.header("新建连接"))
+            .child(self.button(6, "SSH 连接".into(), "", Action::Ssh, cx))
             .child(self.button(7, "SFTP 终端".into(), "", Action::Sftp, cx))
             .child(self.button(13, "串口".into(), "COM", Action::Serial, cx))
             .child(self.button(14, "Telnet".into(), "明文", Action::Telnet, cx))
             .child(self.button(58, "ADB Shell".into(), "", Action::Adb, cx))
-            .child(self.header("窗口与布局"))
-            .child(self.button(59, "新窗口".into(), "", Action::NewWindow, cx));
-        if !self.tabs.is_empty() {
-            side = side.child(
-                self.button(
-                    60,
-                    if self.split.is_some() {
-                        "合并视图"
-                    } else {
-                        "左右分屏"
-                    }
-                    .into(),
-                    "",
-                    Action::Split,
-                    cx,
-                ),
-            );
-        }
-        side.child(self.button(61, "保存布局".into(), "", Action::SaveLayout, cx))
-            .child(self.button(62, "恢复布局".into(), "", Action::RestoreLayout, cx))
     }
 }

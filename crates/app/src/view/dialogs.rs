@@ -375,7 +375,7 @@ impl Workspace {
                 ("terminal", "换行可能立即执行命令", "", "按原文发送")
             }
             Mode::Paste(_) => ("terminal", "确认粘贴到当前终端？", "", "括号粘贴"),
-            Mode::Discard => ("file", "是否放弃未保存的修改？", "", "放弃修改"),
+            Mode::Discard(_) => ("file", "是否放弃未保存的修改？", "", "放弃修改"),
             Mode::ReloadLocal(_) => ("file", "从磁盘重新加载？", "", "放弃修改并重载"),
         };
         let note = match &p.mode {
@@ -439,7 +439,7 @@ impl Workspace {
         } else {
             let value = match &p.mode {
                 Mode::Paste(_) => board::preview(&p.value),
-                Mode::Discard => "确认后将关闭文件".to_owned(),
+                Mode::Discard(_) => "确认后将关闭文件".to_owned(),
                 _ => p.value.clone(),
             };
             div().bg(rgb(skin.canvas)).rounded(px(R_SM)).p_3().child(

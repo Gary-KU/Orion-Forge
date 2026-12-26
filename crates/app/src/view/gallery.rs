@@ -134,7 +134,7 @@ impl Workspace {
             .active(|d| d.opacity(0.74))
             .child(label.to_owned())
             .setting_click(self, cx, move |s, cx| {
-                if !(active && matches!(op, Choice::Crlf | Choice::FtTab)) {
+                if !(active && matches!(op, Choice::Crlf)) {
                     s.style_choice(op, cx);
                 }
             })
@@ -556,6 +556,8 @@ impl Workspace {
             Animation => self.motion_row(56., cx),
             Weather => self.weather_options(cx),
             Master | Cues | Beds | Timer => self.sound_card(card, compact, cx),
+            #[cfg(windows)]
+            Music => self.music_card(compact, cx),
             TerminalType | EditorType => self.type_controls(card == EditorType, compact, cx),
             Terminal => self.terminal_preferences(compact, cx),
             Editor => self.editor_preferences(compact, cx),

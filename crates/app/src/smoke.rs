@@ -620,7 +620,7 @@ async fn remote_workflow(window: AnyWindowHandle, view: &Entity<Workspace>, cx: 
         let intact=matches!(&s.tabs[1].content,Content::Code(e) if e.doc.dirty() && e.doc.line(0)=="xya {}");
         s.act(Action::Select(1),cx);
         s.act(Action::Close,cx);
-        let protected=matches!(s.prompt.as_ref().map(|p|&p.mode),Some(Mode::Discard));
+        let protected=matches!(s.prompt.as_ref().map(|p|&p.mode),Some(Mode::Discard(_)));
         s.submit(cx);
         eprintln!("remote fixture: failure={failed} intact={intact} protected={protected}");
         failed && intact && protected && s.tabs.len()==1

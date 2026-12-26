@@ -156,7 +156,7 @@ enum Mode {
     EnableFt(std::rc::Weak<()>),
     ConfirmFtProject(Box<bridge::FtProject>),
     ReloadLocal(Box<reload::Target>),
-    Discard,
+    Discard(std::rc::Weak<()>),
 }
 // A rendered button may outlive its prompt. Compare the identity of the
 // concrete request, not its kind, label, address or a recycled widget ID.
@@ -267,7 +267,6 @@ enum Action {
     RemoteParent,
     OpenRemote,
     SwitchPeer,
-    PairPeer,
     RemoteSearch,
     Switch,
     RemoteIntel(bool),

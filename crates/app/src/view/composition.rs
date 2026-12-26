@@ -159,6 +159,24 @@ impl Render for Workspace {
                 .bg(rgb(skin.surface))
                 .text_size(px(12.))
                 .px_4()
+                .when_some(self.audio.timer_text(false), |d, text| {
+                    d.child(
+                        div()
+                            .id("pomodoro-status")
+                            .flex_none()
+                            .text_color(rgb(skin.accent))
+                            .cursor_pointer()
+                            .child(text)
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                if s.focus_route() == crate::focus::Route::Workspace {
+                                    s.open_appearance(cx);
+                                    if s.appearance_open() {
+                                        s.style_choice(crate::appearance::Choice::Page(7), cx);
+                                    }
+                                }
+                            })),
+                    )
+                })
                 .when(offer_ft, |d| d.child(self.ft_tip(cx)))
                 .when_some(hint.clone(), |d, txt| {
                     d.child(
@@ -251,20 +269,20 @@ impl Render for Workspace {
         if appearance && self.page_position().1 > 0. {
             window.request_animation_frame();
         }
-        let sheet_offset = if appearance
+        let reveal = if appearance
             && !reduced
             && let Some(start) = self.appearance.opened_at
         {
-            let remaining = 1. - start.elapsed().as_secs_f32() / 0.16;
-            if remaining > 0. {
+            let progress =
+                crate::motion::entrance(start.elapsed().as_secs_f32(), self.prefs.rich_motion);
+            if progress < 1. {
                 window.request_animation_frame();
-                18. * remaining.powi(3)
-            } else {
-                0.
             }
+            progress
         } else {
-            0.
+            1.
         };
+        let sheet_offset = (1. - reveal) * if self.prefs.rich_motion { 20. } else { 12. };
         let sky = self.weather.layer(skin, reduced, cx);
         if sky.is_some() {
             window.request_animation_frame();
@@ -430,11 +448,16 @@ impl Render for Workspace {
                                 .id("settings-dismiss")
                                 .absolute()
                                 .inset_0()
-                                .bg(rgba(Palette::SETTINGS_SCRIM))
+                                .bg(rgba(
+                                    (Palette::SETTINGS_SCRIM & !255)
+                                        | (((Palette::SETTINGS_SCRIM & 255) as f32 * reveal)
+                                            as u32),
+                                ))
                                 .on_click(cx.listener(|s, _, _, cx| s.close_settings(cx))),
                         )
                         .child(
                             sheet
+                                .opacity(0.76 + 0.24 * reveal)
                                 .absolute()
                                 .top(px(inset))
                                 .right(px(inset - sheet_offset)),
@@ -451,6 +474,18 @@ impl Render for Workspace {
                     Some(bounds),
                     cx,
                 ))
+            })
+            .when_some(self.audio.break_decision, |d, started| {
+                let elapsed = started.elapsed().as_secs_f32();
+                let reveal = if reduced {
+                    1.
+                } else {
+                    (elapsed / 0.38).min(1.)
+                };
+                if reveal < 1. {
+                    window.request_animation_frame();
+                }
+                d.child(self.focus_break_card(reveal, skin, cx))
             })
             .map(|d| caption::frame(d, window, self.client_caption))
     }

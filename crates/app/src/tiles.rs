@@ -192,15 +192,35 @@ impl Workspace {
     }
     pub(crate) fn pick_tile(&mut self, index: usize) {
         self.layout.divider_drag = None;
+        if self.split.as_ref().is_some_and(|tree| tree.contains(index)) {
+            let groups = &mut self.paint.tab_names.groups;
+            groups.remember(self.active, self.split.as_ref());
+            groups.focus(index);
+            return;
+        }
+        let parked = self.park_other_project(index);
         if self.pick_group(index) {
             return;
         }
+        if parked
+            || self
+                .tabs
+                .get(index)
+                .and_then(Tab::desk)
+                .is_some_and(|desk| desk.parked.is_some())
+        {
+            self.split = None;
+            self.layout.maximized = false;
+            return;
+        }
+        let docked_terminal = self.project_terminal() == Some(self.active);
+        let focused_editor = docked_terminal.then(|| self.peer_index()).flatten();
         if let Some(t) = &mut self.split
             && !t.contains(index)
         {
             // Opening another file in a multi-pane workspace replaces the code
             // view, preserving the SSH and serial consoles.
-            let old = if t.leaves()[2].is_some()
+            let old = if (docked_terminal || t.leaves()[2].is_some())
                 && matches!(
                     self.tabs.get(index).map(|t| &t.content),
                     Some(Content::Code(_))
@@ -209,10 +229,14 @@ impl Workspace {
                     self.tabs.get(self.active).map(|t| &t.content),
                     Some(Content::Code(_))
                 ) {
-                t.leaves()
-                    .into_iter()
-                    .flatten()
-                    .find(|i| matches!(self.tabs[*i].content, Content::Code(_)))
+                focused_editor
+                    .filter(|&i| t.contains(i))
+                    .or_else(|| {
+                        t.leaves()
+                            .into_iter()
+                            .flatten()
+                            .find(|i| matches!(self.tabs[*i].content, Content::Code(_)))
+                    })
                     .unwrap_or(self.active)
             } else {
                 self.active
@@ -255,7 +279,7 @@ impl Workspace {
         self.layout.reveal_layout = true;
     }
     pub(crate) fn toggle_max(&mut self) {
-        if self.split.is_some() {
+        if self.split.is_some() && self.project_terminal().is_none() {
             self.layout.maximized = !self.layout.maximized;
             self.layout.reveal_layout = true;
         }
@@ -265,19 +289,31 @@ impl Workspace {
             self.select(t.next(self.active, back));
         }
     }
-    pub(crate) fn detach_pane(&mut self, deleting: bool) {
+    pub(crate) fn detach_pane(&mut self) {
         let active = self.active;
-        if !deleting {
-            self.paint.tab_names.groups.ungroup(active);
+        let dock = self.project_terminal();
+        if dock == Some(active) || (dock.is_some() && self.visible_all()[2].is_none()) {
+            return;
         }
+        self.paint.tab_names.groups.ungroup(active);
         let Some(tree) = self.split.take() else {
             return;
         };
-        let next = tree.next(active, false);
-        let remap = |i| (i != active).then(|| i - usize::from(deleting && i > active));
-        self.split = tree.remap(&remap).filter(|t| matches!(t, Tree::Cut { .. }));
+        let mut next = tree.next(active, false);
+        if Some(next) == dock
+            && let Some(editor) = tree
+                .leaves()
+                .into_iter()
+                .flatten()
+                .find(|&i| i != active && matches!(self.tabs[i].content, Content::Code(_)))
+        {
+            next = editor;
+        }
+        self.split = tree
+            .remap(&|i| (i != active).then_some(i))
+            .filter(|t| matches!(t, Tree::Cut { .. }));
         self.layout.maximized = false;
-        self.select(remap(next).unwrap_or(0));
+        self.select(next);
     }
     pub(crate) fn split_here(&mut self, down: bool) {
         let n = self.tabs.len();
@@ -289,18 +325,39 @@ impl Workspace {
             self.status = "最多同时显示四个窗格".into();
             return;
         }
-        let Some(next) = (1..n)
-            .map(|d| (d + self.active) % n)
-            .find(|i| !ids.contains(&Some(*i)) && self.paint.tab_names.groups.group(*i).is_none())
-        else {
-            self.status = "请先打开另一个标签，再拆分当前窗格".into();
+        let dock = self.project_terminal();
+        let anchor = if dock == Some(self.active) {
+            let Some(editor) = self.peer_index().filter(|i| ids.contains(&Some(*i))) else {
+                return;
+            };
+            editor
+        } else {
+            self.active
+        };
+        let entries = self.tab_strip_entries();
+        let Some(next) = (1..n).map(|d| (d + self.active) % n).find(|&i| {
+            !ids.contains(&Some(i))
+                && self.paint.tab_names.groups.group(i).is_none()
+                && entries.contains(&i)
+                && dock.is_none_or(|shell| {
+                    matches!(&self.tabs[i].content, Content::Code(e)
+                            if e.origin.peer().is_some_and(|(_, owner)|
+                                self.tabs[shell].desk().is_some_and(|d| d.owner().ptr_eq(owner))))
+                })
+        }) else {
+            self.status = if dock.is_some() {
+                "请在当前会话的文件树中双击文件，新增代码窗格"
+            } else {
+                "请先打开另一个标签，再拆分当前窗格"
+            }
+            .into();
             return;
         };
-        self.paint.tab_names.groups.ungroup(self.active);
+        self.paint.tab_names.groups.ungroup(anchor);
         self.forget_ft_pair();
         self.layout.maximized = false;
         if let Some(t) = &mut self.split {
-            t.split(self.active, next, down);
+            t.split(anchor, next, down);
         } else {
             self.split = Some(Tree::pair(self.active, next, down, self.board.percent()));
         }
@@ -313,16 +370,19 @@ impl Workspace {
     }
     pub(crate) fn preset(&mut self, triple: bool) {
         let ids = std::iter::once(self.active).chain(0..self.tabs.len());
-        let ssh = ids
-            .clone()
-            .find(|&i| self.tabs.get(i).is_some_and(|t| t.desk().is_some()));
+        let current = self.desk_index();
+        let ssh = current.or_else(|| {
+            ids.clone()
+                .find(|&i| self.tabs.get(i).is_some_and(|t| t.desk().is_some()))
+        });
         let terminal=ssh.or_else(||(!triple).then(||ids.clone().find(|&i|matches!(self.tabs.get(i).map(|t|&t.content),Some(Content::Shell(sh)) if sh.term.serial_log().is_none()))).flatten());
-        let code = self
-            .peer_index()
-            .filter(|&i| matches!(self.tabs[i].content, Content::Code(_)))
+        let code = current
+            .and_then(|i| if self.active == i { self.peer_index() } else { Some(self.active) })
             .or_else(|| {
                 ids.clone().find(|&i| {
-                    matches!(self.tabs.get(i).map(|t| &t.content), Some(Content::Code(_)))
+                    matches!(self.tabs.get(i).map(|t| &t.content), Some(Content::Code(e))
+                        if e.origin.peer().is_none_or(|(_, owner)|
+                            ssh.and_then(|j| self.tabs[j].desk()).is_some_and(|d| d.owner().ptr_eq(owner))))
                 })
             });
         let serial=ids.clone().find(|&i|matches!(self.tabs.get(i).map(|t|&t.content),Some(Content::Shell(sh)) if sh.term.serial_log().is_some()));

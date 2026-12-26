@@ -33,22 +33,11 @@ impl Palette {
         if self.is_light() { 0x26303d } else { 0x05080d }
     }
 
-    pub(crate) fn suggestion_badge(self, kind: crate::commands::suggest::Kind) -> (u32, u32) {
-        use crate::commands::suggest::Kind;
-        if self.is_light() {
-            let bg = match kind {
-                Kind::Command => 0x96366c,
-                Kind::History => 0xa63730,
-                Kind::Subcommand => 0x743995,
-            };
-            (bg, 0xffffff)
+    pub(crate) fn suggestion_ink(self, surface: u32) -> u32 {
+        if super::ratio(self.secondary, surface) >= 4.5 {
+            self.secondary
         } else {
-            let bg = match kind {
-                Kind::Command => 0xd96ba8,
-                Kind::History => 0xe0746a,
-                Kind::Subcommand => 0xb37ee0,
-            };
-            (bg, 0x10151d)
+            self.primary
         }
     }
 
@@ -64,13 +53,15 @@ impl Palette {
         luma(self.primary) * 0x010101
     }
 
-    pub(crate) fn host_swatch(self, hash: u32) -> u32 {
+    pub(crate) const HOST_SWATCH_COUNT: u32 = 6;
+
+    pub(crate) fn host_swatch(self, slot: u32) -> u32 {
         let colors = if self.is_light() {
             [0x00798f, 0xb43669, 0x1865af, 0x47821d, 0x7143b0, 0xa45614]
         } else {
             [0x3ec6e0, 0xe06c9f, 0x62b6ff, 0x8bd450, 0xb38cff, 0xf29f58]
         };
-        colors[hash as usize % colors.len()]
+        colors[slot as usize % colors.len()]
     }
 
     pub(crate) fn cursor_band(self) -> u32 {
@@ -104,11 +95,10 @@ impl Palette {
 
 #[cfg(test)]
 mod tests {
-    use crate::commands::suggest::Kind;
     use crate::theme::{Theme, ratio};
 
     #[test]
-    fn all_themes_classify_canvas_and_keep_badges_legible() {
+    fn all_themes_classify_canvas_and_keep_suggestions_legible() {
         for theme in Theme::ALL {
             let p = theme.palette();
             assert_eq!(
@@ -116,9 +106,11 @@ mod tests {
                 ratio(p.primary, 0) < ratio(p.primary, 0xffffff),
                 "{theme:?}"
             );
-            for kind in [Kind::Command, Kind::History, Kind::Subcommand] {
-                let (bg, fg) = p.suggestion_badge(kind);
-                assert!(ratio(bg, fg) >= 4.5, "{theme:?} {kind:?}");
+            for surface in [p.elevated, p.hover, p.active] {
+                assert!(
+                    ratio(surface, p.suggestion_ink(surface)) >= 4.5,
+                    "{theme:?} {surface:x}"
+                );
             }
         }
     }

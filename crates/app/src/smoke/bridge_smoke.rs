@@ -261,9 +261,9 @@ fn escape_round_trip(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut
     escape(window, view, cx);
     dispatch(window, view, cx, "escape", Modifiers::default(), true);
     view.update(cx, |s, _| {
-        // A registered tab group persists when focus returns to the shell.
         assert_eq!((s.active, s.other()), (1, Some(2)));
         assert_eq!(s.visible(), [Some(2), Some(1), None, None]);
+        assert!(!s.tab_strip_entries().contains(&1));
         assert_eq!(s.tabs.len(), 3);
         assert!(s.returning_escape(true));
     })
@@ -280,9 +280,9 @@ fn escape_round_trip(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut
             s.single();
             // The next tile is a different SSH desk on the very same host.
             let layout = tiles::Tree::branch(
-                tiles::Tree::Leaf(2),
-                tiles::Tree::pair(0, 1, true, 41),
-                false,
+                tiles::Tree::pair(2, 0, false, 41),
+                tiles::Tree::Leaf(1),
+                true,
                 61,
             );
             s.split = Some(layout.clone());
@@ -290,12 +290,17 @@ fn escape_round_trip(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut
             layout
         })
         .unwrap();
-    escape(window, view, cx);
+    shortcut(window, view, cx, "j");
     view.update(cx, |s, _| {
         assert_eq!(s.active, 1);
         assert_eq!(s.split.as_ref(), Some(&layout));
+    })
+    .unwrap();
+    shortcut(window, view, cx, "j");
+    view.update(cx, |s, _| {
+        assert_eq!(s.active, 2);
+        assert_eq!(s.split.as_ref(), Some(&layout));
         s.single();
-        s.select(2);
         let Content::Code(ed) = &mut s.tabs[2].content else {
             panic!()
         };
@@ -304,7 +309,331 @@ fn escape_round_trip(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut
     })
     .unwrap();
     eprintln!(
-        "ft_escape: prompt=true ime=true selection=true tab_group_retained=true repeat_blocked=true dirty_cursor_kept=true three_pane_owner=true"
+        "ft_escape: prompt=true ime=true selection=true terminal_pinned=true repeat_blocked=true dirty_cursor_kept=true three_pane_owner=true"
+    );
+}
+
+async fn tree_panes(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
+    let click = |s: &mut Workspace, cx: &mut Context<Workspace>, path: &str, split: bool| {
+        let rows = s.desk().unwrap().tree_rows().unwrap();
+        let index = rows.iter().position(|row| row.path() == path).unwrap();
+        s.open_tree_row(&rows, index, false, split, cx);
+    };
+    let a = "./kernel/drivers/Makefile";
+    let b = "./kernel/include/Makefile";
+    let c = "./kernel/README.md";
+    view.update(cx, |s, cx| {
+        assert_eq!(s.active, 1);
+        assert!(s.other().is_none());
+        click(s, cx, a, false);
+    })
+    .unwrap();
+    settle(window, view, cx).await;
+    let first = view
+        .update(cx, |s, cx| {
+            let first = s.active;
+            assert_eq!(s.tabs[first].remote_file().unwrap().path, a);
+            assert_eq!(s.visible_all(), [Some(first), Some(1), None, None]);
+            assert!(!s.tab_strip_entries().contains(&1));
+            assert_eq!(s.peer_index(), Some(1));
+            s.insert("# unsaved fixture");
+            click(s, cx, b, false);
+            first
+        })
+        .unwrap();
+    settle(window, view, cx).await;
+    view.update(cx, |s, cx| {
+        assert_eq!(s.active, first + 1);
+        assert_eq!(s.tabs[s.active].remote_file().unwrap().path, b);
+        assert!(s.tabs[first].dirty());
+        assert_eq!(s.visible_all(), [Some(first + 1), Some(1), None, None]);
+        click(s, cx, b, true);
+        assert_eq!(
+            s.visible_all(),
+            [Some(first), Some(first + 1), Some(1), None]
+        );
+        click(s, cx, c, false);
+    })
+    .unwrap();
+    settle(window, view, cx).await;
+    let editors = view
+        .update(cx, |s, cx| {
+            assert_eq!(s.active, first + 1);
+            assert_eq!(s.tabs.len(), first + 2);
+            assert_eq!(s.tabs[s.active].remote_file().unwrap().path, c);
+            assert_eq!(
+                s.visible_all(),
+                [Some(first), Some(first + 1), Some(1), None]
+            );
+            click(s, cx, c, true);
+            assert_eq!(
+                s.visible_all(),
+                [Some(first), Some(first + 1), Some(first + 2), Some(1)]
+            );
+            assert!(s.tabs[first].dirty());
+            s.split.clone().unwrap()
+        })
+        .unwrap();
+    draw(window, cx);
+    if env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--inspect-dock")) {
+        view.update(cx, |s, _| s.reveal_section(Section::Tools))
+            .unwrap();
+        draw(window, cx);
+        eprintln!("inspect: code panes");
+        Timer::after(Duration::from_secs(8)).await;
+    }
+    shortcut(window, view, cx, "j");
+    view.update(cx, |s, _| {
+        assert_eq!(s.active, 1);
+        assert_eq!(s.project_terminal(), Some(1));
+        assert!(!s.tab_strip_entries().contains(&1));
+        assert_eq!(s.split.as_ref(), Some(&editors));
+        assert_eq!(
+            s.visible_all(),
+            [Some(first), Some(first + 1), Some(first + 2), Some(1)]
+        );
+    })
+    .unwrap();
+    draw(window, cx);
+    if env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--inspect-dock")) {
+        eprintln!("inspect: terminal tools");
+        Timer::after(Duration::from_secs(8)).await;
+        view.update(cx, |s, _| s.reveal_section(Section::Remote))
+            .unwrap();
+    }
+    shortcut(window, view, cx, "j");
+    view.update(cx, |s, cx| {
+        assert_eq!(s.active, first + 2);
+        assert_eq!(s.split.as_ref(), Some(&editors));
+        // Visit the middle pane last. Neither creation order nor the
+        // hostname (also used by desk 0) identifies the return target.
+        s.select(first + 1);
+        s.select_session(0);
+        assert_eq!(s.visible_all(), [Some(0), None, None, None]);
+        s.select_session(1);
+        assert_eq!(s.active, first + 1);
+        assert_eq!(s.tabs[s.active].remote_file().unwrap().path, b);
+        assert_eq!(s.split.as_ref(), Some(&editors));
+        assert!(s.tabs[first].dirty());
+        assert!(!s.tab_strip_entries().contains(&1));
+
+        // Focusing the current session for compilation must not discard
+        // the last editor or the placement of the three upper panes.
+        s.select_session(1);
+        assert_eq!(s.active, 1);
+        assert_eq!(s.split.as_ref(), Some(&editors));
+        let background = s.tabs.len();
+        let (_, spec) = startup::shell(false);
+        s.launch_local("Fixture secondary shell", spec, cx);
+        let Some(desk_tab) = s.tabs.get_mut(background) else {
+            panic!("{}", s.status)
+        };
+        let Content::Shell(session) = &mut desk_tab.content else {
+            panic!()
+        };
+        session.desk = Some(Box::new(bridge::Desk::new("fixture-secondary".into())));
+        assert_eq!(s.visible_all(), [Some(background), None, None, None]);
+        s.select_session(1);
+        assert_eq!(s.active, first + 1);
+        assert_eq!(s.split.as_ref(), Some(&editors));
+        s.select(first + 2);
+        s.select_session(background);
+        assert_eq!(s.visible_all(), [Some(background), None, None, None]);
+        assert!(!s.tab_strip_entries().contains(&1));
+        assert!(s.tab_strip_entries().contains(&background));
+        // Two editing sessions with identical paths must swap both panes
+        // together, even when closing a background editor afterwards.
+        let mut other = Tab::from_remote(
+            RemoteFile {
+                host: "fixture-secondary".into(),
+                path: c.into(),
+            },
+            String::new(),
+        )
+        .unwrap();
+        let Content::Code(ed) = &mut other.content else {
+            unreachable!()
+        };
+        let Origin::Remote { owner, .. } = &mut ed.origin else {
+            unreachable!()
+        };
+        *owner = s.tabs[background].desk().unwrap().owner();
+        s.tabs.push(other);
+        s.pin_project_session(background);
+        s.select(background + 1);
+        assert_eq!(s.project_terminal(), Some(background));
+        assert!(!s.tab_strip_entries().contains(&1));
+        assert!(!s.tab_strip_entries().contains(&background));
+        // Forward and reverse cycling must skip both embedded terminals,
+        // including when the keyboard is in the lower pane.
+        s.select(background);
+        s.cycle_tab(true);
+        assert_eq!(s.active, first + 2);
+        assert_eq!(s.split.as_ref(), Some(&editors));
+        s.cycle_tab(false);
+        assert_eq!(s.active, background + 1);
+        assert_eq!(s.project_terminal(), Some(background));
+        s.select_session(1);
+        assert_eq!(s.split.as_ref(), Some(&editors));
+        s.select_session(background);
+        assert_eq!(s.active, background + 1);
+        assert_eq!(
+            s.visible_all(),
+            [Some(background + 1), Some(background), None, None]
+        );
+        s.select_session(1);
+        s.close_tab(background + 1);
+        assert_eq!(s.active, first + 2);
+        assert_eq!(s.project_terminal(), Some(1));
+        s.reveal_section(Section::Remote);
+        s.close_tab(background);
+        assert!(s.panels.section == Section::Remote);
+        assert_eq!(s.active, first + 2);
+        assert_eq!(s.tabs.len(), background);
+        assert_eq!(s.split.as_ref(), Some(&editors));
+
+        // A background code close must not focus it, change the dock, or
+        // bypass the existing unsaved-changes confirmation.
+        s.close_tab(first);
+        assert_eq!(s.active, first + 2);
+        assert!(matches!(
+            s.prompt.as_ref().map(|p| &p.mode),
+            Some(Mode::Discard(_))
+        ));
+        s.prompt_key("escape", cx);
+        assert!(s.tabs[first].dirty());
+        s.close_tab(first + 1);
+        assert_eq!(s.active, first + 1);
+        assert_eq!(
+            s.visible_all(),
+            [Some(first), Some(first + 1), Some(1), None]
+        );
+        s.act(Action::Close, cx);
+        assert_eq!(s.active, first);
+        assert_eq!(s.visible_all(), [Some(first), Some(1), None, None]);
+        assert!(!s.tab_strip_entries().contains(&1));
+        let Content::Code(editor) = &mut s.tabs[first].content else {
+            panic!()
+        };
+        editor.doc.undo();
+        assert!(!editor.doc.dirty());
+        s.act(Action::Close, cx);
+        s.select_session(0);
+        s.select_session(1);
+        assert_eq!(s.visible_all(), [Some(1), None, None, None]);
+        assert!(s.tab_strip_entries().contains(&1));
+        s.reveal_section(Section::Remote);
+    })
+    .unwrap();
+    for path in [a, b, c, a] {
+        view.update(cx, |s, cx| click(s, cx, path, false)).unwrap();
+        settle(window, view, cx).await;
+        view.update(cx, |s, _| {
+            assert_eq!(s.tabs.len(), first + 1);
+            assert_eq!(s.tabs[first].remote_file().unwrap().path, path);
+            assert_eq!(s.visible_all(), [Some(first), Some(1), None, None]);
+        })
+        .unwrap();
+    }
+    // A late SFTP response cannot bring back a pane closed from the shell.
+    view.update(cx, |s, cx| {
+        s.select(1);
+        click(s, cx, b, false);
+        assert!(s.jobs.operation.is_some());
+        s.close_tab(first);
+    })
+    .unwrap();
+    settle(window, view, cx).await;
+    view.update(cx, |s, cx| {
+        assert_eq!(s.tabs.len(), first, "late read reopened a closed pane");
+        assert_eq!(s.visible_all(), [Some(1), None, None, None]);
+        click(s, cx, a, false);
+    })
+    .unwrap();
+    settle(window, view, cx).await;
+    // Second click before the async read finishes must also create a pane.
+    for path in [b, c] {
+        view.update(cx, |s, cx| {
+            click(s, cx, path, false);
+            click(s, cx, path, true);
+        })
+        .unwrap();
+        settle(window, view, cx).await;
+    }
+    view.update(cx, |s, cx| {
+        assert_eq!(
+            s.visible_all(),
+            [Some(first), Some(first + 1), Some(first + 2), Some(1)]
+        );
+        s.hub_action(hub::Op::Split(true), cx);
+        assert_eq!(s.project_terminal(), Some(1));
+        s.hub_action(hub::Op::Split(false), cx);
+        assert_eq!(s.project_terminal(), Some(1));
+        s.hub_action(hub::Op::Single, cx);
+        assert_eq!(s.visible_all(), [Some(first + 2), Some(1), None, None]);
+        s.detach_pane();
+        assert_eq!(s.visible_all(), [Some(first + 2), Some(1), None, None]);
+        s.hub_action(hub::Op::Split(false), cx);
+        assert_eq!(s.project_terminal(), Some(1));
+        s.adjust_tiles(-8);
+        let ratio = s.split_ratio();
+        click(s, cx, b, true);
+        assert_eq!(
+            s.visible_all(),
+            [Some(first + 2), Some(first + 1), Some(1), None]
+        );
+        s.select(1);
+        s.select_session(0);
+        s.select(first);
+        assert_eq!(
+            s.visible_all(),
+            [Some(first + 2), Some(first), Some(1), None]
+        );
+        assert_eq!(s.split_ratio(), ratio);
+        s.select_session(0);
+        s.select(1);
+        assert_eq!(s.active, 1);
+        assert_eq!(
+            s.visible_all(),
+            [Some(first + 2), Some(first), Some(1), None]
+        );
+        s.select(first + 2);
+        s.act(Action::Split, cx);
+        s.select_session(0);
+        s.close_tab(first + 2);
+        assert_eq!(s.active, 0);
+        s.select_session(1);
+        assert_eq!(s.active, first + 1);
+        assert_eq!(s.tabs[s.active].remote_file().unwrap().path, b);
+        assert_eq!(s.visible_all(), [Some(first + 1), Some(1), None, None]);
+        assert_eq!(s.split_ratio(), ratio);
+        assert!(!s.tab_strip_entries().contains(&1));
+        s.select(1);
+        s.close_tab(first + 1);
+        assert_eq!(s.active, 1);
+        assert_eq!(s.peer_index(), Some(first));
+        s.select_session(first);
+        assert_eq!(s.active, first);
+        assert_eq!(s.tabs[s.active].remote_file().unwrap().path, a);
+        assert_eq!(s.visible_all(), [Some(first), Some(1), None, None]);
+        assert_eq!(s.split_ratio(), ratio);
+        assert!(!s.tab_strip_entries().contains(&1));
+        s.close_tab(first);
+        assert_eq!(s.visible_all(), [Some(1), None, None, None]);
+        assert!(s.tab_strip_entries().contains(&1));
+    })
+    .unwrap();
+    eprintln!(
+        "session lifecycle: cycle_visible_only=true stale_read_ignored=true dock_split_protected=true parked_close=true focus_return=true"
+    );
+    eprintln!(
+        "single pane: single_reuses_tab=true double_before_and_after_read=true inactive_terminal_hidden=true three_tabs=true dock_until_last_close=true ratio_preserved=true"
+    );
+    eprintln!(
+        "session return: last_editor=true same_host_isolated=true split_restored=true empty_full_terminal=true"
+    );
+    eprintln!(
+        "tree panes: single_replaces=true double_splits=true unsaved_preserved=true terminal_tab_hidden=true focus_only=true close_editor_keeps_dock=true close_other_session_keeps_dock=true"
     );
 }
 
@@ -433,7 +762,7 @@ async fn open_targets(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mu
     command(window, view, cx, "ft timer.rs:3:5", |s| s.active == 2).await;
     view.update(cx, |s, _| {
         assert_eq!(s.visible_all(), [Some(s.active), Some(1), None, None]);
-        assert!(!s.stack() && s.other() == Some(1));
+        assert_eq!(s.project_terminal(), Some(1));
         let Content::Code(ed) = &s.tabs[2].content else {
             panic!()
         };
@@ -449,10 +778,7 @@ async fn open_targets(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mu
             panic!()
         };
         assert_eq!(ed.doc.cursor(), (7, 0));
-        // The open mode controls new layouts. Release the existing persistent
-        // group before exercising standalone navigation with the same document.
-        s.single();
-        s.prefs.ft_tab = true;
+        assert_eq!(s.project_terminal(), Some(1));
     })
     .unwrap();
     shortcut(window, view, cx, "j");
@@ -545,20 +871,19 @@ async fn open_targets(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mu
     shortcut(window, view, cx, "j");
     command(window, view, cx, "ft", |s| s.active == 2).await;
     escape(window, view, cx);
-    view.update(cx, |s, _| assert_eq!((s.active, s.other()), (1, None)))
+    view.update(cx, |s, _| assert_eq!((s.active, s.other()), (1, Some(2))))
         .unwrap();
     shortcut(window, view, cx, "j");
     view.update(cx, |s, cx| {
         assert_eq!(s.active, 2);
-        assert_eq!(s.other(), None);
+        assert_eq!(s.project_terminal(), Some(1));
         assert_eq!(s.jobs.file_worker.connections(), 1);
-        s.prefs.ft_tab = false;
         s.act(Action::Close, cx);
         assert_eq!(s.active, 1);
     })
     .unwrap();
     eprintln!(
-        "ft: before_confirm=0 folder=true split_editor_left=true cursor=3:5 reuse=true focus=true tab=true sftp_connections=1"
+        "ft: before_confirm=0 folder=true terminal_pinned=true cursor=3:5 reuse=true focus=true tab=true sftp_connections=1"
     );
 }
 
@@ -845,6 +1170,80 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     settle(window, view, cx).await;
     open_targets(window, view, cx).await;
     revisions::run(window, view, cx, &project).await;
+    fs::write(
+        project.join("drivers/Makefile"),
+        "drivers fixture
+",
+    )
+    .unwrap();
+    fs::write(
+        project.join("include/Makefile"),
+        "include fixture
+",
+    )
+    .unwrap();
+    for parent in ["drivers", "include"] {
+        let expected = format!("./kernel/{parent}/Makefile");
+        view.update(cx, |s, cx| {
+            let rows = s.desk().unwrap().tree_rows().unwrap();
+            let index = rows
+                .iter()
+                .position(|r| r.depth == 0 && r.entry().name == parent)
+                .unwrap();
+            s.open_tree_row(&rows, index, false, true, cx);
+        })
+        .unwrap();
+        let mut loaded = false;
+        for _ in 0..150 {
+            loaded = view
+                .update(cx, |s, _| {
+                    let desk = s.desk().unwrap();
+                    assert_eq!(desk.folder.as_ref().unwrap().path, "./kernel");
+                    desk.tree_rows()
+                        .unwrap()
+                        .iter()
+                        .any(|r| r.depth == 1 && r.path() == expected)
+                })
+                .unwrap();
+            if loaded {
+                break;
+            }
+            Timer::after(Duration::from_millis(20)).await;
+        }
+        assert!(loaded, "tree expansion did not expose {expected}");
+    }
+    draw(window, cx);
+    view.update(cx, |s, cx| {
+        let rows = s.desk().unwrap().tree_rows().unwrap();
+        let index = rows
+            .iter()
+            .position(|r| r.path() == "./kernel/drivers")
+            .unwrap();
+        s.open_tree_row(&rows, index, false, true, cx);
+        let rows = s.desk().unwrap().tree_rows().unwrap();
+        assert!(rows.iter().all(|r| r.path() != "./kernel/drivers/Makefile"));
+        assert!(rows.iter().any(|r| r.path() == "./kernel/include/Makefile"));
+        s.open_tree_row(&rows, index, false, true, cx);
+        assert!(
+            s.desk()
+                .unwrap()
+                .tree_rows()
+                .unwrap()
+                .iter()
+                .any(|r| r.path() == "./kernel/drivers/Makefile")
+        );
+    })
+    .unwrap();
+    eprintln!(
+        "remote tree: both Makefiles identified by full path; collapse and cached re-expand passed"
+    );
+    tree_panes(window, view, cx).await;
+    if env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--inspect-tree")) {
+        draw(window, cx);
+        eprintln!("inspect: tree");
+        Timer::after(Duration::from_secs(12)).await;
+    }
+
     let listing = view
         .update(cx, |s, cx| {
             let f = s
@@ -873,8 +1272,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
             })
         ));
         s.prompt_key("enter", cx);
-        s.act(Action::PairPeer, cx);
-        assert_eq!(s.other(), Some(1));
+        assert_eq!(s.project_terminal(), Some(1));
     })
     .unwrap();
     draw(window, cx);
@@ -992,13 +1390,16 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     shortcut(window, view, cx, "j");
     view.update(cx, |s, cx| {
         assert!(s.active == 2 && s.tabs[2].dirty());
-        s.act(Action::PairPeer, cx);
-        assert!(s.other().is_none());
+        assert_eq!(s.project_terminal(), Some(1));
         s.act(Action::Select(1), cx);
         s.open_directory("fixture".into(), ".".into(), cx);
         s.act(Action::Select(0), cx);
         assert!(s.peer_index().is_none() && s.jobs.operation.is_none());
         s.act(Action::Close, cx);
+        assert_eq!(s.active, 1);
+        assert_eq!(s.project_terminal(), Some(0));
+        assert!(s.tabs[1].dirty());
+        s.select(0);
         assert_eq!(s.peer_index(), Some(1));
         s.act(Action::Close, cx);
         assert!(s.peer_index().is_none());
@@ -1014,7 +1415,12 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         fs::read_to_string(project.join("timer.rs")).unwrap(),
         source
     );
-    for file in ["timer.rs", "README.md"] {
+    for file in [
+        "timer.rs",
+        "README.md",
+        "drivers/Makefile",
+        "include/Makefile",
+    ] {
         fs::remove_file(project.join(file)).unwrap();
     }
     for dir in ["drivers", "include", "scripts", "tools"] {

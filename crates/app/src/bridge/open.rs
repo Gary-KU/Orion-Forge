@@ -367,7 +367,7 @@ impl Workspace {
                     path
                 };
                 let entries = session.project_list(&root, &dir)?;
-                Ok((root, Some(Folder { path: dir, entries })))
+                Ok((root, Some(Folder::new(dir, entries))))
             },
             move |s, result, cx| {
                 if let Err(e) = request.check(s, result.as_ref().ok().map(|(root, _)| root)) {
@@ -398,7 +398,7 @@ impl Workspace {
                 d.scope = Some(follow::Scope::bound(root));
                 d.index.offer_after_open =
                     request.target.kind == OpenKind::File && save_error.is_none();
-                d.folder = folder.map(Rc::new);
+                d.install_folder(folder);
                 if request.for_git() {
                     s.status.clear();
                     s.open_git(false, cx);
@@ -472,12 +472,8 @@ impl Workspace {
         let shell = self.active;
         self.forget_ft_pair();
         self.remember_location();
-        if !self.prefs.ft_tab && index != shell {
-            self.group_with_terminal(shell, index);
-            self.select(index);
-        } else {
-            self.select(index);
-        }
+        self.pin_project_session(shell);
+        self.select(index);
         if let Content::Code(ed) = &mut self.tabs[index].content
             && let Some(line) = target.line
         {
@@ -581,7 +577,7 @@ impl Workspace {
                         Some(root) => session.project_list(&root, &path)?,
                         None => session.list_connected(&dest, &path)?,
                     };
-                    Ok(Folder { path, entries })
+                    Ok(Folder::new(path, entries))
                 },
                 move |s, result| {
                     if !current(s) {
@@ -594,7 +590,7 @@ impl Workspace {
                                     scope.enabled = false;
                                 }
                                 s.status = format!("远程目录   {}", folder.path);
-                                d.folder = Some(Rc::new(folder));
+                                d.install_folder(Some(folder));
                                 s.reveal_section(Section::Remote);
                             }
                         }

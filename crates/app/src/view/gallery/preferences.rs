@@ -294,7 +294,6 @@ impl Workspace {
     ) -> Div {
         let p = self.theme.palette();
         let h = if compact { 44. } else { 52. };
-        let ft_tab = self.prefs.ft_tab;
         let action = |glyph: &'static str, title: &'static str, op, cx: &mut Context<Self>| {
             div()
                 .id(title)
@@ -342,16 +341,10 @@ impl Workspace {
                             self.keys.hint("Ctrl+Shift+E")
                         )),
                 )
-                .child(
-                    row(h)
-                        .child(label("ft 打开方式"))
-                        .child(note(
-                            p,
-                            format!("{} 切换窗格", self.keys.hint("Ctrl+Shift+J")),
-                        ))
-                        .child(self.chip(94, "并排", !ft_tab, Choice::FtTab, cx))
-                        .child(self.chip(95, "标签", ft_tab, Choice::FtTab, cx)),
-                )
+                .child(row(h).child(label("底部 SSH 终端")).child(note(
+                    p,
+                    format!("{} 在代码与终端间切换焦点", self.keys.hint("Ctrl+Shift+J")),
+                )))
                 .child(
                     if let Some((_, enabled)) = &self.appearance.fast_save
                         && let Some(d) = self.desk()

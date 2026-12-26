@@ -254,6 +254,26 @@ impl Workspace {
         location: Option<agent::RemoteLocation>,
         cx: &mut Context<Self>,
     ) {
+        self.read_remote_as(file, location, None, cx);
+    }
+
+    pub(super) fn read_remote_as(
+        &mut self,
+        file: RemoteFile,
+        location: Option<agent::RemoteLocation>,
+        tree_open: Option<Rc<crate::bridge::TreeOpen>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(open) = &tree_open
+            && self
+                .jobs
+                .operation
+                .as_ref()
+                .is_some_and(|ticket| open.ticket.borrow().ptr_eq(&Arc::downgrade(ticket)))
+        {
+            return;
+        }
+        let finish_intent = tree_open.clone();
         let owner = self.remote_owner(&file.host);
         let root = self.project_for(&file);
         let expected = root.clone();
@@ -266,7 +286,16 @@ impl Workspace {
                 None => session.read_text(&target.host, &target.path),
             },
             move |s, result| {
-                if expected.is_some()
+                if finish_intent
+                    .as_ref()
+                    .is_some_and(|open| !open.still_current(s))
+                {
+                    if s.status == "正在读取远程文本…" {
+                        s.status.clear();
+                    }
+                    return;
+                }
+                if (expected.is_some() || finish_intent.is_some())
                     && (s.project_for(&file) != expected
                         || !s.remote_owner(&file.host).is_some_and(|current| {
                             owner.as_ref().is_some_and(|o| current.ptr_eq(o))
@@ -276,22 +305,31 @@ impl Workspace {
                     return;
                 }
                 if let Some(i) = s.tabs.iter().position(|t| t.remote_file() == Some(&file)) {
-                    if s.activate_remote(i, owner) {
+                    if let (Some(open), Some(owner)) = (finish_intent, owner.as_ref()) {
+                        s.show_tree_editor(i, owner.clone(), &open);
+                    } else if s.activate_remote(i, owner) {
                         s.reveal_remote_match(location);
                     }
                     return;
                 }
                 match result.and_then(|text| Tab::from_remote(file, text)) {
                     Ok(tab) => {
-                        s.tabs.push(tab);
-                        s.activate_remote(s.tabs.len() - 1, owner);
-                        s.reveal_remote_match(location);
+                        if let (Some(open), Some(owner)) = (finish_intent, owner.as_ref()) {
+                            s.install_tree_editor(tab, owner.clone(), &open);
+                        } else {
+                            s.tabs.push(tab);
+                            s.activate_remote(s.tabs.len() - 1, owner);
+                            s.reveal_remote_match(location);
+                        }
                     }
                     Err(err) => s.status = err,
                 }
             },
             cx,
         );
+        if let (Some(open), Some(ticket)) = (tree_open, &self.jobs.operation) {
+            *open.ticket.borrow_mut() = Arc::downgrade(ticket);
+        }
     }
 
     pub fn disconnect_files(&mut self, cx: &mut Context<Self>) {

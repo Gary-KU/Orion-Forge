@@ -1,0 +1,375 @@
+use std::sync::Arc;
+
+use super::{
+    RATE,
+    mixer::Ramp,
+    scenes::{Noise, Pole, smooth},
+};
+
+const FADE: usize = RATE / 4;
+const MAX_FRAMES: usize = 12 * 60 * RATE;
+
+#[derive(Debug)]
+pub(crate) struct Track {
+    pub title: String,
+    frames: Box<[[i16; 2]]>,
+    rate: u32,
+}
+
+#[cfg(windows)]
+impl Track {
+    pub fn open(path: &std::path::Path) -> Result<Arc<Self>, String> {
+        use std::{fs::File, io::ErrorKind};
+        use symphonia::core::{
+            audio::SampleBuffer, codecs::DecoderOptions, errors::Error, formats::FormatOptions,
+            io::MediaSourceStream, meta::MetadataOptions, probe::Hint,
+        };
+
+        let error = |e| format!("无法读取音乐文件 · {e}");
+        let file = File::open(path).map_err(|e| error(e.to_string()))?;
+        let meta = file.metadata().map_err(|e| error(e.to_string()))?;
+        if !meta.is_file() || meta.len() > 256 * 1024 * 1024 {
+            return Err("请选择小于 256 MB 的本地音乐文件".into());
+        }
+
+        let mut hint = Hint::new();
+        if let Some(ext) = path.extension().and_then(|x| x.to_str()) {
+            hint.with_extension(ext);
+        }
+        let stream = MediaSourceStream::new(Box::new(file), Default::default());
+        let mut reader = symphonia::default::get_probe()
+            .format(
+                &hint,
+                stream,
+                &FormatOptions {
+                    enable_gapless: true,
+                    ..Default::default()
+                },
+                &MetadataOptions::default(),
+            )
+            .map_err(|e| error(e.to_string()))?
+            .format;
+        let track = reader.default_track().ok_or("文件内没有音轨")?;
+        let id = track.id;
+        let mut decoder = symphonia::default::get_codecs()
+            .make(&track.codec_params, &DecoderOptions::default())
+            .map_err(|e| error(e.to_string()))?;
+
+        let mut frames = Vec::new();
+        let mut rate = 0;
+        loop {
+            let packet = match reader.next_packet() {
+                Ok(packet) => packet,
+                Err(Error::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => break,
+                Err(e) => return Err(error(e.to_string())),
+            };
+            if packet.track_id() != id {
+                continue;
+            }
+            let decoded = decoder.decode(&packet).map_err(|e| error(e.to_string()))?;
+            let spec = *decoded.spec();
+            let channels = spec.channels.count();
+            if !matches!(channels, 1 | 2)
+                || !(8000..=48000).contains(&spec.rate)
+                || (rate != 0 && rate != spec.rate)
+            {
+                return Err("请选择采样率不超过 48 kHz 的单声道或立体声音乐".into());
+            }
+            rate = spec.rate;
+            let max_frames = MAX_FRAMES * rate as usize / RATE;
+            if frames.len() + decoded.frames() > max_frames {
+                return Err("单首音乐最长支持 12 分钟".into());
+            }
+            let mut buffer = SampleBuffer::<i16>::new(decoded.capacity() as u64, spec);
+            buffer.copy_interleaved_ref(decoded);
+            frames.extend(
+                buffer
+                    .samples()
+                    .chunks_exact(channels)
+                    .map(|pair| [pair[0], pair[channels - 1]]),
+            );
+        }
+        if frames.is_empty() {
+            return Err("音轨为空".into());
+        }
+        let title = path
+            .file_stem()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "本地音乐".into());
+        Ok(Arc::new(Self {
+            title,
+            frames: frames.into_boxed_slice(),
+            rate,
+        }))
+    }
+}
+
+#[cfg(any(windows, test))]
+const MINECRAFT: [&str; 10] = [
+    "Wet Hands.mp3",
+    "Dry Hands.mp3",
+    "Minecraft.mp3",
+    "Danny.mp3",
+    "Biome Fest.ogg",
+    "Haunt Muskie.ogg",
+    "Aria Math.ogg",
+    "Blind Spots.ogg",
+    "Dreiton.ogg",
+    "Taswell.ogg",
+];
+
+#[cfg(any(windows, test))]
+pub(crate) const LIBRARY: &str = r"D:\Music";
+
+#[derive(Default)]
+pub(super) struct Playlist {
+    recent: [Option<usize>; 2],
+    random: Option<Noise>,
+}
+
+impl Playlist {
+    pub fn candidates(&mut self) -> Vec<usize> {
+        let mut indices: Vec<_> = (0..MINECRAFT.len())
+            .filter(|i| !self.recent.contains(&Some(*i)))
+            .collect();
+        let random = self.random.get_or_insert_with(|| {
+            let seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos() as u64;
+            Noise::new(seed)
+        });
+        indices.sort_by_cached_key(|_| random.next());
+        if self.recent[0].is_none() {
+            // A quiet first impression, before switching to shuffle.
+            let starter = indices.iter().position(|&i| i == 0).unwrap();
+            indices.swap(0, starter);
+        }
+        indices
+    }
+
+    pub fn started(&mut self, index: usize) {
+        self.recent = [Some(index), self.recent[0]];
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn open_minecraft(candidates: Vec<usize>) -> Result<(usize, Arc<Track>), String> {
+    let root = std::path::Path::new(LIBRARY);
+    for index in candidates {
+        let path = root.join(format!("C418 - {}", MINECRAFT[index]));
+        if let Ok(track) = Track::open(&path) {
+            return Ok((index, track));
+        }
+    }
+    Err(format!("没有可继续播放的曲目 · {LIBRARY}"))
+}
+
+pub(super) enum Command {
+    Play { id: u64, track: Arc<Track> },
+    Stop,
+}
+
+pub(super) struct Playback {
+    id: u64,
+    track: Arc<Track>,
+    position: u64,
+    levels: [f32; 2],
+    gains: [Ramp; 2],
+    random: Noise,
+    rumble: Pole,
+    soften: Pole,
+    stopping: bool,
+}
+
+impl Playback {
+    pub fn new(id: u64, track: Arc<Track>, levels: [u8; 2]) -> Self {
+        Self {
+            id,
+            track,
+            position: 0,
+            levels: Self::linear_levels(levels),
+            gains: [Ramp::default(); 2],
+            random: Noise::new(id.wrapping_mul(0xa076_1d64_78bd_642f)),
+            rumble: Pole::new(100.),
+            soften: Pole::new(3_800.),
+            stopping: false,
+        }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn stop(&mut self) {
+        self.stopping = true;
+    }
+
+    fn linear_levels([music, noise]: [u8; 2]) -> [f32; 2] {
+        [f32::from(music) * 0.0055, f32::from(noise) * 0.0012]
+    }
+
+    pub fn levels(&mut self, levels: [u8; 2]) {
+        self.levels = Self::linear_levels(levels);
+    }
+
+    pub fn needs_audio(&self, paused: bool) -> bool {
+        self.stopping || !paused || self.gains.iter().any(|gain| gain.value > 0.)
+    }
+
+    pub fn sample(&mut self, paused: bool, preview: bool) -> Option<[f32; 2]> {
+        let silent = self.stopping || paused || preview;
+        let [music_gain, noise_gain] = std::array::from_fn(|i| {
+            self.gains[i].set(if silent { 0. } else { self.levels[i] }, FADE);
+            self.gains[i].next()
+        });
+        if music_gain == 0. && noise_gain == 0. {
+            if self.stopping {
+                return None;
+            }
+            if paused || preview {
+                return Some([0.; 2]);
+            }
+        }
+
+        let frame = (self.position / RATE as u64) as usize;
+        let &a = self.track.frames.get(frame)?;
+        let b = self.track.frames.get(frame + 1).copied().unwrap_or([0; 2]);
+        let fraction = (self.position % RATE as u64) as f32 / RATE as f32;
+        let remaining = self.track.frames.len() - frame;
+        let tail = smooth(remaining as f32 / (self.track.rate as f32 * 0.25));
+        self.position += u64::from(self.track.rate);
+        let noise = if noise_gain > 0. {
+            let white = self.random.white();
+            self.soften.run(white - self.rumble.run(white)) * noise_gain
+        } else {
+            0.
+        };
+        Some(std::array::from_fn(|i| {
+            let sample = f32::from(a[i]) + fraction * (f32::from(b[i]) - f32::from(a[i]));
+            (sample * music_gain / 32768. + noise) * tail
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn opens_a_local_mono_wav_and_rejects_a_bad_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local track.wav");
+        let mut wav = b"RIFF".to_vec();
+        wav.extend(44u32.to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(44_100u32.to_le_bytes());
+        wav.extend(88_200u32.to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend(8u32.to_le_bytes());
+        for sample in [400i16, -200, 100, 0] {
+            wav.extend(sample.to_le_bytes());
+        }
+        std::fs::write(&path, wav).unwrap();
+        let track = Track::open(&path).unwrap();
+        assert_eq!(track.title, "local track");
+        assert_eq!(track.rate, 44_100);
+        assert_eq!(
+            track.frames.as_ref(),
+            &[[400, 400], [-200, -200], [100, 100], [0, 0]]
+        );
+        std::fs::write(&path, b"invalid audio").unwrap();
+        assert!(Track::open(&path).is_err());
+    }
+
+    #[test]
+    fn shuffle_avoids_repeating_within_three_tracks() {
+        let mut list = Playlist {
+            random: Some(Noise::new(5)),
+            ..Default::default()
+        };
+        let mut played = Vec::new();
+        for _ in 0..100 {
+            let candidates = list.candidates();
+            assert!(
+                played
+                    .iter()
+                    .rev()
+                    .take(2)
+                    .all(|index| !candidates.contains(index))
+            );
+            let index = candidates[0];
+            list.started(index);
+            played.push(index);
+        }
+        assert_eq!(played[0], 0);
+        assert!(
+            played
+                .windows(3)
+                .all(|s| s[0] != s[1] && s[1] != s[2] && s[0] != s[2])
+        );
+        assert!((0..MINECRAFT.len()).all(|i| played.contains(&i)));
+    }
+
+    #[test]
+    fn a_local_track_resamples_fades_and_ends() {
+        let track = Arc::new(Track {
+            title: "test".into(),
+            frames: vec![[9000, 12000]; 44_100].into_boxed_slice(),
+            rate: 44_100,
+        });
+        let mut play = Playback::new(7, track, [25, 0]);
+        let frames: Vec<_> = std::iter::from_fn(|| play.sample(false, false)).collect();
+        assert_eq!(frames.len(), RATE);
+        assert!(frames[0][0] < 1e-6 && frames[RATE - 1][1] < 1e-6);
+        assert!(frames[RATE / 2][1] > frames[RATE / 2][0]);
+        assert!((frames[RATE / 2][0] - 9000. / 32768. * 0.1375).abs() < 1e-6);
+    }
+
+    #[test]
+    fn white_noise_has_independent_quiet_gain_and_can_be_disabled() {
+        let track = Arc::new(Track {
+            title: "silent fixture".into(),
+            frames: vec![[0; 2]; 3 * RATE].into_boxed_slice(),
+            rate: RATE as u32,
+        });
+        let mut play = Playback::new(7, track, [0, 7]);
+        let energy: f32 = (0..RATE / 2)
+            .map(|_| play.sample(false, false).unwrap()[0].powi(2))
+            .sum();
+        let rms = (energy / (RATE / 2) as f32).sqrt();
+        assert!((0.0015..0.006).contains(&rms), "{rms}");
+        play.levels([0, 0]);
+        for _ in 0..FADE {
+            play.sample(false, false);
+        }
+        assert_eq!(play.sample(false, false), Some([0.; 2]));
+    }
+
+    #[test]
+    fn pause_freezes_after_the_fade_and_stop_finishes() {
+        let track = Arc::new(Track {
+            title: "test".into(),
+            frames: vec![[10000; 2]; 2 * RATE].into_boxed_slice(),
+            rate: RATE as u32,
+        });
+        let mut play = Playback::new(1, track, [25, 12]);
+        for _ in 0..FADE {
+            assert!(play.sample(false, false).is_some());
+        }
+        for _ in 0..FADE {
+            assert!(play.sample(true, false).is_some());
+        }
+        let position = play.position;
+        assert_eq!(play.sample(true, false), Some([0.; 2]));
+        assert_eq!(play.position, position);
+        play.stop();
+        assert!(play.sample(true, false).is_none());
+    }
+}

@@ -93,6 +93,7 @@ impl Workspace {
         let p = self.theme.palette();
         let active = self.active == index;
         let upload = self.upload_drop(index, cx);
+        let can_zoom = self.project_terminal().is_none();
         let saved = &mut self.paint.tab_names.pane_titles[slot];
         let header = match saved {
             Some((i, h)) if *i == index => h,
@@ -162,27 +163,29 @@ impl Workspace {
                         .map(|detail| div().flex_none().text_color(rgb(p.secondary)).child(detail)),
                 )
             })
-            .child(
-                div()
-                    .id("pane-zoom")
-                    .w(px(32.))
-                    .h_full()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(rgb(p.hover)))
-                    .child(icon(
-                        zoom_glyph,
-                        crate::icons::IconSize::Control,
-                        p.secondary,
-                    ))
-                    .on_click(cx.listener(move |s, _: &ClickEvent, w, cx| {
-                        cx.stop_propagation();
-                        s.focus_caption(index, true, w, cx);
-                    })),
-            )
+            .when(can_zoom, |d| {
+                d.child(
+                    div()
+                        .id("pane-zoom")
+                        .w(px(32.))
+                        .h_full()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(move |d| d.bg(rgb(p.hover)))
+                        .child(icon(
+                            zoom_glyph,
+                            crate::icons::IconSize::Control,
+                            p.secondary,
+                        ))
+                        .on_click(cx.listener(move |s, _: &ClickEvent, w, cx| {
+                            cx.stop_propagation();
+                            s.focus_caption(index, true, w, cx);
+                        })),
+                )
+            })
             .when(grouped && bounds.size.width >= px(195.), |d| {
                 d.child(
                     div()

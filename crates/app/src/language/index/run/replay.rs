@@ -166,7 +166,90 @@ impl Workspace {
             self.tabs[active] = tab;
         }
         self.navigation = nav;
+        self.smoke_quick_module_index(cx);
         self.smoke_deferred_offers(cx);
+    }
+
+    fn smoke_quick_module_index(&mut self, cx: &mut Context<Self>) {
+        let editor = self.active;
+        let shell = self.desk_index().unwrap();
+        let owner = self.tabs[shell].desk().unwrap().owner();
+        let root = self.tabs[shell]
+            .desk()
+            .unwrap()
+            .bound_project()
+            .unwrap()
+            .clone();
+        let file = self.tabs[editor].remote_file().unwrap().path.clone();
+        let path = physical_file(&root, &file).unwrap();
+        let module = compdb::detect_module_dir(root.physical(), &path).unwrap();
+        assert!(!module.is_empty());
+        let symbol = self.current_symbol().expect("fixture cursor on a symbol");
+        self.tabs[shell].desk_mut().unwrap().index.catalog = None;
+
+        self.set_jump_hint(
+            IndexError::new(
+                ErrorCode::DatabaseMissing,
+                "fixture missing compile_commands.json",
+            ),
+            Some(symbol.clone()),
+            true,
+        );
+        assert_eq!(
+            self.interaction.jump_hint.take().unwrap().ctags_module,
+            Some(module.clone())
+        );
+        self.quick_ctags_module(module.clone());
+        let Some(Prompt {
+            mode: Mode::Index(req),
+            value,
+        }) = self.prompt.take()
+        else {
+            panic!("quick Ctags should offer build with an empty tool catalog");
+        };
+        assert!(matches!(req.op, Op::Build) && req.editable());
+        assert_eq!(value, module);
+        assert!(!self.tabs[shell].desk().unwrap().index.authorized(&owner));
+        assert_eq!(req.binding.retry_definition.as_ref(), Some(&symbol));
+        // Replay only a success reply. An ungranted lookup must still ask.
+        self.finish_index(
+            req.binding,
+            Ok(Output::Indexed(value, "fixture indexed".into())),
+            false,
+            false,
+            cx,
+        );
+        let Some(Prompt {
+            mode: Mode::Index(req),
+            ..
+        }) = self.prompt.take()
+        else {
+            panic!("successful quick index should retry the original definition");
+        };
+        assert!(matches!(req.op, Op::Definition) && !req.authorized);
+        assert_eq!(req.symbol, symbol);
+
+        self.quick_ctags_module(module);
+        let Some(Prompt {
+            mode: Mode::Index(req),
+            value,
+        }) = self.prompt.take()
+        else {
+            panic!("second fixture build confirmation");
+        };
+        self.select(shell);
+        self.finish_index(
+            req.binding,
+            Ok(Output::Indexed(value, "fixture indexed".into())),
+            false,
+            false,
+            cx,
+        );
+        assert!(self.prompt.is_none() && self.jobs.operation.is_none());
+        self.select(editor);
+        eprintln!(
+            "quick ctags: no_probe_required=true module_prefilled=true retry_requires_grant=true focus_change_safe=true"
+        );
     }
 
     // Exercise the extracted kits without any server or install request. A

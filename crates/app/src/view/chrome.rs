@@ -54,19 +54,12 @@ impl Workspace {
     }
 }
 
-fn tab_swatch(tab: &Tab, label: &str, p: theme::Palette) -> u32 {
+fn tab_swatch(tab: &Tab, captions: &Captions, p: theme::Palette) -> u32 {
+    if let Some(slot) = labels::remote_host(tab).and_then(|host| captions.host_colors.get(host)) {
+        return p.host_swatch(*slot);
+    }
     match &tab.content {
         Content::Shell(sh) if sh.term.serial_log().is_some() => p.warn,
-        Content::Shell(sh) if sh.desk.is_some() => {
-            let key = label
-                .split([':', '-', ' ', '/'])
-                .find(|part| !part.is_empty())
-                .unwrap_or(label);
-            let hash = key.bytes().fold(2166136261u32, |h, b| {
-                (h ^ u32::from(b)).wrapping_mul(16777619)
-            });
-            p.host_swatch(hash)
-        }
         Content::Shell(_) => p.info,
         Content::Code(_) => p.accent,
         Content::Graph(_) => p.secondary,
@@ -256,13 +249,6 @@ impl Workspace {
                     "code"
                 } else {
                     "terminal"
-                }
-            }
-            Action::PairPeer => {
-                if self.peer_index() == self.other() {
-                    "merge"
-                } else {
-                    "split"
                 }
             }
             Action::Switch => "copy",

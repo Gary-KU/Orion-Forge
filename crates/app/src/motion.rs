@@ -7,6 +7,14 @@ use details::Details;
 use gpui::{ScrollWheelEvent, Window, px};
 use std::{ops::Range, time::Instant};
 
+/// Shared ease-out for settings, menus, and the connection sheet.
+/// Resolve from elapsed time so missed frames never extend an entrance.
+pub(crate) fn entrance(seconds: f32, rich: bool) -> f32 {
+    let duration = if rich { 0.20 } else { 0.16 };
+    let t = (seconds / duration).clamp(0., 1.);
+    1. - (1. - t).powi(3) * (1. + 0.8 * t)
+}
+
 pub(crate) const SESSION_HEADER: f32 = 42.;
 pub(crate) const SESSION_ROW: f32 = 32.;
 pub(crate) const GROUP_HEADER: f32 = 41.;
@@ -170,6 +178,8 @@ impl Strip {
 #[derive(Default)]
 pub(crate) struct Motion {
     details: Details,
+    session_start: Option<Instant>,
+    pub(crate) session_progress: f32,
     paints: Option<u64>,
     previous: Option<Instant>,
     last_view: Option<(usize, usize, Section, Strip)>,
@@ -396,6 +406,25 @@ impl Workspace {
     pub(crate) fn slide_frame(&mut self, room: f32, window: &Window) -> (f32, bool) {
         let count = self.tabs.len();
         let now = Instant::now();
+        let session = self.session_open();
+        let motion = &mut self.paint.motion;
+        if session {
+            let start = *motion.session_start.get_or_insert(now);
+            motion.session_progress =
+                if self.prefs.reduce_motion || !self.interaction.marked.is_empty() {
+                    1.
+                } else {
+                    entrance(
+                        now.duration_since(start).as_secs_f32(),
+                        self.prefs.rich_motion,
+                    )
+                };
+            if motion.session_progress < 1. {
+                window.request_animation_frame();
+            }
+        } else {
+            motion.session_start = None;
+        }
         if let Some(counter) = &mut self.paint.motion.paints {
             *counter += 1;
         }
@@ -441,8 +470,10 @@ impl Workspace {
             self.paint.motion.activity.limit_lag(0.);
         }
         let groups = &self.paint.tab_names.groups;
-        let mut strip = Strip::new(room, groups.count(count));
-        strip.slot = Some(groups.slot(self.active));
+        let entries = self.tab_strip_entries();
+        let mut strip = Strip::new(room, entries.len());
+        let active = groups.slot(self.tab_strip_active());
+        strip.slot = entries.iter().position(|&i| groups.slot(i) == active);
         let animate = self
             .paint
             .motion
@@ -804,6 +835,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn entrance_is_bounded_and_stops_requesting_frames() {
+        for rich in [false, true] {
+            let mut prev = 0.;
+            for ms in 0..=240 {
+                let p = super::entrance(ms as f32 / 1000., rich);
+                assert!(p >= prev && p <= 1.);
+                prev = p;
+            }
+            assert_eq!(prev, 1.);
+        }
+    }
     #[test]
     fn rapid_reversal_and_idle_do_not_leave_a_frame_loop() {
         let mut m = Motion::default();

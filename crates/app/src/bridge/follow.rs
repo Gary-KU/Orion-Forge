@@ -168,9 +168,12 @@ impl Workspace {
                 s.file_request(
                     Request::Read,
                     "正在同步目录…",
-                    move |channel| match root {
-                        Some(root) => channel.project_list(&root, &target),
-                        None => channel.list_connected(&host, &target),
+                    move |channel| {
+                        let entries = match root {
+                            Some(root) => channel.project_list(&root, &target)?,
+                            None => channel.list_connected(&host, &target)?,
+                        };
+                        Ok(Folder::new(target, entries))
                     },
                     move |s, result| {
                         s.status.clear();
@@ -184,7 +187,7 @@ impl Workspace {
                             return;
                         }
                         match result {
-                            Ok(entries) => d.folder = Some(Rc::new(Folder { path, entries })),
+                            Ok(folder) => d.install_folder(Some(folder)),
                             Err(e) => {
                                 if let Some(scope) = d.scope.as_mut() {
                                     scope.enabled = false;

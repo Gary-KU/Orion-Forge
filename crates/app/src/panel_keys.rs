@@ -381,6 +381,20 @@ impl Workspace {
                     _ => {}
                 }
             }
+            if self.panels.section == Section::Remote
+                && let Some(rows) = self.desk().and_then(|d| d.tree_rows())
+                && let Some(row) = rows.get(i)
+            {
+                match key {
+                    "left" if row.expanded => activate = true,
+                    "left" => next = (0..i).rev().find(|&j| rows[j].depth < row.depth),
+                    "right" if row.entry().is_dir && !row.expanded => activate = true,
+                    "right" if rows.get(i + 1).is_some_and(|child| child.depth > row.depth) => {
+                        next = Some(i + 1);
+                    }
+                    _ => {}
+                }
+            }
             if let Some(j) = next {
                 k.index.set(j);
                 handle.scroll_to_item(j, ScrollStrategy::Center);

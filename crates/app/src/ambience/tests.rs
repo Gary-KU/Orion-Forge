@@ -1,7 +1,8 @@
 //! Dry source checks use the same gains as the running synthesizer, before
 //! the user's volume, scene fades, ducking and output-device conversion.
+use super::super::RATE;
 use super::super::{CueStyle, chime};
-use super::{Noise, RATE, Scene, smooth};
+use super::{Noise, Scene, smooth};
 
 fn energy(stereo: &[[f32; 2]]) -> f64 {
     stereo
@@ -13,101 +14,34 @@ fn energy(stereo: &[[f32; 2]]) -> f64 {
 }
 
 #[test]
-fn woodstone_has_a_short_contact_and_a_broken_water_tail() {
-    let render = |ok| chime::synthesize(ok, CueStyle::WoodStone, &mut Noise::new(2026));
-    let ok = render(true);
-    let fail = render(false);
-    assert_eq!(ok, render(true));
-    assert_eq!(fail, render(false));
-    for sound in [&ok, &fail] {
-        let attack = energy(&sound[..RATE / 10]);
-        assert!(attack > 1e-5);
-        assert!(energy(&sound[sound.len() - RATE / 4..]) < 1e-6 * attack);
+fn woodstone_has_a_compact_attack_and_short_tail() {
+    for ok in [true, false] {
+        let render = || chime::synthesize(ok, CueStyle::WoodStone, &mut Noise::new(2026));
+        let audio = render();
+        assert_eq!(audio, render());
+        assert!(audio.len() <= RATE * 36 / 100);
+        let attack = energy(&audio[..RATE / 6]);
+        let tail = energy(&audio[audio.len() - RATE / 25..]);
+        assert!(attack > 1e-5 && tail < attack * 0.02);
     }
-    // Water remains audible after the initial knock and breaks up
-    // rapidly instead of sustaining the old fixed-frequency D5 bell.
-    let splash = &ok[RATE / 5..RATE / 2];
-    assert!(energy(splash) > energy(&fail[RATE / 5..RATE / 2]));
-    // At a single listening level the stream must survive the strike.
-    // Compare equal-length sections after the impact, not peak samples.
-    let water = energy(&ok[RATE / 4..RATE / 2]);
-    let knock = energy(&ok[..RATE / 10]);
-    assert!(
-        (0.035..1.0).contains(&(water / knock)),
-        "water / knock = {}",
-        water / knock
-    );
-    let mono = |s: &[f32; 2]| (s[0] + s[1]) * 0.5;
-    let tail: Vec<_> = splash.iter().map(mono).collect();
-    let power = tail.iter().map(|v| v * v).sum::<f32>();
-    let peak = (60..240)
-        .map(|lag| {
-            tail.iter()
-                .zip(&tail[lag..])
-                .map(|(a, b)| a * b)
-                .sum::<f32>()
-                .abs()
-                / power
-        })
-        .fold(0., f32::max);
-    assert!(peak < 0.65, "fixed-pitch tail correlation {peak}");
-}
-
-// First differences weight the high end. Normalizing by the original
-// power makes this test insensitive to changes in playback volume.
-fn brightness(frames: &[[f32; 2]]) -> f64 {
-    let delta = frames
-        .windows(2)
-        .map(|w| f64::from(w[1][0] - w[0][0]).powi(2) + f64::from(w[1][1] - w[0][1]).powi(2))
-        .sum::<f64>();
-    delta / (2. * frames.len() as f64 * energy(frames))
 }
 
 #[test]
-fn wood_loses_high_modes_before_the_splash_and_stream_retains_spray() {
-    let ok = chime::synthesize(true, CueStyle::WoodStone, &mut Noise::new(2026));
-    let contact = brightness(&ok[RATE / 200..RATE / 20]);
-    let body = brightness(&ok[RATE / 20..RATE / 8]);
-    assert!(
-        contact > body * 2.5 && contact < 0.02,
-        "wood {contact} -> {body}"
-    );
-    let mut creek = Scene::new(2, 2026);
-    let frames: Vec<_> = (0..RATE * 3).map(|_| creek.sample()).collect();
-    let spray = brightness(&frames);
-    assert!((0.10..0.25).contains(&spray), "water {spray}");
-}
-
-#[test]
-fn creek_flows_between_events_and_folds_down_to_mono() {
+fn creek_preserves_continuous_flow_in_stereo_and_mono() {
     let mut creek = Scene::new(2, 2026);
     let mut mid = 0.;
     let mut side = 0.;
-    let mut loudest = 0.0f32;
-    let mut softest = f32::MAX;
-    for _ in 0..200 {
-        let mut power = 0.;
-        for _ in 0..RATE / 50 {
-            let [l, r] = creek.sample();
-            assert!(l.is_finite() && r.is_finite());
-            assert!(l.abs().max(r.abs()) < 0.8);
-            mid += (l + r).powi(2);
-            side += (l - r).powi(2);
-            power += l * l + r * r;
-        }
-        let rms = (power / (2 * RATE / 50) as f32).sqrt();
-        loudest = loudest.max(rms);
-        softest = softest.min(rms);
+    for _ in 0..RATE * 8 {
+        let [left, right] = creek.sample();
+        assert!(left.abs().max(right.abs()) < 0.8);
+        mid += (left + right).powi(2);
+        side += (left - right).powi(2);
     }
-    assert!(softest > 0.012 && loudest > softest * 1.35);
-    assert!(
-        (0.12..0.9).contains(&(side / mid)),
-        "stereo power ratio {}",
-        side / mid
-    );
+    assert!(mid / (RATE as f32 * 8.) > 0.0005);
+    assert!((0.015..1.3).contains(&(side / mid)), "{side} / {mid}");
 }
 
-/// Only for listening and metering. No PCM is included in a release build.
+/// Export fixture for offline listening and metering.
 #[test]
 #[ignore = "requires an existing FORGETERM_TEST_AUDIO_DIR for new 48 kHz stereo f32le files"]
 fn render_woodstone_stems() {

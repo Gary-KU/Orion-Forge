@@ -7,6 +7,14 @@ use unicode_width::UnicodeWidthStr;
 
 type Identity<'a> = (&'a str, &'a str, &'a str);
 
+pub(super) fn remote_host(tab: &Tab) -> Option<&str> {
+    match &tab.content {
+        Content::Shell(shell) => shell.desk.as_ref().map(|desk| desk.host.as_str()),
+        Content::Code(editor) => editor.origin.remote().map(|file| file.host.as_str()),
+        Content::Graph(_) => None,
+    }
+}
+
 /// Borrow the cache key, including the complete path even for equal file names.
 pub(super) fn identity(tab: &Tab) -> (&str, &str, &str) {
     let title = tab.name.as_str();

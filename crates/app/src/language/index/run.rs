@@ -249,7 +249,7 @@ impl Workspace {
             .tabs
             .get(self.active)
             .and_then(Tab::remote_file)
-            .map(|f| f.path.clone());
+            .and_then(|f| physical_file(&project, &f.path));
         let search_root = compdb::detect_kernel_dir(&auth_root, active_file.as_deref())
             .unwrap_or_else(|| auth_root.clone());
         let prefix = search_root
@@ -270,6 +270,7 @@ impl Workspace {
             host: host.clone(),
             root: Some(project),
             origin: None,
+            retry_definition: None,
         };
         let ticket = self.ticket(&format!("无代理搜索「{symbol}」定义中…   Esc 取消"));
         let guard = ticket.clone();
@@ -357,16 +358,20 @@ impl Workspace {
         };
         let host = desk.host.clone();
         let owner = desk.owner();
-        let Some(root) = desk.bound_project().map(|p| p.physical().to_owned()) else {
-            self.index_status("请先在原 SSH 标签按 Ctrl+Shift+E 确认项目目录".into(), true);
+        let Some(root) = desk.bound_project() else {
+            self.index_status(
+                "请先在关联的 SSH 终端按 Ctrl+Shift+E 确认项目目录".into(),
+                true,
+            );
             return;
         };
         let active_file = self
             .tabs
             .get(self.active)
             .and_then(Tab::remote_file)
-            .map(|f| f.path.clone());
-        let Some(kernel_dir) = compdb::detect_kernel_dir(&root, active_file.as_deref()) else {
+            .and_then(|file| physical_file(root, &file.path));
+        let Some(kernel_dir) = compdb::detect_kernel_dir(root.physical(), active_file.as_deref())
+        else {
             cx.write_to_clipboard(ClipboardItem::new_string(KERNEL_COMPDB_CMD.into()));
             self.index_status(
                 "未从当前文件识别出内核目录（如 kernel-5.10）；已复制自动命令供手动在内核根目录执行"
@@ -442,31 +447,37 @@ impl Workspace {
         .detach();
     }
 
-    /// Open the Ctags module-build confirmation prefilled with `module`, or
-    /// open Remote Dev Tools if Ctags is not yet deployed.
-    pub(crate) fn quick_ctags_module(&mut self, module: String, cx: &mut Context<Self>) {
-        let ctags_ready = self
-            .tool_desk_index()
-            .and_then(|i| self.tabs[i].desk())
-            .and_then(|d| d.index.catalog.as_ref())
-            .is_some_and(|c| c.report.get(Tool::Ctags).found.is_ok());
-        if !ctags_ready {
-            self.open_dev_tools(cx);
-            self.index_status(
-                format!("请先在「语言工具与索引」部署 Ctags，然后即可一键索引 {module}"),
-                false,
-            );
+    /// Confirm a build against the current project. A missing cached probe
+    /// says nothing about whether the remote agent can resolve Ctags.
+    pub(crate) fn quick_ctags_module(&mut self, module: String) {
+        let mut prompt = match self.index_prompt(Op::Build) {
+            Ok(prompt) => prompt,
+            Err(error) => {
+                self.index_status(error.into(), true);
+                return;
+            }
+        };
+        let symbol = self.current_symbol();
+        let (Mode::Index(req), Some(Content::Code(editor))) = (
+            &mut prompt.mode,
+            self.tabs.get(self.active).map(|tab| &tab.content),
+        ) else {
+            return;
+        };
+        let current_module = req.binding.root.as_ref().and_then(|root| {
+            let file = editor.origin.remote()?;
+            let path = physical_file(root, &file.path)?;
+            compdb::detect_module_dir(root.physical(), &path)
+        });
+        if current_module.as_deref() != Some(&module) {
+            self.index_status("当前文件或模块已变化，请重新查找定义".into(), true);
             return;
         }
-        if let Some(i) = self.tool_desk_index()
-            && let Some(d) = self.tabs[i].desk_mut()
-        {
-            d.index.record_module(&module);
-        }
-        self.ask_index(Op::Build, cx);
-        if let Some(prompt) = self.prompt.as_mut() {
-            prompt.value = module;
-        }
+
+        req.binding.origin = Some(Place::at(editor));
+        req.binding.retry_definition = symbol;
+        prompt.value = module;
+        self.prompt = Some(prompt);
     }
 
     /// A welcome preference can only bring up the existing, owner-bound
@@ -777,7 +788,7 @@ impl Workspace {
             Err(e) => {
                 if visible {
                     self.index_status(e.message.clone(), true);
-                    if definition {
+                    if definition || (key.retry_definition.is_some() && follow_up) {
                         self.set_jump_hint(e, self.current_symbol(), true);
                     }
                 }
@@ -867,6 +878,15 @@ impl Workspace {
                 state.record_module(&module);
                 state.module = module;
                 state.source = Some(Provider::Ctags);
+                if follow_up
+                    && self.prompt.is_none()
+                    && let Some(symbol) = &key.retry_definition
+                    && self.current_symbol().as_ref() == Some(symbol)
+                {
+                    self.index_status(summary, false);
+                    self.ask_index(Op::Definition, cx);
+                    return;
+                }
                 summary
             }
             Ok(Output::Rename(plan)) => {

@@ -1,40 +1,47 @@
 use super::*;
 use crate::{
-    ambience::{CueStyle, Focus, NAMES},
+    ambience::{CueStyle, Focus, FocusSource, NAMES},
     appearance::Sound,
 };
 use preferences::{heading, label, row};
 
 impl Workspace {
     fn volume_control(&self, which: Option<usize>, volume: u8, cx: &mut Context<Self>) -> Div {
+        self.sound_steps(
+            740 + which.unwrap_or(5) * 2,
+            volume,
+            |delta| Sound::Volume(which, delta * 5),
+            cx,
+        )
+    }
+
+    fn sound_steps(
+        &self,
+        id: usize,
+        volume: u8,
+        change: impl Fn(i8) -> Sound,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = self.theme.palette();
-        let id = 740 + which.unwrap_or(5) * 2;
         div()
             .flex()
             .items_center()
             .flex_none()
-            .child(self.chip(id, "−", false, Choice::Sound(Sound::Volume(which, -5)), cx))
+            .child(self.chip(id, "−", false, Choice::Sound(change(-1)), cx))
             .child(
                 div()
-                    .w(px(45.))
+                    .w(px(42.))
                     .text_center()
                     .text_size(px(12.))
                     .text_color(rgb(p.secondary))
                     .child(format!("{volume}%")),
             )
-            .child(self.chip(
-                id + 1,
-                "+",
-                false,
-                Choice::Sound(Sound::Volume(which, 5)),
-                cx,
-            ))
+            .child(self.chip(id + 1, "+", false, Choice::Sound(change(1)), cx))
     }
 
     pub(super) fn sound_card(&self, card: Card, compact: bool, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
-        let a = &self.appearance;
-        let sound = a.audio;
+        let sound = self.appearance.audio;
         let h = if compact { 37. } else { 42. };
         if card == Card::Master {
             return group(p).child(
@@ -93,18 +100,20 @@ impl Workspace {
                         )),
                 );
             }
-            notifications = notifications.child(self.setting_toggle(
-                h,
-                "保存设置时提示",
-                "播放所选音色",
-                a.backdrop.chime,
-                Choice::Chime,
-                cx,
-            ));
             return notifications;
         }
         if card == Card::Beds {
-            let mut beds = group(p).child(heading("环境音"));
+            if self.audio.focus_active() {
+                return group(p).child(
+                    row(h).child(label("自然音效")).child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.secondary))
+                            .child("本轮结束后可调整"),
+                    ),
+                );
+            }
+            let mut beds = group(p).child(heading("自然音效"));
             for (i, name) in NAMES.into_iter().enumerate() {
                 let solo = self.audio.preview == Some(i);
                 beds = beds.child(
@@ -137,43 +146,400 @@ impl Workspace {
             return beds;
         }
         debug_assert_eq!(card, Card::Timer);
-        let focused = a.focus_change.unwrap_or(self.audio.focus != Focus::Off);
-        let command = if !focused {
-            "开始专注"
-        } else if self.audio.focus == Focus::Finished {
-            "恢复声景"
+        self.timer_card(cx)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn music_card(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+        let p = self.theme.palette();
+        let h = if compact { 37. } else { 42. };
+        if self.audio.focus_active() {
+            return group(p).child(
+                row(h).child(label("Minecraft 音效")).child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.secondary))
+                        .child("本轮结束后可调整"),
+                ),
+            );
+        }
+        let playing = self.audio.music_playing.is_some();
+        let title = self.audio.music_title.as_deref().unwrap_or(if playing {
+            "正在读取曲目…"
         } else {
-            "结束专注"
+            crate::ambience::music::LIBRARY
+        });
+        let mut card = group(p).child(heading("Minecraft 音效")).child(
+            row(h)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(p.secondary))
+                        .child(title.to_owned()),
+                )
+                .child(self.chip(
+                    793,
+                    if playing { "停止" } else { "随机播放" },
+                    playing,
+                    Choice::Sound(Sound::ToggleMusic),
+                    cx,
+                )),
+        );
+        for (name, volume, noise, id) in self.music_levels() {
+            card = card.child(row(h).child(label(name)).child(self.sound_steps(
+                id,
+                volume,
+                |delta| Sound::MusicVolume(noise, delta),
+                cx,
+            )));
+        }
+        card
+    }
+
+    #[cfg(windows)]
+    fn music_levels(&self) -> [(&'static str, u8, bool, usize); 2] {
+        let [music, noise] = self.appearance.audio.music_levels();
+        [
+            ("音乐音量", music, false, 791),
+            ("白噪声音量", noise, true, 794),
+        ]
+    }
+
+    #[cfg(windows)]
+    fn focus_music_levels(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.theme.palette();
+        let mut levels = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .px(px(12.))
+            .pb(px(10.));
+        for (name, volume, noise, id) in self.music_levels() {
+            levels = levels.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.secondary))
+                            .child(name),
+                    )
+                    .child(self.sound_steps(
+                        id,
+                        volume,
+                        |delta| Sound::MusicVolume(noise, delta),
+                        cx,
+                    )),
+            );
+        }
+        levels
+    }
+
+    fn timer_card(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.theme.palette();
+        let settings = &self.appearance;
+        let audio = settings.audio;
+        let phase = self.audio.focus;
+        let running = matches!(phase, Focus::Running | Focus::Break);
+        let paused = self.audio.paused();
+        let (left, fraction, rest) = self.audio.dial(audio);
+        let time = format!("{:02}:{:02}", left / 60, left % 60);
+        let (title, detail) = match phase {
+            Focus::Off => ("番茄钟", "到点停止播放并提醒".to_owned()),
+            Focus::Running => (
+                if paused {
+                    "专注已暂停"
+                } else {
+                    "专注中"
+                },
+                format!(
+                    "{}  ·  随后休息 {rest} 分钟",
+                    self.focus_source_label(audio.focus_scene)
+                ),
+            ),
+            Focus::Break => (
+                if paused {
+                    "休息已暂停"
+                } else {
+                    "休息中"
+                },
+                "起来走走，放松一下".to_owned(),
+            ),
+            Focus::Finished => ("本轮完成", "准备好后再开始下一轮".to_owned()),
         };
-        group(p)
+        let (action, op) = if running {
+            (if paused { "继续" } else { "暂停" }, Sound::Pause)
+        } else {
+            (
+                if phase == Focus::Off {
+                    "开始专注"
+                } else {
+                    "再来一轮"
+                },
+                Sound::Focus,
+            )
+        };
+        let color = if paused {
+            p.secondary
+        } else if phase == Focus::Break {
+            p.ok
+        } else {
+            p.accent
+        };
+        let ink = if crate::theme::ratio(p.primary, color) > crate::theme::ratio(p.canvas, color) {
+            p.primary
+        } else {
+            p.canvas
+        };
+        let primary = div()
+            .id(("setting", 732usize))
+            .h(px(32.))
+            .min_w(px(68.))
+            .px(px(14.))
+            .rounded(px(R_MD))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(rgb(ink))
+            .bg(rgb(color))
+            .cursor_pointer()
+            .font_weight(FontWeight::SEMIBOLD)
+            .hover(|d| d.opacity(0.88))
+            .active(|d| d.opacity(0.7))
+            .child(action)
+            .setting_click(self, cx, move |s, cx| s.style_choice(Choice::Sound(op), cx));
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(primary)
+            .when(phase == Focus::Break, |d| {
+                d.child(self.chip(734, "跳过", false, Choice::Sound(Sound::Focus), cx))
+            })
+            .when(phase != Focus::Off, |d| {
+                d.child(self.chip(
+                    733,
+                    if phase == Focus::Finished {
+                        "完成"
+                    } else {
+                        "结束"
+                    },
+                    false,
+                    Choice::Sound(Sound::Stop),
+                    cx,
+                ))
+            });
+        let info = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
             .child(
-                row(h)
-                    .child(label("专注计时").font_weight(FontWeight::MEDIUM))
-                    .child(self.chip(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(16.))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_color(rgb(p.secondary))
+                    .text_size(px(12.))
+                    .child(detail),
+            )
+            .child(div().mt(px(6.)).child(actions.when(
+                !running && (audio.minutes, audio.break_minutes) != (25, 5),
+                |d| {
+                    d.child(self.chip(
                         730,
-                        "25 分钟",
-                        sound.minutes == 25,
+                        "恢复默认",
+                        false,
                         Choice::Sound(Sound::Minutes(25)),
                         cx,
                     ))
-                    .child(self.chip(
-                        731,
-                        "50 分钟",
-                        sound.minutes == 50,
-                        Choice::Sound(Sound::Minutes(50)),
-                        cx,
-                    ))
-                    .child(self.chip(732, command, focused, Choice::Sound(Sound::Focus), cx)),
-            )
-            .child(
-                row(32.)
-                    .text_size(px(12.))
-                    .text_color(rgb(p.secondary))
-                    .child(if self.audio.focus == Focus::Finished {
-                        "计时结束，声景已暂停"
-                    } else {
-                        "最后 5 秒淡出，结束时播放鸟鸣"
-                    }),
-            )
+                },
+            )));
+        let card = group(p).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(22.))
+                .px(px(20.))
+                .py(px(16.))
+                .child(dial(time, fraction, color, p))
+                .child(info),
+        );
+        if phase == Focus::Running {
+            let card = card.child(self.focus_scenes(cx));
+            #[cfg(windows)]
+            if audio.focus_scene == Some(FocusSource::Minecraft) {
+                return card.child(self.focus_music_levels(cx));
+            }
+            return card;
+        }
+        if running {
+            return card;
+        }
+        let mut fields = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(12.))
+            .pb(px(12.));
+        for (rest, name, value, base) in [
+            (false, "专注", audio.minutes, 760),
+            (true, "休息", audio.break_minutes, 764),
+        ] {
+            let selected = settings.duration_picker == Some(rest);
+            let field = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .rounded(px(R_MD))
+                .bg(rgb(p.canvas))
+                .pl(px(10.))
+                .pr(px(4.))
+                .py(px(4.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(rgb(p.secondary))
+                        .child(name),
+                )
+                .child(self.chip(base, "−", false, Choice::Sound(Sound::Adjust(rest, -1)), cx))
+                .child(self.chip(
+                    base + 1,
+                    &format!("{value} 分钟 ▾"),
+                    selected,
+                    Choice::Sound(Sound::PickDuration(rest)),
+                    cx,
+                ))
+                .child(self.chip(
+                    base + 2,
+                    "+",
+                    false,
+                    Choice::Sound(Sound::Adjust(rest, 1)),
+                    cx,
+                ));
+            fields = fields.child(field);
+        }
+        let mut card = card.child(fields);
+        if let Some(rest) = settings.duration_picker {
+            let (value, options) = if rest {
+                (audio.break_minutes, [1, 3, 5, 10, 15, 20, 30, 60])
+            } else {
+                (audio.minutes, [10, 15, 25, 30, 45, 50, 60, 90])
+            };
+            let mut choices = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.))
+                .px(px(12.))
+                .pb(px(12.));
+            for (i, n) in options.into_iter().enumerate() {
+                choices = choices.child(self.chip(
+                    770 + i,
+                    &n.to_string(),
+                    value == n,
+                    Choice::Sound(Sound::SetDuration(rest, n)),
+                    cx,
+                ));
+            }
+            card = card.child(choices);
+        }
+        card.child(self.focus_scenes(cx))
     }
+
+    fn focus_source_label(&self, source: Option<FocusSource>) -> &str {
+        #[cfg(windows)]
+        if source == Some(FocusSource::Minecraft)
+            && let Some(title) = self.audio.music_title.as_deref()
+        {
+            return title;
+        }
+        source.map_or("无伴音", FocusSource::label)
+    }
+
+    fn focus_scenes(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.theme.palette();
+        let audio = self.appearance.audio;
+        let mut sounds = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(2.))
+            .px(px(12.))
+            .pb(px(12.))
+            .child(
+                div()
+                    .text_color(rgb(p.secondary))
+                    .text_size(px(12.))
+                    .mr(px(6.))
+                    .child("专注伴音"),
+            );
+        let sources = std::iter::once(None)
+            .chain((0..NAMES.len()).map(|i| Some(FocusSource::Nature(i))))
+            .chain(cfg!(windows).then_some(Some(FocusSource::Minecraft)));
+        for (id, scene) in sources.enumerate() {
+            let name = scene.map_or("无", FocusSource::label);
+            sounds = sounds.child(self.chip(
+                780 + id,
+                name,
+                audio.focus_scene == scene,
+                Choice::Sound(Sound::FocusScene(scene)),
+                cx,
+            ));
+        }
+        sounds
+    }
+}
+
+fn dial(time: String, fraction: f32, color: u32, p: Palette) -> Div {
+    let ring = gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let center = bounds.center();
+            let r = f32::from(bounds.size.width) / 2. - 4.;
+            let steps = 96;
+            for (part, tint) in [(1., p.hover), (fraction, color)] {
+                if part <= 0. {
+                    continue;
+                }
+                let mut path = gpui::PathBuilder::stroke(px(4.));
+                path.move_to(point(center.x, center.y - px(r)));
+                for k in 1..=steps {
+                    let angle = std::f32::consts::TAU * part * k as f32 / steps as f32;
+                    let (s, c) = angle.sin_cos();
+                    path.line_to(point(center.x + px(s * r), center.y - px(c * r)));
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, rgb(tint));
+                }
+            }
+        },
+    );
+    div()
+        .relative()
+        .size(px(104.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(ring.absolute().inset_0().size_full())
+        .child(
+            div()
+                .text_color(rgb(p.primary))
+                .text_size(px(if time.len() > 5 { 21. } else { 24. }))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(time),
+        )
 }

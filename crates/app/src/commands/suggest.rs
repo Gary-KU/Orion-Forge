@@ -1,8 +1,4 @@
-//! Lightweight inline command suggestions (WindTerm style):
-//! - `h` (coral): current session command history
-//! - `c` (pink): common Linux / embedded / git commands
-//! - `s` (purple): multi-word subcommands & kernel snippets
-//!
+//! Command suggestions use theme-neutral source names.
 //! Runs locally on the echoed prompt prefix only; never logs or persists input.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,11 +9,11 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub fn badge(self) -> &'static str {
+    pub fn source_label(self) -> &'static str {
         match self {
-            Self::Command => "c",
-            Self::History => "h",
-            Self::Subcommand => "s",
+            Self::Command => "命令",
+            Self::History => "历史",
+            Self::Subcommand => "组合",
         }
     }
 }

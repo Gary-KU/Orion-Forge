@@ -110,7 +110,7 @@ impl Workspace {
         if self.panels.region != Region::Tabs || self.focus_route() != Route::Workspace {
             return None;
         }
-        let n = self.paint.tab_names.groups.count(self.tabs.len());
+        let n = self.tab_strip_entries().len();
         Some(self.panels.tab_cursor.min(n.checked_sub(1)?))
     }
 
@@ -126,7 +126,13 @@ impl Workspace {
             Region::Tabs if self.tabs.is_empty() => self.panels.region = Region::Content,
             Region::Tabs => {
                 self.paint.tab_names.groups.sync(self.tabs.len());
-                self.panels.tab_cursor = self.paint.tab_names.groups.slot(self.active);
+                let groups = &self.paint.tab_names.groups;
+                let active = groups.slot(self.tab_strip_active());
+                self.panels.tab_cursor = self
+                    .tab_strip_entries()
+                    .iter()
+                    .position(|&i| groups.slot(i) == active)
+                    .unwrap_or(0);
             }
             Region::Content => {}
         }
@@ -198,13 +204,14 @@ impl Workspace {
             }
             let groups = &mut self.paint.tab_names.groups;
             groups.sync(self.tabs.len());
-            let n = groups.count(self.tabs.len());
+            let entries = self.tab_strip_entries();
+            let n = entries.len();
             if let Some(slot) = move_slot(self.panels.tab_cursor, n, k, m.shift) {
                 self.panels.tab_cursor = slot;
                 cx.notify();
             } else if !event.is_held && matches!(k, "enter" | "space") {
                 if self.panels.tab_cursor < n {
-                    let i = groups.at(self.panels.tab_cursor);
+                    let i = entries[self.panels.tab_cursor];
                     self.act(Action::Select(i), cx);
                 }
                 self.return_to_content(cx);
