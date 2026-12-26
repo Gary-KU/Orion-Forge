@@ -427,7 +427,7 @@ impl Workspace {
             .items_center()
             .gap_1()
             .overflow_hidden()
-            .child(control(Control::Time, "UTC", true, panel.timestamps))
+            .child(control(Control::Time, "本地时间", true, panel.timestamps))
             .child(control(
                 Control::Latest,
                 "最新",

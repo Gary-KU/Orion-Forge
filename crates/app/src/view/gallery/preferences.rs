@@ -25,17 +25,38 @@ pub(super) fn row(h: f32) -> Div {
         .min_h(px(h.max(40.)))
 }
 
-pub(super) fn note(p: Palette, text: impl Into<SharedString>) -> Div {
+pub(super) fn heading(title: &'static str) -> Div {
+    div()
+        .flex_none()
+        .px(px(12.))
+        .pt(px(10.))
+        .pb(px(2.))
+        .text_size(px(14.))
+        .line_height(px(20.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title)
+}
+
+pub(super) fn label(title: &'static str) -> Div {
+    div().flex_1().min_w_0().child(title)
+}
+
+pub(super) fn description(p: Palette, text: impl Into<SharedString>) -> Div {
     let text: SharedString = text.into();
     div()
         .flex_1()
         .min_w_0()
         .text_size(px(12.))
+        .line_height(px(18.))
         .text_color(rgb(p.secondary))
+        .child(text)
+}
+
+pub(super) fn note(p: Palette, text: impl Into<SharedString>) -> Div {
+    description(p, text)
         .whitespace_nowrap()
         .overflow_hidden()
         .text_ellipsis()
-        .child(text)
 }
 
 impl Workspace {
@@ -53,6 +74,7 @@ impl Workspace {
         row(h)
             .id(title)
             .cursor_pointer()
+            .when(self.config_file.manages(op), |d| d.cursor_not_allowed())
             .hover(move |d| d.bg(rgb(p.hover)))
             .child(
                 div()
@@ -103,7 +125,7 @@ impl Workspace {
             .flex()
             .flex_none()
             .items_center()
-            .rounded_full()
+            .rounded(px(R_SM))
             .px(px(10.))
             .cursor_pointer()
             .text_color(rgb(p.secondary))
@@ -141,7 +163,10 @@ impl Workspace {
         let p = self.theme.palette();
         let h = if compact { 40. } else { 44. };
         let prefs = self.prefs;
-        let mut shell = row(h).flex_wrap().child("默认 Shell");
+        let mut shell = row(h)
+            .flex_wrap()
+            .justify_end()
+            .child(label("默认 Shell").min_w(px(70.)));
         let choices = startup::available_shells();
         let current = choices
             .iter()
@@ -156,7 +181,7 @@ impl Workspace {
                 cx,
             ));
         }
-        let mut cursor = row(h).child(div().mr_1().child("光标"));
+        let mut cursor = row(h).child(label("光标"));
         for (id, label) in ["竖线", "方块", "下划线"].into_iter().enumerate() {
             cursor = cursor.child(self.chip(
                 70 + id,
@@ -166,7 +191,7 @@ impl Workspace {
                 cx,
             ));
         }
-        let mut history = row(h).child(div().mr_1().child("回滚行数"));
+        let mut history = row(h).child(label("回滚行数"));
         for (id, n) in [2_000, 10_000, 50_000].into_iter().enumerate() {
             history = history.child(self.chip(
                 75 + id,
@@ -177,20 +202,21 @@ impl Workspace {
             ));
         }
         group(p)
+            .child(heading("启动与显示"))
             .child(shell)
             .child(cursor)
             .child(history)
             .child(self.setting_toggle(
                 h,
                 "显示终端行号",
-                "左侧行号随滚动缓冲变化；快捷键 Ctrl+Shift+N",
+                "行号随滚动缓冲变化 · Ctrl+Shift+N",
                 prefs.terminal_numbers,
                 Choice::TerminalNumbers,
                 cx,
             ))
             .child(self.setting_toggle(
                 h,
-                "选中自动复制",
+                "选中后自动复制",
                 "松开鼠标时复制",
                 prefs.auto_copy,
                 Choice::AutoCopy,
@@ -210,7 +236,7 @@ impl Workspace {
         let p = self.theme.palette();
         let h = if compact { 35. } else { 36. };
         let ty = self.current_typography();
-        let mut indent = row(h).child(div().w(px(90.)).child("Tab 宽度"));
+        let mut indent = row(h).child(label("Tab 宽度"));
         for n in [2, 4, 8] {
             indent = indent.child(self.chip(
                 80 + n,
@@ -221,12 +247,12 @@ impl Workspace {
             ));
         }
         let endings = row(h)
-            .child(div().mr_1().child("默认换行符"))
+            .child(label("默认换行符"))
             .child(self.chip(92, "LF", !self.prefs.crlf, Choice::Crlf, cx))
             .child(self.chip(93, "CRLF", self.prefs.crlf, Choice::Crlf, cx));
         group(p)
+            .child(heading("缩进与换行"))
             .child(indent)
-            .child(endings)
             .child(self.setting_toggle(
                 h,
                 "按文件类型缩进",
@@ -243,6 +269,7 @@ impl Workspace {
                 Choice::Spaces,
                 cx,
             ))
+            .child(endings)
             .child(self.setting_toggle(
                 h,
                 "显示行号",
@@ -268,7 +295,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.theme.palette();
-        let h = if compact { 49. } else { 65. };
+        let h = if compact { 44. } else { 52. };
         let ft_tab = self.prefs.ft_tab;
         let action = |glyph: &'static str, title: &'static str, op, cx: &mut Context<Self>| {
             div()
@@ -279,21 +306,27 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap_2()
-                .rounded_full()
+                .rounded(px(R_SM))
                 .bg(rgb(p.elevated))
                 .cursor_pointer()
                 .hover(move |d| d.bg(rgb(p.hover)))
                 .active(|d| d.opacity(0.76))
-                .child(icon(glyph, 15., p.secondary))
+                .child(icon(glyph, crate::icons::IconSize::Control, p.secondary))
                 .child(title)
                 .on_click(cx.listener(move |s, _, w, cx| {
                     w.focus(&s.focus);
                     s.style_choice(op, cx);
                 }))
         };
-        let label = |name: &'static str| div().w(px(112.)).child(name);
+        let label = |name: &'static str| {
+            div()
+                .flex_none()
+                .w(px(if compact { 90. } else { 104. }))
+                .child(name)
+        };
         if card == Card::Shell {
             return group(p)
+                .child(heading("SSH 与远程文件"))
                 .child(
                     row(h)
                         .child(label("Bash 集成"))
@@ -302,18 +335,23 @@ impl Workspace {
                 )
                 .child(
                     div()
-                        .px(px(14.))
-                        .pb(px(if compact { 10. } else { 15. }))
+                        .px(px(12.))
+                        .pb(px(8.))
                         .text_size(px(12.))
                         .line_height(px(19.))
                         .text_color(rgb(p.secondary))
-                        .child("Ctrl+Shift+E 核对目录")
-                        .child(div().child("ft main.c:120 跳行")),
+                        .child(format!(
+                            "{} 核对目录 · ft main.c:120 跳至指定行",
+                            self.keys.hint("Ctrl+Shift+E")
+                        )),
                 )
                 .child(
                     row(h)
                         .child(label("ft 打开方式"))
-                        .child(note(p, "Ctrl+Shift+J 切换窗格"))
+                        .child(note(
+                            p,
+                            format!("{} 切换窗格", self.keys.hint("Ctrl+Shift+J")),
+                        ))
                         .child(self.chip(94, "并排", !ft_tab, Choice::FtTab, cx))
                         .child(self.chip(95, "标签", ft_tab, Choice::FtTab, cx)),
                 )
@@ -324,7 +362,7 @@ impl Workspace {
                         self.setting_toggle(
                             h,
                             "快速原位保存",
-                            format!("{} · 本次免确认，先备份，冲突时审核", d.host),
+                            format!("{} · 本次连接 · 核对并备份，冲突时停止", d.host),
                             *enabled,
                             Choice::FastSave,
                             cx,
@@ -368,7 +406,7 @@ impl Workspace {
                 .items_center()
                 .h(px(32.))
                 .child(title)
-                .rounded_full()
+                .rounded(px(R_SM))
                 .px_3()
                 .bg(rgb(if strong { p.accent } else { p.elevated }))
                 .text_color(rgb(if strong { p.canvas } else { p.primary }))
@@ -380,7 +418,7 @@ impl Workspace {
         if card == Card::Updates {
             let title = row(h)
                 .gap_2()
-                .child(icon("terminal", 17., p.accent))
+                .child(icon("terminal", crate::icons::IconSize::Control, p.accent))
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
@@ -398,7 +436,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap_2()
-                .px(px(14.))
+                .px(px(12.))
                 .pb_3()
                 .child(
                     div()
@@ -422,33 +460,33 @@ impl Workspace {
                 }
             }
             let mut panel = group(p).child(title).child(actions);
-            if !center.error {
+            // Keep the recovery controls reachable even if the current source failed.
+            panel = panel.child(self.setting_toggle(
+                h,
+                "自动检查更新",
+                "启动时检查，下载和安装需确认",
+                prefs.auto,
+                Choice::Support(Automatic),
+                cx,
+            ));
+            if cfg!(windows) {
                 panel = panel.child(self.setting_toggle(
                     h,
-                    "自动检查更新",
-                    "启动时检查，下载和安装需确认",
-                    prefs.auto,
-                    Choice::Support(Automatic),
+                    "访问私有发布",
+                    "使用本机 GitHub CLI 账号",
+                    prefs.cli,
+                    Choice::Support(Cli),
                     cx,
                 ));
-                if cfg!(windows) {
-                    panel = panel.child(self.setting_toggle(
-                        h,
-                        "访问私有发布",
-                        "使用本机 GitHub CLI 账号",
-                        prefs.cli,
-                        Choice::Support(Cli),
-                        cx,
-                    ));
-                }
             }
             return panel;
         }
         group(p)
+            .child(heading("反馈与支持"))
             .child(
                 row(h)
                     .gap_2()
-                    .child(icon("globe", 15., p.secondary))
+                    .child(icon("globe", crate::icons::IconSize::Control, p.secondary))
                     .child("问题反馈")
                     .child(note(p, "GitHub Issues"))
                     .child(button("提交问题", Issue, false)),
@@ -456,7 +494,7 @@ impl Workspace {
             .child(
                 row(h)
                     .gap_2()
-                    .child(icon("copy", 15., p.secondary))
+                    .child(icon("copy", crate::icons::IconSize::Control, p.secondary))
                     .child("邮件反馈")
                     .child(note(p, crate::support::MAIL))
                     .child(button("复制地址", CopyMail, false))
@@ -466,7 +504,7 @@ impl Workspace {
                 row(40.)
                     .text_size(px(12.))
                     .text_color(rgb(p.secondary))
-                    .child("仅打开草稿，不附带会话或代码"),
+                    .child("邮件仅打开草稿，不附带会话或代码"),
             )
     }
 }

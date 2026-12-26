@@ -2,7 +2,7 @@
 //! neither registers shortcuts nor injects keystrokes.
 use super::*;
 use crate::bindings::Bindings;
-use std::borrow::Cow;
+use crate::bindings::CommandId;
 
 type Group = &'static [(&'static str, &'static str)];
 
@@ -10,19 +10,19 @@ const WORKSPACE: Group = &[
     ("操作菜单", "Ctrl+K"),
     ("Git Graph", "Ctrl+Shift+G"),
     ("快速打开", "Ctrl+P"),
-    ("打开文件", "Ctrl+O"),
-    ("全文搜索", "Ctrl+Shift+F"),
-    ("新建终端", "Ctrl+Shift+T"),
-    ("切换标签", "Ctrl+Shift+P"),
-    ("下个标签", "Ctrl+Tab"),
-    ("关闭标签", "Ctrl+Shift+W"),
-    ("左侧栏", "Ctrl+Shift+B"),
+    ("打开文件", CommandId::Open.default_label()),
+    ("全文搜索", CommandId::Search.default_label()),
+    ("新建终端", CommandId::NewTerminal.default_label()),
+    ("切换标签", CommandId::SwitchTab.default_label()),
+    ("下个标签", CommandId::NextTab.default_label()),
+    ("关闭标签", CommandId::Close.default_label()),
+    ("左侧栏", CommandId::Sidebar.default_label()),
     ("专注模式", "Alt+Z"),
-    ("切换主题", "Ctrl+Shift+L"),
-    ("放大字号", "Ctrl++"),
-    ("缩小字号", "Ctrl+-"),
-    ("还原字号", "Ctrl+0"),
-    ("设置", "Ctrl+,"),
+    ("切换主题", CommandId::Theme.default_label()),
+    ("放大字号", CommandId::ZoomIn.default_label()),
+    ("缩小字号", CommandId::ZoomOut.default_label()),
+    ("还原字号", CommandId::ZoomReset.default_label()),
+    ("设置", CommandId::Settings.default_label()),
 ];
 const TERMINAL: Group = &[
     ("复制", "Ctrl+Shift+C"),
@@ -30,13 +30,14 @@ const TERMINAL: Group = &[
     ("查找输出", "Ctrl+Alt+F"),
     ("快捷命令", "Ctrl+Shift+K"),
     ("行号显示", "Ctrl+Shift+N"),
+    ("时间戳", CommandId::Timestamps.default_label()),
     ("上条命令", "Ctrl+Alt+↑"),
     ("下条命令", "Ctrl+Alt+↓"),
 ];
 const SSH: Group = &[
-    ("远程项目", "Ctrl+Shift+E"),
+    ("远程项目", CommandId::OpenRemote.default_label()),
     ("远端开发工具", "Ctrl+Shift+I"),
-    ("终端与代码", "Ctrl+Shift+J"),
+    ("终端与代码", CommandId::SwitchPeer.default_label()),
     ("远程指南", "Ctrl+F1"),
 ];
 const BUILD: Group = &[("下个报错", "F8"), ("上个报错", "Shift+F8")];
@@ -54,14 +55,14 @@ const EDITOR: Group = &[
     ("前进", "Alt+→"),
     ("头/源互切", "Alt+O"),
     ("查找", "Ctrl+F"),
-    ("替换", "Ctrl+H"),
-    ("跳转行", "Ctrl+G"),
+    ("替换", CommandId::Replace.default_label()),
+    ("跳转行", CommandId::Goto.default_label()),
     ("下个同名词", "Ctrl+D"),
-    ("行注释", "Ctrl+/"),
-    ("保存", "Ctrl+S"),
-    ("另存副本", "Ctrl+Shift+S"),
+    ("行注释", CommandId::Comment.default_label()),
+    ("保存", CommandId::Save.default_label()),
+    ("另存副本", CommandId::SaveCopy.default_label()),
     ("行号显示", "Ctrl+Shift+N"),
-    ("代码缩略图", "Ctrl+Shift+M"),
+    ("代码缩略图", CommandId::Minimap.default_label()),
     ("下个报错", "F8"),
     ("上个报错", "Shift+F8"),
 ];
@@ -70,7 +71,7 @@ const RELOAD: Group = &[("从磁盘重载", "Ctrl+Shift+R")];
 const REMOTE: Group = &[
     ("文件大纲", "Ctrl+Shift+O"),
     ("查找符号", "Ctrl+T"),
-    ("终端与代码", "Ctrl+Shift+J"),
+    ("终端与代码", CommandId::SwitchPeer.default_label()),
     ("返回终端", "Esc"),
 ];
 const GRAPH: Group = &[
@@ -101,7 +102,7 @@ const PANE: Group = &[
     ("同步输入", "Ctrl+Alt+S"),
 ];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Focus {
     Empty,
     Terminal,
@@ -114,6 +115,99 @@ enum Focus {
     Log,
     Graph,
     Patch,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReferenceState {
+    focus: Focus,
+    context: crate::bindings::KeyContext,
+    theme: theme::Theme,
+    history: bool,
+    reload: bool,
+    remote: bool,
+    split: bool,
+    managed: bool,
+}
+
+pub(crate) struct ShortcutList {
+    state: ReferenceState,
+    keys: Bindings,
+}
+
+impl Render for ShortcutList {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = self.state.theme.palette();
+        let focus = self.state.focus;
+        let group = |title: &'static str, rows: Group| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .child(
+                    div()
+                        .text_color(rgb(p.secondary))
+                        .pt_2()
+                        .pb_1()
+                        .child(title),
+                )
+                .children(rows.iter().filter_map(|&(action, key)| {
+                    if key == CommandId::Theme.default_label() && self.state.managed {
+                        return None;
+                    }
+                    let label = self.keys.visible_hint(key, self.state.context)?;
+                    Some(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .h(px(29.))
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(action),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .rounded(px(view::R_SM))
+                                    .bg(rgb(p.elevated))
+                                    .px(px(5.))
+                                    .py(px(2.))
+                                    .text_size(px(12.))
+                                    .line_height(px(17.))
+                                    .child(SharedString::from(label)),
+                            ),
+                    )
+                }))
+        };
+        let mut list = div()
+            .id(("shortcut-reference", focus as usize))
+            .size_full()
+            .overflow_y_scroll();
+        if let Some((title, rows)) = focus.primary() {
+            list = list.child(group(title, rows));
+        }
+        if self.state.history {
+            list = list.child(group("命令记录", HISTORY));
+        }
+        if self.state.reload {
+            list = list.child(group("本地文件", RELOAD));
+        }
+        if self.state.remote {
+            list = list.child(group("远端索引", REMOTE));
+        }
+        for (title, rows) in focus.extra() {
+            list = list.child(group(title, rows));
+        }
+        if self.state.split {
+            list = list.child(group("分屏", PANE));
+        }
+        list.child(group("工作区", WORKSPACE))
+    }
 }
 
 impl Focus {
@@ -141,33 +235,27 @@ impl Focus {
         .into_iter()
         .flatten()
     }
+    #[cfg(test)]
     fn editor(self) -> bool {
         matches!(self, Self::Local | Self::Remote | Self::Log)
     }
 }
 
-// Unassigned or shadowed shortcuts are omitted. In particular, an old
-// custom Ctrl+K or Ctrl+Shift+G remains the user's action, not a menu hint.
-fn resolved(keys: &Bindings, default: &'static str, editor: bool) -> Option<Cow<'static, str>> {
-    let label = keys.hint(default);
-    if label == "未设置" {
-        return None;
-    }
-    if let Some((k, shift)) = match default {
-        "Ctrl+K" => Some(("k", false)),
-        "Ctrl+P" => Some(("p", false)),
-        "Ctrl+T" => Some(("t", false)),
-        "Ctrl+Shift+K" => Some(("k", true)),
-        "Ctrl+Shift+G" => Some(("g", true)),
-        "Ctrl+Shift+I" => Some(("i", true)),
-        "Ctrl+Shift+O" => Some(("o", true)),
-        "Ctrl+Shift+R" => Some(("r", true)),
-        _ => None,
-    } && keys.translate_for(k, shift, false, editor) != Some((k, shift, false))
-    {
-        return None;
-    }
-    Some(label)
+#[cfg(test)]
+fn resolved(
+    keys: &Bindings,
+    default: &'static str,
+    editor: bool,
+) -> Option<std::borrow::Cow<'static, str>> {
+    use crate::bindings::KeyContext;
+    keys.visible_hint(
+        default,
+        if editor {
+            KeyContext::Editor
+        } else {
+            KeyContext::Terminal
+        },
+    )
 }
 
 impl Workspace {
@@ -205,7 +293,11 @@ impl Workspace {
                     .rounded(px(view::R_SM))
                     .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
                     .cursor_pointer()
-                    .child(crate::icons::icon("bolt", 14., p.secondary))
+                    .child(crate::icons::icon(
+                        "bolt",
+                        crate::icons::IconSize::Small,
+                        p.secondary,
+                    ))
                     .children(["快", "捷", "键"])
                     .on_click(cx.listener(|s, _, _, cx| s.toggle_shortcut_rail(cx))),
             )
@@ -225,7 +317,11 @@ impl Workspace {
             .text_color(rgb(p.secondary))
             .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
             .cursor_pointer()
-            .child(crate::icons::icon("bolt", 13., p.secondary))
+            .child(crate::icons::icon(
+                "bolt",
+                crate::icons::IconSize::Small,
+                p.secondary,
+            ))
             .child("快捷键")
             .on_click(cx.listener(|s, _, _, cx| s.toggle_shortcut_rail(cx)))
     }
@@ -246,79 +342,34 @@ impl Workspace {
             Some(Content::Code(_)) => Focus::Local,
             None => Focus::Empty,
         };
-        let group = |title: &'static str, rows: Group| {
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .child(
-                    div()
-                        .text_color(rgb(p.secondary))
-                        .pt_2()
-                        .pb_1()
-                        .child(title),
-                )
-                .children(rows.iter().filter_map(|&(action, key)| {
-                    if key == "Ctrl+Shift+L" && self.config_file.controls_theme() {
-                        return None;
-                    }
-                    let label = resolved(&self.keys, key, focus.editor())?;
-                    Some(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .h(px(29.))
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(action),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .rounded(px(view::R_SM))
-                                    .bg(rgb(p.elevated))
-                                    .px(px(5.))
-                                    .py(px(2.))
-                                    .text_size(px(12.))
-                                    .line_height(px(17.))
-                                    .child(SharedString::from(label)),
-                            ),
-                    )
-                }))
+        // Do not rebuild the passive shortcut rows for each PTY repaint.
+        // Only the scrollable list is cached. Buttons retain workspace focus.
+        let state = ReferenceState {
+            focus,
+            context: self.key_context(),
+            theme: self.theme,
+            history: matches!(active, Some(Content::Shell(s)) if s.recall.enabled && s.recall_supported() && !s.term.alternate_screen()),
+            reload: focus == Focus::Local && self.can_reload() && !self.reload_key().is_empty(),
+            remote: focus == Focus::Remote && self.desk_index().is_some(),
+            split: self.split.is_some(),
+            managed: self.config_file.controls_theme(),
         };
-        let mut list = div()
-            .id(("shortcut-reference", focus as usize))
-            .min_h_0()
-            .flex_1()
-            .overflow_y_scroll();
-        if let Some((title, rows)) = focus.primary() {
-            list = list.child(group(title, rows));
+        let mut cache = self.shortcut_list.borrow_mut();
+        if cache.as_ref().is_some_and(|entity| {
+            let old = entity.read(cx);
+            old.state != state || old.keys != self.keys
+        }) {
+            *cache = None;
         }
-        if matches!(active, Some(Content::Shell(s))
-            if s.recall.enabled && s.recall_supported() && !s.term.alternate_screen())
-        {
-            list = list.child(group("命令记录", HISTORY));
-        }
-        if matches!(focus, Focus::Local) && self.can_reload() && !self.reload_key().is_empty() {
-            list = list.child(group("本地文件", RELOAD));
-        }
-        if matches!(focus, Focus::Remote) && self.desk_index().is_some() {
-            list = list.child(group("远端索引", REMOTE));
-        }
-        for (title, rows) in focus.extra() {
-            list = list.child(group(title, rows));
-        }
-        if self.split.is_some() {
-            list = list.child(group("分屏", PANE));
-        }
-        list = list.child(group("工作区", WORKSPACE));
-        div()
+        let entity = cache.get_or_insert_with(|| {
+            cx.new(|_| ShortcutList {
+                state,
+                keys: self.keys.clone(),
+            })
+        });
+        let list = AnyView::from(entity.clone())
+            .cached(StyleRefinement::default().min_h_0().flex_1().w_full());
+        self.glass_surface(p.surface, 0.)
             .w(px(width))
             .h_full()
             .flex_none()
@@ -329,7 +380,6 @@ impl Workspace {
             .px(px(12.))
             .py(px(10.))
             .gap_2()
-            .bg(rgb(p.surface))
             .text_size(px(13.))
             .line_height(px(19.))
             .text_color(rgb(p.primary))
@@ -409,6 +459,15 @@ mod tests {
     #[test]
     fn rail_uses_reassigned_keys_and_omits_shadowed_fixed_actions() {
         let mut keys = Bindings::default();
+        let stamp = COMMANDS
+            .iter()
+            .position(|(_, k)| *k == "Ctrl+Shift+H")
+            .unwrap();
+        keys.assign(stamp, "q", true, false).unwrap();
+        assert_eq!(
+            resolved(&keys, "Ctrl+Shift+H", false).unwrap(),
+            "Ctrl+Shift+Q"
+        );
         let save = COMMANDS.iter().position(|(_, k)| *k == "Ctrl+S").unwrap();
         keys.assign(save, "g", true, false).unwrap();
         assert_eq!(resolved(&keys, "Ctrl+S", true).unwrap(), "Ctrl+Shift+G");

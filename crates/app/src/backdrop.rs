@@ -211,6 +211,7 @@ fn limits() -> Limits {
 
 #[derive(Clone)]
 struct Prepared {
+    frost: Arc<RenderImage>,
     image: Arc<RenderImage>,
     limits: [u8; Theme::ALL.len()],
 }
@@ -241,6 +242,13 @@ fn render(
 }
 
 fn bgra(mut pixels: image::RgbaImage, cancelled: &impl Fn() -> bool) -> Result<Prepared, String> {
+    // A bounded, soft texture shared by all chrome surfaces. Never sample the live grid.
+    let thumbnail = image::imageops::thumbnail(&pixels, 96, 96);
+    let mut frost = image::imageops::blur(&thumbnail, 4.);
+    for pixel in frost.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    checkpoint(cancelled)?;
     let mut bounds = contrast::Range::default();
     // Match GPUI's own image loader. The atlas expects unpremultiplied BGRA.
     for block in pixels.chunks_mut(256 * 1024) {
@@ -252,6 +260,7 @@ fn bgra(mut pixels: image::RgbaImage, cancelled: &impl Fn() -> bool) -> Result<P
     }
     checkpoint(cancelled)?;
     Ok(Prepared {
+        frost: Arc::new(RenderImage::new([Frame::new(frost)])),
         image: Arc::new(RenderImage::new([Frame::new(pixels)])),
         limits: Theme::ALL.map(|theme| bounds.limit(theme)),
     })
@@ -483,6 +492,10 @@ impl Backdrop {
             _ => false,
         }
     }
+    pub fn frost(&self) -> Option<Arc<RenderImage>> {
+        self.image.as_ref().map(|p| p.frost.clone())
+    }
+
     pub fn image(&self) -> Option<Arc<RenderImage>> {
         self.image.as_ref().map(|p| p.image.clone())
     }

@@ -1,10 +1,14 @@
-//! Ctrl shortcuts map to the original router in a single lookup. No terminal
-//! input, command lines or arbitrary actions are stored in the preferences.
+//! Stable workspace command IDs, context-aware Ctrl bindings and persistence.
+//! Never store or execute terminal data as a keyboard command.
+mod dispatch;
 use crate::layout;
 use std::path::Path;
 
-const FILE: &str = "shortcuts-v3";
-const MAGIC: &str = "ForgeTerm/Shortcuts/3\n";
+const FILE: &str = "shortcuts-v4";
+const MAGIC: &str = "ForgeTerm/Shortcuts/4\n";
+const V3_FILE: &str = "shortcuts-v3";
+const V3_MAGIC: &str = "ForgeTerm/Shortcuts/3\n";
+const V3_COUNT: usize = 20;
 const V2_FILE: &str = "shortcuts-v2";
 const V2_MAGIC: &str = "ForgeTerm/Shortcuts/2\n";
 const V2_COUNT: usize = 19;
@@ -21,40 +25,179 @@ struct Chord {
     alt: bool,
 }
 
-// Keep the UI order, stable storage IDs and existing dispatch keys together.
+/// Keyboard routing depends on the focused document, never its display label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyContext {
+    Editor,
+    Terminal,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Resolution {
+    Command(CommandId),
+    /// An applicable command moved away from this chord. Don't leak it to a PTY.
+    Suppress,
+    /// Allow fixed shortcuts or native input in this context.
+    Pass,
+}
+
+#[derive(Clone, Copy)]
+enum Scope {
+    Global,
+    Editor,
+    Terminal,
+}
+
+// Append-only for the on-disk v1–v4 record order. Titles, default labels,
+// command IDs and the binding editor project the same declaration.
 macro_rules! commands {
-    ($(($name:literal, $id:literal, $key:literal, $shift:literal, $label:literal)),+ $(,)?) => {
+    ($(($variant:ident, $scope:ident, $name:literal, $id:literal, $key:literal, $shift:literal, $label:literal)),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[repr(u8)]
+        pub(crate) enum CommandId { $($variant),+ }
+        impl CommandId {
+            pub(crate) const ALL: &'static [Self] = &[$(Self::$variant),+];
+            pub(crate) const fn id(self) -> &'static str { IDS[self as usize] }
+            pub(crate) const fn title(self) -> &'static str { COMMANDS[self as usize].0 }
+            pub(crate) const fn default_label(self) -> &'static str { COMMANDS[self as usize].1 }
+            fn by_default_label(label: &str) -> Option<Self> {
+                match label {
+                    $($label => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+            pub(crate) const fn applies(self, context: KeyContext) -> bool {
+                match SCOPES[self as usize] {
+                    Scope::Global => true,
+                    Scope::Terminal => matches!(context, KeyContext::Terminal),
+                    Scope::Editor => matches!(context, KeyContext::Editor),
+                }
+            }
+            pub(crate) const fn repeatable(self) -> bool {
+                matches!(self, Self::ZoomIn | Self::ZoomOut | Self::NextTab)
+            }
+        }
         pub const COMMANDS: &[(&str, &str)] = &[$(($name, $label)),+];
         const IDS: [&str; COMMANDS.len()] = [$($id),+];
+        const SCOPES: [Scope; COMMANDS.len()] = [$(Scope::$scope),+];
         const DEFAULTS: [Chord; COMMANDS.len()] =
             [$(Chord { key: $key, shift: $shift, alt: false }),+];
     };
 }
 
+#[rustfmt::skip]
 commands![
-    ("新建终端", "terminal", "t", true, "Ctrl+Shift+T"),
-    ("打开文件", "open", "o", false, "Ctrl+O"),
-    ("打开远程项目", "remote", "e", true, "Ctrl+Shift+E"),
-    ("终端与代码", "peer", "j", true, "Ctrl+Shift+J"),
-    ("快速切换标签", "switch", "p", true, "Ctrl+Shift+P"),
-    ("显示或隐藏侧栏", "sidebar", "b", true, "Ctrl+Shift+B"),
-    ("切换主题", "theme", "l", true, "Ctrl+Shift+L"),
-    ("全文搜索", "search", "f", true, "Ctrl+Shift+F"),
-    ("关闭标签", "close", "w", true, "Ctrl+Shift+W"),
-    ("保存", "save", "s", false, "Ctrl+S"),
-    ("另存副本", "save-copy", "s", true, "Ctrl+Shift+S"),
-    ("下一个标签", "next", "tab", false, "Ctrl+Tab"),
-    ("设置", "settings", ",", false, "Ctrl+,"),
-    ("跳转到行", "goto", "g", false, "Ctrl+G"),
-    ("查找并替换", "replace", "h", false, "Ctrl+H"),
-    ("切换行注释", "comment", "/", false, "Ctrl+/"),
-    ("放大字号", "zoom-in", "=", false, "Ctrl++"),
-    ("缩小字号", "zoom-out", "-", false, "Ctrl+-"),
-    ("还原字号", "zoom-reset", "0", false, "Ctrl+0"),
-    ("代码缩略图", "minimap", "m", true, "Ctrl+Shift+M"),
+    (NewTerminal, Global, "新建终端", "terminal", "t", true, "Ctrl+Shift+T"),
+    (Open, Global, "打开文件", "open", "o", false, "Ctrl+O"),
+    (OpenRemote, Global, "打开远程项目", "remote", "e", true, "Ctrl+Shift+E"),
+    (SwitchPeer, Global, "终端与代码", "peer", "j", true, "Ctrl+Shift+J"),
+    (SwitchTab, Global, "快速切换标签", "switch", "p", true, "Ctrl+Shift+P"),
+    (Sidebar, Global, "显示或隐藏侧栏", "sidebar", "b", true, "Ctrl+Shift+B"),
+    (Theme, Global, "切换主题", "theme", "l", true, "Ctrl+Shift+L"),
+    (Search, Global, "全文搜索", "search", "f", true, "Ctrl+Shift+F"),
+    (Close, Global, "关闭标签", "close", "w", true, "Ctrl+Shift+W"),
+    (Save, Editor, "保存", "save", "s", false, "Ctrl+S"),
+    (SaveCopy, Editor, "另存副本", "save-copy", "s", true, "Ctrl+Shift+S"),
+    (NextTab, Global, "下一个标签", "next", "tab", false, "Ctrl+Tab"),
+    (Settings, Global, "设置", "settings", ",", false, "Ctrl+,"),
+    (Goto, Editor, "跳转到行", "goto", "g", false, "Ctrl+G"),
+    (Replace, Editor, "查找并替换", "replace", "h", false, "Ctrl+H"),
+    (Comment, Editor, "切换行注释", "comment", "/", false, "Ctrl+/"),
+    (ZoomIn, Global, "放大字号", "zoom-in", "=", false, "Ctrl++"),
+    (ZoomOut, Global, "缩小字号", "zoom-out", "-", false, "Ctrl+-"),
+    (ZoomReset, Global, "还原字号", "zoom-reset", "0", false, "Ctrl+0"),
+    (Minimap, Global, "代码缩略图", "minimap", "m", true, "Ctrl+Shift+M"),
+    (Timestamps, Terminal, "显示或隐藏时间戳", "timestamps", "h", true, "Ctrl+Shift+H"),
 ];
 
+pub(crate) const GROUPS: &[(&str, &[usize])] = {
+    use CommandId::*;
+    &[
+        (
+            "文件",
+            &[
+                Open as usize,
+                Save as usize,
+                SaveCopy as usize,
+                Close as usize,
+            ],
+        ),
+        (
+            "视图与设置",
+            &[
+                Sidebar as usize,
+                Minimap as usize,
+                Theme as usize,
+                ZoomIn as usize,
+                ZoomOut as usize,
+                ZoomReset as usize,
+                Settings as usize,
+            ],
+        ),
+        (
+            "终端与远程",
+            &[
+                NewTerminal as usize,
+                Timestamps as usize,
+                OpenRemote as usize,
+                SwitchPeer as usize,
+            ],
+        ),
+        ("标签页", &[SwitchTab as usize, NextTab as usize]),
+        (
+            "编辑与跳转",
+            &[
+                Search as usize,
+                Goto as usize,
+                Replace as usize,
+                Comment as usize,
+            ],
+        ),
+    ]
+};
+
+// 26 letters, 10 digits, five punctuation/Tab keys, four modifier pairs.
+// Compile this table only when preferences change. No string hashing,
+// allocation, scanning the command list or dispatch by synthetic keystroke.
+const SLOT_COUNT: usize = 41 * 4;
+type Lookup = [Option<CommandId>; SLOT_COUNT];
+const fn lookup(chords: [Option<Chord>; COMMANDS.len()]) -> Lookup {
+    let mut table = [None; SLOT_COUNT];
+    let mut i = 0;
+    while i < chords.len() {
+        if let Some(chord) = chords[i] {
+            table[chord.slot()] = Some(CommandId::ALL[i]);
+        }
+        i += 1;
+    }
+    table
+}
+const DEFAULT_LOOKUP: Lookup = {
+    let mut keys = [None; COMMANDS.len()];
+    let mut i = 0;
+    while i < keys.len() {
+        keys[i] = Some(DEFAULTS[i]);
+        i += 1;
+    }
+    lookup(keys)
+};
+
 impl Chord {
+    const fn slot(self) -> usize {
+        let index = match self.key.as_bytes() {
+            [letter @ b'a'..=b'z'] => (*letter - b'a') as usize,
+            [digit @ b'0'..=b'9'] => 26 + (*digit - b'0') as usize,
+            b"," => 36,
+            b"/" => 37,
+            b"=" => 38,
+            b"-" => 39,
+            b"tab" => 40,
+            _ => panic!("invalid normalized chord"),
+        };
+        index * 4 + self.shift as usize * 2 + self.alt as usize
+    }
+
     fn new(key: &str, shift: bool, alt: bool) -> Option<Self> {
         // Normalize GPUI aliases, but never keep a slice of user input.
         const ASCII: &str = "abcdefghijklmnopqrstuvwxyz0123456789,";
@@ -122,18 +265,24 @@ impl Chord {
 // Only a legacy mapping that already uses a new default can leave an
 // action unbound. Preserve that user's existing choice without data loss.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Bindings([Option<Chord>; COMMANDS.len()]);
+pub struct Bindings {
+    chords: [Option<Chord>; COMMANDS.len()],
+    by_chord: Lookup,
+}
 
 impl Default for Bindings {
     fn default() -> Self {
-        Self(DEFAULTS.map(Some))
+        Self {
+            chords: DEFAULTS.map(Some),
+            by_chord: DEFAULT_LOOKUP,
+        }
     }
 }
 
 impl Bindings {
     pub fn label(&self, index: usize) -> String {
         if index < COMMANDS.len() {
-            self.0[index].map_or_else(|| "未设置".to_owned(), Chord::label)
+            self.chords[index].map_or_else(|| "未设置".to_owned(), Chord::label)
         } else {
             String::new()
         }
@@ -142,12 +291,8 @@ impl Bindings {
     /// Resolve a default command hint against the applied map. Static protocol
     /// labels and shortcuts outside the configurable set pass through unchanged.
     pub fn hint(&self, default: &'static str) -> std::borrow::Cow<'static, str> {
-        if let Some(i) = COMMANDS.iter().position(|(_, key)| *key == default)
-            && self.0[i] != Some(DEFAULTS[i])
-        {
-            return self.label(i).into();
-        }
-        default.into()
+        CommandId::by_default_label(default)
+            .map_or_else(|| default.into(), |id| self.command_hint(id))
     }
 
     fn check(&self, index: usize, chord: Chord) -> Result<(), String> {
@@ -155,7 +300,7 @@ impl Bindings {
             return Err(format!("{} 已保留给{action}", chord.label()));
         }
         for (i, (name, _)) in COMMANDS.iter().enumerate() {
-            if i != index && self.0[i] == Some(chord) {
+            if i != index && self.chords[i] == Some(chord) {
                 return Err(format!(
                     "{} 已用于「{name}」，请先更改该操作",
                     chord.label()
@@ -177,19 +322,79 @@ impl Bindings {
         let chord = Chord::new(key, shift, alt)
             .ok_or("请按 Ctrl 加字母、数字、Tab、逗号、斜杠、加号或减号")?;
         self.check(index, chord)?;
-        self.0[index] = Some(chord);
+        self.chords[index] = Some(chord);
+        self.by_chord = lookup(self.chords);
         Ok(())
     }
 
     pub fn reset(&mut self, index: usize) -> Result<(), String> {
         let chord = DEFAULTS.get(index).ok_or(UNKNOWN)?;
         self.check(index, *chord)?;
-        self.0[index] = Some(*chord);
+        self.chords[index] = Some(*chord);
+        self.by_chord = lookup(self.chords);
         Ok(())
     }
 
-    /// A moved command's old chord must not fall through to the editor or PTY.
-    /// Check active bindings first so exchanging two shortcuts is well defined.
+    pub(crate) fn resolve(
+        &self,
+        key: &str,
+        shift: bool,
+        alt: bool,
+        context: KeyContext,
+    ) -> Resolution {
+        let Some(chord) = Chord::new(key, shift, alt) else {
+            return Resolution::Pass;
+        };
+        let slot = chord.slot();
+        if let Some(id) = self.by_chord[slot].filter(|id| id.applies(context)) {
+            Resolution::Command(id)
+        } else if DEFAULT_LOOKUP[slot].is_some_and(|id| id.applies(context)) {
+            Resolution::Suppress
+        } else {
+            Resolution::Pass
+        }
+    }
+
+    pub(crate) fn command_hint(&self, command: CommandId) -> std::borrow::Cow<'static, str> {
+        let i = command as usize;
+        if self.chords[i] == Some(DEFAULTS[i]) {
+            command.default_label().into()
+        } else {
+            self.label(i).into()
+        }
+    }
+
+    pub(crate) fn visible_hint(
+        &self,
+        default: &'static str,
+        context: KeyContext,
+    ) -> Option<std::borrow::Cow<'static, str>> {
+        if let Some(id) = CommandId::by_default_label(default) {
+            return (id.applies(context) && self.chords[id as usize].is_some())
+                .then(|| self.command_hint(id));
+        }
+        self.fixed_hint(default, context)
+    }
+
+    /// Only show fixed shortcuts if a user override hasn't taken their chord.
+    pub(crate) fn fixed_hint(
+        &self,
+        default: &'static str,
+        context: KeyContext,
+    ) -> Option<std::borrow::Cow<'static, str>> {
+        if let Some(key) = default.strip_prefix("Ctrl+") {
+            let shift = key.starts_with("Shift+");
+            let key = key.strip_prefix("Shift+").unwrap_or(key);
+            let alt = key.starts_with("Alt+");
+            let key = key.strip_prefix("Alt+").unwrap_or(key);
+            if self.resolve(key, shift, alt, context) != Resolution::Pass {
+                return None;
+            }
+        }
+        Some(default.into())
+    }
+
+    // Compatibility for the fixed shortcut guards and migration fixtures.
     pub fn translate_for<'a>(
         &self,
         key: &'a str,
@@ -197,28 +402,19 @@ impl Bindings {
         alt: bool,
         editor: bool,
     ) -> Option<(&'a str, bool, bool)> {
-        let original = Some((key, shift, alt));
-        let Some(chord) = Chord::new(key, shift, alt) else {
-            return original;
+        let context = if editor {
+            KeyContext::Editor
+        } else {
+            KeyContext::Terminal
         };
-        let mut moved = false;
-        for (i, default) in DEFAULTS.iter().enumerate() {
-            // Do not translate or swallow editor-only shortcuts in a PTY.
-            // In particular, Ctrl+G and Ctrl+H must still reach the shell.
-            if !editor
-                && matches!(
-                    IDS[i],
-                    "goto" | "replace" | "comment" | "save" | "save-copy"
-                )
-            {
-                continue;
+        match self.resolve(key, shift, alt, context) {
+            Resolution::Pass => Some((key, shift, alt)),
+            Resolution::Suppress => None,
+            Resolution::Command(id) => {
+                let chord = DEFAULTS[id as usize];
+                Some((chord.key, chord.shift, chord.alt))
             }
-            if self.0[i] == Some(chord) {
-                return Some((default.key, default.shift, default.alt));
-            }
-            moved |= *default == chord;
         }
-        if moved { None } else { original }
     }
 
     fn encode(&self) -> String {
@@ -230,7 +426,7 @@ impl Bindings {
         for (i, id) in IDS.iter().enumerate().take(count) {
             data.push_str(id);
             data.push('\t');
-            if let Some(chord) = self.0[i] {
+            if let Some(chord) = self.chords[i] {
                 data.push_str(&chord.label());
             } else {
                 data.push('-');
@@ -262,7 +458,7 @@ impl Bindings {
                 return Err(INVALID.into());
             }
             if value == "-" && i >= LEGACY_COUNT {
-                result.0[i] = None;
+                result.chords[i] = None;
                 continue;
             }
             let key = value.strip_prefix("Ctrl+").ok_or(INVALID)?;
@@ -274,10 +470,10 @@ impl Bindings {
             if legacy_v1 && matches!(chord.key, "=" | "-" | "/") {
                 return Err(INVALID.into());
             }
-            result.0[i] = Some(chord);
+            result.chords[i] = Some(chord);
         }
         if count < COMMANDS.len() {
-            let (old, added) = result.0.split_at_mut(count);
+            let (old, added) = result.chords.split_at_mut(count);
             for chord in added {
                 if old.contains(chord) {
                     *chord = None;
@@ -286,7 +482,7 @@ impl Bindings {
         }
         // Validate only the complete map. Intermediate defaults can conflict
         // with a valid swap saved by the user.
-        for (i, chord) in result.0.iter().enumerate() {
+        for (i, chord) in result.chords.iter().enumerate() {
             if let Some(chord) = chord {
                 result.check(i, *chord).map_err(|_| INVALID)?;
             }
@@ -294,6 +490,7 @@ impl Bindings {
         if result.encode_map(magic, count) != text {
             return Err(INVALID.into());
         }
+        result.by_chord = lookup(result.chords);
         Ok(result)
     }
 
@@ -302,6 +499,11 @@ impl Bindings {
         layout::inspect(&path, true, true)?;
         if let Some(bytes) = layout::read_bytes(&path)? {
             return Self::decode(&bytes);
+        }
+        let v3 = dir.join(V3_FILE);
+        layout::inspect(&v3, true, true)?;
+        if let Some(bytes) = layout::read_bytes(&v3)? {
+            return Self::decode_map(&bytes, V3_MAGIC, V3_COUNT, false);
         }
         let v2 = dir.join(V2_FILE);
         layout::inspect(&v2, true, true)?;
@@ -341,6 +543,78 @@ mod tests {
         fs,
         hash::{BuildHasher, RandomState},
     };
+
+    #[test]
+    fn command_registration_matches_storage_and_chord_dispatch() {
+        use std::collections::HashSet;
+        let mut ids = HashSet::new();
+        let mut slots = HashSet::new();
+        let keys = Bindings::default();
+        for &id in CommandId::ALL {
+            assert!(!id.title().is_empty());
+            assert!(ids.insert(id.id()));
+            let chord = DEFAULTS[id as usize];
+            assert!(slots.insert(chord.slot()));
+            assert_eq!(chord.label(), id.default_label());
+            for context in [KeyContext::Editor, KeyContext::Terminal, KeyContext::Other] {
+                let result = keys.resolve(chord.key, chord.shift, chord.alt, context);
+                let visible = keys.visible_hint(id.default_label(), context);
+                if id.applies(context) {
+                    assert_eq!(result, Resolution::Command(id));
+                    assert_eq!(visible.as_deref(), Some(id.default_label()));
+                } else {
+                    assert_eq!(result, Resolution::Pass);
+                    assert!(visible.is_none());
+                }
+            }
+        }
+        assert!(!CommandId::Close.repeatable());
+        assert!(!CommandId::Timestamps.repeatable());
+        assert!(CommandId::ZoomOut.repeatable());
+    }
+
+    #[test]
+    fn rebind_lookup_follows_reset_reload_and_context() {
+        use KeyContext::*;
+        use Resolution::*;
+        let mut keys = Bindings::default();
+        let id = CommandId::Save;
+        keys.assign(id as usize, "k", false, false).unwrap();
+        let mut keys = Bindings::decode(keys.encode().as_bytes()).unwrap();
+        assert_eq!(keys.resolve("k", false, false, Editor), Command(id));
+        assert_eq!(keys.resolve("s", false, false, Editor), Suppress);
+        assert!(keys.fixed_hint("Ctrl+K", Editor).is_none());
+        for context in [Terminal, Other] {
+            assert_eq!(keys.resolve("k", false, false, context), Pass);
+            assert_eq!(keys.resolve("s", false, false, context), Pass);
+            assert_eq!(
+                keys.fixed_hint("Ctrl+K", context).as_deref(),
+                Some("Ctrl+K")
+            );
+        }
+        keys.reset(id as usize).unwrap();
+        assert_eq!(keys.resolve("k", false, false, Editor), Pass);
+        assert_eq!(keys.resolve("s", false, false, Editor), Command(id));
+        assert_eq!(keys, Bindings::default());
+    }
+
+    #[test]
+    fn command_mapping_never_erases_parameters_or_redirects_explicit_shells() {
+        use crate::Action;
+        assert_eq!(CommandId::from_action(&Action::Open), Some(CommandId::Open));
+        assert_eq!(
+            CommandId::from_action(&Action::SaveCopy),
+            Some(CommandId::SaveCopy)
+        );
+        for action in [
+            Action::Select(1),
+            Action::Cmd,
+            Action::PowerShell,
+            Action::RemoteSearch,
+        ] {
+            assert_eq!(CommandId::from_action(&action), None);
+        }
+    }
 
     #[test]
     fn defaults_and_rebindings_route_without_chaining() {
@@ -558,6 +832,46 @@ mod tests {
         assert_eq!(loaded.label(minimap), "未设置");
         fs::remove_file(v2_path).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn v3_timestamp_migration_preserves_custom_bindings_and_editor_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        #[cfg(target_os = "macos")]
+        let root = root.canonicalize().unwrap();
+        let stamp = IDS.iter().position(|id| *id == "timestamps").unwrap();
+        let old = root.join(V3_FILE);
+        let clean = Bindings::default().encode_map(V3_MAGIC, V3_COUNT);
+        fs::write(&old, &clean).unwrap();
+        let defaults = Bindings::read_at(&root).unwrap();
+        assert_eq!(defaults.label(stamp), "Ctrl+Shift+H");
+        let conflict = clean.replace("Ctrl+Shift+T", "Ctrl+Shift+H");
+        fs::write(&old, &conflict).unwrap();
+        let mut b = Bindings::read_at(&root).unwrap();
+        assert_eq!(b.label(stamp), "未设置");
+        assert_eq!(
+            b.translate_for("h", true, false, false),
+            Some(("t", true, false))
+        );
+        assert!(b.reset(stamp).is_err());
+        assert!(!root.join(FILE).exists());
+        b.assign(stamp, "p", false, false).unwrap();
+        assert_eq!(
+            b.translate_for("p", false, false, false),
+            Some(("h", true, false))
+        );
+        assert_eq!(
+            b.translate_for("p", false, false, true),
+            Some(("p", false, false))
+        );
+        assert_eq!(
+            b.translate_for("h", false, false, false),
+            Some(("h", false, false))
+        );
+        b.save_at(&root).unwrap();
+        assert_eq!(Bindings::read_at(&root).unwrap(), b);
+        assert_eq!(fs::read_to_string(old).unwrap(), conflict);
     }
 
     #[test]

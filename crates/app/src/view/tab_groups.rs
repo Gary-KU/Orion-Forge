@@ -59,7 +59,7 @@ impl Render for Preview {
                     .text_color(rgb(p.primary))
                     .child(icon(
                         if self.tab.size > 1 { "split" } else { "grip" },
-                        14.,
+                        crate::icons::IconSize::Small,
                         p.secondary,
                     ))
                     .child(self.tab.label.clone()),

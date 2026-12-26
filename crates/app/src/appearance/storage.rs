@@ -1,4 +1,4 @@
-//! Read v1 through v5 as migration sources. Write v6 only when preferences change.
+//! Read v1 through v6 as migration sources. Write v7 only when preferences change.
 //! A damaged newer generation must never fall back to an older file.
 use super::{Face, Options, Typography, layout};
 use crate::ambience;
@@ -12,7 +12,8 @@ const V2: &str = "workbench-v2";
 const V3: &str = "workbench-v3";
 const V4: &str = "workbench-v4";
 const V5: &str = "workbench-v5";
-const FILE: &str = "workbench-v6";
+const V6: &str = "workbench-v6";
+const FILE: &str = "workbench-v7";
 const INVALID: &str = "工作区偏好无效或版本不兼容，已保留原文件";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -22,6 +23,7 @@ enum Version {
     V4,
     V5,
     V6,
+    V7,
 }
 
 impl Version {
@@ -31,6 +33,7 @@ impl Version {
             Self::V3 => "ForgeTerm/Workbench/3",
             Self::V4 => "ForgeTerm/Workbench/4",
             Self::V5 => "ForgeTerm/Workbench/5",
+            Self::V7 => "ForgeTerm/Workbench/7",
             Self::V6 => "ForgeTerm/Workbench/6",
         }
     }
@@ -135,7 +138,7 @@ fn face([family, size, height]: [&str; 3]) -> Result<Face, String> {
 
 impl Options {
     fn encode(self) -> String {
-        self.encode_version(Version::V6)
+        self.encode_version(Version::V7)
     }
     fn encode_version(self, version: Version) -> String {
         let flags: String = self
@@ -182,14 +185,17 @@ impl Options {
                 "indent-auto\t0\n"
             });
         }
-        if matches!(version, Version::V4 | Version::V5 | Version::V6) {
+        if matches!(
+            version,
+            Version::V4 | Version::V5 | Version::V6 | Version::V7
+        ) {
             record.push_str(if self.rich_motion {
                 "rich-motion\t1\n"
             } else {
                 "rich-motion\t0\n"
             });
         }
-        if matches!(version, Version::V5 | Version::V6) {
+        if matches!(version, Version::V5 | Version::V6 | Version::V7) {
             let hex = |v: Option<u32>| v.map_or_else(|| "-".to_owned(), |c| format!("{c:06X}"));
             record.push_str(&format!(
                 "terminal-custom\t{}\neditor-custom\t{}\nselection-bg\t{}\nselection-fg\t{}\n",
@@ -198,12 +204,15 @@ impl Options {
                 hex(self.selection.bg),
                 hex(self.selection.fg),
             ));
-            if version == Version::V6 {
+            if matches!(version, Version::V6 | Version::V7) {
                 record.push_str(&format!(
                     "terminal-numbers\t{}\n",
                     u8::from(self.terminal_numbers),
                 ));
             }
+        }
+        if version == Version::V7 {
+            record.push_str(&format!("glass\t{}\n", u8::from(self.glass)));
         }
         record
     }
@@ -249,11 +258,14 @@ impl Options {
             let [automatic] = fields(&mut lines, "indent-auto")?;
             flag(automatic)?
         };
-        if matches!(version, Version::V4 | Version::V5 | Version::V6) {
+        if matches!(
+            version,
+            Version::V4 | Version::V5 | Version::V6 | Version::V7
+        ) {
             let [rich] = fields(&mut lines, "rich-motion")?;
             prefs.rich_motion = flag(rich)?;
         }
-        if matches!(version, Version::V5 | Version::V6) {
+        if matches!(version, Version::V5 | Version::V6 | Version::V7) {
             let name = |raw: &str| -> Result<Option<&'static str>, String> {
                 if raw == "-" {
                     Ok(None)
@@ -282,10 +294,14 @@ impl Options {
                 bg: color(bg)?,
                 fg: color(fg)?,
             };
-            if version == Version::V6 {
+            if matches!(version, Version::V6 | Version::V7) {
                 let [terminal_numbers] = fields(&mut lines, "terminal-numbers")?;
                 prefs.terminal_numbers = flag(terminal_numbers)?;
             }
+        }
+        if version == Version::V7 {
+            let [glass] = fields(&mut lines, "glass")?;
+            prefs.glass = flag(glass)?;
         }
         if (prefs.rich_motion && prefs.reduce_motion)
             || prefs.shell > 4
@@ -301,10 +317,11 @@ impl Options {
 
     fn load_at(dir: &Path) -> Result<(Self, Option<Vec<u8>>), String> {
         if let Some(bytes) = read(dir, FILE)? {
-            let value = Self::decode_record(&bytes, Version::V6)?;
+            let value = Self::decode_record(&bytes, Version::V7)?;
             return Ok((value, Some(bytes)));
         }
         for (name, version) in [
+            (V6, Version::V6),
             (V5, Version::V5),
             (V4, Version::V4),
             (V3, Version::V3),
@@ -354,7 +371,7 @@ impl Options {
             return Err("其他窗口已更改工作区偏好，已保留磁盘设置，请重新打开程序".into());
         }
         let bytes = self.encode();
-        Self::decode_record(bytes.as_bytes(), Version::V6)?;
+        Self::decode_record(bytes.as_bytes(), Version::V7)?;
         layout::commit(dir, FILE, before.as_deref(), bytes.as_bytes())?;
         Ok(self)
     }
@@ -370,6 +387,25 @@ mod tests {
         fs,
         hash::{BuildHasher, RandomState},
     };
+
+    #[test]
+    fn glass_is_opt_in_for_existing_workspaces() {
+        let prefs = Options {
+            terminal_numbers: true,
+            ..Options::default()
+        };
+        let old = prefs.encode_version(Version::V6);
+        let migrated = Options::decode_record(old.as_bytes(), Version::V6).unwrap();
+        assert!(migrated.terminal_numbers && !migrated.glass);
+        let enabled = Options {
+            glass: true,
+            ..migrated
+        };
+        assert_eq!(
+            Options::decode_record(enabled.encode().as_bytes(), Version::V7).unwrap(),
+            enabled
+        );
+    }
 
     #[test]
     fn autosave_rejects_a_stale_window_without_persisting_temporary_zoom() {
@@ -463,17 +499,18 @@ mod tests {
                             height: 48,
                         },
                     },
+                    glass: true,
                     ..Options::default()
                 };
                 assert_eq!(
-                    Options::decode_record(prefs.encode().as_bytes(), Version::V6).unwrap(),
+                    Options::decode_record(prefs.encode().as_bytes(), Version::V7).unwrap(),
                     prefs
                 );
             }
         }
         let valid = Options::default().encode();
         for bad in [
-            valid.replace(Version::V6.magic(), "ForgeTerm/Workbench/7"),
+            valid.replace(Version::V7.magic(), "ForgeTerm/Workbench/8"),
             valid.replace("rich-motion\t0", "rich-motion\t2"),
             valid.replace("rich-motion\t0\n", ""),
             valid.replace("indent-auto\t1", "indent-auto\t2"),
@@ -491,7 +528,7 @@ mod tests {
             format!("{valid}extra\n"),
         ] {
             assert!(
-                Options::decode_record(bad.as_bytes(), Version::V6).is_err(),
+                Options::decode_record(bad.as_bytes(), Version::V7).is_err(),
                 "{bad}"
             );
         }
@@ -574,7 +611,7 @@ mod tests {
                 options.ty.editor = editor;
                 let stored = options.encode();
                 assert_eq!(
-                    Options::decode_record(stored.as_bytes(), Version::V6).unwrap(),
+                    Options::decode_record(stored.as_bytes(), Version::V7).unwrap(),
                     options
                 );
             }
@@ -594,10 +631,10 @@ mod tests {
         };
         options.terminal_numbers = true;
         let stored = options.encode();
-        assert!(stored.starts_with("ForgeTerm/Workbench/6\n"));
+        assert!(stored.starts_with("ForgeTerm/Workbench/7\n"));
         assert!(stored.contains("terminal-numbers\t1\n"));
         assert_eq!(
-            Options::decode_record(stored.as_bytes(), Version::V6).unwrap(),
+            Options::decode_record(stored.as_bytes(), Version::V7).unwrap(),
             options
         );
 
@@ -628,7 +665,7 @@ mod tests {
                 hide_figure,
                 ..Options::default()
             };
-            for (file, version) in [(V2, Version::V2), (V3, Version::V3), (FILE, Version::V6)] {
+            for (file, version) in [(V2, Version::V2), (V3, Version::V3), (FILE, Version::V7)] {
                 let path = dir.join(file);
                 let raw = prefs.encode_version(version);
                 fs::write(&path, &raw).unwrap();

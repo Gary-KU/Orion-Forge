@@ -16,6 +16,8 @@ pub(super) struct Settings {
     pub audio: ambience::Preferences,
     pub focus_change: Option<bool>,
     pub page: usize,
+    pub theme_filter: u8,
+    pub opacity_drag: Option<u8>,
     pub font_editor: Option<bool>,
     pub color_editor: Option<SelectionPart>,
     pub log_editor: bool,
@@ -34,11 +36,13 @@ pub(super) struct Settings {
     // Keep scroll positions outside that tree while the sheet is unmounted.
     pub category_scroll: ScrollHandle,
     pub appearance_scroll: ScrollHandle,
+    pub motion_scroll: ScrollHandle,
     pub results_scroll: ScrollHandle,
     opened: Option<persist::Snapshot>,
     written: Option<persist::Snapshot>,
     queued: Option<persist::Snapshot>,
     initial_fast: Option<(std::rc::Weak<()>, bool)>,
+    pub page_motion: Option<(std::time::Instant, f32)>,
     pub opened_at: Option<std::time::Instant>,
     disk_options: Options,
     cue_on_save: bool,
@@ -63,6 +67,7 @@ pub(crate) enum Choice {
     Option(usize),
     Motion(MotionLevel),
     Minimal(bool),
+    Glass,
     Scrim(u8),
     Theme(theme::Theme),
     FontEdit(bool),
@@ -143,10 +148,29 @@ fn discard(old: &Backdrop, kept: &Backdrop, cx: &mut Context<Workspace>) {
             .image()
             .is_none_or(|other| !Arc::ptr_eq(&image, &other))
     {
+        if let Some(frost) = old.frost() {
+            cx.defer(move |cx| cx.drop_image(frost, None));
+        }
         cx.defer(move |cx| cx.drop_image(image, None));
     }
 }
 impl Workspace {
+    pub(crate) fn page_position(&self) -> (f32, f32) {
+        let target = crate::view::gallery::PAGE_ORDER
+            .iter()
+            .position(|&p| p == self.appearance.page)
+            .unwrap_or(0) as f32;
+        if !self.prefs.reduce_motion
+            && let Some((start, from)) = self.appearance.page_motion
+        {
+            let duration = if self.prefs.rich_motion { 0.19 } else { 0.14 };
+            let remaining = (1. - start.elapsed().as_secs_f32() / duration)
+                .max(0.)
+                .powi(3);
+            return (target + (from - target) * remaining, remaining);
+        }
+        (target, 0.)
+    }
     pub(crate) fn appearance_open(&self) -> bool {
         matches!(
             self.prompt.as_ref().map(|p| &p.mode),
@@ -194,7 +218,11 @@ impl Workspace {
                 .has_source()
                 .then(|| self.appearance.backdrop.opacity());
             self.appearance.reset_requested = false;
+            self.appearance.page_motion = None;
             self.appearance.page = 0;
+            self.appearance.theme_filter = 0;
+            self.appearance.opacity_drag = None;
+            self.appearance.motion_scroll = ScrollHandle::default();
             self.appearance.recording = None;
             self.appearance.original = Some((self.theme, self.appearance.backdrop.clone()));
             let snapshot = persist::Snapshot::capture(self);
@@ -273,15 +301,29 @@ impl Workspace {
     pub(crate) fn appearance_key(&mut self, k: &str, cx: &mut Context<Self>) {
         if matches!(k, "escape" | "enter") {
             self.close_settings(cx);
-        } else if self.appearance.page == 0 {
-            let themes = theme::Theme::ALL;
-            if let Some(i) = gallery_index(
-                self.theme as usize,
-                k,
-                self.appearance.gallery_columns(),
-                themes.len(),
-            ) {
-                self.style_choice(Choice::Theme(themes[i]), cx);
+        } else if self.appearance.page == 0 && matches!(k, "left" | "right" | "up" | "down" | "tab")
+        {
+            let themes: Vec<_> = theme::Theme::ALL
+                .into_iter()
+                .filter(|&theme| {
+                    crate::view::gallery::matches_theme(theme, self.appearance.theme_filter)
+                })
+                .collect();
+            if themes.is_empty() {
+                return;
+            }
+            let target = match themes.iter().position(|&theme| theme == self.theme) {
+                Some(index) => {
+                    gallery_index(index, k, self.appearance.gallery_columns(), themes.len())
+                }
+                None if matches!(k, "left" | "up") => Some(themes.len() - 1),
+                None => Some(0),
+            };
+            if let Some(index) = target {
+                self.appearance
+                    .appearance_scroll
+                    .set_offset(point(px(0.), px(0.)));
+                self.style_choice(Choice::Theme(themes[index]), cx);
             }
         }
     }
@@ -321,12 +363,14 @@ impl Workspace {
             self.appearance.notice.clear();
         }
         let previous = self.prefs;
+        let was_log = self.appearance.log_editor;
         match choice {
             Choice::Index(op) => self.ask_index(op, cx),
             Choice::Sound(op) => self.sound_choice(op),
             Choice::Log(action) => self.log_choice(action, cx),
             Choice::Support(op) => self.support_action(op, cx),
             Choice::Page(page) => {
+                self.appearance.opacity_drag = None;
                 self.appearance.search.clear();
                 self.appearance.search_focused = false;
                 if self.audio.preview.is_some() {
@@ -336,7 +380,19 @@ impl Workspace {
                 self.appearance.font_editor = None;
                 self.appearance.color_editor = None;
                 self.appearance.log_picker = None;
+                if page != self.appearance.page {
+                    let from = self.page_position().0;
+                    self.appearance.page_motion =
+                        (!self.prefs.reduce_motion).then(|| (std::time::Instant::now(), from));
+                }
                 self.appearance.page = page;
+                if let Some(slot) = crate::view::gallery::PAGE_ORDER
+                    .iter()
+                    .position(|&p| p == page)
+                {
+                    // The floating selection background precedes the category rows.
+                    self.appearance.category_scroll.scroll_to_item(slot + 1);
+                }
                 self.marked.clear();
                 self.appearance.recording = None;
                 self.ask(if page == 2 {
@@ -345,6 +401,7 @@ impl Workspace {
                     Mode::Appearance
                 });
             }
+            Choice::Glass => self.prefs.glass = !self.prefs.glass,
             Choice::Minimal(value) => self.appearance.backdrop.minimal_tabs = value,
             Choice::Scrim(level) => self.appearance.backdrop.scrim = level.min(2),
             Choice::Option(index) => {
@@ -528,6 +585,12 @@ impl Workspace {
                 self.appearance.log_picker = None;
             }
         }
+        if was_log != self.appearance.log_editor
+            && matches!(choice, Choice::Log(Log::Edit) | Choice::Page(3))
+        {
+            self.appearance.page_motion = (!self.prefs.reduce_motion)
+                .then(|| (std::time::Instant::now(), self.page_position().0));
+        }
         if let Some(start) = self.appearance.focus_change.take() {
             self.audio.update(self.appearance.audio, Some(start));
         }
@@ -694,6 +757,7 @@ pub(crate) struct Options {
     pub hide_status: bool,
     pub reduce_motion: bool,
     pub rich_motion: bool,
+    pub glass: bool,
     pub dense: bool,
     pub hide_figure: bool,
     pub ft_tab: bool,
@@ -716,6 +780,7 @@ impl Default for Options {
             hide_status: false,
             reduce_motion: false,
             rich_motion: false,
+            glass: false,
             dense: false,
             hide_figure: true,
             ft_tab: false,

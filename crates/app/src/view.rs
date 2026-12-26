@@ -20,8 +20,10 @@ impl Workspace {
 pub const H: f32 = fonts::FIELD_LINE;
 use crate::theme::Palette;
 mod chrome;
+mod glass;
 mod dialogs;
 mod explorer;
+pub(crate) use explorer::Tip as FindHint;
 mod file_icons;
 pub(crate) mod gallery;
 mod graph;
@@ -104,7 +106,7 @@ const TOP: f32 = 40.;
 const BOTTOM: f32 = 28.;
 /// Always-visible activity rail. The drawer opens to its right.
 pub(crate) const ICONS: f32 = 52.;
-/// Shape scale. Five radii only; nested corners use outer − padding.
+/// Shape scale for controls, navigation, floating panels and dialogs.
 pub(crate) const R_SM: f32 = 6.; // small chips, inputs
 pub(crate) const R_MD: f32 = 10.; // buttons, list rows, tabs
 pub(crate) const R_LG: f32 = 14.; // cards, drawers
@@ -141,7 +143,7 @@ pub(crate) fn caption_buttons(p: Palette, maxed: bool) -> Div {
                     d.bg(rgb(p.active))
                 }
             })
-            .child(icons::icon(glyph, 16., p.secondary))
+            .child(icons::icon(glyph, crate::icons::IconSize::Control, p.secondary))
     };
     div()
         .flex()
@@ -323,12 +325,12 @@ impl Workspace {
                             let current = active == Some(relative.as_path());
                             let tint = if current { skin.accent } else { skin.secondary };
                             let glyph = if s.project.loading(&relative) {
-                                crate::icons::icon("clock", 16., tint)
+                                crate::icons::icon("clock", crate::icons::IconSize::Control, tint)
                             } else if row.entry.is_dir {
-                                s.motion.chevron(row.expanded, 16., tint, |b|
+                                s.motion.chevron(row.expanded, crate::icons::IconSize::Control, tint, |b|
                                     matches!(b, crate::motion::Branch::Folder(path) if path == &relative))
                             } else {
-                                crate::icons::icon("file", 16., tint)
+                                crate::icons::icon("file", crate::icons::IconSize::Control, tint)
                             };
                             items.push(
                                 div()
@@ -686,7 +688,7 @@ impl Workspace {
                                 && let Some(Some(ms)) = frame.serial_timestamps.get(i)
                             {
                                 cache.paint_text(
-                                    &forge_terminal::serial_timestamp(*ms),
+                                    &forge_terminal::local_serial_timestamp(*ms),
                                     skin.secondary,
                                     point(px(left - stamp_width), px(y)),
                                     face,
@@ -861,6 +863,7 @@ impl Render for Workspace {
             window.scale_factor(),
             self.visible().iter().flatten().count(),
         );
+        self.advance_hub(window);
         self.sync_git(cx);
         self.sync_bars(window, cx);
         self.sync_drafts(window, cx);
@@ -923,6 +926,7 @@ impl Render for Workspace {
                     d.child(self.hub_overlay(
                         f32::from(viewport.width),
                         f32::from(viewport.height),
+                        None,
                         cx,
                     ))
                 });
@@ -1357,7 +1361,7 @@ impl Render for Workspace {
                                 } else {
                                     "panel"
                                 },
-                                14.,
+                                crate::icons::IconSize::Small,
                                 skin.secondary,
                             ))
                             .child(
@@ -1419,7 +1423,10 @@ impl Render for Workspace {
         };
         let tab_bar = self.tab_bar(room + right, window.is_maximized(), cx);
         let reduced = self.prefs.motion_level() == appearance::MotionLevel::Reduced;
-        // Animate only the sheet, with no persistent frame timer.
+        // Only request frames while the sheet or category highlight moves.
+        if appearance && self.page_position().1 > 0. {
+            window.request_animation_frame();
+        }
         let sheet_offset = if appearance
             && !reduced
             && let Some(start) = self.appearance.opened_at
@@ -1606,7 +1613,10 @@ impl Render for Workspace {
                 )
             })
             .when(self.hub_open(), |d| {
-                d.child(self.hub_overlay(f32::from(viewport.width), f32::from(viewport.height), cx))
+                let mut bounds=active_bounds;
+                bounds.origin.x+=px(rail);
+                bounds.origin.y+=px(TOP);
+                d.child(self.hub_overlay(f32::from(viewport.width), f32::from(viewport.height),Some(bounds), cx))
             })
             .map(|d| caption::frame(d, window, self.client_caption))
     }

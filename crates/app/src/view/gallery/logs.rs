@@ -25,7 +25,7 @@ impl Workspace {
             .gap(px(6.))
             .h(px(32.))
             .px(px(7.))
-            .rounded_full()
+            .rounded(px(R_SM))
             .cursor_pointer()
             .text_size(px(12.))
             .text_color(rgb(p.primary))
@@ -126,18 +126,16 @@ impl Workspace {
                 scope.child(self.setting_toggle(h, title, "", enabled, Choice::Log(action), cx));
         }
         let editor = &self.appearance.rule_editor;
-        let mut colors = row(h).flex_wrap().child(
-            div()
-                .w(px(if compact { 72. } else { 112. }))
-                .child("规则颜色"),
-        );
+        let mut colors = row(h).flex_wrap();
         for (slot, title) in ["ERROR", "WARN", "OK", "INFO", "IPv4", "源码"]
             .into_iter()
             .enumerate()
         {
             colors = colors.child(self.rule_color_button(slot, title, cx));
         }
-        let mut rules = group(p).child(colors);
+        let mut rules = group(p)
+            .child(preferences::heading("规则颜色"))
+            .child(colors);
         if let Some(prompt) = self.prompt.as_ref() {
             if let Some(slot) = editor.palette {
                 if slot < KeywordColor::BUILTINS.len() {
@@ -151,6 +149,7 @@ impl Workspace {
                     "区分大小写，最多 8 条"
                 };
                 let mut input = row(54.)
+                    .flex_wrap()
                     .child(self.chip(
                         5004,
                         "纯文本",
@@ -168,7 +167,7 @@ impl Workspace {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(144.))
                             .child(self.nested_settings_input(prompt, hint, cx)),
                     )
                     .child(self.chip(
@@ -265,7 +264,7 @@ impl Workspace {
             .child(self.setting_toggle(
                 h,
                 "行时间戳",
-                "UTC 接收时间，精确到毫秒",
+                "日志文件使用 UTC，界面显示本地时间",
                 prefs.timestamps,
                 Choice::Log(Log::Time),
                 cx,

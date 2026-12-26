@@ -870,7 +870,7 @@ impl Workspace {
                                 .cursor_pointer()
                                 .text_color(rgb(p.muted))
                                 .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
-                                .child(crate::icons::icon("close", 12., p.muted))
+                                .child(crate::icons::icon("close", crate::icons::IconSize::Marker, p.muted))
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     s.jump_hint = None;
                                     cx.notify();

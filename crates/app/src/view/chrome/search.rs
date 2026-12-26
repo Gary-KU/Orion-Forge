@@ -36,7 +36,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(px(7.))
-                    .child(icon("file", 16., p.secondary))
+                    .child(icon("file", crate::icons::IconSize::Control, p.secondary))
                     .child(div().flex_1().min_w_0().truncate().child(hit.title.clone()))
                     .when_some(hit.excerpt.as_ref(), |d, excerpt| {
                         d.child(

@@ -570,6 +570,8 @@ async fn remote_workflow(window: AnyWindowHandle, view: &Entity<Workspace>, cx: 
         assert_eq!(s.active, 1);
         s.insert("x");
         s.act(Action::Save, cx);
+        assert!(s.prompt.is_none() && s.tabs[s.active].dirty() && s.transfers.pending() == 0);
+        s.act(Action::ReviewRemote, cx);
     })
     .unwrap();
     settle(window, view, cx).await;

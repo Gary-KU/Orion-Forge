@@ -11,6 +11,15 @@ fn has_family(face: Face, cx: &App) -> bool {
     fonts.iter().any(|font| font.eq_ignore_ascii_case(name))
 }
 
+fn preset_family(face: Face, family: u8) -> Face {
+    // A custom name takes precedence over the family index at paint time.
+    Face {
+        custom: None,
+        family,
+        ..face
+    }
+}
+
 fn step(mut face: Face, line_height: bool, delta: i8) -> Face {
     if line_height {
         face.height = face
@@ -118,7 +127,7 @@ impl Workspace {
             div()
                 .id(("type-step", id))
                 .size(px(32.))
-                .rounded(px(6.))
+                .rounded(px(R_SM))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -127,6 +136,9 @@ impl Workspace {
                 .when(next == face, |d| d.text_color(rgb(p.muted)))
                 .when(next != face, |d| {
                     d.cursor_pointer()
+                        .when(self.config_file.manages(Choice::Face(editor, next)), |d| {
+                            d.cursor_not_allowed()
+                        })
                         .hover(move |d| d.bg(rgb(p.hover)))
                         .active(|d| d.opacity(0.72))
                         .on_click(cx.listener(move |s, _, w, cx| {
@@ -196,12 +208,9 @@ impl Workspace {
             );
 
         let offset = if editor { 120 } else { 100 };
-        let mut families = row(h).flex_wrap();
+        let mut families = row(h).flex_wrap().gap(px(4.));
         for (i, name) in Face::FAMILIES.iter().enumerate() {
-            let selected = Face {
-                family: i as u8,
-                ..face
-            };
+            let selected = preset_family(face, i as u8);
             families = families.child(self.chip(
                 offset + i,
                 name,
@@ -215,19 +224,15 @@ impl Workspace {
             .flex_wrap()
             .child(self.metric(face, editor, false, cx))
             .child(self.metric(face, editor, true, cx));
-        let mut custom = row(h).flex_wrap().child(
-            self.chip(
-                offset + 12,
-                &face
-                    .custom
-                    .map_or_else(|| "自定义字体…".to_owned(), |n| format!("自定义：{n}")),
-                face.custom.is_some(),
-                Choice::FontEdit(editor),
-                cx,
-            ),
-        );
-        if face.custom.is_some() {
-            custom = custom.child(self.chip(
+        let mut custom = row(h).flex_wrap().child(self.chip(
+            offset + 12,
+            "自定义字体…",
+            face.custom.is_some(),
+            Choice::FontEdit(editor),
+            cx,
+        ));
+        if let Some(name) = face.custom {
+            custom = custom.child(preferences::note(p, name)).child(self.chip(
                 offset + 13,
                 "清除自定义",
                 false,
@@ -235,10 +240,12 @@ impl Workspace {
                 cx,
             ));
         }
+        let mut fields = group(p).child(preview).child(families).child(custom);
         if self.appearance.font_editor == Some(editor)
             && let Some(prompt) = self.prompt.as_ref()
         {
-            custom = custom
+            let controls = row(h)
+                .flex_wrap()
                 .child(
                     div()
                         .flex_1()
@@ -247,6 +254,7 @@ impl Workspace {
                 )
                 .child(self.chip(offset + 14, "应用", false, Choice::FontCommit(editor), cx))
                 .child(self.chip(offset + 15, "取消", false, Choice::FontCancel, cx));
+            fields = fields.child(controls);
         }
         let presets = row(h)
             .child(self.chip(
@@ -263,18 +271,26 @@ impl Workspace {
                 Choice::Face(editor, Face::for_pane(editor)),
                 cx,
             ));
-        group(p)
-            .child(preview)
-            .child(families)
-            .child(custom)
-            .child(metrics)
-            .child(presets)
+        fields.child(metrics).child(presets)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Face, step};
+    use super::{Face, preset_family, step};
+
+    #[test]
+    fn choosing_a_builtin_family_replaces_the_custom_name_without_resizing() {
+        let old = Face {
+            custom: Some("Example Mono"),
+            ..Face::TERMINAL
+        };
+        for (index, name) in Face::FAMILIES.iter().enumerate() {
+            let new = preset_family(old, index as u8);
+            assert_eq!(new.name(), *name);
+            assert_eq!((new.size, new.height), (old.size, old.height));
+        }
+    }
 
     #[test]
     fn steppers_follow_zoom_and_preserve_valid_line_height() {

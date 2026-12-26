@@ -100,7 +100,7 @@ impl Guide {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_size(px(14.))
                                     .child(name)
-                                    .when(chosen, |d| d.child(icon("check", 14., p.accent))),
+                                    .when(chosen, |d| d.child(icon("check", crate::icons::IconSize::Small, p.accent))),
                             )
                             .child(
                                 div()

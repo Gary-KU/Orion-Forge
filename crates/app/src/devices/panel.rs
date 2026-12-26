@@ -187,7 +187,7 @@ impl Workspace {
                                 .hover(move |d| d.text_color(rgb(p.primary)))
                                 .child(icon(
                                     if folded { "right" } else { "down" },
-                                    16.,
+                                    crate::icons::IconSize::Control,
                                     p.secondary,
                                 ))
                         })
@@ -217,7 +217,7 @@ impl Workspace {
                         .rounded(px(R_SM))
                         .cursor_pointer()
                         .hover(move |d| d.bg(rgb(p.hover)))
-                        .child(icon("plus", 16., p.secondary))
+                        .child(icon("plus", crate::icons::IconSize::Control, p.secondary))
                         .on_click(cx.listener(|s, _, w, cx| {
                             if s.prompt.is_none() && s.picker.is_none() {
                                 s.blur_drawer_filter();
@@ -258,7 +258,7 @@ impl Workspace {
                                 .text_color(rgb(p.secondary))
                                 .when(!searching, |d| {
                                     d.cursor_pointer().hover(move |d| d.bg(rgb(p.hover))).child(
-                                        icon(if open { "down" } else { "right" }, 15., p.secondary),
+                                        icon(if open { "down" } else { "right" }, crate::icons::IconSize::Control, p.secondary),
                                     )
                                 })
                                 .child(
@@ -291,7 +291,7 @@ impl Workspace {
                         common
                             .cursor_pointer()
                             .hover(move |d| d.bg(rgb(p.hover)))
-                            .child(icon(glyph, 15., p.secondary))
+                            .child(icon(glyph, crate::icons::IconSize::Control, p.secondary))
                             .child(
                                 div()
                                     .flex_1()

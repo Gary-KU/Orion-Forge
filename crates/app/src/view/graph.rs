@@ -173,7 +173,7 @@ impl Workspace {
                     .h(px(36.))
                     .gap_1()
                     .pl_1()
-                    .child(icon("git", 16., p.accent))
+                    .child(icon("git", crate::icons::IconSize::Control, p.accent))
                     .child(
                         label(
                             if m.status_error.is_some() {

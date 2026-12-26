@@ -171,25 +171,7 @@ impl Workspace {
             SlashAction::Split(down) => self.split_here(down),
             SlashAction::SyncInput => self.toggle_broadcast(cx),
             SlashAction::Zen => self.toggle_zen(cx),
-            SlashAction::Timestamps => {
-                if let Some(Tab {
-                    content: Content::Shell(sh),
-                    ..
-                }) = self.tabs.get(self.active)
-                {
-                    let enabled = !sh.term.serial_timestamps();
-                    if enabled && sh.term.serial_log().is_none() {
-                        let _ = sh.term.enable_session_log();
-                    }
-                    sh.term.set_serial_timestamps(enabled);
-                    self.selection = None;
-                    self.status = if enabled {
-                        "行首显示 UTC 接收时间".into()
-                    } else {
-                        String::new()
-                    };
-                }
-            }
+            SlashAction::Timestamps => self.toggle_timestamps(cx),
             SlashAction::SessionLog => {
                 if self.can_session_log() {
                     self.open_serial_log();

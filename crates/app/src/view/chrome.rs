@@ -5,6 +5,55 @@ use crate::motion::{SESSION_HEADER, SESSION_ROW};
 
 mod search;
 
+const CONTROL: f32 = 32.;
+
+const ACTIVITY_WIDTH: f32 = ICONS;
+const ACTIVITY_TOP: f32 = 50.;
+const ACTIVITY_HEIGHT: f32 = 46.;
+const ACTIVITY_GAP: f32 = 2.;
+// GPUI owns the hover timer and cancellation. Anchor hints to the row, so
+// moving inside an icon never shifts its label over the next control.
+struct RailHint {
+    label: String,
+    y: f32,
+    palette: Palette,
+}
+impl Render for RailHint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        anchored()
+            .position(point(px(ICONS + 6.), px(self.y - 13.)))
+            .child(
+                div()
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .px(px(8.))
+                    .bg(rgb(p.elevated))
+                    .border_1()
+                    .border_color(rgba(p.edge))
+                    .rounded(px(R_SM))
+                    .shadow_md()
+                    .whitespace_nowrap()
+                    .text_color(rgb(p.primary))
+                    .text_size(px(12.))
+                    .child(self.label.clone()),
+            )
+    }
+}
+
+impl Workspace {
+    pub(crate) fn activity_target(&self) -> f32 {
+        let remote = self.desk().is_some();
+        let slot = Section::ORDER
+            .iter()
+            .filter(|s| s.visible(remote))
+            .position(|s| *s == self.section)
+            .unwrap_or(0);
+        ACTIVITY_TOP + slot as f32 * (ACTIVITY_HEIGHT + ACTIVITY_GAP)
+    }
+}
+
 fn tab_swatch(tab: &Tab, label: &str, p: theme::Palette) -> u32 {
     match &tab.content {
         Content::Shell(sh) if sh.term.serial_log().is_some() => 0xe5a54a,
@@ -198,6 +247,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let p = self.theme.palette();
+        let command = crate::bindings::CommandId::from_action(&action);
         let glyph = match &action {
             Action::Support => "info",
             Action::SerialLog => "panel",
@@ -251,6 +301,7 @@ impl Workspace {
             Action::Breakpoint => "debug",
             Action::Definition | Action::Back => "arrow",
             Action::Save => "upload",
+            Action::ReviewRemote => "search",
             Action::RemoteIntel(_) | Action::Hex | Action::Complete | Action::Select(_) => "code",
         };
         div()
@@ -266,32 +317,41 @@ impl Workspace {
             .cursor_pointer()
             .hover(move |d| d.bg(rgb(p.hover)))
             .active(move |d| d.bg(rgb(p.active)))
-            .child(icon(glyph, 16., p.secondary))
+            .child(icon(glyph, crate::icons::IconSize::Control, p.secondary))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .whitespace_nowrap()
                     .overflow_hidden()
+                    .text_ellipsis()
                     .child(label),
             )
-            .when(!shortcut.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(11.))
-                        .text_color(rgb(p.secondary))
-                        .child(
-                            self.keys
-                                .hint(shortcut)
-                                .replace("Shift+", "⇧ ")
-                                .replace('+', " "),
-                        ),
-                )
-            })
+            .when(
+                !shortcut.is_empty() && self.rail_width() >= ICONS + 200.,
+                |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(rgb(p.secondary))
+                            .child(
+                                self.keys
+                                    .visible_hint(shortcut, self.key_context())
+                                    .unwrap_or_default()
+                                    .replace("Shift+", "⇧ ")
+                                    .replace('+', " "),
+                            ),
+                    )
+                },
+            )
             .on_click(cx.listener(move |s, _, w, cx| {
                 w.focus(&s.focus);
-                s.act(action.clone(), cx);
+                if let Some(id) = command {
+                    s.execute_command(id, cx);
+                } else {
+                    s.act(action.clone(), cx);
+                }
             }))
     }
     fn open_rows(&self, mut side: Div, filtered: Option<&[usize]>, cx: &mut Context<Self>) -> Div {
@@ -355,14 +415,18 @@ impl Workspace {
                     .cursor_pointer()
                     .rounded(px(R_SM))
                     .when(!active, |d| d.hover(move |d| d.bg(rgb(p.hover))))
-                    .when(active, |d| d.bg(rgb(p.active)))
+                    .when(active, |d| d.bg(rgba(p.soft)))
                     .when(self.prefs.hide_numbers, |d| {
                         if let Content::Code(_) = &t.content
                             && let Some(badge) = file_icons::badge_for_name(&t.name)
                         {
                             d.child(file_icons::render_badge(badge, 18.))
                         } else {
-                            d.child(icon(mark.glyph, 16., mark.color(p)))
+                            d.child(icon(
+                                mark.glyph,
+                                crate::icons::IconSize::Control,
+                                mark.color(p),
+                            ))
                         }
                     })
                     .when(!self.prefs.hide_numbers, |d| {
@@ -422,7 +486,7 @@ impl Workspace {
                         )
                     })
                     .when(i != self.active && self.visible().contains(&Some(i)), |d| {
-                        d.child(icon("split", 16., p.secondary))
+                        d.child(icon("split", crate::icons::IconSize::Control, p.secondary))
                     })
                     .when(exited || t.dirty(), |d| {
                         d.child(div().size(px(5.)).rounded_full().bg(rgb(if exited {
@@ -606,8 +670,8 @@ impl Workspace {
                     .child(
                         div()
                             .id("clear-hits")
-                            .min_w(px(32.))
-                            .h(px(32.))
+                            .min_w(px(CONTROL))
+                            .h(px(CONTROL))
                             .flex()
                             .items_center()
                             .cursor_pointer()
@@ -639,7 +703,7 @@ impl Workspace {
             .items_center()
             .cursor_pointer()
             .hover(move |d| d.bg(rgb(p.hover)))
-            .child(icon("panel", 15., p.secondary))
+            .child(icon("panel", crate::icons::IconSize::Control, p.secondary))
             .child(title)
             .on_click(cx.listener(|s, _, w, cx| {
                 w.focus(&s.focus);
@@ -694,20 +758,16 @@ impl Workspace {
                     .child(self.button(22, "转到定义".into(), "F12", Action::Definition, cx))
                     .child(self.button(26, "查找引用".into(), "⇧ F12", Action::References, cx))
                     .child(self.button(25, "返回上一位置".into(), "Alt ←", Action::Back, cx))
-                    .child(
-                        self.button(
-                            8,
-                            if ed.origin.remote().is_some() {
-                                "检查远程更改"
-                            } else {
-                                "保存"
-                            }
-                            .into(),
-                            "Ctrl+S",
-                            Action::Save,
+                    .child(self.button(8, "保存".into(), "Ctrl+S", Action::Save, cx))
+                    .when(ed.origin.remote().is_some(), |d| {
+                        d.child(self.button(
+                            208,
+                            "检查远程更改…".into(),
+                            "",
+                            Action::ReviewRemote,
                             cx,
-                        ),
-                    )
+                        ))
+                    })
                     .child(self.button(23, "另存副本".into(), "Ctrl+Shift+S", Action::SaveCopy, cx))
                     .child(self.button(9, "查找".into(), "Ctrl+F", Action::Find, cx));
             } else {
@@ -749,6 +809,24 @@ impl Workspace {
     /// Always-visible activity rail. Each item opens its drawer; clicking the
     /// open item again tucks the drawer away and returns the width to the panes.
     fn activity_rail(&self, cx: &mut Context<Self>) -> Div {
+        // Neutral foreground for every palette, including tinted light themes.
+        let primary = self.theme.palette().primary;
+        let gray =
+            ((primary >> 16) * 54 + ((primary >> 8) & 255) * 183 + (primary & 255) * 19) >> 8;
+        let ink = gray * 0x010101;
+        let settings_key = self.keys.hint("Ctrl+,");
+        let git_count = self
+            .active_git()
+            .as_ref()
+            .or(self.git_drawer.as_ref())
+            .and_then(|repo| {
+                let m = repo.model.try_borrow().ok()?;
+                if m.revoked || m.status_error.is_some() {
+                    return None;
+                }
+                Some(m.status.as_ref()?.files.len())
+            })
+            .unwrap_or(0);
         let p = self.theme.palette();
         let open = !self.sidebar_hidden && !self.rail.folded_left;
         let mut rail = div()
@@ -758,7 +836,22 @@ impl Workspace {
             .items_center()
             .w(px(ICONS))
             .h_full()
+            .relative()
             .bg(rgb(p.surface))
+            .when(
+                open && (self.section != Section::Remote || self.desk().is_some()),
+                |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(px(self.motion.activity_y()))
+                            .left(px(0.))
+                            .w(px(2.))
+                            .h(px(ACTIVITY_HEIGHT))
+                            .bg(rgb(ink)),
+                    )
+                },
+            )
             .child(
                 // The mark doubles as the application menu (会话/文件/编辑…).
                 div()
@@ -773,51 +866,92 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(move |d| d.bg(rgb(p.hover)))
                     .active(move |d| d.bg(rgb(p.active)))
-                    .child(icon("terminal", 18., p.primary))
+                    .child(icon("terminal", crate::icons::IconSize::Navigation, ink))
+                    .when(self.prompt.is_none() && self.picker.is_none(), |d| {
+                        d.tooltip(move |_, cx| {
+                            cx.new(|_| RailHint {
+                                label: "主菜单".into(),
+                                y: 22.,
+                                palette: p,
+                            })
+                            .into()
+                        })
+                    })
                     .on_click(cx.listener(|s, _, w, cx| {
                         w.focus(&s.focus);
                         s.open_menu(crate::hub::Menu::Bar(0), point(px(8.), px(TOP)), cx);
                     })),
             )
-            .child(div().h(px(10.)).flex_none());
-        for (i, (section, glyph, title)) in [
-            (Section::Sessions, "server", "会话"),
-            (Section::Remote, "cloud", "远程"),
-            (Section::Project, "folder", "项目"),
-            (Section::Tools, "bolt", "工具"),
-            (Section::Git, "git", "Git"),
-        ]
-        .into_iter()
-        .enumerate()
+            .child(div().h(px(ACTIVITY_TOP - 40.)).flex_none());
+        let remote = self.desk().is_some();
+        for (slot, &section) in Section::ORDER
+            .iter()
+            .filter(|s| s.visible(remote))
+            .enumerate()
         {
-            if section == Section::Remote && self.desk().is_none() {
-                continue;
-            }
+            let (glyph, _, hint) = section.info();
+            let y = ACTIVITY_TOP
+                + slot as f32 * (ACTIVITY_HEIGHT + ACTIVITY_GAP)
+                + ACTIVITY_HEIGHT * 0.5;
+            let count = if section == Section::Git {
+                git_count
+            } else {
+                0
+            };
             let on = open && self.section == section;
             rail = rail.child(
                 div()
-                    .id(("activity", i))
+                    .id(("activity", section as usize))
                     .relative()
                     .flex_none()
-                    .w(px(40.))
-                    .h(px(50.))
-                    .mb(px(2.))
+                    .w(px(ACTIVITY_WIDTH))
+                    .h(px(ACTIVITY_HEIGHT))
+                    .mb(px(ACTIVITY_GAP))
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(px(3.))
-                    .rounded(px(R_SM))
                     .cursor_pointer()
-                    .text_size(px(10.))
-                    .text_color(rgb(if on { p.primary } else { p.secondary }))
-                    .when(on, |d| d.bg(rgb(p.active)))
-                    .when(!on, |d| {
-                        d.hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                    .when(!on, |d| d.opacity(0.68).hover(|d| d.opacity(1.)))
+                    .active(|d| d.opacity(0.82))
+                    .child(icon(glyph, crate::icons::IconSize::Navigation, ink))
+                    .when(count > 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom(px(3.))
+                                .right(px(3.))
+                                .min_w(px(16.))
+                                .h(px(16.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .px(px(3.))
+                                .rounded_full()
+                                .bg(rgb(p.accent))
+                                .text_size(px(10.))
+                                .text_color(rgb(p.canvas))
+                                .child(if count > 99 {
+                                    "99+".into()
+                                } else {
+                                    count.to_string()
+                                }),
+                        )
                     })
-                    .active(|d| d.opacity(0.8))
-                    .child(icon(glyph, 18., if on { p.primary } else { p.secondary }))
-                    .child(title)
+                    .when(self.prompt.is_none() && self.picker.is_none(), |d| {
+                        d.tooltip(move |_, cx| {
+                            cx.new(|_| RailHint {
+                                label: if count > 0 {
+                                    format!("{hint} · {count} 个文件有变更")
+                                } else {
+                                    hint.into()
+                                },
+                                y,
+                                palette: p,
+                            })
+                            .into()
+                        })
+                    })
                     .on_click(cx.listener(move |s, _, w, cx| {
                         w.focus(&s.focus);
                         if s.section == section && !s.sidebar_hidden && !s.rail.folded_left {
@@ -843,20 +977,31 @@ impl Workspace {
                 .id("rail-settings")
                 .flex_none()
                 .mb(px(10.))
-                .w(px(44.))
-                .h(px(50.))
+                .w(px(ACTIVITY_WIDTH))
+                .h(px(ACTIVITY_HEIGHT))
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(3.))
-                .rounded(px(R_SM))
                 .cursor_pointer()
-                .text_size(px(10.))
-                .text_color(rgb(p.secondary))
-                .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
-                .child(icon("gear", 17., p.secondary))
-                .child("设置")
+                .opacity(0.68)
+                .hover(|d| d.opacity(1.))
+                .child(icon("gear", crate::icons::IconSize::Navigation, ink))
+                .when(self.prompt.is_none() && self.picker.is_none(), |d| {
+                    d.tooltip(move |w, cx| {
+                        let y = f32::from(w.viewport_size().height) - 10. - ACTIVITY_HEIGHT * 0.5;
+                        cx.new(|_| RailHint {
+                            label: if settings_key == "未设置" {
+                                "设置".into()
+                            } else {
+                                format!("设置 ({settings_key})")
+                            },
+                            y,
+                            palette: p,
+                        })
+                        .into()
+                    })
+                })
                 .on_click(cx.listener(|s, _, w, cx| {
                     w.focus(&s.focus);
                     s.open_appearance(cx);
@@ -866,24 +1011,18 @@ impl Workspace {
 
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
-        let outer = div()
+        let outer = self
+            .glass_surface(p.surface, 0.)
             .flex()
             .flex_none()
             .w(px(self.rail_width()))
             .h_full()
             .overflow_hidden()
-            .bg(rgb(p.surface))
             .child(self.activity_rail(cx));
         if self.sidebar_hidden || self.rail.folded_left {
             return outer;
         }
-        let title = match self.section {
-            Section::Sessions => "会话",
-            Section::Remote => "远程文件",
-            Section::Project => "项目",
-            Section::Tools => "工具",
-            Section::Git => "Git",
-        };
+        let title = self.section.info().1;
         let mut side = div()
             .flex()
             .flex_col()
@@ -912,14 +1051,18 @@ impl Workspace {
                     .child(
                         div()
                             .id("drawer-close")
-                            .size(px(32.))
+                            .size(px(CONTROL))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(R_SM + 2.))
+                            .rounded(px(R_SM))
                             .cursor_pointer()
                             .hover(move |d| d.bg(rgb(p.hover)))
-                            .child(icon("sidebar", 16., p.secondary))
+                            .child(icon(
+                                "sidebar",
+                                crate::icons::IconSize::Control,
+                                p.secondary,
+                            ))
                             .on_click(cx.listener(|s, _, w, cx| {
                                 w.focus(&s.focus);
                                 s.toggle_sidebar(cx);
@@ -942,7 +1085,7 @@ impl Workspace {
                     .child(
                         div()
                             .id("new-session")
-                            .size(px(32.))
+                            .size(px(CONTROL))
                             .mb(px(4.))
                             .flex_none()
                             .flex()
@@ -951,7 +1094,7 @@ impl Workspace {
                             .rounded(px(R_SM))
                             .cursor_pointer()
                             .hover(move |d| d.bg(rgb(p.hover)))
-                            .child(icon("plus", 17., p.secondary))
+                            .child(icon("plus", crate::icons::IconSize::Control, p.secondary))
                             .on_click(cx.listener(|s, _, w, cx| {
                                 w.focus(&s.focus);
                                 s.act(Action::Ssh, cx);
@@ -1023,8 +1166,8 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap(px(6.))
-            .h(px(32.))
-            .min_w(px(32.))
+            .h(px(CONTROL))
+            .min_w(px(CONTROL))
             .px(px(8.))
             .cursor_pointer()
             .rounded(px(R_SM))
@@ -1032,7 +1175,7 @@ impl Workspace {
             .text_size(px(12.))
             .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
             .active(move |d| d.bg(rgb(p.active)))
-            .child(icon(glyph, 16., p.secondary))
+            .child(icon(glyph, crate::icons::IconSize::Control, p.secondary))
             .when(!title.is_empty(), |d| d.child(title))
             .on_click(cx.listener(move |s, _, w, cx| {
                 w.focus(&s.focus);
@@ -1052,9 +1195,9 @@ impl Workspace {
         } else {
             0
         };
-        let active_close = g.tab >= 136.;
+        let close_target = if compact { 22. } else { 26. };
         let show_glyph = !compact || !numbers;
-        let glyph_size = if compact { 15. } else { 16. };
+        let glyph_size = if compact { 14. } else { 16. };
         // Keep every name stable across selection changes, including 100+ tabs.
         let label_width = g.tab
             - 19.
@@ -1064,7 +1207,8 @@ impl Workspace {
                 0.
             }
             - if show_glyph { glyph_size + gap } else { 0. }
-            - if active_close { 32. + gap } else { 0. };
+            - close_target
+            - gap;
         self.tab_names.refresh(
             &self.tabs,
             (label_width / if compact { 6.1 } else { 6.7 })
@@ -1117,12 +1261,7 @@ impl Workspace {
                 .filter(|_| group.is_none() && !numbers)
                 .and_then(|port| {
                     use unicode_width::UnicodeWidthStr;
-                    let budget = label_width
-                        + if active_close && !active {
-                            32. + gap
-                        } else {
-                            0.
-                        };
+                    let budget = label_width;
                     port.detail(budget - title.as_ref().width() as f32 * 7. - gap)
                 });
             let swatch = tab_swatch(t, title.as_ref(), p);
@@ -1137,7 +1276,7 @@ impl Workspace {
                 .h(px(36.))
                 .w(px(g.tab - 4.))
                 .mx(px(2.))
-                .rounded(px(R_SM))
+                .rounded(px(R_MD))
                 .items_center()
                 .gap(px(gap))
                 .pl(px(11.))
@@ -1156,7 +1295,7 @@ impl Workspace {
                         .bg(rgba((swatch << 8) | if active { 0xff } else { 0x99 })),
                 )
                 .when(active, |d| {
-                    // Keep the 32px close target centered. The top edge replaces
+                    // Keep the close target centered. The top edge replaces
                     // the shadow without adding another element per tab.
                     d.when(!self.appearance.backdrop.minimal_tabs, |d| {
                         let d = d.border_t_2().border_color(rgb(p.accent)).pb(px(2.));
@@ -1206,7 +1345,11 @@ impl Workspace {
                             .gap(px(3.))
                             .text_size(px(11.))
                             .text_color(rgb(if active { p.accent } else { p.secondary }))
-                            .child(icon("split", 15., if active { p.accent } else { ink }))
+                            .child(icon(
+                                "split",
+                                crate::icons::IconSize::Control,
+                                if active { p.accent } else { ink },
+                            ))
                             .child(count),
                     )
                 })
@@ -1216,7 +1359,15 @@ impl Workspace {
                     {
                         d.child(file_icons::render_badge(badge, glyph_size + 2.))
                     } else {
-                        d.child(icon(mark.glyph, glyph_size, mark.color(p)))
+                        d.child(icon(
+                            mark.glyph,
+                            if compact {
+                                crate::icons::IconSize::Small
+                            } else {
+                                crate::icons::IconSize::Control
+                            },
+                            mark.color(p),
+                        ))
                     }
                 })
                 .when(dirty || unseen, |d| {
@@ -1248,24 +1399,42 @@ impl Workspace {
                             .child(text.clone()),
                     )
                 })
-                .when(active && active_close && group.is_none(), |d| {
+                .when(group.is_none(), |d| {
                     d.child(
                         div()
-                            .id("close")
-                            .opacity(0.)
-                            .group_hover("top-tab", |d| d.opacity(1.))
-                            .size(px(32.))
+                            .id(("close-tab", i))
+                            .when(!active, |d| {
+                                d.opacity(0.).group_hover("top-tab", |d| d.opacity(1.))
+                            })
+                            .size(px(close_target))
                             .flex_none()
                             .flex()
                             .items_center()
                             .justify_center()
                             .rounded(px(R_SM))
                             .hover(move |d| d.bg(rgb(p.hover)))
-                            .child(icon("close", 14., p.secondary))
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                w.focus(&s.focus);
+                            .child(icon("close", crate::icons::IconSize::Small, p.secondary))
+                            .on_click(cx.listener(move |s, _, w, cx| {
                                 cx.stop_propagation();
+                                if s.prompt.is_some()
+                                    || s.picker.is_some()
+                                    || i >= s.tabs.len()
+                                    || s.tab_names.groups.group(i).is_some()
+                                {
+                                    return;
+                                }
+                                w.focus(&s.focus);
+                                // Use the normal save/log/publish checks for the target tab.
+                                let previous = s.active;
+                                let count = s.tabs.len();
+                                if previous != i {
+                                    s.select(i);
+                                }
                                 s.act(Action::Close, cx);
+                                if previous != i && s.prompt.is_none() {
+                                    let shifted = s.tabs.len() < count && i < previous;
+                                    s.select(previous - usize::from(shifted));
+                                }
                             })),
                     )
                 })

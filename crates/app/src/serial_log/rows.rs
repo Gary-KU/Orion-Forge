@@ -109,7 +109,7 @@ pub(super) fn render(
             .into_iter()
             .map(|(range, color)| (range, rgb(color).into())),
     );
-    let stamp = line.timestamp();
+    let stamp = line.local_timestamp();
     div()
         .id(("serial-row", line.number as usize))
         .flex()

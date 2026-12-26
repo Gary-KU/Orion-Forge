@@ -8,6 +8,7 @@ pub(super) struct Panel {
     owner: Weak<()>,
     generation: Option<u64>,
     pub(super) index: usize,
+    pub(super) scroll: ScrollHandle,
     edit: Option<(Option<usize>, Shortcut, usize)>,
     pending: Option<(usize, bool)>,
 }
@@ -23,6 +24,7 @@ impl Panel {
         self.edit = None;
         self.pending = None;
         self.index = 0;
+        self.scroll.scroll_to_item(0);
         Ok(())
     }
 }
@@ -257,11 +259,19 @@ impl Workspace {
             let n = ids.len().max(1);
             let i = q.index.min(n - 1);
             match k {
-                "up" | "down" => q.index = (i + if k == "up" { n - 1 } else { 1 }) % n,
+                "up" | "down" => {
+                    q.index = (i + if k == "up" { n - 1 } else { 1 }) % n;
+                    q.scroll.scroll_to_item(q.index);
+                }
                 "enter" => {
                     if let Some(id) = ids.get(i) {
                         self.dispatch_command(Do::Chosen(*id), cx);
                     }
+                }
+                "backspace" | "delete" | "x" if k != "x" || m.control || m.platform => {
+                    q.index = 0;
+                    q.scroll.scroll_to_item(0);
+                    return false; // Let the common field handler edit the query.
                 }
                 "n" if m.control => self.dispatch_command(Do::New, cx),
                 _ => return false,
@@ -310,7 +320,7 @@ impl Workspace {
             .gap_3()
             .p_4()
             .bg(rgb(p.elevated))
-            .rounded(px(if serial { crate::view::R_XL } else { 12. }))
+            .rounded(px(crate::view::R_XL))
             .when(!serial, |d| {
                 d.border_1().border_color(rgba(p.edge)).shadow_md()
             })
@@ -368,7 +378,7 @@ impl Workspace {
                         .overflow_y_scroll()
                         .p_3()
                         .bg(rgb(p.canvas))
-                        .rounded(px(6.))
+                        .rounded(px(crate::view::R_SM))
                         .font_family(fonts::mono())
                         .children(c.text.split('\n').enumerate().map(|(i, line)| {
                             div()
@@ -413,7 +423,7 @@ impl Workspace {
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .bg(rgb(p.surface))
-                                .rounded(px(6.))
+                                .rounded(px(crate::view::R_SM))
                                 .child(if value.is_empty() {
                                     format!("输入{title}")
                                 } else {
@@ -467,8 +477,9 @@ impl Workspace {
             let selected = q.index.min(ids.len().saturating_sub(1));
             let mut list = div()
                 .id("commands-list")
+                .track_scroll(&q.scroll)
                 .min_h_0()
-                .max_h(px(282.))
+                .max_h(px((h - 230.).clamp(48., 282.)))
                 .overflow_y_scroll();
             if ids.is_empty() {
                 list = list.child(
@@ -494,7 +505,7 @@ impl Workspace {
                     div()
                         .flex()
                         .items_center()
-                        .rounded(px(7.))
+                        .rounded(px(crate::view::R_SM))
                         .px_2()
                         .gap_2()
                         .when(active, |d| d.bg(rgb(p.active)))

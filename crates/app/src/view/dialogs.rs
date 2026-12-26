@@ -19,7 +19,7 @@ impl Workspace {
             .bg(rgb(skin.elevated))
             .p_2()
             .shadow_md()
-            .rounded(px(9.))
+            .rounded(px(R_XL))
             .border_1()
             .border_color(rgba(skin.edge));
         let details = match &p.items {
@@ -48,7 +48,7 @@ impl Workspace {
                         .flex()
                         .items_start()
                         .gap_2()
-                        .rounded_md()
+                        .rounded(px(R_SM))
                         .bg(rgb(skin.canvas))
                         .px_2()
                         .py_1()
@@ -83,9 +83,11 @@ impl Workspace {
                     .justify_between()
                     .child(
                         div()
+                            .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_color(rgb(skin.accent))
+                            .text_ellipsis()
+                            .text_color(rgb(skin.primary))
                             .child(p.title()),
                     )
                     .child(
@@ -141,7 +143,7 @@ impl Workspace {
                     .items_center()
                     .justify_between()
                     .cursor_pointer()
-                    .rounded_md()
+                    .rounded(px(R_SM))
                     .bg(if p.selected == i {
                         rgba(skin.soft)
                     } else {
@@ -164,7 +166,7 @@ impl Workspace {
                         d.child(
                             div()
                                 .id(("edit-file", i))
-                                .rounded_md()
+                                .rounded(px(R_SM))
                                 .px_2()
                                 .flex_none()
                                 .text_color(rgb(skin.secondary))
@@ -280,7 +282,7 @@ impl Workspace {
             } else {
                 skin.accent
             }))
-            .rounded(px(6.))
+            .rounded(px(R_SM))
             .h(px(40.))
             .px(px(12.))
             .cursor_text()
@@ -440,7 +442,7 @@ impl Workspace {
                 Mode::Discard => "确认后将关闭文件".to_owned(),
                 _ => p.value.clone(),
             };
-            div().bg(rgb(skin.canvas)).rounded(px(6.)).p_3().child(
+            div().bg(rgb(skin.canvas)).rounded(px(R_SM)).p_3().child(
                 div()
                     .id("prompt-summary")
                     .max_h(px(if p.tool_confirmation() { 180. } else { 88. }))
@@ -468,7 +470,7 @@ impl Workspace {
         } else {
             "Enter"
         };
-        let mut actions = div().flex().justify_end().gap_2();
+        let mut actions = div().flex().flex_none().flex_wrap().justify_end().gap_2();
         let line_count = if paste {
             board::split_commands(&p.value).len()
         } else {
@@ -477,13 +479,14 @@ impl Workspace {
         actions = actions.child(
             div()
                 .id("escape")
+                .flex_none()
                 .flex()
                 .items_center()
                 .h(px(32.))
                 .px(px(12.))
                 .gap(px(9.))
                 .cursor_pointer()
-                .rounded(px(5.))
+                .rounded(px(R_SM))
                 .text_color(rgb(skin.secondary))
                 .hover(move |s| s.bg(rgb(skin.hover)).text_color(rgb(skin.primary)))
                 .active(move |s| s.bg(rgb(skin.active)))
@@ -504,13 +507,14 @@ impl Workspace {
             actions = actions.child(
                 div()
                     .id("paste-by-line")
+                    .flex_none()
                     .flex()
                     .items_center()
                     .h(px(32.))
                     .px(px(12.))
                     .gap(px(6.))
                     .cursor_pointer()
-                    .rounded(px(5.))
+                    .rounded(px(R_SM))
                     .border_1()
                     .border_color(rgba(skin.edge))
                     .text_color(rgb(skin.primary))
@@ -546,13 +550,14 @@ impl Workspace {
             actions = actions.child(
                 div()
                     .id(key)
+                    .flex_none()
                     .flex()
                     .items_center()
                     .h(px(32.))
                     .px(px(12.))
                     .gap(px(9.))
                     .cursor_pointer()
-                    .rounded(px(5.))
+                    .rounded(px(R_SM))
                     .text_color(rgb(if primary { skin.canvas } else { skin.secondary }))
                     .when(primary, |d| {
                         d.bg(rgb(skin.primary))
@@ -602,27 +607,21 @@ impl Workspace {
             );
         }
         let hex = matches!(p.mode, Mode::Hex { .. });
-        div()
+        let gap = if hex { 8. } else { 12. };
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .text_size(px(15.))
+            .line_height(px(21.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(crate::icons::icon(glyph, crate::icons::IconSize::Control, skin.accent))
+            .child(div().flex_1().min_w_0().child(label));
+        let body = div()
             .flex()
             .flex_col()
-            .gap(px(if hex { 8. } else { 14. }))
-            .bg(rgb(skin.elevated))
-            .p(px(18.))
-            .rounded(px(if hex { R_XL } else { 9. }))
-            .when(!hex, |d| {
-                d.shadow_md().border_1().border_color(rgba(skin.edge))
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(15.))
-                    .line_height(px(21.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(crate::icons::icon(glyph, 18., skin.accent))
-                    .child(div().flex_1().min_w_0().child(label)),
-            )
+            .gap(px(gap))
             .when_some(note, |d, text| {
                 d.child(
                     div()
@@ -662,7 +661,29 @@ impl Workspace {
             })
             .when(matches!(p.mode, Mode::FilterProfiles), |d| {
                 d.child(self.profile_matches())
+            });
+        // A confirmation's controls stay reachable even when a long target,
+        // command preview or validation message takes several lines.
+        div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .max_h(relative(1.))
+            .gap(px(gap))
+            .bg(rgb(skin.elevated))
+            .p(px(16.))
+            .rounded(px(R_XL))
+            .when(!hex, |d| {
+                d.shadow_md().border_1().border_color(rgba(skin.edge))
             })
+            .child(header)
+            .child(
+                div()
+                    .id("prompt-body")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
             .child(actions)
     }
 }

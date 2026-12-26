@@ -260,6 +260,7 @@ impl Probe {
 }
 
 async fn wait_for(
+    hidden: Option<AnyWindowHandle>,
     view: &Entity<Workspace>,
     cx: &mut AsyncApp,
     probe: &RefCell<Probe>,
@@ -276,6 +277,14 @@ async fn wait_for(
             "timeout waiting for {label}"
         );
         Timer::after(Duration::from_millis(2)).await;
+        // A hidden smoke window has no compositor driving the pull-based
+        // renderer. Consume dirty panes there only, leaving --inspect untouched.
+        #[cfg(windows)]
+        if let Some(window) = hidden {
+            pull_smoke::draw_pending(window, view, cx);
+        }
+        #[cfg(not(windows))]
+        let _ = hidden;
         // A render between PTY wakeups can also consume terminal damage.
         if field(&probe.borrow()).is_none() {
             view.update(cx, |s, _| probe.borrow_mut().sample(s, true))
@@ -284,7 +293,12 @@ async fn wait_for(
     }
 }
 
-async fn echo_phase(view: &Entity<Workspace>, cx: &mut AsyncApp, stress: bool) {
+async fn echo_phase(
+    hidden: Option<AnyWindowHandle>,
+    view: &Entity<Workspace>,
+    cx: &mut AsyncApp,
+    stress: bool,
+) {
     let phase = if stress { "PTY_STRESS" } else { "PTY_NORMAL" };
     eprintln!("{phase}_BEGIN");
     let phase_start = Instant::now();
@@ -313,7 +327,7 @@ async fn echo_phase(view: &Entity<Workspace>, cx: &mut AsyncApp, stress: bool) {
             s.insert(&format!("\rrem k{id}-"));
         })
         .unwrap();
-        wait_for(view, cx, &probe, |p| p.echo, "REM prefix").await;
+        wait_for(hidden, view, cx, &probe, |p| p.echo, "REM prefix").await;
         let mut launched = None;
         let before = times.len();
         if stress {
@@ -326,13 +340,25 @@ async fn echo_phase(view: &Entity<Workspace>, cx: &mut AsyncApp, stress: bool) {
                 p.last = format!("{prefix}{ROWS}:");
                 p.output = prefix;
             }
-            launched = Some(Instant::now());
+            // Read paint counters outside the timed interval; avoid triggering
+            // a workspace update or another draw from the measurement itself.
+            let frame_start = paints(view, cx);
+            let launch = Instant::now();
             view.update(cx, |s, _| {
                 assert_eq!(s.other(), Some(2));
                 send(s, 2, command.as_bytes());
             })
             .unwrap();
-            wait_for(view, cx, &probe, |p| p.began, "first visible output").await;
+            let first = wait_for(
+                hidden,
+                view,
+                cx,
+                &probe,
+                |p| p.began,
+                "first visible output",
+            )
+            .await;
+            launched = Some((launch, first, frame_start));
         }
         for i in 0..KEYS {
             if stress && probe.borrow().done.is_some() {
@@ -360,7 +386,7 @@ async fn echo_phase(view: &Entity<Workspace>, cx: &mut AsyncApp, stress: bool) {
                 s.insert("x");
             })
             .unwrap();
-            let seen = wait_for(view, cx, &probe, |p| p.echo, "PTY echo").await;
+            let seen = wait_for(hidden, view, cx, &probe, |p| p.echo, "PTY echo").await;
             // Exclude keys whose echo landed after the last producer row.
             if probe.borrow().done.is_none_or(|done| seen < done) {
                 let elapsed = seen.duration_since(start).as_micros() as u64;
@@ -370,12 +396,16 @@ async fn echo_phase(view: &Entity<Workspace>, cx: &mut AsyncApp, stress: bool) {
                 }
             }
         }
-        if let Some(launch) = launched {
-            let finish = wait_for(view, cx, &probe, |p| p.done, "last visible output").await;
+        if let Some((launch, first, frame_start)) = launched {
+            let finish =
+                wait_for(hidden, view, cx, &probe, |p| p.done, "last visible output").await;
             let us = finish.duration_since(launch).as_micros() as u64;
+            let first_us = first.duration_since(launch).as_micros();
+            let stream_us = finish.duration_since(first).as_micros();
+            let renders = paints(view, cx) - frame_start;
             loads.push(us);
             eprintln!(
-                "MOTION_AB phase={phase} round={round} rows={ROWS} output_us={us} overlap_keys={}",
+                "MOTION_AB phase={phase} round={round} rows={ROWS} output_us={us} overlap_keys={} first_row_us={first_us} stream_us={stream_us} workspace_renders={renders}",
                 times.len() - before
             );
         }
@@ -473,8 +503,10 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         })
         .unwrap();
         Timer::after(Duration::from_millis(300)).await;
-        echo_phase(view, cx, false).await;
-        echo_phase(view, cx, true).await;
+        let hidden = (!std::env::args_os().any(|arg| arg == "--inspect")).then_some(window);
+        eprintln!("MOTION_AB pty_draw_pending={}", hidden.is_some());
+        echo_phase(hidden, view, cx, false).await;
+        echo_phase(hidden, view, cx, true).await;
     } else {
         eprintln!("MOTION_AB PTY phases require Windows CMD /D");
     }

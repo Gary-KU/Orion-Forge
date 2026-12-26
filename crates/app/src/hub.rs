@@ -35,6 +35,9 @@ pub(crate) struct Hub {
     caret: usize,
     selected: bool,
     menu_index: usize,
+    menu_scroll: ScrollHandle,
+    entrance: Option<std::time::Instant>,
+    pub(crate) progress: f32,
 }
 
 #[derive(Clone, Default)]
@@ -75,6 +78,7 @@ pub(crate) enum Menu {
 }
 #[derive(Clone)]
 pub(crate) enum Op {
+    Command(crate::bindings::CommandId),
     Action(Action),
     Symbol(language::index::Op),
     IndexSettings,
@@ -93,7 +97,6 @@ pub(crate) enum Op {
     Cancel,
     Paste,
     Clear,
-    Timestamps,
     Broadcast,
     FindOutput,
     Cut,
@@ -101,8 +104,6 @@ pub(crate) enum Op {
     GotoLine,
     Field(bool),
     Search(SearchAction),
-    Sidebar,
-    Minimap,
     Settings,
     Guide,
     Commands,
@@ -125,6 +126,15 @@ pub(crate) enum Op {
 }
 
 impl Workspace {
+    pub(crate) fn hub_route(&self) -> crate::focus::Route {
+        use crate::focus::Route;
+        match self.hub.page {
+            Page::Query { .. } | Page::Goto => Route::EditorTool,
+            Page::Menu { .. } => Route::Menu,
+            _ => Route::Hub,
+        }
+    }
+
     pub(crate) fn hub_open(&self) -> bool {
         matches!(self.prompt.as_ref().map(|p| &p.mode), Some(Mode::Hub))
     }
@@ -171,6 +181,25 @@ impl Workspace {
         self.hub.caret = value.len();
         self.hub.selected = false;
         self.hub.menu_index = 0;
+        let switch_heading = self.hub_open()
+            && matches!(
+                self.hub.page,
+                Page::Menu {
+                    kind: Menu::Bar(_),
+                    ..
+                }
+            )
+            && matches!(
+                page,
+                Page::Menu {
+                    kind: Menu::Bar(_),
+                    ..
+                }
+            );
+        if !switch_heading {
+            self.hub.entrance =
+                (!matches!(page, Page::Query { .. } | Page::Goto)).then(std::time::Instant::now);
+        }
         self.hub.page = page;
         self.hub.error.clear();
         self.marked.clear();
@@ -183,6 +212,20 @@ impl Workspace {
         });
         cx.notify()
     }
+    pub(crate) fn advance_hub(&mut self, window: &mut Window) {
+        self.hub.progress = 1.;
+        let Some(start) = self.hub.entrance else {
+            return;
+        };
+        let t = start.elapsed().as_secs_f32() / 0.18;
+        if !self.hub_open() || self.prefs.reduce_motion || t >= 1. {
+            self.hub.entrance = None;
+            return;
+        }
+        self.hub.progress = 1. - (1. - t).powi(3);
+        window.request_animation_frame();
+    }
+
     fn close_hub(&mut self) {
         if self.hub_open() {
             self.prompt = None;
@@ -339,8 +382,7 @@ impl Workspace {
                     | Op::Action(_)
                     | Op::Settings
                     | Op::Guide
-                    | Op::Sidebar
-                    | Op::Minimap
+                    | Op::Command(_)
                     | Op::Cycle(_)
                     | Op::FocusPeer
                     | Op::Split(_)
@@ -474,6 +516,12 @@ impl Workspace {
                     Err(e) => self.host_error(e),
                 }
             }
+            Op::Command(id) => {
+                if self.command_enabled(id) {
+                    self.close_hub();
+                    self.execute_command(id, cx);
+                }
+            }
             Op::Action(action) => {
                 self.close_hub();
                 self.act(action, cx);
@@ -488,7 +536,7 @@ impl Workspace {
             }
             Op::GotoLine => {
                 self.close_hub();
-                self.editor_prompt(None, cx);
+                self.execute_command(crate::bindings::CommandId::Goto, cx);
             }
             Op::Cut => {
                 self.close_hub();
@@ -524,27 +572,6 @@ impl Workspace {
                 self.close_hub();
                 self.toggle_broadcast(cx);
             }
-            Op::Timestamps => {
-                self.close_hub();
-                self.terminal_drag = false;
-                if let Some(Tab {
-                    content: Content::Shell(sh),
-                    ..
-                }) = self.tabs.get(self.active)
-                {
-                    let enabled = !sh.term.serial_timestamps();
-                    if enabled && sh.term.serial_log().is_none() {
-                        let _ = sh.term.enable_session_log();
-                    }
-                    sh.term.set_serial_timestamps(enabled);
-                    self.selection = None;
-                    self.status = if enabled {
-                        "行首显示 UTC 接收时间".into()
-                    } else {
-                        String::new()
-                    };
-                }
-            }
             Op::Paste => {
                 self.close_hub();
                 self.paste(cx);
@@ -555,14 +582,6 @@ impl Workspace {
                 if let Some(p) = &mut self.prompt {
                     p.value = destination;
                 }
-            }
-            Op::Sidebar => {
-                self.close_hub();
-                self.toggle_sidebar(cx);
-            }
-            Op::Minimap => {
-                self.close_hub();
-                self.toggle_minimap(cx);
             }
             Op::Commands => {
                 self.close_hub();
@@ -616,7 +635,7 @@ impl Workspace {
             }
             Op::Settings => {
                 self.close_hub();
-                self.open_appearance(cx);
+                self.execute_command(crate::bindings::CommandId::Settings, cx);
             }
             Op::Split(stack) => {
                 self.close_hub();

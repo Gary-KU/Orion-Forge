@@ -429,7 +429,7 @@ impl Workspace {
         };
         let panel = div()
             .bg(rgb(skin.elevated))
-            .rounded(px(10.))
+            .rounded(px(crate::view::R_LG))
             .border_1()
             .border_color(rgba(skin.edge))
             .p_3()
@@ -459,13 +459,20 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .px_2()
-                            .rounded(px(4.))
+                            .rounded(px(crate::view::R_SM))
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .cursor_pointer()
                             .when(i == selected, |d| d.bg(rgb(skin.active)))
                             .hover(|d| d.bg(rgb(skin.hover)))
-                            .child(f.items[idx].0.clone())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(f.items[idx].0.clone()),
+                            )
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 if let Some(Prompt {
                                     mode: Mode::Quick(f),

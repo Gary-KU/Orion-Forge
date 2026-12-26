@@ -181,6 +181,7 @@ pub(crate) struct Motion {
     home: [Spring; 4],
     pub(crate) home_index: Option<usize>,
     section: Spring,
+    activity: Spring,
     strip: Spring,
     precise: bool,
     list: Spring,
@@ -233,6 +234,10 @@ impl Motion {
     pub(crate) fn pane(&self) -> f32 {
         self.pane.value.round()
     }
+    pub(crate) fn activity_y(&self) -> f32 {
+        self.activity.value
+    }
+
     pub(crate) fn side(&self) -> f32 {
         self.section.value.round()
     }
@@ -364,6 +369,7 @@ impl Motion {
         }
         let fine = self.rich();
         let running = home
+            | self.activity.tick(dt, 42.)
             | self.focus.tick(dt, if fine { 72. } else { 47. })
             | self.list.tick(dt, 38.)
             | self.pane.tick(dt, if fine { 62. } else { 43. })
@@ -415,6 +421,13 @@ impl Workspace {
                 spring.velocity = 0.;
             }
         }
+        // Remote only exists when a desk is available. Target visible rows,
+        // not enum discriminants, so opening a desk cannot shift the marker.
+        let target = self.activity_target();
+        self.motion.activity.point_to(target);
+        if self.motion.last_view.is_none() || self.sidebar_hidden {
+            self.motion.activity.limit_lag(0.);
+        }
         let groups = &self.tab_names.groups;
         let mut strip = Strip::new(room, groups.count(count));
         strip.slot = Some(groups.slot(self.active));
@@ -424,6 +437,7 @@ impl Workspace {
         if self.prefs.reduce_motion && animate {
             let m = &mut self.motion;
             for v in [
+                &mut m.activity,
                 &mut m.pane,
                 &mut m.list,
                 &mut m.strip,

@@ -7,6 +7,8 @@ use std::{env, fs};
 mod clear;
 mod grants;
 mod revisions;
+#[cfg(all(windows, debug_assertions))]
+mod save_probe;
 pub(super) use grants::fixture_path;
 
 pub(super) fn shortcut(
@@ -255,7 +257,9 @@ fn escape_round_trip(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut
     escape(window, view, cx);
     dispatch(window, view, cx, "escape", Modifiers::default(), true);
     view.update(cx, |s, _| {
-        assert_eq!((s.active, s.other()), (1, None));
+        // A registered tab group persists when focus returns to the shell.
+        assert_eq!((s.active, s.other()), (1, Some(2)));
+        assert_eq!(s.visible(), [Some(2), Some(1), None, None]);
         assert_eq!(s.tabs.len(), 3);
         assert!(s.returning_escape(true));
     })
@@ -269,6 +273,7 @@ fn escape_round_trip(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut
             };
             assert!(ed.doc.dirty());
             assert_eq!((ed.doc.cursor(), ed.doc.export_text().unwrap()), draft);
+            s.single();
             // The next tile is a different SSH desk on the very same host.
             let layout = tiles::Tree::branch(
                 tiles::Tree::Leaf(2),
@@ -295,7 +300,7 @@ fn escape_round_trip(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut
     })
     .unwrap();
     eprintln!(
-        "ft_escape: prompt=true ime=true selection=true auto_split_closed=true repeat_blocked=true dirty_cursor_kept=true three_pane_owner=true"
+        "ft_escape: prompt=true ime=true selection=true tab_group_retained=true repeat_blocked=true dirty_cursor_kept=true three_pane_owner=true"
     );
 }
 
@@ -423,7 +428,8 @@ async fn open_targets(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mu
     .await;
     command(window, view, cx, "ft timer.rs:3:5", |s| s.active == 2).await;
     view.update(cx, |s, _| {
-        assert!(s.visible_all()[1] == Some(s.active) && !s.stack() && s.other() == Some(1));
+        assert_eq!(s.visible_all(), [Some(s.active), Some(1), None, None]);
+        assert!(!s.stack() && s.other() == Some(1));
         let Content::Code(ed) = &s.tabs[2].content else {
             panic!()
         };
@@ -439,6 +445,9 @@ async fn open_targets(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mu
             panic!()
         };
         assert_eq!(ed.doc.cursor(), (7, 0));
+        // The open mode controls new layouts. Release the existing persistent
+        // group before exercising standalone navigation with the same document.
+        s.single();
         s.prefs.ft_tab = true;
     })
     .unwrap();
@@ -545,8 +554,24 @@ async fn open_targets(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mu
     })
     .unwrap();
     eprintln!(
-        "ft: before_confirm=0 folder=true split_right=true cursor=3:5 reuse=true focus=true tab=true sftp_connections=1"
+        "ft: before_confirm=0 folder=true split_editor_left=true cursor=3:5 reuse=true focus=true tab=true sftp_connections=1"
     );
+}
+
+fn press_save(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
+    dispatch(
+        window,
+        view,
+        cx,
+        "s",
+        Modifiers {
+            control: true,
+            ..Default::default()
+        },
+        false,
+    );
+    view.update(cx, |s, _| assert!(s.prompt.is_none() && s.picker.is_none()))
+        .unwrap();
 }
 
 async fn fast_save(
@@ -566,7 +591,8 @@ async fn fast_save(
             s.tabs.swap(0, 1);
             assert_eq!(s.desk_index(), Some(0));
             s.tabs.swap(0, 1);
-            assert!(!s.fast_save_enabled(1));
+            assert!(s.fast_save_enabled(1));
+            let other = s.fast_save_enabled(0);
             let owner = s.desk().unwrap().owner();
             s.open_appearance(cx);
             s.style_choice(appearance::Choice::FastSave, cx);
@@ -574,40 +600,41 @@ async fn fast_save(
                 s.appearance
                     .fast_save
                     .as_ref()
-                    .is_some_and(|(pending, on)| pending.ptr_eq(&owner) && *on)
+                    .is_some_and(|(pending, on)| pending.ptr_eq(&owner) && !*on)
             );
             // The explicit switch is live and scoped to the original owner.
-            assert!(s.fast_save_enabled(1) && !s.fast_save_enabled(0));
+            assert!(!s.fast_save_enabled(1) && s.fast_save_enabled(0) == other);
             s.undo_settings(cx);
-            assert!(!s.fast_save_enabled(1) && !s.fast_save_enabled(0));
-            s.style_choice(appearance::Choice::FastSave, cx);
+            assert!(s.fast_save_enabled(1) && s.fast_save_enabled(0) == other);
             s.close_settings(cx);
-            assert!(s.fast_save_enabled(1) && !s.fast_save_enabled(0));
-            s.act(Action::Save, cx);
             owner
         })
         .unwrap();
+    press_save(window, view, cx);
     settle(window, view, cx).await;
-    view.update(cx, |s, cx| {
-        let Some(Mode::Publish(r)) = s.prompt.as_ref().map(|p| &p.mode) else {
-            panic!("{}", s.status)
-        };
-        assert!(r.state == review::State::Conflict);
-        assert!(!r.allowed(false) && !r.allowed(true));
-        assert!(!s.fast_save_enabled(1) && s.tabs[s.active].dirty());
+    view.update(cx, |s, _| {
+        assert!(
+            s.prompt.is_none() && s.status.contains("远端原文已变化"),
+            "{}",
+            s.status
+        );
+        assert!(s.fast_save_enabled(1) && s.tabs[s.active].dirty());
         assert_eq!(s.transfers.pending(), 0);
-        s.prompt_key("escape", cx);
     })
     .unwrap();
     assert_ne!(fs::read_to_string(path).unwrap(), baseline);
     fs::write(path, baseline).unwrap();
     // With a matching baseline the real replacement job reaches the fixture's
     // network guard. Its refusal must not silently publish a new revision.
-    view.update(cx, |s, cx| {
+    view.update(cx, |s, _| s.apply_fast_save(&owner, false))
+        .unwrap();
+    press_save(window, view, cx);
+    view.update(cx, |s, _| {
+        assert!(s.tabs[s.active].dirty() && s.operation.is_none() && s.transfers.pending() == 0);
         s.apply_fast_save(&owner, true);
-        s.act(Action::Save, cx);
     })
     .unwrap();
+    press_save(window, view, cx);
     settle(window, view, cx).await;
     for _ in 0..100 {
         if view.update(cx, |s, _| s.transfers.pending() == 0).unwrap() {
@@ -616,17 +643,18 @@ async fn fast_save(
         Timer::after(Duration::from_millis(10)).await;
     }
     view.update(cx, |s, cx| {
-        let Some(Prompt {
-            mode: Mode::Publish(r),
-            value,
-        }) = &s.prompt
-        else {
-            panic!("{}", s.status)
-        };
-        assert!(r.state == review::State::Recheck && value.contains("已阻止 SSH 写入"));
-        assert!(!r.allowed(false) && !r.allowed(true));
-        assert!(!s.fast_save_enabled(1) && s.tabs[s.active].dirty());
+        assert!(
+            s.prompt.is_none() && s.status.contains("已阻止 SSH 写入"),
+            "{}",
+            s.status
+        );
+        assert!(s.fast_save_enabled(1) && s.tabs[s.active].dirty());
         assert_eq!(s.transfers.pending(), 0);
+        s.act(Action::ReviewRemote, cx);
+    })
+    .unwrap();
+    settle(window, view, cx).await;
+    view.update(cx, |s, cx| {
         s.review_action(review::Choice::Verify, cx);
     })
     .unwrap();
@@ -644,11 +672,13 @@ async fn fast_save(
         editor.doc.insert(&"x".repeat(1024 * 1024));
         s.apply_fast_save(&owner, true);
         s.act(Action::Save, cx);
+        assert!(s.prompt.is_none() && s.tabs[s.active].dirty());
+        s.act(Action::ReviewRemote, cx);
         let Some(Mode::Publish(r)) = s.prompt.as_ref().map(|p| &p.mode) else {
             panic!("{}", s.status)
         };
         assert!(r.state == review::State::Blocked && r.edited.is_none());
-        assert!(!s.fast_save_enabled(1));
+        assert!(s.fast_save_enabled(1));
         for op in [
             review::Choice::Verify,
             review::Choice::Replace,
@@ -667,12 +697,17 @@ async fn fast_save(
     .unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), baseline);
     eprintln!(
-        "fast_save: default_off=true conflict_stopped=true ssh_write_blocked=true recheck_manual=true oversize_read_only=true draft_kept=true"
+        "fast_save: default_on=true no_modal=true conflict_stopped=true ssh_write_blocked=true recheck_manual=true oversize_read_only=true draft_kept=true"
     );
 }
 
 pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
     let fixture = grants::fixture_path();
+    #[cfg(all(windows, debug_assertions))]
+    if env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--save-probe")) {
+        save_probe::run(window,view,cx).await;
+        return;
+    }
     let server =
         PathBuf::from(env::var_os("FORGETERM_TEST_SFTP_SERVER").expect("trusted sftp-server"));
     let shell = PathBuf::from(env::var_os("FORGETERM_TEST_BASH").expect("trusted bash"));
@@ -836,7 +871,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     }
     view.update(cx, |s, cx| {
         s.insert("// unsaved\n");
-        s.act(Action::Save, cx);
+        s.act(Action::ReviewRemote, cx);
     })
     .unwrap();
     settle(window, view, cx).await;
@@ -871,7 +906,7 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
         s.insert("wrong");
         s.submit(cx);
         assert_eq!(s.transfers.pending(), 0);
-        s.act(Action::Save, cx);
+        s.act(Action::ReviewRemote, cx);
     })
     .unwrap();
     settle(window, view, cx).await;

@@ -303,7 +303,7 @@ impl Guide {
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgb(if chosen { p.active } else { p.hover })))
                         .active(move |s| s.bg(rgb(p.active)))
-                        .child(icon(glyph, if compact { 18. } else { 21. }, fg))
+                        .child(icon(glyph, crate::icons::IconSize::Feature, fg))
                         .child(
                             div()
                                 .flex_1()
@@ -330,7 +330,7 @@ impl Guide {
                                         .child(description),
                                 ),
                         )
-                        .when(chosen, |d| d.child(icon("check", 17., p.accent)))
+                        .when(chosen, |d| d.child(icon("check", crate::icons::IconSize::Control, p.accent)))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.guide_action(Intent::Select(index), cx)
                         })),
@@ -377,7 +377,7 @@ impl Guide {
             .flex()
             .items_center()
             .gap(px(10.))
-            .child(icon("logo", 24., p.accent))
+            .child(icon("logo", crate::icons::IconSize::Brand, p.accent))
             .child(
                 div()
                     .text_size(px(18.))
@@ -469,7 +469,7 @@ impl Guide {
                     } else {
                         "保存并开始"
                     })
-                    .child(icon("arrow", 16., p.canvas))
+                    .child(icon("arrow", crate::icons::IconSize::Control, p.canvas))
                     .on_click(cx.listener(|s, _, _, cx| s.guide_action(Intent::Next, cx))),
             );
 

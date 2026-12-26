@@ -13,6 +13,8 @@ pub(super) enum Card {
     Beds,
     Timer,
     Workspace,
+    Animation,
+    Weather,
     TerminalType,
     Terminal,
     Logs,
@@ -32,6 +34,7 @@ pub(super) struct Category {
     pub id: usize,
     pub glyph: &'static str,
     pub title: &'static str,
+    pub scroll_id: &'static str,
     pub cards: &'static [Card],
 }
 
@@ -40,19 +43,20 @@ macro_rules! categories {
     ($( $(#[$attr:meta])* $id:literal, $glyph:literal, $title:literal, [$($item:ident),+]; )+) => {
         pub(crate) const PAGE_ORDER: &[usize] = &[$($(#[$attr])* $id),+];
         pub(super) const CATEGORIES: &[Category] = &[
-            $($(#[$attr])* Category { id: $id, glyph: $glyph, title: $title, cards: &[$($item),+] }),+
+            $($(#[$attr])* Category { id: $id, scroll_id: concat!("settings-page-", stringify!($id)), glyph: $glyph, title: $title, cards: &[$($item),+] }),+
         ];
     }
 }
 
 categories! {
     0, "sliders", "外观", [Themes, Scenery, Selection];
-    #[cfg(windows)] 7, "play", "声音", [Master, Cues, Beds, Timer];
-    1, "layout", "工作区", [Workspace];
+    1, "layout", "界面与布局", [Workspace];
+    8, "step", "动态效果", [Animation, Weather];
     3, "terminal", "终端", [TerminalType, Terminal, Logs];
     4, "code", "编辑器", [EditorType, Editor];
+    5, "cloud", "连接与远程", [Shell, Index, Config];
+    #[cfg(windows)] 7, "play", "声音", [Master, Cues, Beds, Timer];
     2, "bolt", "快捷键", [Shortcuts];
-    5, "cloud", "远程", [Shell, Index, Config];
     6, "logo", "关于", [Updates, Contact];
 }
 
@@ -81,18 +85,22 @@ impl Category {
 impl Card {
     fn tags(self) -> &'static str {
         match self {
-            Themes => "主题 色彩 配色 颜色 深色 浅色 经典黑 theme",
+            Themes => "颜色主题 主题 色彩 配色 颜色 深色 浅色 经典黑 theme",
             Selection => "选区 框选 选中 文本 字体 颜色 背景 高亮 selection",
             // Selection is rendered by its own card below.
             Scenery => {
-                "自定义背景 自定义图片 本地图片 壁纸 png jpeg 纯色 北境 雾林 峡湾 沙丘 天气反馈 预览极光 遮云 透明度 可见度"
+                "背景与材质 内置壁纸 还原背景 自定义背景 自定义图片 本地图片 壁纸 png jpeg 纯色 北境 雾林 峡湾 沙丘 壁纸遮罩 清透 均衡 护眼 磨砂效果 玻璃 glass 透明度 可见度"
+            }
+            Animation => "界面过渡 动画强度 过渡 减少 标准 细腻 缓动 切换 motion",
+            Weather => {
+                "长命令完成时的天气反馈 天气反馈 长命令 成功 失败 预览极光 遮云 云层 weather"
             }
             Master => "音量 总音量 一键静音",
             Cues => "提示音 音色 木琴 毛毡木琴 松木溪石 长命令 成功 失败 试听 保存设置 chime",
             Beds => "音量 氛围 声景 白噪音 林间微风 小雨 溪流 壁炉 峡湾夜 试听",
             Timer => "计时器 25 分钟 50 专注 远鸟",
             Workspace => {
-                "标签栏样式 圆角滑轨 极简线条 标签编号 显示状态栏 动画 动态效果 减少 标准 细腻 紧凑侧栏 首页插图 恢复上次工作区 分屏"
+                "标签与面板 启动与恢复 标签栏样式 圆角滑轨 极简线条 标签编号 显示状态栏 紧凑侧栏 首页插图 恢复上次工作区 分屏"
             }
             TerminalType | EditorType => "字体 字号 行高 还原 紧凑 缩放 自定义 font",
             Terminal => {
@@ -129,11 +137,26 @@ mod tests {
     }
 
     #[test]
+    fn navigation_ids_and_setting_owners_are_unique() {
+        for (i, category) in CATEGORIES.iter().enumerate() {
+            for peer in &CATEGORIES[..i] {
+                assert_ne!(category.id, peer.id);
+                assert!(category.cards.iter().all(|card| !peer.cards.contains(card)));
+            }
+        }
+    }
+
+    #[test]
     fn search_uses_matching_cards_and_respects_category_qualifiers() {
         assert_eq!(results("字号"), [Card::TerminalType, Card::EditorType]);
         assert_eq!(results("字号 终端"), [Card::TerminalType]);
         assert_eq!(results("Tab"), [Card::Editor]);
-        assert_eq!(results("极光"), [Card::Scenery]);
+        assert_eq!(results("极光"), [Card::Weather]);
+        assert_eq!(results("动态效果 动画"), [Card::Animation]);
+        assert_eq!(results("外观 磨砂"), [Card::Scenery]);
+        assert_eq!(results("遮罩"), [Card::Scenery]);
+        assert_eq!(results("工作区"), [Card::Workspace]);
+        assert_eq!(results("界面与布局"), [Card::Workspace]);
         assert_eq!(results("自定义背景"), [Card::Scenery]);
         assert_eq!(results("壁纸"), [Card::Scenery]);
         assert_eq!(results("炭黑"), [Card::Themes]);

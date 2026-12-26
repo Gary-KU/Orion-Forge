@@ -23,7 +23,7 @@ pub use render::{Frame, Palette, Run};
 pub use serial::{
     FlowControl, LineEnding, Parity, SerialConfig, SerialControl, SerialState, StopBits,
 };
-pub use serial_log::serial_timestamp;
+pub use serial_log::{serial_timestamp, local_serial_timestamp};
 pub use serial_log::{SerialLine, SerialLog, SerialPage};
 #[cfg(windows)]
 pub use timing::FrameTiming;

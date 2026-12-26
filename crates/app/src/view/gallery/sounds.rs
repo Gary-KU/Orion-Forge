@@ -3,7 +3,7 @@ use crate::{
     ambience::{CueStyle, Focus, NAMES},
     appearance::Sound,
 };
-use preferences::row;
+use preferences::{heading, label, row};
 
 impl Workspace {
     fn volume_control(&self, which: Option<usize>, volume: u8, cx: &mut Context<Self>) -> Div {
@@ -39,9 +39,8 @@ impl Workspace {
         if card == Card::Master {
             return group(p).child(
                 row(h)
-                    .child(div().font_weight(FontWeight::MEDIUM).child("总音量"))
+                    .child(label("总音量").font_weight(FontWeight::MEDIUM))
                     .child(self.volume_control(None, sound.master, cx))
-                    .child(div().flex_1())
                     .child(self.chip(
                         700,
                         if sound.muted {
@@ -56,7 +55,7 @@ impl Workspace {
             );
         }
         if card == Card::Cues {
-            let mut style_row = row(h).child(div().w(px(90.)).child("提示音色"));
+            let mut style_row = row(h).child(label("音色"));
             for (i, style) in CueStyle::ALL.into_iter().enumerate() {
                 style_row = style_row.child(self.chip(
                     705 + i,
@@ -66,7 +65,7 @@ impl Workspace {
                     cx,
                 ));
             }
-            let mut notifications = group(p).child(style_row);
+            let mut notifications = group(p).child(heading("提示音")).child(style_row);
             for (ok, title, value, action) in [
                 (true, "长命令成功", sound.success, Sound::Success),
                 (false, "长命令失败", sound.failure, Sound::Failure),
@@ -105,7 +104,7 @@ impl Workspace {
             return notifications;
         }
         if card == Card::Beds {
-            let mut beds = group(p);
+            let mut beds = group(p).child(heading("环境音"));
             for (i, name) in NAMES.into_iter().enumerate() {
                 let solo = self.audio.preview == Some(i);
                 beds = beds.child(
@@ -139,7 +138,7 @@ impl Workspace {
         }
         debug_assert_eq!(card, Card::Timer);
         let focused = a.focus_change.unwrap_or(self.audio.focus != Focus::Off);
-        let label = if !focused {
+        let command = if !focused {
             "开始专注"
         } else if self.audio.focus == Focus::Finished {
             "恢复声景"
@@ -149,7 +148,7 @@ impl Workspace {
         group(p)
             .child(
                 row(h)
-                    .child(div().w(px(90.)).child("专注计时"))
+                    .child(label("专注计时").font_weight(FontWeight::MEDIUM))
                     .child(self.chip(
                         730,
                         "25 分钟",
@@ -164,8 +163,7 @@ impl Workspace {
                         Choice::Sound(Sound::Minutes(50)),
                         cx,
                     ))
-                    .child(div().flex_1())
-                    .child(self.chip(732, label, focused, Choice::Sound(Sound::Focus), cx)),
+                    .child(self.chip(732, command, focused, Choice::Sound(Sound::Focus), cx)),
             )
             .child(
                 row(32.)

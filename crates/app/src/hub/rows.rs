@@ -159,13 +159,13 @@ impl Render for HostDrag {
             .px_3()
             .h(px(32.))
             .max_w(px(205.))
-            .rounded(px(6.))
+            .rounded(px(crate::view::R_SM))
             .bg(rgb(p.active))
             .border_1()
             .border_color(rgba(p.edge))
             .text_size(px(13.))
             .text_color(rgb(p.primary))
-            .child(icon("grip", 15., p.accent))
+            .child(icon("grip", crate::icons::IconSize::Control, p.accent))
             .child(
                 div()
                     .min_w_0()
@@ -216,7 +216,7 @@ impl Workspace {
             .when(!searching, |d| {
                 d.cursor_pointer()
                     .hover(move |d| d.text_color(rgb(p.primary)))
-                    .child(self.motion.chevron(!collapsed, 16., p.secondary, |b| {
+                    .child(self.motion.chevron(!collapsed, crate::icons::IconSize::Control, p.secondary, |b| {
                         matches!(b, crate::motion::Branch::Hosts)
                     }))
             })
@@ -257,10 +257,10 @@ impl Workspace {
                     .justify_center()
                     .size(px(32.))
                     .flex_none()
-                    .rounded(px(crate::view::R_SM + 2.))
+                    .rounded(px(crate::view::R_MD))
                     .cursor_pointer()
                     .hover(move |d| d.bg(rgb(p.hover)))
-                    .child(icon(glyph, 16., p.secondary))
+                    .child(icon(glyph, crate::icons::IconSize::Control, p.secondary))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         w.focus(&s.focus);
                         s.hub_action(op.clone(), cx);
@@ -284,7 +284,7 @@ impl Workspace {
                     .text_color(rgb(p.secondary))
                     .text_size(px(12.))
                     .cursor_pointer()
-                    .rounded(px(5.))
+                    .rounded(px(crate::view::R_SM))
                     .hover(move |d| d.bg(rgb(p.hover)))
                     .child(if self.hub.busy {
                         "正在读取…"
@@ -333,7 +333,7 @@ impl Workspace {
                                     .hover(move |d| d.bg(rgb(p.hover)))
                                     .child(icon(
                                         if *open { "down" } else { "right" },
-                                        16.,
+                                        crate::icons::IconSize::Control,
                                         p.secondary,
                                     ))
                             })
@@ -466,7 +466,7 @@ impl Workspace {
                                 .justify_center()
                                 .opacity(0.)
                                 .group_hover("host-row", |s| s.opacity(1.))
-                                .child(icon("grip", 16., p.secondary)),
+                                .child(icon("grip", crate::icons::IconSize::Control, p.secondary)),
                         )
                         .on_drag(drag, |info, _, _, cx| cx.new(|_| info.clone())),
                 )
@@ -480,7 +480,7 @@ impl Workspace {
                         .items_center()
                         .gap(px(8.))
                         .cursor_pointer()
-                        .child(icon("server", 14., p.secondary))
+                        .child(icon("server", crate::icons::IconSize::Small, p.secondary))
                         .child(
                             div()
                                 .min_w_0()
@@ -510,12 +510,12 @@ impl Workspace {
                         .justify_center()
                         .size(px(32.))
                         .flex_none()
-                        .rounded(px(crate::view::R_SM + 2.))
+                        .rounded(px(crate::view::R_MD))
                         .cursor_pointer()
                         .opacity(0.)
                         .group_hover("host-row", |s| s.opacity(1.))
                         .hover(move |d| d.bg(rgb(p.active)))
-                        .child(icon("more", 16., p.secondary))
+                        .child(icon("more", crate::icons::IconSize::Control, p.secondary))
                         .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                             w.focus(&s.focus);
                             s.open_menu(Menu::Host(more.clone()), e.position(), cx);

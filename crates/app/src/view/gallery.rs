@@ -6,8 +6,10 @@ use crate::theme::Theme;
 use std::ops::Range;
 use std::sync::LazyLock;
 mod catalog;
+mod visual;
 pub(crate) use catalog::PAGE_ORDER;
 use catalog::{CATEGORIES, Card};
+pub(crate) use visual::matches_theme;
 mod index;
 mod logs;
 mod preferences;
@@ -98,11 +100,18 @@ impl Workspace {
         label: &str,
         active: bool,
         op: Choice,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let p = self.theme.palette();
         div()
-            .id(("setting", id))
+            .id((
+                if matches!(op, Choice::Motion(_)) {
+                    "setting-motion"
+                } else {
+                    "setting"
+                },
+                id,
+            ))
             .min_w(px(32.))
             .h(px(32.))
             .flex()
@@ -113,6 +122,7 @@ impl Workspace {
             .px(px(10.))
             .text_size(px(13.))
             .cursor_pointer()
+            .when(self.config_file.manages(op), |d| d.cursor_not_allowed())
             .text_color(rgb(if active { p.primary } else { p.secondary }))
             .when(active, |d| {
                 d.bg(rgba(p.soft)).font_weight(FontWeight::SEMIBOLD)
@@ -134,7 +144,7 @@ impl Workspace {
         let current = self.prefs.motion_level();
         let hint = match current {
             MotionLevel::Reduced => "立即切换",
-            MotionLevel::Standard => "标签和侧栏轻微缓动",
+            MotionLevel::Standard => "标签、侧栏和设置页轻微缓动",
             MotionLevel::Rich => "列表和搜索面板也使用缓动",
         };
         let mut track = div()
@@ -143,7 +153,7 @@ impl Workspace {
             .items_center()
             .gap(px(2.))
             .p(px(2.))
-            .rounded_full()
+            .rounded(px(R_MD))
             .bg(rgb(p.canvas));
         for (id, label, level) in [
             (37, "减少", MotionLevel::Reduced),
@@ -152,243 +162,189 @@ impl Workspace {
         ] {
             track = track.child(self.chip(id, label, current == level, Choice::Motion(level), cx));
         }
-        preferences::row(h)
-            .child(div().flex_none().whitespace_nowrap().child("动态效果"))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(12.))
-                    .text_color(rgb(p.secondary))
-                    .child(hint),
-            )
-            .child(track)
+        group(p).child(preferences::heading("界面过渡")).child(
+            preferences::row(h)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child("动画强度")
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(p.secondary))
+                                .child(hint),
+                        ),
+                )
+                .child(track),
+        )
+    }
+
+    fn weather_options(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.theme.palette();
+        let mut area = group(p).child(preferences::heading("长命令完成时的天气反馈"));
+        for (id, outcome, title, sky) in [
+            (32, "命令成功", "预览极光", crate::weather::Sky::Aurora),
+            (33, "命令失败", "预览遮云", crate::weather::Sky::Cloud),
+        ] {
+            area = area.child(
+                preferences::row(44.)
+                    .child(preferences::label(outcome))
+                    .child(self.chip(id, title, false, Choice::Sky(sky), cx)),
+            );
+        }
+        area
     }
 
     fn workspace_options(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
         let flags = self.prefs.flags();
         let simple = self.appearance.backdrop.minimal_tabs;
-        let scrim = self.appearance.backdrop.scrim;
-        let h = if compact { 39. } else { 53. };
-        let mut area = group(p)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .px(px(14.))
-                    .h(px(h))
-                    .gap_2()
-                    .child(div().flex_1().child("标签栏样式"))
-                    .child(self.chip(35, "圆角滑轨", !simple, Choice::Minimal(false), cx))
-                    .child(self.chip(36, "极简线条", simple, Choice::Minimal(true), cx)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .px(px(14.))
-                    .h(px(h))
-                    .gap_2()
-                    .child(div().flex_1().child("壁纸遮罩"))
-                    .child(self.chip(37, "清透", scrim == 1, Choice::Scrim(1), cx))
-                    .child(self.chip(38, "均衡", scrim == 0, Choice::Scrim(0), cx))
-                    .child(self.chip(39, "护眼", scrim == 2, Choice::Scrim(2), cx)),
-            );
-        let motion = self.motion_row(h, cx);
+        let h = if compact { 44. } else { 52. };
         let toggle = |i: usize, name: &'static str, hint: &'static str| {
             let enabled = flags[i] ^ matches!(i, 0 | 1 | 4);
             self.setting_toggle(h, name, hint, enabled, Choice::Option(i), cx)
         };
-        area = area
-            .child(toggle(0, "显示标签编号", "标签栏和已打开列表"))
-            .child(toggle(1, "显示状态栏", "隐藏后仍显示重要消息和传输进度"))
-            .child(motion)
-            .child(toggle(3, "紧凑侧栏", "减小行距"))
-            .child(toggle(4, "首页插图", "纯色背景下，宽窗口显示峡湾插图"));
-        area = area.child(self.setting_toggle(
-            h,
-            "恢复上次工作区",
-            "恢复本地文件、位置、分屏和项目目录",
-            self.prefs.restore,
-            Choice::Restore,
-            cx,
-        ));
-        area
-    }
-    fn theme_options(&self, compact: bool, cx: &mut Context<Self>) -> Div {
-        let p = self.theme.palette();
-
-        let gap = px(if compact { 6. } else { 8. });
-        let mut tiles = div().flex().flex_none().flex_col().gap(gap);
-
-        let columns = self.appearance.gallery_columns();
-        for themes in Theme::ALL.chunks(columns) {
-            let mut row = div().flex().flex_none().gap(gap);
-            for &theme in themes {
-                let t = theme.palette();
-                let chosen = self.theme == theme;
-                row = row.child(
-                    div()
-                        .id(("swatch", theme as usize))
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .rounded(px(R_LG))
-                        .bg(rgb(p.surface))
-                        .overflow_hidden()
-                        .border_1()
-                        .border_color(if chosen {
-                            rgba((p.accent << 8) | 255)
-                        } else {
-                            rgba(p.edge)
-                        })
-                        .cursor_pointer()
-                        .when(!chosen, |d| {
-                            d.hover(move |d| d.border_color(rgb(p.secondary)))
-                        })
-                        .active(|s| s.opacity(0.83))
-                        .child(preview(t, compact, self.prefs.ty.editor.render_family()))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .px(px(if compact { 7. } else { 11. }))
-                                .h(px(if compact { 25. } else { 32. }))
-                                .border_t_1()
-                                .border_color(rgba(p.hairline))
-                                .rounded_b(px(8.))
-                                .text_color(rgb(p.primary))
-                                .text_size(px(12.))
-                                .when(chosen, |d| {
-                                    d.bg(rgba(p.soft)).font_weight(FontWeight::SEMIBOLD)
-                                })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .child(theme.title()),
-                                )
-                                .when(chosen, |d| {
-                                    d.child(
-                                        div()
-                                            .size(px(16.))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded_full()
-                                            .bg(rgb(p.accent))
-                                            .child(icon("check", 12., p.canvas)),
-                                    )
-                                }),
-                        )
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            w.focus(&s.focus);
-                            s.style_choice(Choice::Theme(theme), cx);
-                        })),
-                );
-            }
-            // Keep the last row aligned if the catalog grows by one theme.
-            tiles = tiles.child(row.children((themes.len()..columns).map(|_| div().flex_1())));
-        }
-
-        tiles
+        let bars = group(p)
+            .child(preferences::heading("标签与面板"))
+            .child(
+                preferences::row(h)
+                    .child(preferences::label("标签栏样式"))
+                    .child(self.chip(35, "圆角滑轨", !simple, Choice::Minimal(false), cx))
+                    .child(self.chip(36, "极简线条", simple, Choice::Minimal(true), cx)),
+            )
+            .child(toggle(0, "显示标签编号", "适用于标签栏和已打开列表"))
+            .child(toggle(3, "紧凑侧栏", "减小侧栏列表的行距"))
+            .child(toggle(1, "显示状态栏", "隐藏后仍显示重要消息和传输进度"));
+        let startup = group(p)
+            .child(preferences::heading("启动与恢复"))
+            .child(toggle(
+                4,
+                "首页插图",
+                "使用纯色背景时，在宽窗口显示峡湾插图",
+            ))
+            .child(self.setting_toggle(
+                h,
+                "恢复上次工作区",
+                "恢复本地文件、位置、分屏和项目目录",
+                self.prefs.restore,
+                Choice::Restore,
+                cx,
+            ));
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(px(12.))
+            .child(bars)
+            .child(startup)
     }
 
     fn scenery(&self, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
         let bg = &self.appearance.backdrop;
-        let setting = |title: &'static str| {
-            preferences::row(42.)
-                .flex_wrap()
-                .child(div().font_weight(FontWeight::MEDIUM).child(title))
-        };
-        let mut scenes = setting("背景")
-            .child(self.chip(10, "纯色", !bg.has_source(), Choice::Plain, cx))
-            .child(self.chip(
-                15,
-                "自定义图片…",
-                bg.has_source() && bg.preset().is_none(),
-                Choice::Picture,
-                cx,
-            ));
-        // Display presets in their stored order; keep the original control IDs.
-        for (i, title) in crate::backdrop::LANDSCAPES.into_iter().enumerate() {
-            scenes = scenes.child(self.chip(
-                if i == 3 { 16 } else { 11 + i },
-                title,
-                bg.preset() == Some(i),
-                Choice::Scene(i),
-                cx,
-            ));
-        }
-
-        if self.appearance.can_restore_picture() {
-            scenes = scenes.child(self.chip(14, "还原背景", false, Choice::Original, cx));
-        }
-        let mut levels = setting("可见度");
-        if bg.image().is_some() {
-            for (i, value) in [5, 10, 15, 20, 28, 35, 40].into_iter().enumerate() {
-                levels = levels.child(self.chip(
-                    20 + i,
-                    &format!("{value}%"),
-                    bg.opacity() == value,
-                    Choice::Strength(value),
-                    cx,
-                ));
-            }
-        } else {
-            levels = levels.child(
-                div().text_size(px(12.)).text_color(rgb(p.secondary)).child(
-                    bg.warning()
-                        .unwrap_or("自定义图片支持本地 PNG、JPEG")
-                        .to_owned(),
-                ),
-            );
-        }
-        group(p).child(scenes).child(levels).child(
-            setting("天气反馈")
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_size(px(12.))
-                        .text_color(rgb(p.secondary))
-                        .child("长命令成功显示极光，失败显示云层"),
-                )
+        let preset = bg.preset();
+        let mut area = group(p).child(preferences::heading("背景与材质")).child(
+            preferences::row(44.)
+                .child(preferences::label("背景类型"))
+                .child(self.chip(10, "纯色", !bg.has_source(), Choice::Plain, cx))
                 .child(self.chip(
-                    32,
-                    "预览极光",
-                    false,
-                    Choice::Sky(crate::weather::Sky::Aurora),
+                    17,
+                    "内置壁纸",
+                    preset.is_some(),
+                    Choice::Scene(preset.unwrap_or(0)),
                     cx,
                 ))
                 .child(self.chip(
-                    33,
-                    "预览遮云",
-                    false,
-                    Choice::Sky(crate::weather::Sky::Cloud),
+                    15,
+                    "自定义图片…",
+                    bg.has_source() && preset.is_none(),
+                    Choice::Picture,
                     cx,
                 )),
-        )
+        );
+        if let Some(selected) = preset {
+            let mut scenes = preferences::row(44.).child(preferences::label("壁纸"));
+            for (i, title) in crate::backdrop::LANDSCAPES.into_iter().enumerate() {
+                scenes = scenes.child(self.chip(
+                    if i == 3 { 16 } else { 11 + i },
+                    title,
+                    selected == i,
+                    Choice::Scene(i),
+                    cx,
+                ));
+            }
+            area = area.child(scenes);
+        }
+        area = area.child(self.opacity_slider(cx));
+        let scrim = bg.scrim;
+        let mut mask = preferences::row(44.).child(preferences::label("壁纸遮罩"));
+        if bg.image().is_some() {
+            mask = mask
+                .child(self.chip(37, "清透", scrim == 1, Choice::Scrim(1), cx))
+                .child(self.chip(38, "均衡", scrim == 0, Choice::Scrim(0), cx))
+                .child(self.chip(39, "护眼", scrim == 2, Choice::Scrim(2), cx));
+        } else {
+            mask = mask.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.secondary))
+                    .child("选择壁纸后可用"),
+            );
+        }
+        area = area.child(mask).child(self.setting_toggle(
+            52.,
+            "磨砂效果",
+            "柔化侧栏和菜单背景",
+            self.prefs.glass,
+            Choice::Glass,
+            cx,
+        ));
+        if self.appearance.can_restore_picture() {
+            area = area.child(preferences::row(44.).justify_end().child(self.chip(
+                14,
+                "还原背景",
+                false,
+                Choice::Original,
+                cx,
+            )));
+        }
+        area
     }
-    fn category_nav(&self, nav: f32, query: &str, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn category_nav(
+        &self,
+        nav: f32,
+        short: bool,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let p = self.theme.palette();
+        let (row_height, gap) = if short { (32., 1.) } else { (38., 4.) };
         let mut rail = div()
             .id("settings-categories")
+            .relative()
             .track_scroll(&self.appearance.category_scroll)
             .w(px(nav))
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(px(gap))
             .overflow_y_scroll();
+        if query.is_empty() {
+            rail = rail.child(
+                div()
+                    .absolute()
+                    .left(px(0.))
+                    .w_full()
+                    .top(px(self.page_position().0 * (row_height + gap)))
+                    .h(px(row_height))
+                    .rounded(px(R_MD))
+                    .bg(rgba(p.soft)),
+            );
+        }
         for category in CATEGORIES {
             let i = category.id;
             let current = query.is_empty() && self.appearance.page == i;
@@ -396,10 +352,10 @@ impl Workspace {
                 !query.is_empty() && category.cards.iter().any(|&c| category.matches(query, c));
             rail = rail.child(
                 div()
-                    .id(("setting", i))
+                    .id(("settings-category", i))
                     .flex()
                     .flex_none()
-                    .h(px(38.))
+                    .h(px(row_height))
                     .items_center()
                     .gap(px(10.))
                     .px(px(12.))
@@ -410,13 +366,11 @@ impl Workspace {
                     } else {
                         p.secondary
                     }))
-                    .when(current, |d| {
-                        d.bg(rgba(p.soft)).font_weight(FontWeight::SEMIBOLD)
-                    })
+                    .when(current, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .when(!current, |d| d.hover(move |d| d.bg(rgb(p.hover))))
                     .child(icon(
                         category.glyph,
-                        16.,
+                        crate::icons::IconSize::Control,
                         if current || matched {
                             p.accent
                         } else {
@@ -538,7 +492,7 @@ impl Workspace {
                             .h_full()
                             .flex()
                             .items_center()
-                            .child(icon("search", 16., p.secondary)),
+                            .child(icon("search", crate::icons::IconSize::Control, p.secondary)),
                     )
                     .when(!a.search.is_empty(), |d| {
                         d.child(
@@ -554,7 +508,7 @@ impl Workspace {
                                 .rounded_full()
                                 .cursor_pointer()
                                 .hover(move |d| d.bg(rgb(p.active)))
-                                .child(icon("close", 16., p.secondary))
+                                .child(icon("close", crate::icons::IconSize::Control, p.secondary))
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     w.focus(&s.focus);
                                     s.appearance.search.clear();
@@ -582,7 +536,7 @@ impl Workspace {
                     .rounded_full()
                     .cursor_pointer()
                     .hover(move |d| d.bg(rgb(p.hover)))
-                    .child(icon("close", 16., p.secondary))
+                    .child(icon("close", crate::icons::IconSize::Control, p.secondary))
                     .on_click(cx.listener(|s, _, w, cx| {
                         w.focus(&s.focus);
                         s.close_settings(cx);
@@ -598,6 +552,8 @@ impl Workspace {
             Scenery => self.scenery(cx),
             Selection => self.selection_controls(compact, cx),
             Workspace => self.workspace_options(compact, cx),
+            Animation => self.motion_row(56., cx),
+            Weather => self.weather_options(cx),
             Master | Cues | Beds | Timer => self.sound_card(card, compact, cx),
             TerminalType | EditorType => self.type_controls(card == EditorType, compact, cx),
             Terminal => self.terminal_preferences(compact, cx),
@@ -681,20 +637,17 @@ impl Workspace {
         let id = if searching {
             "settings-results"
         } else {
-            match page {
-                1 => "workbench-options",
-                3 => "terminal-settings",
-                4 => "editor-settings",
-                5 => "integration-settings",
-                6 => "support-settings",
-                7 => "audio-settings",
-                _ => "appearance-scroll",
-            }
+            CATEGORIES
+                .iter()
+                .find(|c| c.id == page)
+                .map_or("settings-unknown", |c| c.scroll_id)
         };
         let handle = if searching {
             Some(&self.appearance.results_scroll)
         } else if page == 0 {
             Some(&self.appearance.appearance_scroll)
+        } else if page == 8 {
+            Some(&self.appearance.motion_scroll)
         } else {
             None
         };
@@ -704,7 +657,9 @@ impl Workspace {
     fn settings_footer(&self, searching: bool, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
         let page = self.appearance.page;
-        let title = if self.appearance.busy() && self.appearance.log_editor {
+        let title = if self.appearance.notice == crate::config_file::MANAGED {
+            "此项由 forgeterm.toml 管理，请在配置文件中修改".to_owned()
+        } else if self.appearance.busy() && self.appearance.log_editor {
             "请选择本地日志目录…".to_owned()
         } else if self.appearance.busy() {
             "正在准备背景…".to_owned()
@@ -805,8 +760,11 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .gap(px(pad))
-                    .child(self.category_nav(nav, &query, cx))
-                    .child(self.settings_body(&query, compact, cx)),
+                    .child(self.category_nav(nav, height < 510., &query, cx))
+                    .child(
+                        self.settings_body(&query, compact, cx)
+                            .opacity(1. - 0.28 * self.page_position().1),
+                    ),
             )
             .child(self.settings_footer(!query.is_empty(), cx))
     }

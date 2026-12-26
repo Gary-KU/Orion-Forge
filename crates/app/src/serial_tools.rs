@@ -250,6 +250,28 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn toggle_timestamps(&mut self, cx: &mut Context<Self>) {
+        if let Some(Tab {
+            content: Content::Shell(sh),
+            ..
+        }) = self.tabs.get(self.active)
+        {
+            let enabled = !sh.term.serial_timestamps();
+            sh.term.set_serial_timestamps(enabled);
+            self.selection = None;
+            self.terminal_drag = false;
+            self.status = if enabled {
+                "行首显示本地接收时间"
+            } else {
+                "已隐藏时间戳"
+            }
+            .into();
+        } else {
+            self.status = "请先选择终端会话".into();
+        }
+        cx.notify();
+    }
+
     pub(super) fn serial_grid(&self, index: usize, full: (u16, u16)) -> ((u16, u16), f32, f32) {
         let (timestamps, line_numbers, digits) = match self.tabs.get(index).map(|t| &t.content) {
             Some(Content::Shell(sh)) => (
@@ -306,7 +328,7 @@ impl Workspace {
                 self.selection = None;
                 self.terminal_drag = false;
                 self.status = if enabled {
-                    "行首显示 UTC 接收时间".into()
+                    "行首显示本地接收时间".into()
                 } else {
                     String::new()
                 };

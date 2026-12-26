@@ -3,12 +3,7 @@
 use super::*;
 use crate::{bindings::COMMANDS, icons::icon};
 
-const GROUPS: &[(&str, &[usize])] = &[
-    ("文件", &[1, 9, 10, 8]),
-    ("视图", &[5, 19, 6, 16, 17, 18]),
-    ("终端与远程", &[0, 2, 3, 4, 11, 12]),
-    ("编辑与跳转", &[7, 13, 14, 15]),
-];
+use crate::bindings::GROUPS;
 
 fn matches_query(query: &str, name: &str, binding: &str) -> bool {
     let keys = binding.to_ascii_lowercase();
@@ -171,7 +166,7 @@ impl Workspace {
                                 .h_full()
                                 .flex()
                                 .items_center()
-                                .child(icon("search", 15., p.secondary)),
+                                .child(icon("search", crate::icons::IconSize::Control, p.secondary)),
                         )
                         .when(can_clear, |d| {
                             d.child(
@@ -186,7 +181,7 @@ impl Workspace {
                                     .flex()
                                     .justify_center()
                                     .items_center()
-                                    .child(icon("close", 14., p.secondary))
+                                    .child(icon("close", crate::icons::IconSize::Small, p.secondary))
                                     .on_click(cx.listener(|s, _, window, cx| {
                                         if s.appearance_open()
                                             && let Some(prompt) = &mut s.prompt
@@ -255,7 +250,7 @@ impl Workspace {
             .h(px(if compact { 36. } else { 43. }))
             .px_2()
             .gap_2()
-            .rounded(px(5.))
+            .rounded(px(R_SM))
             .cursor_pointer()
             .overflow_hidden()
             .when(recording, |d| d.bg(rgba(p.soft)))
@@ -385,9 +380,9 @@ impl Workspace {
                         .px_2()
                         .pt(px(if children.is_empty() { 4. } else { 12. }))
                         .pb(px(4.))
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(p.muted))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.secondary))
                         .child(group)
                         .into_any_element(),
                 );
@@ -412,8 +407,8 @@ impl Workspace {
                 } else {
                     format!("{count} 项命令   ·   已自定义 {custom} 项")
                 })
-                .child(div().mr(px(54.)).child(if current.is_some() {
-                    "Ctrl 加字母、数字、Tab、, / + −"
+                .child(div().flex_none().mr(px(54.)).child(if current.is_some() {
+                    "Ctrl + 按键"
                 } else {
                     "当前快捷键"
                 })),

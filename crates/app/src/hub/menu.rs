@@ -1,33 +1,50 @@
 use super::*;
+use crate::bindings::CommandId as Cmd;
+use std::borrow::Cow;
 
-const HEADINGS: [&str; 6] = ["会话", "文件", "编辑", "查看", "窗口", "工具"];
+const MENU_ROW: f32 = 30.;
+const BAR_HEADER: f32 = 44. + MENU_ROW + 6.;
+pub(super) const HEADINGS: [&str; 6] = ["会话", "文件", "编辑", "查看", "窗口", "工具"];
 
 pub(super) struct Item {
     title: &'static str,
     glyph: &'static str,
-    hint: String,
+    hint: Cow<'static, str>,
     pub(super) op: Op,
     pub(super) enabled: bool,
     separator: bool,
     danger: bool,
 }
+pub(super) fn scroll_row(items: &[Item], index: usize) -> usize {
+    index
+        + items
+            .iter()
+            .take(index + 1)
+            .filter(|item| item.separator)
+            .count()
+}
+
 impl Item {
     fn new(title: &'static str, glyph: &'static str, op: Op) -> Self {
         Self {
             title,
             glyph,
             op,
-            hint: String::new(),
+            hint: Cow::Borrowed(""),
             enabled: true,
             separator: false,
             danger: false,
         }
     }
     fn when(mut self, b: bool) -> Self {
-        self.enabled = b;
+        self.enabled &= b;
         self
     }
-    fn key(mut self, key: impl Into<String>) -> Self {
+    fn named(mut self, title: &'static str) -> Self {
+        self.title = title;
+        self
+    }
+    fn key(mut self, key: impl Into<Cow<'static, str>>) -> Self {
         self.hint = key.into();
         self
     }
@@ -41,7 +58,67 @@ impl Item {
     }
 }
 
+fn filter_commands(rows: impl IntoIterator<Item = Item>, query: &str) -> Vec<Item> {
+    let query = query.trim().to_ascii_lowercase().replace('＋', "+");
+    let mut exact = Vec::new();
+    let mut shortcut = Vec::new();
+    let mut seen = [false; Cmd::ALL.len()];
+    let mut filtered = Vec::new();
+    for mut row in rows {
+        // Grant changes require a deliberate visit to their original menu.
+        if row.danger || matches!(&row.op, Op::ForgetProjects(_) | Op::HostFt(..) | Op::AutoFt) {
+            continue;
+        }
+        let (id, name, alias) = match &row.op {
+            Op::Command(id) => {
+                if std::mem::replace(&mut seen[*id as usize], true) {
+                    continue;
+                }
+                let alias = match *id {
+                    Cmd::Search => "项目搜索",
+                    Cmd::Settings => "外观与快捷键",
+                    _ => "",
+                };
+                (id.id(), id.title(), alias)
+            }
+            _ => ("", "", ""),
+        };
+        let title = row.title.to_ascii_lowercase();
+        let key = row.hint.to_ascii_lowercase();
+        if query.split_whitespace().all(|word| {
+            title.contains(word)
+                || key.contains(word)
+                || name.contains(word)
+                || alias.contains(word)
+                || id.contains(word)
+        }) {
+            row.separator = false;
+            if query == key && query.starts_with("ctrl+") {
+                shortcut.push(row);
+            } else if query == id || query == title || query == alias || query == name {
+                exact.push(row);
+            } else {
+                filtered.push(row);
+            }
+        }
+    }
+    // Never turn an unavailable Ctrl+S into a Ctrl+Shift+… action on Enter.
+    if !shortcut.is_empty() {
+        shortcut
+    } else if exact.is_empty() {
+        filtered
+    } else {
+        exact.extend(filtered);
+        exact
+    }
+}
+
 impl Workspace {
+    pub(crate) fn clear_menu_selected(&self) -> bool {
+        matches!(&self.hub.page, Page::Menu {kind:kind @ Menu::Surface(_),..}
+            if self.menu_items(kind).get(self.hub.menu_index).is_some_and(|item| matches!(item.op, Op::Clear)))
+    }
+
     pub(crate) fn smoke_symbol_menu(&mut self, name: &str, cx: &mut Context<Self>) {
         assert_eq!(self.desk().unwrap().host, "fixture");
         let row = self
@@ -62,38 +139,103 @@ impl Workspace {
 
     pub(crate) fn open_menu(&mut self, kind: Menu, at: Point<Pixels>, cx: &mut Context<Self>) {
         let first = self
-            .menu_items(&kind)
+            .menu_rows(&kind)
             .iter()
             .position(|item| item.enabled)
             .unwrap_or(0);
         self.show_hub(Page::Menu { kind, at }, String::new(), cx);
         self.hub.menu_index = first;
+        self.hub.menu_scroll = ScrollHandle::default();
     }
+    fn menu_command(&self, id: Cmd) -> Item {
+        let glyph = match id {
+            Cmd::NewTerminal => "terminal",
+            Cmd::Open => "file",
+            Cmd::OpenRemote => "cloud",
+            Cmd::SwitchPeer | Cmd::Comment => "code",
+            Cmd::SwitchTab | Cmd::SaveCopy => "copy",
+            Cmd::Sidebar => "sidebar",
+            Cmd::Theme | Cmd::Settings | Cmd::ZoomIn | Cmd::ZoomOut | Cmd::ZoomReset => "sliders",
+            Cmd::Search | Cmd::Replace => "search",
+            Cmd::Close => "close",
+            Cmd::Save => "upload",
+            Cmd::NextTab => "down",
+            Cmd::Goto => "arrow",
+            Cmd::Minimap => "panel",
+            Cmd::Timestamps => "clock",
+        };
+        Item::new(id.title(), glyph, Op::Command(id))
+            .key(self.keys.command_hint(id))
+            .when(self.command_enabled(id))
+    }
+
+    // The Ctrl+K palette searches only application menu contributions.
+    // Host/device context actions and saved terminal payloads are never indexed.
     pub(super) fn menu_items(&self, kind: &Menu) -> Vec<Item> {
+        if matches!(kind, Menu::Bar(_))
+            && let Some(Prompt {
+                mode: Mode::Hub,
+                value,
+            }) = &self.prompt
+            && !value.trim().is_empty()
+        {
+            let rows = (0..HEADINGS.len()).flat_map(|section| self.menu_rows(&Menu::Bar(section)));
+            return filter_commands(rows, value);
+        }
+        self.menu_rows(kind)
+    }
+
+    pub(super) fn reset_menu_selection(&mut self) {
+        if let Page::Menu {
+            kind: kind @ Menu::Bar(_),
+            ..
+        } = &self.hub.page
+        {
+            let items = self.menu_items(kind);
+            let first = items.iter().position(|item| item.enabled).unwrap_or(0);
+            self.hub.menu_index = first;
+            self.hub
+                .menu_scroll
+                .scroll_to_item(menu::scroll_row(&items, first));
+        }
+    }
+
+    fn menu_rows(&self, kind: &Menu) -> Vec<Item> {
         use Item as I;
-        let item = |title, glyph, action| I::new(title, glyph, Op::Action(action));
+        let item = |title, glyph, action| {
+            if let Some(id) = Cmd::from_action(&action) {
+                self.menu_command(id).named(title)
+            } else {
+                I::new(title, glyph, Op::Action(action))
+            }
+        };
         let tab = self.tabs.get(self.active);
         let code = matches!(tab.map(|t| &t.content), Some(Content::Code(_)));
         let shell = matches!(tab.map(|t| &t.content), Some(Content::Shell(_)));
         let split = self.split.is_some();
         let many = self.tabs.len() > 1;
-        let key = |i| self.keys.label(i);
+        let command = |id| self.menu_command(id);
+        let sidebar = || {
+            command(Cmd::Sidebar).named(if self.sidebar_hidden {
+                "显示侧栏"
+            } else {
+                "隐藏侧栏"
+            })
+        };
+        let minimap = || {
+            command(Cmd::Minimap).named(if self.minimap_hidden {
+                "显示代码缩略图"
+            } else {
+                "隐藏代码缩略图"
+            })
+        };
+        let fixed = |label| {
+            self.keys
+                .fixed_hint(label, self.key_context())
+                .unwrap_or_default()
+        };
         match kind {
-            Menu::Minimap => vec![
-                I::new("隐藏代码缩略图", "sidebar", Op::Minimap)
-                    .key(self.keys.hint("Ctrl+Shift+M")),
-                I::new(
-                    if self.sidebar_hidden {
-                        "显示侧栏"
-                    } else {
-                        "隐藏侧栏"
-                    },
-                    "sidebar",
-                    Op::Sidebar,
-                )
-                .key(key(5))
-                .line(),
-            ],
+            Menu::Minimap => vec![minimap(), sidebar().line()],
             Menu::Surface(_) if code => {
                 use language::index::Op as Index;
                 let (selection, on_symbol) = match tab.map(|t| &t.content) {
@@ -122,7 +264,7 @@ impl Workspace {
                 };
                 let mut rows = Vec::with_capacity(14);
                 let push_symbol_items = |rows: &mut Vec<I>| {
-                    rows.push(item("转到定义", "arrow", Action::Definition).key("F12"));
+                    rows.push(item("转到定义", "arrow", Action::Definition).key(fixed("F12")));
                     if tab.and_then(Tab::remote_file).is_some() {
                         let reason = self.semantic_unavailable();
                         let semantic = |name, glyph, op, hint| {
@@ -140,61 +282,37 @@ impl Workspace {
                             rows.push(I::new("检查远端索引…", "code", Op::IndexSettings));
                         }
                     } else {
-                        rows.push(item("查找引用", "link", Action::References).key("Shift+F12"));
+                        rows.push(
+                            item("查找引用", "link", Action::References).key(fixed("Shift+F12")),
+                        );
                     }
                 };
                 if selection {
                     rows.extend([
-                        item("复制", "copy", Action::Copy).key("Ctrl+C"),
-                        I::new("剪切", "cut", Op::Cut).key("Ctrl+X"),
-                        I::new("粘贴", "clipboard", Op::Paste).key("Ctrl+V").line(),
-                    ]);
-                    if on_symbol {
-                        push_symbol_items(&mut rows);
-                        rows.last_mut().unwrap().separator = true;
-                    } else {
-                        rows.push(I::new("全选", "select", Op::SelectText).key("Ctrl+A"));
-                        rows.push(
-                            I::new("跳转到行", "arrow", Op::GotoLine)
-                                .key(self.keys.hint("Ctrl+G"))
-                                .line(),
-                        );
-                    }
-                } else if on_symbol {
-                    push_symbol_items(&mut rows);
-                    rows.last_mut().unwrap().separator = true;
-                    rows.extend([
-                        I::new("粘贴", "clipboard", Op::Paste).key("Ctrl+V"),
-                        I::new("全选", "select", Op::SelectText).key("Ctrl+A"),
-                        I::new("跳转到行", "arrow", Op::GotoLine)
-                            .key(self.keys.hint("Ctrl+G"))
-                            .line(),
-                    ]);
-                } else {
-                    rows.extend([
-                        I::new("粘贴", "clipboard", Op::Paste).key("Ctrl+V"),
-                        I::new("全选", "select", Op::SelectText).key("Ctrl+A"),
-                        I::new("跳转到行", "arrow", Op::GotoLine)
-                            .key(self.keys.hint("Ctrl+G"))
+                        item("复制", "copy", Action::Copy).key(fixed("Ctrl+C")),
+                        I::new("剪切", "cut", Op::Cut).key(fixed("Ctrl+X")),
+                        I::new("粘贴", "clipboard", Op::Paste)
+                            .key(fixed("Ctrl+V"))
                             .line(),
                     ]);
                 }
+                if on_symbol {
+                    push_symbol_items(&mut rows);
+                    rows.last_mut().unwrap().separator = true;
+                }
+                if !selection {
+                    rows.push(I::new("粘贴", "clipboard", Op::Paste).key(fixed("Ctrl+V")));
+                }
+                if !selection || !on_symbol {
+                    rows.push(I::new("全选", "select", Op::SelectText).key(fixed("Ctrl+A")));
+                    rows.push(command(Cmd::Goto).line());
+                }
                 rows.extend([
-                    I::new(
-                        if self.minimap_hidden {
-                            "显示代码缩略图"
-                        } else {
-                            "隐藏代码缩略图"
-                        },
-                        "panel",
-                        Op::Minimap,
-                    )
-                    .key(self.keys.hint("Ctrl+Shift+M"))
-                    .line(),
-                    item("打开 Git Graph", "git", Action::GitGraph).key("Ctrl+Shift+G"),
+                    minimap().line(),
+                    item("打开 Git Graph", "git", Action::GitGraph).key(fixed("Ctrl+Shift+G")),
                     item("查看当前文件提交历史", "git", Action::GitHistory).when(code),
-                    item("在关联终端中定位", "terminal", Action::SwitchPeer)
-                        .key(key(3))
+                    command(Cmd::SwitchPeer)
+                        .named("在关联终端中定位")
                         .when(self.peer_index().is_some()),
                 ]);
                 rows
@@ -206,22 +324,19 @@ impl Workspace {
                 });
                 let stamped = shell.is_some_and(|sh| sh.term.serial_timestamps());
                 vec![
-                    item("复制", "copy", Action::Copy).key("Ctrl+Shift+C"),
-                    I::new("粘贴", "clipboard", Op::Paste).key("Ctrl+Shift+V"),
-                    I::new("查找输出", "search", Op::FindOutput).key("Ctrl+Alt+F"),
+                    item("复制", "copy", Action::Copy).key(fixed("Ctrl+Shift+C")),
+                    I::new("粘贴", "clipboard", Op::Paste).key(fixed("Ctrl+Shift+V")),
+                    I::new("查找输出", "search", Op::FindOutput).key(fixed("Ctrl+Alt+F")),
                     I::new("清屏", "panel", Op::Clear).line(),
-                    I::new(
-                        if stamped {
+                    command(Cmd::Timestamps)
+                        .named(if stamped {
                             "隐藏时间戳"
                         } else {
                             "显示时间戳"
-                        },
-                        "clock",
-                        Op::Timestamps,
-                    )
-                    .when(shell.is_some()),
+                        })
+                        .when(shell.is_some()),
                     item("会话日志", "panel", Action::SerialLog)
-                        .key("Ctrl+Alt+L")
+                        .key(fixed("Ctrl+Alt+L"))
                         .when(self.can_session_log()),
                     I::new("左右分屏", "split", Op::Split(false)),
                     I::new("上下分屏", "stack", Op::Split(true)),
@@ -234,17 +349,17 @@ impl Workspace {
                         "terminal",
                         Op::Broadcast,
                     )
-                    .key("Ctrl+Alt+S")
+                    .key(fixed("Ctrl+Alt+S"))
                     .when(self.broadcast_input || self.broadcast_shell_count() >= 2),
-                    item("打开远程目录", "folder", Action::OpenRemote)
-                        .key(key(2))
+                    command(Cmd::OpenRemote)
+                        .named("打开远程目录")
                         .line()
                         .when(self.desk().is_some()),
                     item("Git Graph · 当前目录", "git", Action::GitGraph)
-                        .key("Ctrl+Shift+G")
+                        .key(fixed("Ctrl+Shift+G"))
                         .when(self.desk().is_some()),
                     item("远端开发工具", "code", Action::DevTools)
-                        .key("Ctrl+Shift+I")
+                        .key(fixed("Ctrl+Shift+I"))
                         .when(self.desk().is_some()),
                 ]
             }
@@ -312,7 +427,7 @@ impl Workspace {
                 items
             }
             Menu::Bar(0) => vec![
-                item("新建终端", "terminal", self.new_terminal()).key(key(0)),
+                command(Cmd::NewTerminal),
                 item("新建会话 · SSH", "server", Action::Ssh),
                 item("本地 Shell", "terminal", Action::ShellDialog),
                 I::new("新建 SSH 主机", "plus", Op::Edit(None)).line(),
@@ -323,74 +438,56 @@ impl Workspace {
                 item("串口", "plug", Action::Serial),
                 item("Telnet", "globe", Action::Telnet),
             ],
-            Menu::Bar(1) => vec![
-                item("打开文件", "file", Action::Open).key(key(1)),
-                item("打开项目", "folder", Action::Folder),
-                item("打开远程项目", "cloud", Action::OpenRemote).key(key(2)),
-                item("保存", "upload", Action::Save)
-                    .when(code)
-                    .key(key(9))
-                    .line(),
-                item("另存副本", "copy", Action::SaveCopy)
-                    .when(code)
-                    .key(key(10)),
-                I::new("从磁盘重新加载", "clock", Op::ReloadLocal)
-                    .when(self.can_reload())
-                    .key(self.reload_key()),
-                item("关闭标签", "close", Action::Close)
-                    .when(tab.is_some())
-                    .key(key(8))
-                    .line(),
-            ],
+            Menu::Bar(1) => {
+                let mut files = vec![
+                    command(Cmd::Open),
+                    item("打开项目", "folder", Action::Folder),
+                    command(Cmd::OpenRemote),
+                    command(Cmd::Save).line(),
+                ];
+                if tab.and_then(Tab::remote_file).is_some() {
+                    files.push(item("检查远程更改…", "search", Action::ReviewRemote));
+                }
+                files.extend([
+                    command(Cmd::SaveCopy),
+                    I::new("从磁盘重新加载", "clock", Op::ReloadLocal)
+                        .when(self.can_reload())
+                        .key(fixed("Ctrl+Shift+R")),
+                    command(Cmd::Close).line(),
+                ]);
+                files
+            }
             Menu::Bar(2) => vec![
                 item("复制终端选区或屏幕", "copy", Action::Copy).when(shell),
                 item("查找", "search", Action::Find)
                     .when(code)
-                    .key("Ctrl+F"),
-                item(
-                    "项目搜索",
-                    "search",
-                    if self.section == Section::Remote {
-                        Action::RemoteSearch
-                    } else {
-                        Action::Search
-                    },
-                )
-                .key(key(7)),
-                item("代码补全", "code", Action::Complete).when(code).line(),
-                item("转到定义", "arrow", Action::Definition).when(code),
-                item("查找引用", "link", Action::References).when(code),
+                    .key(fixed("Ctrl+F")),
+                command(Cmd::Replace),
+                command(Cmd::Search),
+                command(Cmd::Goto),
+                command(Cmd::Comment),
+                item("代码补全", "code", Action::Complete)
+                    .key(fixed("Ctrl+Space"))
+                    .when(code)
+                    .line(),
+                item("转到定义", "arrow", Action::Definition)
+                    .key(fixed("F12"))
+                    .when(code),
+                item("查找引用", "link", Action::References)
+                    .key(fixed("Shift+F12"))
+                    .when(code),
             ],
             Menu::Bar(3) => vec![
-                I::new(
-                    if self.sidebar_hidden {
-                        "显示侧栏"
-                    } else {
-                        "隐藏侧栏"
-                    },
-                    "sidebar",
-                    Op::Sidebar,
-                )
-                .key(key(5)),
-                I::new(
-                    if self.minimap_hidden {
-                        "显示代码缩略图"
-                    } else {
-                        "隐藏代码缩略图"
-                    },
-                    "panel",
-                    Op::Minimap,
-                )
-                .key(self.keys.hint("Ctrl+Shift+M")),
-                item("切换标签", "copy", Action::Switch)
-                    .when(tab.is_some())
-                    .key(key(4)),
-                item("终端与代码", "code", Action::SwitchPeer)
-                    .when(self.peer_index().is_some())
-                    .key(key(3)),
-                I::new("外观与快捷键", "sliders", Op::Settings)
-                    .key(key(12))
-                    .line(),
+                sidebar(),
+                minimap(),
+                command(Cmd::Timestamps),
+                command(Cmd::SwitchTab),
+                command(Cmd::SwitchPeer).when(self.peer_index().is_some()),
+                command(Cmd::Theme).line(),
+                command(Cmd::ZoomIn),
+                command(Cmd::ZoomOut),
+                command(Cmd::ZoomReset),
+                command(Cmd::Settings).line(),
             ],
             Menu::Bar(4) => vec![
                 item("新建窗口", "window", Action::NewWindow),
@@ -405,7 +502,7 @@ impl Workspace {
                 I::new("向下拆分", "stack", Op::Divide(true)).when(tab.is_some()),
                 I::new("切换焦点窗格", "panel", Op::FocusPeer)
                     .when(split)
-                    .key("Ctrl+Alt+→"),
+                    .key(fixed("Ctrl+Alt+→")),
                 I::new(
                     if self.maximized {
                         "还原窗格"
@@ -416,17 +513,16 @@ impl Workspace {
                     Op::Maximize,
                 )
                 .when(split)
-                .key("Ctrl+Alt+Enter"),
+                .key(fixed("Ctrl+Alt+Enter")),
                 I::new("收起当前窗格", "close", Op::Detach).when(split),
                 I::new("单栏", "merge", Op::Single).line().when(split),
                 I::new("终端与代码", "split", Op::Preset(false)),
                 I::new("嵌入式三格", "layout", Op::Preset(true)),
                 I::new("上一个标签", "up", Op::Cycle(true))
                     .when(many)
+                    .key(fixed("Ctrl+Shift+Tab"))
                     .line(),
-                I::new("下一个标签", "down", Op::Cycle(false))
-                    .when(many)
-                    .key(key(11)),
+                command(Cmd::NextTab).when(many),
                 item("保存工作区布局", "layout", Action::SaveLayout).line(),
                 item("恢复工作区布局", "clock", Action::RestoreLayout),
                 item("记住此 SSH 项目布局", "layout", Action::RememberBoard)
@@ -436,7 +532,7 @@ impl Workspace {
                     .when(self.board_desk().is_some()),
             ],
             Menu::Bar(_) => vec![
-                I::new("快捷命令", "terminal", Op::Commands).key("Ctrl+Shift+K"),
+                I::new("快捷命令", "terminal", Op::Commands).key(fixed("Ctrl+Shift+K")),
                 I::new(
                     if self.shortcut_rail && self.right_expanded() {
                         "收起快捷键速查"
@@ -455,16 +551,16 @@ impl Workspace {
                     "panel",
                     Op::RightTools,
                 ),
-                item("打开 Git Graph", "git", Action::GitGraph).key("Ctrl+Shift+G"),
+                item("打开 Git Graph", "git", Action::GitGraph).key(fixed("Ctrl+Shift+G")),
                 item("查看当前文件提交历史", "git", Action::GitHistory).when(code),
                 item("Git 状态", "git", Action::Git),
                 item("远端开发工具", "code", Action::DevTools)
-                    .key("Ctrl+Shift+I")
+                    .key(fixed("Ctrl+Shift+I"))
                     .when(self.tool_desk_index().is_some()),
                 item("ADB Shell", "bolt", Action::Adb),
                 item("十六进制发送", "code", Action::Hex).when(shell),
                 I::new("远程编辑指南", "code", Op::Guide)
-                    .key("Ctrl+F1")
+                    .key(fixed("Ctrl+F1"))
                     .line(),
                 I::new("ft · 连接时自动加载", "terminal", Op::AutoFt)
                     .key(if self.auto_ft_enabled() {
@@ -482,7 +578,7 @@ impl Workspace {
                 .when(self.ft_destination().is_some()),
                 item("启动设置", "terminal", Action::Welcome),
                 item("更新与反馈", "globe", Action::Support),
-                I::new("设置", "sliders", Op::Settings).key(key(12)),
+                command(Cmd::Settings),
             ],
         }
     }
@@ -502,15 +598,33 @@ impl Workspace {
             Menu::Bar(i) => Some(*i),
             _ => None,
         };
-        let h = items.len() as f32 * 26.
+        let h = items.len() as f32 * MENU_ROW
             + items.iter().filter(|x| x.separator).count() as f32 * 7.
             + 10.
             + if head { 52. } else { 0. }
-            + if bar.is_some() { 40. } else { 0. };
+            + if bar.is_some() { BAR_HEADER } else { 0. };
+        // Long menus scroll independently of their headings. Switching sections
+        // must not move a heading away from the pointer in short windows.
+        let anchor = f32::from(at.y).max(6.);
+        let top = if bar.is_some() {
+            anchor.min(height - 136.).max(6.)
+        } else {
+            anchor.min(height - h - 6.).max(6.)
+        };
+        let max_h = (height - top - 16.).max(0.);
+        let header_h = if bar.is_some() {
+            BAR_HEADER
+        } else if head {
+            52.
+        } else {
+            0.
+        };
+        let mut header = div().flex_none();
         let mut list = div()
             .id("menu-scroll")
+            .track_scroll(&self.hub.menu_scroll)
             .overflow_y_scroll()
-            .max_h(px(height - 26.));
+            .max_h(px((max_h - header_h).max(0.)));
         // The application menu: one popup, six headings as a segmented strip.
         if let Some(current) = bar {
             let mut strip = div()
@@ -522,7 +636,11 @@ impl Workspace {
                 .rounded(px(crate::view::R_MD))
                 .bg(rgb(p.surface));
             for (j, label) in HEADINGS.into_iter().enumerate() {
-                let on = j == current;
+                let on = j == current
+                    && self
+                        .prompt
+                        .as_ref()
+                        .is_none_or(|p| p.value.trim().is_empty());
                 strip = strip.child(
                     div()
                         .id(("menu-heading", j))
@@ -531,7 +649,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(crate::view::R_SM + 1.))
+                        .rounded(px(crate::view::R_SM))
                         .text_size(px(12.))
                         .cursor_pointer()
                         .text_color(rgb(if on { p.primary } else { p.secondary }))
@@ -543,10 +661,26 @@ impl Workspace {
                         })),
                 );
             }
-            list = list.child(strip);
+            header = header.flex().flex_col().child(strip).child(
+                self.hub_field("搜索操作或快捷键", cx)
+                    .flex_none()
+                    .mb(px(6.)),
+            );
+            if items.is_empty() {
+                list = list.child(
+                    div()
+                        .h(px(MENU_ROW))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .text_size(px(13.))
+                        .text_color(rgb(p.secondary))
+                        .child("没有匹配的操作"),
+                );
+            }
         }
         if let Menu::Device(device, deleting) = kind {
-            list = list.child(
+            header = header.child(
                 div()
                     .px_3()
                     .py_1()
@@ -573,7 +707,7 @@ impl Workspace {
             );
         }
         if let Menu::Host(e) = kind {
-            list = list.child(
+            header = header.child(
                 div()
                     .px_3()
                     .py_1()
@@ -613,33 +747,45 @@ impl Workspace {
             let mut row = div()
                 .id(("menu-op", i))
                 .flex()
-                .h(px(26.))
+                .h(px(MENU_ROW))
                 .items_center()
                 .rounded(px(crate::view::R_SM))
                 .px(px(8.))
-                .gap(px(7.))
-                .text_size(px(12.5))
+                .gap(px(8.))
+                .text_size(px(13.))
                 .text_color(rgb(ink))
                 .child(icon(
                     item.glyph,
-                    13.5,
+                    crate::icons::IconSize::Control,
                     if item.enabled && !item.danger {
                         p.secondary
                     } else {
                         ink
                     },
                 ))
-                .child(div().flex_1().child(item.title))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(item.title),
+                )
+                .child(
+                    div()
+                        .flex_none()
                         .text_size(px(11.))
-                        .text_color(rgb(p.muted))
-                        .child(item.hint),
+                        .text_color(rgb(if item.enabled { p.secondary } else { p.muted }))
+                        .child(match item.hint {
+                            Cow::Borrowed(s) => SharedString::from(s),
+                            Cow::Owned(s) => SharedString::from(s),
+                        }),
                 );
             if item.enabled {
                 row = row
                     .cursor_pointer()
-                    .when(i == self.hub.menu_index, |d| d.bg(rgb(p.active)))
+                    .when(i == self.hub.menu_index, |d| d.bg(rgba(p.soft)))
                     .hover(move |d| d.bg(rgb(p.hover)))
                     .on_hover(cx.listener(move |s, on: &bool, _, cx| {
                         if *on {
@@ -651,20 +797,69 @@ impl Workspace {
             }
             list = list.child(row);
         }
-        div()
+        let progress = self.hub.progress;
+        let popup_w = (if bar.is_some() { 288_f32 } else { 268_f32 }).min((width - 12.).max(0.));
+        let travel = (top - 6.).min(8.) * (1. - progress);
+        self.glass_surface(p.elevated, crate::view::R_LG)
             .absolute()
-            .top(px(f32::from(at.y).min(height - h - 6.).max(6.)))
-            .left(px(f32::from(at.x)
-                .min(width - if bar.is_some() { 288. } else { 240. })
-                .max(6.)))
-            .w(px(if bar.is_some() { 280. } else { 232. }))
+            .opacity(progress)
+            .top(px(top - travel))
+            .left(px(f32::from(at.x).min(width - popup_w - 6.).max(6.)))
+            .w(px(popup_w))
             .p(px(4.))
             .occlude()
-            .rounded(px(crate::view::R_MD))
-            .bg(rgb(p.elevated))
             .border_1()
-            .border_color(rgba(p.hairline))
+            .border_color(rgba(p.edge))
             .shadow_lg()
+            .child(header)
             .child(list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cmd, Item, Op, filter_commands, scroll_row};
+    use crate::bindings::Bindings;
+
+    #[test]
+    fn palette_prefers_exact_shortcuts_and_resolves_remapped_keys() {
+        let mut keys = Bindings::default();
+        let rows = |keys: &Bindings| {
+            [Cmd::NewTerminal, Cmd::SaveCopy, Cmd::Save]
+                .map(|id| Item::new(id.title(), "file", Op::Command(id)).key(keys.command_hint(id)))
+        };
+        let hits = filter_commands(rows(&keys), " Ctrl＋S ");
+        assert_eq!(hits.len(), 1);
+        assert!(matches!(hits[0].op, Op::Command(Cmd::Save)));
+        keys.assign(Cmd::Save as usize, "q", false, false).unwrap();
+        let hits = filter_commands(rows(&keys), "save Ctrl+Q");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].hint, "Ctrl+Q");
+        assert!(matches!(hits[0].op, Op::Command(Cmd::Save)));
+    }
+
+    #[test]
+    fn palette_deduplicates_by_id_and_preserves_context_and_confirmation_guards() {
+        let rows = [
+            Item::new("显示侧栏", "sidebar", Op::Command(Cmd::Sidebar))
+                .line()
+                .when(false)
+                .when(true),
+            Item::new("隐藏侧栏", "sidebar", Op::Command(Cmd::Sidebar)),
+            Item::new("侧栏", "trash", Op::ForgetProjects(String::new())),
+            Item::new("侧栏", "trash", Op::Cancel).destructive(),
+        ];
+        let hits = filter_commands(rows, "侧栏");
+        assert_eq!(hits.len(), 1);
+        assert!(!hits[0].enabled && !hits[0].separator);
+    }
+
+    #[test]
+    fn keyboard_navigation_counts_separators_but_not_fixed_headers() {
+        let entry = || Item::new("action", "code", Op::Cancel);
+        let rows = [entry(), entry().line().when(false), entry(), entry().line()];
+        assert_eq!(scroll_row(&rows, 0), 0);
+        assert_eq!(scroll_row(&rows, 2), 3);
+        assert_eq!(scroll_row(&rows, 3), 5);
     }
 }

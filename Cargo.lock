@@ -2227,6 +2227,7 @@ dependencies = [
  "alacritty_terminal",
  "anyhow",
  "async-channel 2.5.0",
+ "libc",
  "memchr",
  "portable-pty",
  "regex",
@@ -2249,7 +2250,7 @@ dependencies = [
 
 [[package]]
 name = "forgeterm"
-version = "0.14.15"
+version = "0.14.21"
 dependencies = [
  "async-channel 2.5.0",
  "base64",

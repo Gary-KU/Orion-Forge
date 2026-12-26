@@ -43,7 +43,7 @@ impl Sheet<'_> {
                     .when(chosen, |d| d.bg(rgba(p.soft)))
                     .child(icon(
                         if chosen { "check" } else { "folder" },
-                        14.,
+                        crate::icons::IconSize::Small,
                         if chosen { p.accent } else { p.secondary },
                     ))
                     .child(div().min_w_0().truncate().child(if group.is_empty() {
@@ -72,7 +72,7 @@ impl Sheet<'_> {
             .when(active, |d| d.bg(rgba(p.soft)))
             .child(icon(
                 if active { "check" } else { "server" },
-                14.,
+                crate::icons::IconSize::Small,
                 if active { p.accent } else { p.secondary },
             ))
             .child(div().min_w_0().truncate().child(host.label.clone()))
@@ -201,7 +201,7 @@ impl Sheet<'_> {
             .h(px(38.))
             .rounded(px(R_MD))
             .bg(rgb(p.surface))
-            .child(icon("folder", 14., p.secondary))
+            .child(icon("folder", crate::icons::IconSize::Small, p.secondary))
             .when(!self.small, |d| d.child("浏览"));
         let workspace = self.f.display(Field::Directory, self.current).is_empty();
         stack()

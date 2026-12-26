@@ -181,7 +181,7 @@ impl Workspace {
             .bg(rgb(p.elevated))
             .border_1()
             .border_color(rgba(p.edge))
-            .rounded(px(12.))
+            .rounded(px(crate::view::R_XL))
             .shadow_md()
             .text_size(px(13.))
             .text_color(rgb(p.primary))
@@ -205,7 +205,7 @@ impl Workspace {
                         div()
                             .id("history-close")
                             .cursor_pointer()
-                            .rounded(px(5.))
+                            .rounded(px(crate::view::R_SM))
                             .px_2()
                             .py_1()
                             .text_color(rgb(p.secondary))
@@ -236,7 +236,14 @@ impl Workspace {
                 },
             ));
         }
-        let n = (((height - 188.) / 30.) as usize).clamp(1, 9);
+        // Include the inter-row gap in capacity so the current row and footer
+        // are never clipped when a long history fills a short window.
+        let reserve = if self.hub.error.is_empty() {
+            188.
+        } else {
+            226.
+        };
+        let n = (((height - reserve) / 38.) as usize).clamp(1, 9);
         let count = results.len();
         let selected = self.hub.menu_index.min(count - 1);
         let start = selected.saturating_sub(n / 2).min(count.saturating_sub(n));
@@ -251,7 +258,7 @@ impl Workspace {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .rounded(px(5.))
+                    .rounded(px(crate::view::R_SM))
                     .when(position == selected, |d| {
                         d.bg(rgb(p.active)).text_color(rgb(p.accent))
                     })

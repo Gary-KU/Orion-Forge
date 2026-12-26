@@ -49,7 +49,7 @@ impl Desk {
         Self {
             host,
             id: Rc::new(()),
-            fast_save: false,
+            fast_save: true,
             ft_seen: false,
             missing_ft: false,
             retry_ft: false,
@@ -64,6 +64,12 @@ impl Desk {
             returned_by_escape: false,
             scope: None,
         }
+    }
+    #[cfg(all(windows, debug_assertions))]
+    pub(crate) fn probe_project(&mut self, root: forge_remote::browser::ProjectRoot) {
+        assert_eq!(self.host, "fixture");
+        assert_eq!(root.host(), self.host);
+        self.scope = Some(follow::Scope::bound(root));
     }
     pub(crate) fn bound_project(&self) -> Option<&forge_remote::browser::ProjectRoot> {
         self.scope
@@ -107,11 +113,6 @@ impl Workspace {
             matches!(&tab.content, Content::Shell(sh)
             if !sh.term.exited() && sh.desk.as_ref().is_some_and(|d| d.fast_save))
         })
-    }
-    pub(crate) fn disable_fast_save(&mut self, index: usize) {
-        if let Some(d) = self.tabs.get_mut(index).and_then(Tab::desk_mut) {
-            d.fast_save = false;
-        }
     }
     pub(crate) fn apply_fast_save(&mut self, owner: &Weak<()>, enabled: bool) {
         for tab in &mut self.tabs {

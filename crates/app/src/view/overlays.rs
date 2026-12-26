@@ -85,7 +85,11 @@ impl Workspace {
         }
         let skin = self.theme.palette();
         let top = f32::from(active_bounds.origin.y) + if self.broadcast_input { 40. } else { 8. };
-        let right = (room - f32::from(active_bounds.right())).max(0.) + 14.;
+        // Keep the entire field and navigation cluster inside the workspace
+        // even when the active pane is the narrow left half of a split.
+        let width = (room - 24.).clamp(0., 392.);
+        let right =
+            (room - f32::from(active_bounds.right()) + 12.).clamp(0., (room - width - 12.).max(0.));
         let count_text = if self.term_search.query.is_empty() {
             String::new()
         } else if self.term_search.hits.is_empty() {
@@ -104,6 +108,7 @@ impl Workspace {
                 .absolute()
                 .top(px(top))
                 .right(px(right))
+                .w(px(width))
                 .h(px(34.))
                 .px(px(8.))
                 .flex()
@@ -114,10 +119,11 @@ impl Workspace {
                 .border_1()
                 .border_color(rgba(skin.edge))
                 .text_size(px(12.))
-                .child(crate::icons::icon("search", 13., skin.secondary))
+                .child(crate::icons::icon("search", crate::icons::IconSize::Small, skin.secondary))
                 .child(
                     div()
-                        .w(px(172.))
+                        .flex_1()
+                        .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .font_family(fonts::mono())
@@ -134,7 +140,7 @@ impl Workspace {
                             .flex_none()
                             .text_size(px(11.))
                             .text_color(rgb(if self.term_search.hits.is_empty() {
-                                0xe0746a
+                                skin.error
                             } else {
                                 skin.secondary
                             }))
@@ -146,7 +152,7 @@ impl Workspace {
                         .id("ts-case")
                         .px(px(5.))
                         .py(px(2.))
-                        .rounded(px(4.))
+                        .rounded(px(R_SM))
                         .cursor_pointer()
                         .when(cs, |d| d.bg(rgb(skin.active)).text_color(rgb(skin.accent)))
                         .when(!cs, |d| d.text_color(rgb(skin.secondary)))
@@ -164,7 +170,7 @@ impl Workspace {
                         .id("ts-prev")
                         .px(px(5.))
                         .py(px(2.))
-                        .rounded(px(4.))
+                        .rounded(px(R_SM))
                         .cursor_pointer()
                         .text_color(rgb(skin.secondary))
                         .hover(move |h| h.bg(rgb(skin.hover)).text_color(rgb(skin.primary)))
@@ -180,7 +186,7 @@ impl Workspace {
                         .id("ts-next")
                         .px(px(5.))
                         .py(px(2.))
-                        .rounded(px(4.))
+                        .rounded(px(R_SM))
                         .cursor_pointer()
                         .text_color(rgb(skin.secondary))
                         .hover(move |h| h.bg(rgb(skin.hover)).text_color(rgb(skin.primary)))
@@ -196,7 +202,7 @@ impl Workspace {
                         .id("ts-close")
                         .px(px(5.))
                         .py(px(2.))
-                        .rounded(px(4.))
+                        .rounded(px(R_SM))
                         .cursor_pointer()
                         .text_color(rgb(skin.secondary))
                         .hover(move |h| h.bg(rgb(skin.hover)).text_color(rgb(skin.primary)))
@@ -235,7 +241,7 @@ impl Workspace {
             .border_color(rgba(skin.hairline))
             .cursor_pointer()
             .hover(move |h| h.bg(rgb(skin.hover)).border_color(rgba(skin.edge)))
-            .child(crate::icons::icon("panel", 13., skin.secondary))
+            .child(crate::icons::icon("panel", crate::icons::IconSize::Small, skin.secondary))
             .on_click(cx.listener(|s, _, w, cx| {
                 w.focus(&s.focus);
                 s.toggle_minimap(cx);
@@ -457,7 +463,11 @@ impl Workspace {
         let skin = self.theme.palette();
         const ROW_H: f32 = 20.;
         let has_hints = items.iter().any(|it| !it.hint.is_empty());
-        let popup_h = items.len() as f32 * ROW_H + 4.;
+        let pane_w = f32::from(active_bounds.size.width).min(room);
+        let pane_h = f32::from(active_bounds.size.height);
+        if pane_w < 108. || pane_h < ROW_H + 14. {
+            return None;
+        }
         let max_text_chars = items
             .iter()
             .map(|it| it.text.chars().count())
@@ -468,7 +478,7 @@ impl Workspace {
         } else {
             (max_text_chars as f32 * 7.8 + 44.).clamp(124., 224.)
         };
-        let popup_w = content_w.min((room - 16.).max(120.));
+        let popup_w = content_w.min(pane_w - 12.);
         let cell_w = face.cell();
         let line_h = f32::from(face.height);
         let anchor_col = cur_col.saturating_sub(prefix.chars().count());
@@ -479,97 +489,116 @@ impl Workspace {
         let below =
             f32::from(active_bounds.origin.y) + INSET_Y + (cur_row + 1) as f32 * line_h + 2.;
         let bottom = f32::from(active_bounds.origin.y + active_bounds.size.height);
-        let top = if below + popup_h <= bottom {
-            below
+        let upper = f32::from(active_bounds.origin.y) + 4.;
+        let above = below - line_h - 4.;
+        let down = bottom - 4. - below;
+        let up = above - upper;
+        // Keep keyboard focus in the visible row window; preserve original
+        // item indexes for mouse acceptance.
+        let capacity = (((down.max(up) - 6.) / ROW_H) as usize).max(1);
+        let count = items.len().min(capacity);
+        let start = selected
+            .unwrap_or(0)
+            .saturating_sub(count / 2)
+            .min(items.len() - count);
+        let popup_h = count as f32 * ROW_H + 6.;
+        let top = if popup_h <= down || down >= up {
+            below.min(bottom - 4. - popup_h).max(upper)
         } else {
-            (below - line_h - popup_h - 4.).max(f32::from(active_bounds.origin.y) + 4.)
+            (above - popup_h).max(upper)
         };
-        let rows = items.into_iter().enumerate().map(|(i, item)| {
-            let is_sel = selected == Some(i);
-            let hint = item.hint;
-            let badge = item.kind.badge();
-            let badge_color = item.kind.color();
-            let mut label = div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .px(px(7.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .font_family(fonts::mono())
-                .text_size(px(12.));
-            for (bi, ch) in item.text.char_indices() {
-                let matched = item.matches.binary_search(&bi).is_ok();
-                let seg = ch.to_string();
-                label = label.child(
-                    div()
-                        .text_color(rgb(if matched || is_sel {
-                            skin.primary
-                        } else {
-                            skin.secondary
-                        }))
-                        .when(matched, |d| d.font_weight(FontWeight::BOLD))
-                        .child(seg),
-                );
-            }
-            div()
-                .id(("ac-item", i))
-                .h(px(ROW_H))
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .border_l_2()
-                .border_color(if is_sel {
-                    rgb(skin.accent)
-                } else {
-                    rgba(0x00000000)
-                })
-                .when(is_sel, |d| d.bg(rgba((skin.accent << 8) | 0x2e)))
-                .hover(move |h| h.bg(rgb(skin.hover)))
-                .child(label)
-                .when(!hint.is_empty(), |d| {
-                    d.child(
+        let rows = items
+            .into_iter()
+            .enumerate()
+            .skip(start)
+            .take(count)
+            .map(|(i, item)| {
+                let is_sel = selected == Some(i);
+                let hint = item.hint;
+                let badge = item.kind.badge();
+                let badge_color = item.kind.color();
+                let mut label = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .px(px(7.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .font_family(fonts::mono())
+                    .text_size(px(12.));
+                for (bi, ch) in item.text.char_indices() {
+                    let matched = item.matches.binary_search(&bi).is_ok();
+                    let seg = ch.to_string();
+                    label = label.child(
                         div()
-                            .flex_none()
-                            .pr(px(8.))
-                            .text_size(px(11.))
-                            .text_color(rgb(skin.secondary))
-                            .child(hint),
-                    )
-                })
-                .when(hint.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .w(px(16.))
-                            .h_full()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(rgb(badge_color))
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xffffff))
-                            .child(badge),
-                    )
-                })
-                .on_click(cx.listener(move |s, _, w, cx| {
-                    w.focus(&s.focus);
-                    s.accept_suggestion(i, !hint.is_empty(), cx);
-                    cx.notify();
-                }))
-        });
+                            .text_color(rgb(if matched || is_sel {
+                                skin.primary
+                            } else {
+                                skin.secondary
+                            }))
+                            .when(matched, |d| d.font_weight(FontWeight::BOLD))
+                            .child(seg),
+                    );
+                }
+                div()
+                    .id(("ac-item", i))
+                    .h(px(ROW_H))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .border_l_2()
+                    .border_color(if is_sel {
+                        rgb(skin.accent)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .when(is_sel, |d| d.bg(rgba((skin.accent << 8) | 0x2e)))
+                    .hover(move |h| h.bg(rgb(skin.hover)))
+                    .child(label)
+                    .when(!hint.is_empty() && popup_w >= 168., |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .pr(px(8.))
+                                .text_size(px(11.))
+                                .text_color(rgb(skin.secondary))
+                                .child(hint),
+                        )
+                    })
+                    .when(hint.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .w(px(16.))
+                                .h_full()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(rgb(badge_color))
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(0xffffff))
+                                .child(badge),
+                        )
+                    })
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        w.focus(&s.focus);
+                        s.accept_suggestion(i, !hint.is_empty(), cx);
+                        cx.notify();
+                    }))
+            });
         Some(
             div()
                 .absolute()
                 .top(px(top))
                 .left(px(left))
                 .w(px(popup_w))
+                .occlude()
                 .py(px(2.))
                 .flex()
                 .flex_col()
-                .rounded(px(2.))
+                .rounded(px(R_SM))
                 .overflow_hidden()
                 .bg(rgba((skin.elevated << 8) | 0xf2))
                 .border_1()

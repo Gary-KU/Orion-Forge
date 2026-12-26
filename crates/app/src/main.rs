@@ -22,6 +22,7 @@ mod hosts;
 mod hub;
 mod icons;
 mod input;
+mod focus;
 mod landscape;
 mod language;
 mod layout;
@@ -186,14 +187,26 @@ struct Prompt {
     mode: Mode,
     value: String,
 }
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Section {
-    #[default]
-    Sessions,
-    Project,
-    Remote,
-    Tools,
-    Git,
+// The declaration order also drives keyboard-independent drawer transitions.
+macro_rules! activity_catalog {
+    ($first:ident => $data:expr, $($id:ident => $item:expr),+ $(,)?) => {
+        #[derive(Clone, Copy, Default, PartialEq, Eq)]
+        enum Section { #[default] $first, $($id),+ }
+        impl Section {
+            const ORDER: &'static [Self] = &[Self::$first, $(Self::$id),+];
+            fn info(self) -> (&'static str, &'static str, &'static str) {
+                match self { Self::$first => $data, $(Self::$id => $item),+ }
+            }
+            fn visible(self, remote:bool) -> bool { self != Self::Remote || remote }
+        }
+    };
+}
+activity_catalog! {
+    Sessions => ("server","会话","会话管理"),
+    Remote => ("cloud","远程文件","远程文件浏览器"),
+    Project => ("folder","项目","项目资源管理器"),
+    Tools => ("bolt","工具","开发与连接工具"),
+    Git => ("git","源代码管理","源代码管理"),
 }
 struct Workspace {
     client_caption: bool,
@@ -223,6 +236,7 @@ struct Workspace {
     rail: view::Rail,
     right_tools: bool,
     shortcut_rail: bool,
+    shortcut_list: std::cell::RefCell<Option<Entity<commands::ShortcutList>>>,
     zen_restore: Option<(bool, bool, bool)>,
     broadcast_input: bool,
     term_search: view::TermSearch,
@@ -332,6 +346,7 @@ enum Action {
     Hex,
     Open,
     Save,
+    ReviewRemote,
     SaveCopy,
     Find,
     Close,
@@ -921,6 +936,7 @@ impl Workspace {
                 .detach();
             }
             Action::Save => self.save(cx),
+            Action::ReviewRemote => self.start_review(review::Intent::Inspect, cx),
             Action::SaveCopy => self.save_copy(cx),
             Action::Find => {
                 if matches!(
@@ -1172,6 +1188,7 @@ fn main() {
                             rail: view::Rail::default(),
                             right_tools,
                             shortcut_rail: !right_tools,
+                            shortcut_list: Default::default(),
                             zen_restore: None,
                             broadcast_input: false,
                             term_search: view::TermSearch::default(),

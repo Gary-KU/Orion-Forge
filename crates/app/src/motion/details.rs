@@ -150,7 +150,7 @@ impl Motion {
     pub(crate) fn chevron(
         &self,
         open: bool,
-        size: f32,
+        size: crate::icons::IconSize,
         color: u32,
         matches: impl FnOnce(&Branch) -> bool,
     ) -> Svg {

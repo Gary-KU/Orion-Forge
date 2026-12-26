@@ -2,6 +2,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 mod reference;
+pub(crate) use reference::ShortcutList;
 pub(crate) mod slash;
 pub(crate) mod suggest;
 const HEADER: &[u8] = b"ForgeTerm/Commands/1\n";
@@ -539,14 +540,13 @@ impl Workspace {
                 .text_color(rgb(p.secondary))
                 .child(s)
         };
-        let mut side = div()
+        let mut side = self.glass_surface(p.surface, 0.)
             .flex_none()
             .w(px(width))
             .h_full()
             .flex()
             .flex_col()
             .gap_2()
-            .bg(rgb(p.surface))
             .border_l_1()
             .border_color(rgba(p.hairline))
             .p_3()
@@ -555,7 +555,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(label("会话"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("会话"))
                     .child(self.shortcut_button(cx))
                     .child(
                         div()
@@ -564,7 +564,7 @@ impl Workspace {
                             .text_color(rgb(p.secondary))
                             .px_2()
                             .py_1()
-                            .rounded(px(5.))
+                            .rounded(px(crate::view::R_SM))
                             .hover(move |d| d.bg(rgb(p.hover)))
                             .child("收起")
                             .on_click(cx.listener(|s, _, _, cx| {
@@ -578,7 +578,7 @@ impl Workspace {
                 div()
                     .id("right-sessions")
                     .min_h_0()
-                    .flex_1()
+                    .max_h(relative(0.36))
                     .overflow_y_scroll()
                     .children(
                         self.tabs
@@ -591,10 +591,10 @@ impl Workspace {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .rounded(px(6.))
+                                    .rounded(px(crate::view::R_SM))
                                     .p_2()
                                     .cursor_pointer()
-                                    .when(i == self.active, |d| d.bg(rgb(p.active)))
+                                    .when(i == self.active, |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
                                     .hover(move |d| d.bg(rgb(p.hover)))
                                     .child(div().size(px(5.)).rounded_full().bg(rgb(
                                         if i == self.active {
@@ -632,7 +632,7 @@ impl Workspace {
                     .items_center()
                     .justify_between()
                     .p_2()
-                    .rounded(px(6.))
+                    .rounded(px(crate::view::R_SM))
                     .bg(rgb(p.elevated))
                     .hover(move |d| d.bg(rgb(p.hover)))
                     .child("快捷命令")
@@ -694,7 +694,7 @@ impl Workspace {
                                 .cursor_pointer()
                                 .py_1()
                                 .px_1()
-                                .rounded(px(4.))
+                                .rounded(px(crate::view::R_SM))
                                 .hover(move |d| d.bg(rgb(p.hover)))
                                 .font_family(fonts::mono())
                                 .whitespace_nowrap()
@@ -746,7 +746,7 @@ impl Workspace {
                                             .cursor_pointer()
                                             .py_1()
                                             .px_1()
-                                            .rounded(px(4.))
+                                            .rounded(px(crate::view::R_SM))
                                             .hover(move |d| d.bg(rgb(p.hover)))
                                             .font_family(fonts::mono())
                                             .text_size(px(12.))

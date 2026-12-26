@@ -308,7 +308,7 @@ impl Sheet<'_> {
         if f.save_on_enter() {
             return strip()
                 .gap_2()
-                .child(icon("star", 18., p.accent))
+                .child(icon("star", crate::icons::IconSize::Control, p.accent))
                 .child(
                     div()
                         .text_size(px(17.))
@@ -361,8 +361,8 @@ impl Sheet<'_> {
                             Kind::Serial => "plug",
                             Kind::Telnet => "globe",
                         },
-                        18.,
-                        p.accent,
+                        crate::icons::IconSize::Control,
+                        p.secondary,
                     ))
                     .child(
                         div()
@@ -489,7 +489,17 @@ impl Sheet<'_> {
         stack()
             .gap(px(6.))
             .when_some(f.error.clone(), |d, error| {
-                d.child(caption(error, p).text_color(rgb(p.error)))
+                d.child(
+                    div()
+                        .id("connection-error")
+                        .max_h(px(36.))
+                        .overflow_y_scroll()
+                        .child(
+                            caption(error, p)
+                                .line_height(px(18.))
+                                .text_color(rgb(p.error)),
+                        ),
+                )
             })
             .child(buttons)
     }

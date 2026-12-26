@@ -119,6 +119,8 @@ impl<T> Pool<T> {
 pub struct ReadSession {
     pool: Pool<Channel>,
     fixture: Option<(PathBuf, PathBuf)>,
+    #[cfg(all(windows, debug_assertions))]
+    probe: Option<Box<dyn Fn() -> Command + Send + Sync>>,
 }
 
 impl ReadSession {
@@ -146,6 +148,12 @@ impl ReadSession {
             fixture: Some((server.to_owned(), root.to_owned())),
             ..Self::default()
         })
+    }
+
+    #[doc(hidden)]
+    #[cfg(all(windows, debug_assertions))]
+    pub fn probe_fixture(server: impl Fn() -> Command + Send + Sync + 'static) -> Self {
+        Self { probe: Some(Box::new(server)), ..Self::default() }
     }
 
     pub fn reset(&mut self) {
@@ -186,10 +194,19 @@ impl ReadSession {
     ) -> Result<T> {
         let deadline = Instant::now() + TIMEOUT;
         let is_fixture = self.fixture.is_some();
+        #[cfg(all(windows, debug_assertions))]
+        let is_fixture = is_fixture || self.probe.is_some();
         self.pool.run(
             host,
             access,
-            || Self::prepare(self.fixture.as_ref(), host),
+            || {
+                #[cfg(all(windows, debug_assertions))]
+                if let Some(probe) = &self.probe {
+                    if host != "fixture" { return Err("测试子系统拒绝其他目标".into()); }
+                    return Ok(probe());
+                }
+                Self::prepare(self.fixture.as_ref(), host)
+            },
             |cmd| {
                 if is_fixture {
                     Channel::connect(cmd, deadline)

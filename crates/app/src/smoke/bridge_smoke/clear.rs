@@ -214,7 +214,9 @@ pub(super) async fn run(
     cx.update_window(window, |_, w, cx| {
         view.update(cx, |s, cx| {
             local(s, bash);
-            for k in ["down", "down", "enter"] {
+            // Copy, paste, find output, clear. Verify the target before dispatch.
+            for k in ["down", "down", "down", "enter"] {
+                if k == "enter" { assert!(s.clear_menu_selected()); }
                 assert!(s.hub_open());
                 key(s, w, cx, k);
             }

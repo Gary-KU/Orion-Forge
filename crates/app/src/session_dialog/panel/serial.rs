@@ -17,7 +17,7 @@ impl Sheet<'_> {
             .when(chosen, |d| d.bg(rgba(p.soft)))
             .child(icon(
                 if chosen { "check" } else { "plug" },
-                14.,
+                crate::icons::IconSize::Small,
                 if chosen { p.accent } else { p.secondary },
             ))
             .child(
@@ -218,7 +218,7 @@ impl Sheet<'_> {
             .child(caption(format!("{}  ·  {end}", c.protocol()), p))
             .child(icon(
                 if self.f.advanced { "down" } else { "arrow" },
-                14.,
+                crate::icons::IconSize::Small,
                 p.secondary,
             ));
         let mut box_ = stack()

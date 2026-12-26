@@ -40,6 +40,43 @@ fn doc(s: &Workspace) -> &Document {
     &ed.doc
 }
 
+/// --smoke-editor --key-timing: use the real key dispatcher on a disposable
+/// editor. Keep the draw and GPU submission out of each key sample.
+fn key_timing(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
+    use std::time::Instant;
+    const WARM: usize = 32;
+    const N: usize = 512;
+    press(window, view, cx, "home", false, false);
+    for (name, keys) in [
+        ("cursor", [("right", false), ("left", false)]),
+        ("find", [("f", true), ("escape", false)]),
+    ] {
+        let mut samples = Vec::with_capacity(N);
+        for i in 0..WARM + N {
+            for (index, (key, ctrl)) in keys.into_iter().enumerate() {
+                let start = Instant::now();
+                press(window, view, cx, key, ctrl, false);
+                let elapsed = start.elapsed();
+                if i >= WARM && index == 0 {
+                    samples.push(elapsed.as_nanos());
+                }
+                view.update(cx, |s, _| {
+                    let first = index == 0;
+                    assert_eq!(s.hub_open(), name == "find" && first);
+                    assert_eq!(doc(s).cursor(), (0, usize::from(name == "cursor" && first)));
+                })
+                .unwrap();
+            }
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "KEY_TIMING phase={name} n={N} p50_ns={} p95_ns={} draw=false",
+            samples[N / 2 - 1],
+            samples[(N * 95).div_ceil(100) - 1]
+        );
+    }
+}
+
 pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
     #[cfg(windows)]
     {
@@ -72,6 +109,10 @@ pub(super) async fn run(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &
     })
     .unwrap();
     draw(window, cx);
+    if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--key-timing")) {
+        key_timing(window, view, cx);
+        return;
+    }
     // Exercise the real settings and keystroke paths with two remote leaves.
     // No connection, clipboard write or user preferences are needed.
     view.update(cx, |s, cx| {

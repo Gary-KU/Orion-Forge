@@ -301,3 +301,20 @@ fn a_failed_writer_is_reported_without_losing_the_receive_history() {
     assert_eq!(log.take_error(), None);
     assert_eq!(log.since(0).lines.len(), 1);
 }
+
+#[test]
+fn local_gutter_and_log_share_receipt_instant_and_keep_utc_export() {
+    for millis in [1_798_252_269_993u64, 1_798_252_269_999, 1_798_252_270_001] {
+        let line = super::SerialLine {
+            number: 1,
+            text: "test".into(),
+            millis,
+        };
+        let stamp = super::local_serial_timestamp(millis);
+        assert_eq!(stamp, format!("[{}]", line.local_timestamp()));
+        assert_eq!(stamp.len(), 14);
+        assert_eq!(&stamp[10..13], format!("{:03}", millis % 1000));
+        assert!(line.timestamp().ends_with('Z'));
+        eprintln!("{millis} {stamp}");
+    }
+}

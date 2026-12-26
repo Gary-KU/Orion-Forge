@@ -141,7 +141,7 @@ impl Workspace {
                 } else {
                     d.child(icon(
                         header.glyph,
-                        15.,
+                        crate::icons::IconSize::Control,
                         if active { p.accent } else { p.secondary },
                     ))
                 }
@@ -173,7 +173,7 @@ impl Workspace {
                     .justify_center()
                     .cursor_pointer()
                     .hover(move |d| d.bg(rgb(p.hover)))
-                    .child(icon(zoom_glyph, 15., p.secondary))
+                    .child(icon(zoom_glyph, crate::icons::IconSize::Control, p.secondary))
                     .on_click(cx.listener(move |s, _: &ClickEvent, w, cx| {
                         cx.stop_propagation();
                         s.focus_caption(index, true, w, cx);
@@ -191,7 +191,7 @@ impl Workspace {
                         .justify_center()
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgb(p.hover)))
-                        .child(icon("close", 14., p.secondary))
+                        .child(icon("close", crate::icons::IconSize::Small, p.secondary))
                         .on_click(cx.listener(move |s, _: &ClickEvent, w, cx| {
                             cx.stop_propagation();
                             if s.prompt.is_none()

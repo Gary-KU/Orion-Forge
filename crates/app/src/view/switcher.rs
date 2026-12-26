@@ -144,7 +144,7 @@ impl Workspace {
             .overflow_hidden()
             .max_h(px((height - top).max(0.)))
             .bg(rgb(skin.elevated))
-            .rounded(px(12.))
+            .rounded(px(R_XL))
             .border_1()
             .border_color(rgba(skin.edge))
             .p(px(margin))
@@ -164,7 +164,7 @@ impl Workspace {
                             .flex()
                             .gap_2()
                             .items_center()
-                            .child(icon("search", 15., skin.secondary))
+                            .child(icon("search", crate::icons::IconSize::Control, skin.secondary))
                             .child(div().font_weight(FontWeight::MEDIUM).child("切换标签")),
                     )
                     .child(
@@ -217,7 +217,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .h(px(row))
-                .rounded(px(6.))
+                .rounded(px(R_MD))
                 .px(px(if compact { 5. } else { 10. }))
                 .gap(px(if compact { 5. } else { 10. }))
                 .overflow_hidden()
@@ -232,7 +232,7 @@ impl Workspace {
                         .text_color(rgb(ink))
                         .child(format!("{:02}", i + 1)),
                 )
-                .when(width >= 220., |d| d.child(icon(glyph, 15., ink)))
+                .when(width >= 220., |d| d.child(icon(glyph, crate::icons::IconSize::Control, ink)))
                 .child(
                     div()
                         .flex_1()
@@ -243,7 +243,7 @@ impl Workspace {
                         .overflow_hidden()
                         .child(
                             div()
-                                .flex_none()
+                                .min_w_0()
                                 .max_w(px(if compact { width } else { width * 0.42 }))
                                 .whitespace_nowrap()
                                 .overflow_hidden()

@@ -26,7 +26,7 @@ impl Render for FavoriteDrag {
             .border_color(rgba(p.edge))
             .text_size(px(13.))
             .text_color(rgb(p.primary))
-            .child(icon("grip", 14., p.accent))
+            .child(icon("grip", crate::icons::IconSize::Small, p.accent))
             .child(
                 div()
                     .min_w_0()
@@ -113,7 +113,7 @@ impl Workspace {
                                         .hover(move |d| d.bg(rgb(p.hover)))
                                         .child(icon(
                                             if active { "check" } else { "folder" },
-                                            14.,
+                                            crate::icons::IconSize::Small,
                                             if active { p.accent } else { p.secondary },
                                         ))
                                         .child(clipped(
@@ -195,7 +195,7 @@ impl Workspace {
                     .when(!filtering, |d| {
                         d.cursor_pointer()
                             .hover(move |d| d.text_color(rgb(p.primary)))
-                            .child(self.motion.chevron(!folded, 16., p.secondary, |b| {
+                            .child(self.motion.chevron(!folded, crate::icons::IconSize::Control, p.secondary, |b| {
                                 matches!(b, crate::motion::Branch::Favorites)
                             }))
                     })
@@ -239,7 +239,7 @@ impl Workspace {
                     .rounded(px(5.))
                     .cursor_pointer()
                     .hover(move |d| d.bg(rgb(p.hover)))
-                    .child(icon(glyph, 16., p.secondary))
+                    .child(icon(glyph, crate::icons::IconSize::Control, p.secondary))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if s.prompt.is_some() || s.picker.is_some() {
                             return;
@@ -277,9 +277,9 @@ impl Workspace {
                     .rounded(px(5.))
                     .cursor_pointer()
                     .bg(rgba(p.soft))
-                    .child(icon("search", 13., p.accent))
+                    .child(icon("search", crate::icons::IconSize::Small, p.accent))
                     .child(clipped(tree.query.clone()))
-                    .child(icon("close", 13., p.secondary))
+                    .child(icon("close", crate::icons::IconSize::Small, p.secondary))
                     .on_click(cx.listener(|s, _, _, cx| {
                         if let Some(Prompt {
                             mode: Mode::FilterProfiles,
@@ -350,9 +350,9 @@ impl Workspace {
                                 .items_center()
                                 .gap_1()
                                 .cursor_pointer()
-                                .child(self.motion.chevron(!*closed, 16., p.secondary, |b|
+                                .child(self.motion.chevron(!*closed, crate::icons::IconSize::Control, p.secondary, |b|
                                     matches!(b, crate::motion::Branch::Group(current) if current == path)))
-                                .child(icon("folder", 16., p.secondary))
+                                .child(icon("folder", crate::icons::IconSize::Control, p.secondary))
                                 .child(clipped(name.to_owned()))
                                 .child(
                                     div()
@@ -377,7 +377,7 @@ impl Workspace {
                                 .rounded(px(4.))
                                 .cursor_pointer()
                                 .hover(move |d| d.bg(rgb(p.active)))
-                                .child(icon("plus", 16., p.secondary))
+                                .child(icon("plus", crate::icons::IconSize::Control, p.secondary))
                                 .on_click(cx.listener(move |s, _, w, cx| {
                                     if s.prompt.is_some() || s.picker.is_some() {
                                         return;
@@ -428,11 +428,11 @@ impl Workspace {
                                 .opacity(0.)
                                 .group_hover("favorite-item", |s| s.opacity(1.))
                                 .on_click(|_, _, cx| cx.stop_propagation())
-                                .child(icon("grip", 16., p.muted)),
+                                .child(icon("grip", crate::icons::IconSize::Control, p.muted)),
                         )
                         .child(icon(
                             if item.sftp { "transfer" } else { "server" },
-                            16.,
+                            crate::icons::IconSize::Control,
                             p.secondary,
                         ))
                         .child(clipped(item.name.clone()))

@@ -4,7 +4,7 @@ use super::*;
 // behind it, use the other end of the window, including in split panes.
 fn search_space(height: f32, card: f32, band: Option<(f32, f32)>) -> (f32, f32) {
     let bottom = height - 12.;
-    let top = 82_f32.min(bottom - card).max(12.);
+    let top = 12.;
     let Some((first, last)) = band else {
         return (top, card);
     };
@@ -56,18 +56,30 @@ impl Workspace {
         label: S,
         op: Op,
         accent: bool,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> impl IntoElement + use<S> {
         let p = self.theme.palette();
         div()
             .id(("host-action", id))
-            .h(px(31.))
+            .h(px(
+                if matches!(self.hub.page, Page::Query { .. } | Page::Goto) {
+                    26.
+                } else {
+                    32.
+                },
+            ))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
-            .px_3()
-            .rounded(px(7.))
+            .px(px(
+                if matches!(self.hub.page, Page::Query { .. } | Page::Goto) {
+                    6.
+                } else {
+                    12.
+                },
+            ))
+            .rounded(px(crate::view::R_SM))
             .text_size(px(13.))
             .cursor_pointer()
             .when(accent, |d| {
@@ -116,9 +128,9 @@ impl Workspace {
                 .gap(px(10.))
                 .h(px(if e.destination == e.label { 44. } else { 56. }))
                 .px_2()
-                .rounded(px(7.))
+                .rounded(px(crate::view::R_SM))
                 .hover(move |d| d.bg(rgb(p.hover)))
-                .child(icon("server", 16., p.secondary))
+                .child(icon("server", crate::icons::IconSize::Control, p.secondary))
                 .child(
                     div()
                         .min_w_0()
@@ -166,10 +178,14 @@ impl Workspace {
                             .items_center()
                             .justify_center()
                             .size(px(30.))
-                            .rounded(px(6.))
+                            .rounded(px(crate::view::R_SM))
                             .cursor_pointer()
                             .hover(move |d| d.bg(rgb(p.active)))
-                            .child(icon(glyph, 16., if k == 0 { p.primary } else { p.error }))
+                            .child(icon(
+                                glyph,
+                                crate::icons::IconSize::Control,
+                                if k == 0 { p.primary } else { p.error },
+                            ))
                             .on_click(cx.listener(move |s, _, _, cx| s.hub_action(op.clone(), cx))),
                     );
                 }
@@ -226,7 +242,13 @@ impl Workspace {
             .child(list)
     }
 
-    pub(crate) fn hub_overlay(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn hub_overlay(
+        &self,
+        width: f32,
+        height: f32,
+        pane: Option<Bounds<Pixels>>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = self.theme.palette();
         let mut root = div()
             .absolute()
@@ -235,20 +257,23 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_center();
+        let progress = self.hub.progress;
+        let shade = |alpha: f32| rgba((p.canvas << 8) | (alpha * progress) as u32);
         if let Page::History(search) = &self.hub.page {
-            return root
-                .bg(rgba((p.canvas << 8) | 0x88))
-                .child(self.history_panel(search, width, height, cx));
+            return root.bg(shade(136.)).child(
+                self.history_panel(search, width, height, cx)
+                    .opacity(progress),
+            );
         }
         if matches!(self.hub.page, Page::Commands) {
             return root
-                .bg(rgba((p.canvas << 8) | 0x88))
-                .child(self.command_panel(width, height, cx));
+                .bg(shade(136.))
+                .child(self.command_panel(width, height, cx).opacity(progress));
         }
         if matches!(self.hub.page, Page::Guide) {
             return root
-                .bg(rgba((p.canvas << 8) | 0x98))
-                .child(self.ft_guide(width, height, cx));
+                .bg(shade(152.))
+                .child(self.ft_guide(width, height, cx).opacity(progress));
         }
         if let Page::Menu { kind, at } = &self.hub.page {
             let shield = div()
@@ -272,15 +297,20 @@ impl Workspace {
                     }),
                 );
             return root
+                .bg(shade(54.))
                 .child(shield)
                 .child(self.popup(kind, *at, width, height, cx));
         }
-        let search = matches!(self.hub.page, Page::Query { .. } | Page::Goto);
-        root = if search {
-            root.items_start().justify_end().pr(px(18.))
-        } else {
-            root.bg(rgba((p.canvas << 8) | 0x74))
-        };
+        if self.hub_route() == crate::focus::Route::EditorTool {
+            let b = pane.unwrap_or(Bounds::new(
+                point(px(0.), px(0.)),
+                size(px(width), px(height)),
+            ));
+            // Editor tools own only their card. Let the original pointer event
+            // reach the file tree, tabs or editor after releasing prompt focus.
+            return self.find_bar(b, cx);
+        }
+        root = root.bg(shade(116.));
         let (title, note, ok, w, h) = match &self.hub.page {
             Page::Hosts | Page::Hidden => ("SSH 主机管理", "仅保存到本机", "", 630., 530.),
             Page::Edit { original, .. } => (
@@ -317,18 +347,7 @@ impl Workspace {
                     )
                 }
             }
-            Page::Goto => ("跳转到行", "输入行号或行:列", "跳转", 390., 178.),
-            Page::Query { replace, .. } => (
-                if *replace {
-                    "查找与替换"
-                } else {
-                    "查找"
-                },
-                "↵ 下一个 · Shift+↵ 上一个",
-                "",
-                485.,
-                if *replace { 313. } else { 225. },
-            ),
+            Page::Goto | Page::Query { .. } => unreachable!(),
             Page::Menu { .. } | Page::Guide | Page::Commands | Page::History(_) => unreachable!(),
         };
         let mut card = div()
@@ -338,7 +357,7 @@ impl Workspace {
             .flex_col()
             .p(px(20.))
             .gap(px(13.))
-            .rounded(px(14.))
+            .rounded(px(crate::view::R_XL))
             .bg(rgb(p.elevated))
             .border_1()
             .border_color(rgba(p.edge))
@@ -349,11 +368,7 @@ impl Workspace {
                     .flex_none()
                     .items_center()
                     .gap_2()
-                    .child(icon(
-                        if search { "search" } else { "server" },
-                        19.,
-                        p.accent,
-                    ))
+                    .child(icon("server", crate::icons::IconSize::Control, p.secondary))
                     .child(
                         div()
                             .flex_1()
@@ -367,35 +382,22 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(27.))
-                            .rounded(px(6.))
+                            .size(px(32.))
+                            .rounded(px(crate::view::R_SM))
                             .cursor_pointer()
                             .hover(move |d| d.bg(rgb(p.hover)))
-                            .child(icon("close", 15., p.secondary))
+                            .child(icon("close", crate::icons::IconSize::Control, p.secondary))
                             .on_click(cx.listener(|s, _, _, cx| s.hub_action(Op::Cancel, cx))),
                     ),
             );
         match &self.hub.page {
-            Page::Goto => card = card.child(self.hub_field("行号或行:列，例如 120:5", cx)),
-            Page::Edit { address, other, .. } | Page::Query { address, other, .. } => {
-                let fields = if search {
-                    [("查找", "输入查找内容"), ("替换为", "留空即删除")]
-                } else {
-                    [
-                        ("显示名称", "例如  编译机 02"),
-                        ("连接地址", "例如  dev@build-box:2222"),
-                    ]
-                };
-                for (i, (label, hint)) in fields
-                    .into_iter()
-                    .take(
-                        if matches!(self.hub.page, Page::Query { replace: false, .. }) {
-                            1
-                        } else {
-                            2
-                        },
-                    )
-                    .enumerate()
+            Page::Edit { address, other, .. } => {
+                for (i, (label, hint)) in [
+                    ("显示名称", "例如  编译机 02"),
+                    ("连接地址", "例如  dev@build-box:2222"),
+                ]
+                .into_iter()
+                .enumerate()
                 {
                     let mut field = div().flex().flex_col().gap_1().child(
                         div()
@@ -403,71 +405,8 @@ impl Workspace {
                             .text_size(px(12.))
                             .child(label),
                     );
-                    if *address == (i == 1) {
-                        field = field.child(self.hub_field(hint, cx));
-                    } else {
-                        field = field.child(
-                            div()
-                                .id("other-field")
-                                .h(px(40.))
-                                .px_3()
-                                .rounded(px(6.))
-                                .bg(rgb(p.canvas))
-                                .border_1()
-                                .border_color(rgba(p.edge))
-                                .flex()
-                                .items_center()
-                                .cursor_text()
-                                .font_family(fonts::mono())
-                                .text_size(px(fonts::FIELD_SIZE))
-                                .line_height(px(fonts::FIELD_LINE))
-                                .child(div().truncate().child(if other.is_empty() {
-                                    hint.to_owned()
-                                } else {
-                                    other.clone()
-                                }))
-                                .when(other.is_empty(), |d| d.text_color(rgb(p.secondary)))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |s, _, w, cx| {
-                                        w.focus(&s.focus);
-                                        s.hub_action(Op::Field(i == 1), cx)
-                                    }),
-                                ),
-                        );
-                    }
+                    field = field.child(self.paired_field(i, *address, other, hint, cx));
                     card = card.child(field)
-                }
-                if let Page::Query { case, replace, .. } = self.hub.page {
-                    let mut actions = div().flex().items_center().gap_1();
-                    for (i, (label, action)) in [
-                        ("Aa", SearchAction::Case),
-                        ("上一个", SearchAction::Previous),
-                        ("下一个", SearchAction::Next),
-                        ("替换", SearchAction::Replace),
-                        ("全部替换", SearchAction::All),
-                    ]
-                    .into_iter()
-                    .take(if replace { 5 } else { 3 })
-                    .enumerate()
-                    {
-                        actions = actions.child(self.hub_button(
-                            50 + i,
-                            label,
-                            Op::Search(action),
-                            case && i == 0,
-                            cx,
-                        ));
-                    }
-                    card = card.child(actions);
-                } else {
-                    card = card.child(
-                        div()
-                            .flex_1()
-                            .text_color(rgb(p.secondary))
-                            .text_size(px(12.))
-                            .child(note),
-                    );
                 }
             }
             Page::Confirm(e) => {
@@ -532,18 +471,204 @@ impl Workspace {
             footer = footer.child(self.hub_button(7, ok, Op::Submit, true, cx));
         }
         let card = card.child(footer);
-        if search {
-            let (top, available) = search_space(height, h, self.selection_band());
-            root.pt(px(top)).child(
+        root.child(card.opacity(progress))
+    }
+
+    fn paired_field(
+        &self,
+        i: usize,
+        address: bool,
+        other: &str,
+        hint: &'static str,
+        cx: &Context<Self>,
+    ) -> Div {
+        let p = self.theme.palette();
+        if address == (i == 1) {
+            return self.hub_field(hint, cx);
+        } else {
+            return div().child(
+                div()
+                    .id("other-field")
+                    .h(px(if matches!(self.hub.page, Page::Query { .. }) {
+                        28.
+                    } else {
+                        40.
+                    }))
+                    .px_3()
+                    .rounded(px(crate::view::R_SM))
+                    .bg(rgb(p.canvas))
+                    .border_1()
+                    .border_color(rgba(p.edge))
+                    .flex()
+                    .items_center()
+                    .cursor_text()
+                    .font_family(fonts::mono())
+                    .text_size(px(fonts::FIELD_SIZE))
+                    .line_height(px(fonts::FIELD_LINE))
+                    .child(div().truncate().child(if other.is_empty() {
+                        hint.to_owned()
+                    } else {
+                        other.to_owned()
+                    }))
+                    .when(other.is_empty(), |d| d.text_color(rgb(p.secondary)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, w, cx| {
+                            w.focus(&s.focus);
+                            s.hub_action(Op::Field(i == 1), cx)
+                        }),
+                    ),
+            );
+        }
+    }
+
+    fn find_bar(&self, b: Bounds<Pixels>, cx: &mut Context<Self>) -> Div {
+        let p = self.theme.palette();
+        let width = (f32::from(b.size.width) - 24.).clamp(1., 348.);
+        let compact = width < 296.;
+        let mut card = div()
+            .w(px(width))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .p(px(4.))
+            .bg(rgb(p.elevated))
+            .border_1()
+            .border_color(rgba(p.edge))
+            .rounded(px(crate::view::R_MD))
+            .shadow_md()
+            .occlude();
+        let row = || div().flex().flex_none().items_center().gap(px(4.));
+        let mut height = 38.;
+        let button = |id: usize, glyph: &'static str, label: &'static str, op: Op| {
+            div()
+                .id(("find-action", id))
+                .size(px(26.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(crate::view::R_SM))
+                .cursor_pointer()
+                .hover(move |d| d.bg(rgb(p.hover)))
+                .child(icon(glyph, crate::icons::IconSize::Small, p.primary))
+                .tooltip(move |_, cx| {
+                    cx.new(|_| crate::view::FindHint {
+                        text: label.into(),
+                        palette: p,
+                    })
+                    .into()
+                })
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    w.focus(&s.focus);
+                    s.hub_action(op.clone(), cx);
+                }))
+        };
+        let close = button(0, "close", "关闭 (Esc)", Op::Cancel);
+        let field = |f: Div| div().flex_1().min_w_0().child(f);
+        if let Page::Query {
+            case,
+            replace,
+            address,
+            other,
+        } = &self.hub.page
+        {
+            let input = self.paired_field(0, *address, other, "查找", cx);
+            let mut controls = row()
+                .child(self.hub_button(50, "Aa", Op::Search(SearchAction::Case), *case, cx))
+                .child(button(
+                    1,
+                    "up",
+                    "上一个 (Shift+Enter)",
+                    Op::Search(SearchAction::Previous),
+                ))
+                .child(button(
+                    2,
+                    "down",
+                    "下一个 (Enter)",
+                    Op::Search(SearchAction::Next),
+                ));
+            if compact {
+                card = card.child(row().child(field(input)).child(close));
+            } else {
+                controls = controls.child(close);
+                card = card.child(row().child(field(input)).child(controls));
+                controls = row();
+            }
+            if *replace {
+                height += 32.;
+                let second = self.paired_field(1, *address, other, "替换为（留空删除）", cx);
+                let actions = row()
+                    .child(self.hub_button(
+                        53,
+                        "替换",
+                        Op::Search(SearchAction::Replace),
+                        false,
+                        cx,
+                    ))
+                    .child(self.hub_button(
+                        54,
+                        "全部替换",
+                        Op::Search(SearchAction::All),
+                        false,
+                        cx,
+                    ));
+                if compact {
+                    card = card.child(second);
+                    controls = controls.child(actions);
+                } else {
+                    card = card.child(row().child(field(second)).child(actions));
+                }
+            }
+            if compact {
+                height += if *replace && width < 300. { 64. } else { 32. };
+                card = card.child(controls.flex_wrap());
+            }
+        } else {
+            card = card.child(
+                row()
+                    .child(field(self.hub_field("行号或行:列", cx)))
+                    .child(self.hub_button(7, "跳转", Op::Submit, true, cx))
+                    .child(close),
+            );
+        }
+        if !self.hub.error.is_empty() {
+            height += 24.;
+            card = card.child(
+                div()
+                    .h(px(20.))
+                    .text_size(px(12.))
+                    .text_color(rgb(p.error))
+                    .truncate()
+                    .child(self.hub.error.clone()),
+            );
+        }
+        let y = f32::from(b.top());
+        let h = f32::from(b.size.height);
+        let (top, available) = search_space(
+            h,
+            height,
+            self.selection_band()
+                .map(|(first, last)| (first - y, last - y)),
+        );
+        let top = top.min((h - available - 4.).max(0.));
+        div()
+            .absolute()
+            .top(px(y + top))
+            .left(px(f32::from(b.right()) - width - 12.))
+            .child(
                 div()
                     .id("find-scroll")
-                    .max_h(px(available))
+                    .on_mouse_down_out(cx.listener(|s, _, _, cx| {
+                        if s.hub_open() && matches!(s.hub.page, Page::Query { .. } | Page::Goto) {
+                            s.close_hub();
+                            cx.notify();
+                        }
+                    }))
+                    .max_h(px(available.min((h - top).max(0.))))
                     .overflow_y_scroll()
                     .child(card.flex_none()),
             )
-        } else {
-            root.child(card)
-        }
     }
 }
 
@@ -562,6 +687,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(search_space(810., 225., None), (82., 225.));
+        assert_eq!(search_space(810., 225., None), (12., 225.));
     }
 }

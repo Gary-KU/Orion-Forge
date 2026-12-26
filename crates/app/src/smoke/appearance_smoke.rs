@@ -445,6 +445,38 @@ async fn wait_settings(view: &Entity<Workspace>, cx: &mut AsyncApp) {
 pub(super) async fn settings(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncApp) {
     use appearance::{Log, Sound};
     let _profile = super::hosts_smoke::Profile::create();
+    if std::env::args().nth(2).as_deref() == Some("--page-timing") {
+        view.update(cx, |s, cx| s.open_appearance(cx)).unwrap();
+        let mut frames = Vec::new();
+        for &page in crate::view::gallery::PAGE_ORDER {
+            view.update(cx, |s, cx| {
+                s.style_choice(Choice::Page(page), cx);
+                assert_eq!(s.appearance.page, page);
+            })
+            .unwrap();
+            draw(window, cx);
+            for _ in 0..10 {
+                let start = std::time::Instant::now();
+                draw(window, cx);
+                frames.push(start.elapsed().as_micros());
+                Timer::after(Duration::from_millis(8)).await;
+            }
+        }
+        frames.sort_unstable();
+        eprintln!(
+            "settings CPU layout+paint (without Present): frames={} median={}us p95={}us",
+            frames.len(),
+            frames[frames.len() / 2],
+            frames[(frames.len() - 1) * 95 / 100]
+        );
+        Timer::after(Duration::from_millis(220)).await;
+        view.update(cx, |s, cx| {
+            assert_eq!(s.page_position().1, 0.);
+            s.close_settings(cx);
+        })
+        .unwrap();
+        return;
+    }
     // Smoke workspaces have no output worker. Render the live pages and
     // exercise the same choices as the switches without audible playback.
     view.update(cx, |s, cx| {

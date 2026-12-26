@@ -176,7 +176,7 @@ impl DisplayList {
         let p = key.theme.palette();
         if let Some(ms) = stamp {
             out.span(
-                &forge_terminal::serial_timestamp(ms),
+                &forge_terminal::local_serial_timestamp(ms),
                 p.secondary,
                 -key.left + key.prefix,
                 key.face,

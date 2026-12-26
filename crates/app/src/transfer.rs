@@ -156,12 +156,20 @@ impl Job {
             } => {
                 // Bridge smoke is a local PTY/SFTP fixture. Never resolve
                 // its synthetic host through the machine's SSH configuration.
+                let mut guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                #[cfg(all(windows, debug_assertions))]
+                let local_probe = guard.probe.clone();
                 if std::env::args_os().nth(1).as_deref()
                     == Some(std::ffi::OsStr::new("--smoke-bridge"))
                 {
-                    return Err("本地桥接测试已阻止 SSH 写入".into());
+                    #[cfg(all(windows, debug_assertions))]
+                    let blocked = local_probe.is_none() || host != "fixture" || replace.is_none();
+                    #[cfg(not(all(windows, debug_assertions)))]
+                    let blocked = true;
+                    if blocked {
+                        return Err("本地桥接测试已阻止 SSH 写入".into());
+                    }
                 }
-                let mut guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(root) = project.as_deref() {
                     if root.host() != host
                         || !root.contains(&path)
@@ -180,6 +188,8 @@ impl Job {
                         guard.save.save_project(
                             &host,
                             || {
+                                #[cfg(all(windows, debug_assertions))]
+                                if let Some(spawn) = local_probe { return Ok(spawn(true)); }
                                 let mut spec =
                                     remote::agent_command(&host, remote::AgentOperation::Save)?;
                                 *spec.args.last_mut().ok_or("缺少保存代理参数")? =
@@ -197,6 +207,8 @@ impl Job {
                         guard.save.save(
                             &host,
                             || {
+                                #[cfg(all(windows, debug_assertions))]
+                                if let Some(spawn) = local_probe { return Ok(spawn(false)); }
                                 let spec =
                                     remote::agent_command(&host, remote::AgentOperation::Save)?;
                                 let mut command = std::process::Command::new(spec.program);
@@ -240,6 +252,8 @@ struct Record {
 struct TransferSessions {
     sftp: browser::ReadSession,
     save: forge_remote_agent::save::SavePool,
+    #[cfg(all(windows, debug_assertions))]
+    probe: Option<Arc<dyn Fn(bool) -> std::process::Command + Send + Sync>>,
 }
 
 #[derive(Default)]
@@ -251,6 +265,14 @@ pub struct Transfers {
     sessions: Arc<std::sync::Mutex<TransferSessions>>,
 }
 impl Transfers {
+    #[cfg(all(windows, debug_assertions))]
+    pub(crate) fn probe_fixture(sftp: browser::ReadSession, agent: impl Fn(bool) -> std::process::Command + Send + Sync + 'static) -> Self {
+        let queue = Self::default();
+        queue.sessions.lock().unwrap().sftp = sftp;
+        queue.sessions.lock().unwrap().probe = Some(Arc::new(agent));
+        queue
+    }
+
     pub fn pending(&self) -> usize {
         self.waiting.len() + usize::from(self.active.is_some())
     }
@@ -645,7 +667,6 @@ impl Workspace {
         .detach();
     }
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        let fast = self.desk_index().is_some_and(|i| self.fast_save_enabled(i));
         let Some(Tab {
             content: Content::Code(e),
             ..
@@ -654,12 +675,12 @@ impl Workspace {
             return;
         };
         if let Some(file) = e.origin.remote() {
-            if self.transfers.publishing(file) && !fast {
+            if self.transfers.publishing(file) {
                 self.status = "正在写入远端，请稍后再保存".into();
             } else if !e.doc.dirty() {
                 self.status = "远程文档没有修改".into();
             } else {
-                self.start_review(cx);
+                self.start_review(review::Intent::Save, cx);
             }
         } else {
             self.status = match e.doc.save() {

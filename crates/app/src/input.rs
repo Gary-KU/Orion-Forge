@@ -1,4 +1,5 @@
 use super::*;
+use crate::focus::Route;
 use forge_terminal::ScrollState;
 use std::ops::Range;
 use unicode_width::UnicodeWidthChar;
@@ -177,26 +178,28 @@ impl Workspace {
         self.insert_text(text, false);
     }
     fn insert_text(&mut self, text: &str, typing: bool) {
-        if self.weather.preview_sky().is_some() {
-            return;
-        }
-        if self.session_insert(text) {
-            return;
-        }
-        if self.appearance_open() && self.appearance.search_focused {
-            self.append_settings_search(text);
-            return;
-        }
-        if self.drawer_focused() {
-            self.drawer_insert(text);
-            return;
-        }
-        if self.hub_open() {
-            self.hub_insert(text);
-            return;
-        }
-        if self.picker.is_some() || self.appearance.recording.is_some() {
-            return;
+        let route = self.focus_route();
+        match route {
+            Route::Preview | Route::Welcome | Route::Picker => return,
+            Route::Session => {
+                self.session_insert(text);
+                return;
+            }
+            Route::Settings => {
+                if self.appearance.search_focused && self.appearance.recording.is_none() {
+                    self.append_settings_search(text);
+                }
+                return;
+            }
+            Route::Drawer => {
+                self.drawer_insert(text);
+                return;
+            }
+            r if r.is_hub() => {
+                self.hub_insert(text);
+                return;
+            }
+            _ => {}
         }
         if let Some(p) = &mut self.prompt {
             if p.editable()
@@ -207,16 +210,13 @@ impl Workspace {
             }
             return;
         }
-        if self.term_search.open
-            && matches!(
-                self.tabs.get(self.active).map(|t| &t.content),
-                Some(Content::Shell(_))
-            )
-            && !text.contains(char::is_control)
-            && self.term_search.query.len() + text.len() <= 256
-        {
-            self.term_search.query.push_str(text);
-            self.refresh_term_search(true);
+        if route == Route::TerminalSearch {
+            // Reject invalid paste/IME commits here. Never fall through into the PTY.
+            if !text.contains(char::is_control) && self.term_search.query.len() + text.len() <= 256
+            {
+                self.term_search.query.push_str(text);
+                self.refresh_term_search(true);
+            }
             return;
         }
         self.selection = None;
@@ -253,7 +253,8 @@ impl Workspace {
         }
     }
     pub(crate) fn paste_text(&mut self, text: String) {
-        if self.weather.preview_sky().is_some() {
+        let route = self.focus_route();
+        if route == Route::Preview {
             return;
         }
         // A rejected paste must disarm the old endpoint even above the
@@ -263,8 +264,11 @@ impl Workspace {
         }
         if text.len() > 1024 * 1024 {
             self.status = "粘贴上限为 1 MiB".into();
-        } else if self.drawer_focused() {
-            self.drawer_insert(&text);
+        } else if matches!(
+            route,
+            Route::Drawer | Route::TerminalSearch | Route::Welcome
+        ) {
+            self.insert(&text);
         } else if self.prompt.is_none()
             && self.picker.is_none()
             && self.appearance.recording.is_none()
@@ -297,6 +301,9 @@ impl Workspace {
             return;
         }
         w.focus(&self.focus);
+        if self.focus_route() == Route::TerminalSearch {
+            self.close_term_search();
+        }
         if self.in_minimap(e.position) {
             self.open_menu(hub::Menu::Minimap, e.position, cx);
             cx.stop_propagation();
@@ -342,7 +349,8 @@ impl Workspace {
         }
     }
     pub fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.weather.preview_sky().is_some() {
+        let route = self.focus_route();
+        if route == Route::Preview {
             window.prevent_default();
             cx.stop_propagation();
             if event.keystroke.key == "escape" {
@@ -352,15 +360,16 @@ impl Workspace {
             return;
         }
         self.edit_drag = None;
-        if self.session_key(event, cx) {
+        if route == Route::Session {
+            self.session_key(event, cx);
             return;
         }
-        if self.drawer_focused() {
+        if route == Route::Drawer {
             self.drawer_key(event, cx);
             return;
         }
-        let mut k = event.keystroke.key.as_str();
-        let mut m = event.keystroke.modifiers;
+        let k = event.keystroke.key.as_str();
+        let m = event.keystroke.modifiers;
         let editor = matches!(
             self.tabs.get(self.active).map(|t| &t.content),
             Some(Content::Code(_))
@@ -380,7 +389,7 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if self.hub_open() {
+        if route.is_hub() {
             self.hub_key(event, cx);
             return;
         }
@@ -400,21 +409,29 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if self.appearance_open() {
+        if route == Route::Settings {
             self.settings_key(event, cx);
             return;
         }
-        if self.prompt.is_none()
-            && self.picker.is_none()
-            && self.welcome.is_none()
-            && !m.platform
-            && self.marked.is_empty()
-            && !m.alt
-        {
-            if m.control
-                && m.shift
-                && (k == "g" || (k == "i" && self.tool_desk_index().is_some()))
-                && self.keys.translate_for(k, true, false, editor) == Some((k, true, false))
+        if route.allows_commands() && m.control && !m.platform && self.marked.is_empty() {
+            use crate::bindings::Resolution;
+            match self.keys.resolve(k, m.shift, m.alt, self.key_context()) {
+                Resolution::Command(id) => {
+                    if !event.is_held || id.repeatable() {
+                        self.execute_command(id, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                Resolution::Suppress => {
+                    cx.stop_propagation();
+                    return;
+                }
+                Resolution::Pass => {}
+            }
+        }
+        if route.allows_commands() && !m.platform && self.marked.is_empty() && !m.alt {
+            if m.control && m.shift && (k == "g" || (k == "i" && self.tool_desk_index().is_some()))
             {
                 if !event.is_held {
                     self.act(
@@ -452,12 +469,7 @@ impl Workspace {
             return;
         }
         if self.prompt.is_none() && self.picker.is_none() && !m.platform && self.marked.is_empty() {
-            if m.control
-                && m.shift
-                && !m.alt
-                && k == "k"
-                && self.keys.translate_for(k, true, false, editor) == Some(("k", true, false))
-            {
+            if m.control && m.shift && !m.alt && k == "k" {
                 if !event.is_held {
                     self.show_commands(cx);
                 }
@@ -470,51 +482,30 @@ impl Workspace {
                 return;
             }
         }
-        if self.prompt.is_none() && self.picker.is_none() && m.control && !m.platform {
-            let Some((key, shift, alt)) = self.keys.translate_for(k, m.shift, m.alt, editor) else {
-                cx.stop_propagation();
-                return;
-            };
-            k = key;
-            m.shift = shift;
-            m.alt = alt;
-            if !alt && !shift && k == "k" && self.welcome.is_none() && self.marked.is_empty() {
-                self.open_menu(hub::Menu::Bar(5), point(px(48.), px(36.)), cx);
-                cx.stop_propagation();
-                return;
-            }
-            if !alt && !shift && matches!(k, "=" | "-" | "0") {
-                match k {
-                    "=" => self.zoom_pane(self.active, 1, false),
-                    "-" => self.zoom_pane(self.active, -1, false),
-                    _ => self.zoom_pane(self.active, 0, true),
-                }
-                cx.notify();
-                cx.stop_propagation();
-                return;
-            }
-        }
-        if self.prompt.is_none()
-            && self.picker.is_none()
+        if route.allows_commands()
             && m.control
-            && !m.shift
+            && !m.platform
             && !m.alt
-            && (k == "," || k == "comma")
+            && !m.shift
+            && k == "k"
+            && self.marked.is_empty()
         {
-            self.open_appearance(cx);
+            if !event.is_held {
+                self.open_menu(hub::Menu::Bar(5), point(px(48.), px(36.)), cx);
+            }
             cx.stop_propagation();
             return;
         }
         if m.alt && k == "f4" {
             return;
         }
-        if k == "f5" && m.shift && self.debugger.active() {
+        if route.allows_commands() && k == "f5" && m.shift && self.debugger.active() {
             self.end_debug();
             cx.notify();
             cx.stop_propagation();
             return;
         }
-        if self.picker.is_some() {
+        if route == Route::Picker {
             self.picker_key(k, cx);
             cx.stop_propagation();
             return;
@@ -523,14 +514,12 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if self.prompt.is_none()
-            && self.picker.is_none()
-            && self.term_search.open
-            && !editor
-            && self.marked.is_empty()
-            && !m.platform
-        {
+        if route == Route::TerminalSearch && self.marked.is_empty() && !m.platform {
             let handled = match (k, m.control, m.alt, m.shift) {
+                ("v", true, false, _) => {
+                    self.paste(cx);
+                    true
+                }
                 ("escape", false, false, false) => {
                     self.close_term_search();
                     true
@@ -555,8 +544,10 @@ impl Workspace {
                 }
                 _ => false,
             };
-            if handled {
-                cx.notify();
+            if handled || m.control || m.alt || special(k).is_some() {
+                if handled {
+                    cx.notify();
+                }
                 cx.stop_propagation();
                 return;
             }
@@ -685,11 +676,6 @@ impl Workspace {
                     cx.stop_propagation();
                     return;
                 }
-            }
-            if m.control && m.shift && !m.alt && k == "p" && !self.tabs.is_empty() {
-                self.act(Action::Switch, cx);
-                cx.stop_propagation();
-                return;
             }
             if self.tabs.is_empty()
                 && self.operation.is_none()
@@ -879,28 +865,10 @@ impl Workspace {
                     }
                 }
                 "pageup" | "pagedown" | "home" | "end" if editor => self.move_page(k, cx),
-                "b" if m.shift => self.toggle_sidebar(cx),
-                "m" if m.shift => self.toggle_minimap(cx),
-                "l" if m.shift => self.cycle_theme(cx),
-                "e" if m.shift => self.act(Action::OpenRemote, cx),
-                "j" if m.shift => self.act(Action::SwitchPeer, cx),
-                "t" => self.act(self.new_terminal(), cx),
-                "w" => self.act(Action::Close, cx),
-                "o" => self.act(Action::Open, cx),
+                "t" if !m.shift && !m.alt => self.act(self.new_terminal(), cx),
+                "w" if !m.shift && !m.alt => self.act(Action::Close, cx),
                 "space" if editor => self.act(Action::Complete, cx),
-                "s" if editor && m.shift => self.act(Action::SaveCopy, cx),
-                "s" if editor => self.act(Action::Save, cx),
-                "f" if m.shift => self.act(
-                    if self.section == Section::Remote {
-                        Action::RemoteSearch
-                    } else {
-                        Action::Search
-                    },
-                    cx,
-                ),
-                "f" if editor => self.act(Action::Find, cx),
-                "g" if editor && !m.shift && !m.alt => self.editor_prompt(None, cx),
-                "h" if editor && !m.shift && !m.alt => self.editor_prompt(Some(true), cx),
+                "f" if editor && !m.shift && !m.alt => self.act(Action::Find, cx),
                 "c" if !m.alt => self.copy(cx),
                 "x" if editor && !m.shift && !m.alt => self.copy_code(true, cx),
                 "a" if editor && !m.shift && !m.alt => {
@@ -909,13 +877,7 @@ impl Workspace {
                         e.reveal(self.grid, &self.prefs);
                     }
                 }
-                "/" | "slash" if editor && !m.shift && !m.alt => {
-                    if let Content::Code(e) = &mut self.tabs[self.active].content {
-                        e.doc.toggle_comment_for_path(e.origin.syntax_path());
-                        e.reveal(self.grid, &self.prefs);
-                    }
-                }
-                "tab" if !self.tabs.is_empty() => self.cycle_tab(m.shift),
+                "tab" if m.shift && !self.tabs.is_empty() => self.cycle_tab(true),
                 "left" | "right" if editor && !m.alt => {
                     if let Content::Code(e) = &mut self.tabs[self.active].content {
                         e.doc.move_word(k == "right", m.shift);
@@ -1052,7 +1014,7 @@ impl Workspace {
     pub fn click_grid(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         w.focus(&self.focus);
         self.edit_drag = None;
-        if self.prompt.is_some() || self.picker.is_some() {
+        if self.focus_route().blocks_pane() || self.hub_open() {
             return;
         }
         if self.in_minimap(e.position) {
@@ -1256,6 +1218,9 @@ impl Workspace {
         e: &ScrollWheelEvent,
         cx: &mut Context<Self>,
     ) {
+        if self.focus_route().blocks_pane() {
+            return;
+        }
         let d = f32::from(e.delta.pixel_delta(px(H_SCROLL)).y);
         if d == 0. || !d.is_finite() {
             return;

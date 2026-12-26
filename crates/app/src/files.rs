@@ -63,6 +63,13 @@ impl Worker {
         Ok(worker)
     }
 
+    #[cfg(all(windows, debug_assertions))]
+    pub(crate) fn probe_fixture(server: impl Fn() -> std::process::Command + Send + Sync + 'static) -> Reply<Self> {
+        let mut worker = Self::default();
+        worker.start(ReadSession::probe_fixture(server))?;
+        Ok(worker)
+    }
+
     pub fn connections(&self) -> u64 {
         self.connections.load(Ordering::Acquire)
     }

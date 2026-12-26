@@ -21,6 +21,11 @@ impl Workspace {
         let value = &mut self.appearance.search;
         if value.len().saturating_add(text.len()) <= 256 && !text.contains(char::is_control) {
             value.push_str(text);
+            // A previous dark/light filter must not hide matching theme names.
+            self.appearance.theme_filter = 0;
+            self.appearance
+                .results_scroll
+                .set_offset(point(px(0.), px(0.)));
         }
     }
 
@@ -96,6 +101,9 @@ impl Workspace {
             match k {
                 "backspace" => {
                     self.appearance.search.pop();
+                    self.appearance
+                        .results_scroll
+                        .set_offset(point(px(0.), px(0.)));
                 }
                 "v" if ctrl => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {

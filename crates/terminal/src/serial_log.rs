@@ -38,6 +38,42 @@ pub fn serial_timestamp(millis: u64) -> String {
     )
 }
 
+// Convert the receipt instant, including its historical daylight-saving rule.
+// Reuse the last whole second across bursts of rows without locking the reader.
+fn local_clock(millis: u64) -> u64 {
+    thread_local! {
+        static LAST: std::cell::Cell<Option<(u64,u64)>> = const { std::cell::Cell::new(None) };
+    }
+    let sec = millis / 1000;
+    let sub = millis % 1000;
+    if let Some((key, local)) = LAST.get()
+        && key == sec
+    {
+        return local + sub;
+    }
+    let Ok(t) = libc::time_t::try_from(sec) else {
+        return millis;
+    };
+    let mut result = std::mem::MaybeUninit::<libc::tm>::uninit();
+    // SAFETY: both pointers live through this call. Only read a successful result.
+    #[cfg(windows)]
+    let ok = unsafe { libc::localtime_s(result.as_mut_ptr(), &t) == 0 };
+    #[cfg(unix)]
+    let ok = unsafe { !libc::localtime_r(&t, result.as_mut_ptr()).is_null() };
+    if !ok {
+        return millis;
+    }
+    // SAFETY: the platform converter initialized result on success.
+    let tm = unsafe { result.assume_init() };
+    let local = ((tm.tm_hour * 60 + tm.tm_min) * 60 + tm.tm_sec) as u64 * 1000;
+    LAST.set(Some((sec, local)));
+    local + sub
+}
+
+pub fn local_serial_timestamp(millis: u64) -> String {
+    serial_timestamp(local_clock(millis))
+}
+
 pub(super) fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -46,6 +82,17 @@ pub(super) fn now_millis() -> u64 {
 }
 
 impl SerialLine {
+    pub fn local_timestamp(&self) -> String {
+        let t = local_clock(self.millis);
+        format!(
+            "{:02}:{:02}:{:02}.{:03}",
+            t / 3_600_000 % 24,
+            t / 60_000 % 60,
+            t / 1000 % 60,
+            t % 1000
+        )
+    }
+
     /// UTC wall time at receipt of the first byte, not time of rendering.
     pub fn timestamp(&self) -> String {
         let t = self.millis;

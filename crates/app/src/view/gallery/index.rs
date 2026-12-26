@@ -48,7 +48,7 @@ impl Workspace {
             .gap_3()
             .px_2()
             .flex_none()
-            .child(crate::icons::icon("sliders", 19., p.accent))
+            .child(crate::icons::icon("sliders", crate::icons::IconSize::Control, p.accent))
             .child(
                 div()
                     .flex_1()
@@ -59,6 +59,7 @@ impl Workspace {
             .child(
                 div()
                     .id("tools-dismiss")
+                    .flex_none()
                     .cursor_pointer()
                     .p_2()
                     .text_color(rgb(p.secondary))
@@ -77,7 +78,7 @@ impl Workspace {
             .gap_2()
             .p_3()
             .shadow_md()
-            .rounded(px(R_LG))
+            .rounded(px(R_XL))
             .border_1()
             .border_color(rgba(p.edge))
             .bg(rgb(p.elevated))
@@ -89,6 +90,7 @@ impl Workspace {
             .child(
                 div()
                     .id("tools-body")
+                    .min_w_0()
                     .min_h_0()
                     .overflow_y_scroll()
                     .child(content),
@@ -122,7 +124,7 @@ impl Workspace {
                 return group(p)
                     .child(
                         row(h)
-                            .child(div().w(px(112.)).flex_none().child("本地代码索引"))
+                            .child(div().w(px(104.)).flex_none().child("本地代码索引"))
                             .child(note(p, local))
                             .child(self.chip(
                                 6105,
@@ -136,7 +138,7 @@ impl Workspace {
             }
             return group(p).child(
                 row(h)
-                    .child(div().w(px(112.)).flex_none().child("远端开发工具"))
+                    .child(div().w(px(104.)).flex_none().child("远端开发工具"))
                     .child(note(p, "连接 SSH 后按 Ctrl+Shift+I")),
             );
         };
@@ -302,22 +304,24 @@ impl Workspace {
                             .child(detail),
                     ),
             )
-            .child(
-                row(h)
-                    .justify_end()
-                    .when_some(action.filter(|_| idle), |d, (id, label, op)| {
-                        d.child(self.chip(id, &label, true, Choice::Index(op), cx))
-                    })
-                    .when(state.building(), |d| {
-                        d.child(self.chip(
-                            7009,
-                            "取消当前操作",
-                            false,
-                            Choice::Index(Op::Cancel),
-                            cx,
-                        ))
-                    }),
-            );
+            .when((idle && action.is_some()) || state.building(), |d| {
+                d.child(
+                    row(h)
+                        .justify_end()
+                        .when_some(action.filter(|_| idle), |d, (id, label, op)| {
+                            d.child(self.chip(id, &label, true, Choice::Index(op), cx))
+                        })
+                        .when(state.building(), |d| {
+                            d.child(self.chip(
+                                7009,
+                                "取消当前操作",
+                                false,
+                                Choice::Index(Op::Cancel),
+                                cx,
+                            ))
+                        }),
+                )
+            });
 
         // 1. Account and side-by-side agent (action pinned inline with status).
         let summary = check
@@ -418,18 +422,23 @@ impl Workspace {
                     cx,
                 ));
             }
-            s2 = s2.child(line).child(row(34.).child(note(
-                p,
-                if granted {
-                    "已允许当前 SSH 会话查询此项目；切换主机、会话或重新绑定后自动失效"
-                } else {
-                    "尚未允许查询源码；安装工具不会自动获得源码读取权限"
-                },
-            )));
+            s2 = s2
+                .child(line)
+                .child(row(34.).child(preferences::description(
+                    p,
+                    if granted {
+                        "已允许当前 SSH 会话查询此项目；切换主机、会话或重新绑定后自动失效"
+                    } else {
+                        "尚未允许查询源码；安装工具不会自动获得源码读取权限"
+                    },
+                )));
         } else {
-            s2 = s2.child(row(38.).child(note(
+            s2 = s2.child(row(38.).child(preferences::description(
                 p,
-                "未绑定项目：在原 SSH 终端进入项目目录，按 Ctrl+Shift+E 确认目录后再授权查询",
+                format!(
+                    "尚未绑定项目。请在原 SSH 终端进入项目目录，按 {} 确认目录后再授权查询。",
+                    self.keys.hint("Ctrl+Shift+E")
+                ),
             )));
         }
 
@@ -614,10 +623,12 @@ impl Workspace {
                                 .flex()
                                 .items_center()
                                 .gap(px(4.))
+                                .max_w(relative(1.))
+                                .min_w_0()
                                 .pl_2()
                                 .pr_1()
                                 .py(px(2.))
-                                .rounded_full()
+                                .rounded(px(R_MD))
                                 .bg(rgb(p.hover))
                                 .border_1()
                                 .border_color(rgba(p.hairline))
@@ -627,6 +638,13 @@ impl Workspace {
                                 .child(
                                     div()
                                         .id(("ctags-mod-build", idx))
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .h(px(32.))
+                                        .flex()
+                                        .items_center()
                                         .cursor_pointer()
                                         .hover(move |d| d.text_color(rgb(p.accent)))
                                         .child(name.clone())
@@ -649,15 +667,15 @@ impl Workspace {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .w(px(16.))
-                                        .h(px(16.))
-                                        .rounded_full()
+                                        .size(px(32.))
+                                        .flex_none()
+                                        .rounded(px(R_SM))
                                         .cursor_pointer()
                                         .text_color(rgb(p.muted))
                                         .hover(move |d| {
                                             d.bg(rgba(p.soft)).text_color(rgb(p.primary))
                                         })
-                                        .child(crate::icons::icon("close", 10., p.muted))
+                                        .child(crate::icons::icon("close", crate::icons::IconSize::Small, p.secondary))
                                         .on_click(cx.listener(move |s, _, _, cx| {
                                             if let Some(i) = s.tool_desk_index()
                                                 && let Some(d) = s.tabs[i].desk_mut()

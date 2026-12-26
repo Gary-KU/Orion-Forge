@@ -140,7 +140,7 @@ impl Choices {
                             .border_1()
                             .border_color(rgba(p.edge))
                             .rounded(px(4.))
-                            .when(selected, |d| d.child(icon("check", 14., p.accent))),
+                            .when(selected, |d| d.child(icon("check", crate::icons::IconSize::Small, p.accent))),
                     )
                     .child(
                         div()

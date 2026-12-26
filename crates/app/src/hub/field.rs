@@ -262,15 +262,15 @@ impl Workspace {
                 return;
             }
             self.hub.shortcuts.index = 0;
+            self.hub.shortcuts.scroll.scroll_to_item(0);
             normalized = text.replace("\r\n", "\n").replace(['\r', '\n'], "↵");
             &normalized
         } else {
             text
         };
         if self.hub.busy
-            || matches!(
-                self.hub.page,
-                Page::Guide | Page::Menu { .. } | Page::Confirm(_)
+            || matches!(self.hub.page, Page::Guide | Page::Confirm(_))
+            || matches!(&self.hub.page, Page::Menu { kind, .. } if !matches!(kind, Menu::Bar(_))
             )
         {
             return;
@@ -286,6 +286,7 @@ impl Workspace {
             .err()
             .unwrap_or_default()
             .to_owned();
+        self.reset_menu_selection();
     }
 
     pub(crate) fn hub_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -322,14 +323,30 @@ impl Workspace {
             } else if !event.is_held && !m.control && !m.alt && !m.platform && !m.shift {
                 self.accept_hub(cx);
             }
-        } else if let Page::Menu { kind, .. } = &self.hub.page {
+        } else if let Page::Menu { kind, .. } = &self.hub.page
+            && (!matches!(kind, Menu::Bar(_))
+                || matches!(key, "up" | "down")
+                || (matches!(key, "left" | "right")
+                    && self.prompt.as_ref().is_none_or(|p| p.value.is_empty())))
+        {
             if matches!(key, "up" | "down") {
                 let items = self.menu_items(kind);
                 if let Some(i) = menu_step(self.hub.menu_index, items.len(), key == "down", |i| {
                     items[i].enabled
                 }) {
                     self.hub.menu_index = i;
+                    // Separators are list children too, while the heading stays pinned.
+                    self.hub
+                        .menu_scroll
+                        .scroll_to_item(menu::scroll_row(&items, i));
                 }
+            } else if let Menu::Bar(index) = kind
+                && matches!(key, "left" | "right")
+                && let Page::Menu { at, .. } = &self.hub.page
+            {
+                let n = menu::HEADINGS.len();
+                let next = (*index + if key == "left" { n - 1 } else { 1 }) % n;
+                self.open_menu(Menu::Bar(next), *at, cx);
             }
         } else if self.hub.busy || matches!(self.hub.page, Page::Confirm(_)) {
             cx.stop_propagation();
@@ -364,6 +381,7 @@ impl Workspace {
                             self.hub.selected = false;
                             self.hub.caret = 0;
                             self.hub.error.clear();
+                            self.reset_menu_selection();
                         }
                     }
                 }
@@ -375,6 +393,9 @@ impl Workspace {
                 "home" | "end" | "left" | "right" | "backspace" | "delete" => {
                     edit(value, &mut self.hub.caret, &mut self.hub.selected, key);
                     self.hub.error.clear();
+                    if matches!(key, "backspace" | "delete") {
+                        self.reset_menu_selection();
+                    }
                 }
                 // Printable text arrives only through the GPUI input handler.
                 _ => return,
@@ -435,7 +456,7 @@ impl Workspace {
             .bg(rgb(if focused { skin.active } else { skin.elevated }))
             .child(crate::icons::icon(
                 "search",
-                16.,
+                crate::icons::IconSize::Control,
                 if focused { skin.accent } else { skin.secondary },
             ))
             .child(field)
@@ -452,7 +473,11 @@ impl Workspace {
                         .rounded(px(crate::view::R_SM))
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgb(skin.hover)))
-                        .child(crate::icons::icon("close", 16., skin.secondary))
+                        .child(crate::icons::icon(
+                            "close",
+                            crate::icons::IconSize::Control,
+                            skin.secondary,
+                        ))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|s, _, w, cx| {
@@ -589,8 +614,21 @@ impl Workspace {
                     .border_1()
                     .border_color(rgb(skin.accent))
                     .rounded(px(6.))
-                    .h(px(40.))
-                    .px(px(12.))
+                    .map(|d| {
+                        if matches!(
+                            self.hub.page,
+                            Page::Menu {
+                                kind: Menu::Bar(_),
+                                ..
+                            }
+                        ) {
+                            d.h(px(30.)).px(px(8.))
+                        } else if matches!(self.hub.page, Page::Query { .. } | Page::Goto) {
+                            d.h(px(28.)).px(px(8.))
+                        } else {
+                            d.h(px(40.)).px(px(12.))
+                        }
+                    })
             })
             .cursor_text()
             .on_mouse_down(

@@ -26,7 +26,7 @@ pub(super) async fn run(
     view.update(cx, |s, cx| {
         assert_eq!(s.active, 2);
         s.insert("revision\n");
-        s.act(Action::Save, cx);
+        s.act(Action::ReviewRemote, cx);
     })
     .unwrap();
     settle(window, view, cx).await;

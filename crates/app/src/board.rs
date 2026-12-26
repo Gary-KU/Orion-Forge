@@ -441,7 +441,7 @@ impl Workspace {
         let save = if self.fast_save_enabled(i) {
             "原位保存（自动备份）"
         } else {
-            "修订模式"
+            "原位保存已关闭"
         };
         if separate_index {
             return Some(format!("SSH · {ft} · {save}"));

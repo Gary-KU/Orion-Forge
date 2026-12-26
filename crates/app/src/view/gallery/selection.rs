@@ -1,4 +1,4 @@
-use super::preferences::{note, row};
+use super::preferences::{heading, row};
 use super::*;
 use crate::appearance::SelectionPart;
 
@@ -20,21 +20,32 @@ impl Workspace {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(5.))
-            .px_1()
-            .child(note(p, "色盘"));
+            .gap(px(4.))
+            .px(px(12.))
+            .pb(px(12.));
         for (i, color) in SELECTION_PALETTE.into_iter().enumerate() {
             let active = selected == Some(color);
             list = list.child(
                 div()
                     .id(("selection-swatch", i))
-                    .size(px(20.))
-                    .rounded(px(4.))
+                    .size(px(32.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(R_SM))
                     .border_1()
-                    .border_color(rgb(if active { p.accent } else { p.edge }))
-                    .bg(rgb(color))
+                    .border_color(if active { rgb(p.accent) } else { rgba(0) })
                     .cursor_pointer()
-                    .hover(move |d| d.border_color(rgb(p.accent)))
+                    .hover(move |d| d.bg(rgb(p.hover)))
+                    .child(
+                        div()
+                            .size(px(22.))
+                            .rounded(px(R_SM))
+                            .border_1()
+                            .border_color(rgba(p.edge))
+                            .bg(rgb(color)),
+                    )
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.style_choice(Choice::SelectionSet(part, Some(color)), cx);
                     })),
@@ -63,11 +74,14 @@ impl Workspace {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(7.))
+            .gap(px(8.))
             .h(px(32.))
             .px(px(8.))
-            .rounded_full()
+            .rounded(px(R_SM))
             .cursor_pointer()
+            .when(self.config_file.manages(Choice::SelectionEdit(part)), |d| {
+                d.cursor_not_allowed()
+            })
             .text_size(px(12.))
             .text_color(rgb(p.primary))
             .when(active, |d| d.bg(rgba(p.soft)))
@@ -113,9 +127,9 @@ impl Workspace {
                         .child("选中的终端文本与代码  123 ABC"),
                 ),
         );
-        let mut colors = row(h)
+        let colors = row(h)
             .flex_wrap()
-            .child(div().mr_1().child("选区颜色"))
+            .justify_end()
             .child(self.selection_color_button(
                 SelectionPart::Background,
                 "背景",
@@ -130,11 +144,15 @@ impl Workspace {
                 selection.fg,
                 cx,
             ));
-        let mut palette = None;
+        let mut card = group(p)
+            .child(heading("选区颜色"))
+            .child(preview)
+            .child(colors);
         if let Some(part) = self.appearance.color_editor
             && let Some(prompt) = self.prompt.as_ref()
         {
-            colors = colors
+            let controls = row(h)
+                .flex_wrap()
                 .child(
                     div()
                         .flex_1()
@@ -154,18 +172,9 @@ impl Workspace {
                 SelectionPart::Background => selection.bg,
                 SelectionPart::Foreground => selection.fg,
             };
-            palette = Some(self.selection_palette(part, selected, cx));
-        }
-        let mut card = group(p)
-            .child(
-                row(h)
-                    .child(div().font_weight(FontWeight::MEDIUM).child("框选颜色"))
-                    .child(note(p, "分别设置背景与文字；未设置时跟随主题自动对比")),
-            )
-            .child(preview)
-            .child(colors);
-        if let Some(palette) = palette {
-            card = card.child(palette);
+            card = card
+                .child(controls)
+                .child(self.selection_palette(part, selected, cx));
         }
         card
     }

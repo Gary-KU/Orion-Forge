@@ -126,6 +126,7 @@ impl Review {
     }
 
     // No reuse of a pre-write verification, including after a lost reply.
+    #[cfg(test)]
     fn require_recheck(&mut self) {
         self.login = None;
         if matches!(self.state, State::Local | State::Verified) {
@@ -169,42 +170,27 @@ impl Permit {
     fn valid(&self, s: &Workspace) -> bool {
         Self::capture(s).is_some_and(|now| now.0.ptr_eq(&self.0))
     }
-    fn revoke(self, s: &mut Workspace) {
-        if let Some(index) = s.tabs.iter().position(|t| {
-            matches!(&t.content, Content::Shell(sh)
-                if sh.desk.as_ref().is_some_and(|d| d.owner().ptr_eq(&self.0)))
-        }) {
-            s.disable_fast_save(index);
-        }
-    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Intent {
+    Save,
+    Inspect,
 }
 
 pub(super) struct FastSave {
-    permit: Permit,
     pub(super) review: Box<Review>,
 }
 
 impl FastSave {
-    pub(super) fn failed(mut self, s: &mut Workspace, error: &str) {
-        self.permit.revoke(s);
-        self.review.require_recheck();
-        let message = format!("快速保存已关闭。{error}");
-        // Never replace another dialog, switch documents, or resurrect an
-        // older draft. The transfer history retains the full failure message.
-        if self.review.current(s)
-            && s.prompt.is_none()
-            && s.picker.is_none()
-            && s.operation.is_none()
-        {
-            s.present_review(self.review, message);
-        } else {
-            s.status = message;
-        }
+    pub(super) fn failed(self, s: &mut Workspace, error: &str) {
+        // A subsequent explicit save always captures a fresh owner and rechecks the base.
+        s.status = format!("未能保存 {} · {error} · 草稿已保留", self.review.file.path);
     }
 }
 
 impl Workspace {
-    pub(super) fn start_review(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_review(&mut self, intent: Intent, cx: &mut Context<Self>) {
         let Some(Content::Code(e)) = self.tabs.get(self.active).map(|t| &t.content) else {
             return;
         };
@@ -219,18 +205,25 @@ impl Workspace {
             self.status = "此文件的项目授权已失效，请在原终端重新打开项目。草稿仍保留".into();
             return;
         }
-        let permit = Permit::capture(self);
+        let permit = match intent {
+            Intent::Inspect => None,
+            Intent::Save => {
+                let Some(permit) = Permit::capture(self) else {
+                    self.status = "未保存 · 需原 SSH 会话并开启快速原位保存 · 草稿已保留".into();
+                    return;
+                };
+                Some(permit)
+            }
+        };
         let busy = self.transfers.pending() != 0;
         let edited: Arc<str> = match e.doc.export_text() {
             Err(error) => {
-                let review = Review::draft(file.clone(), original.clone(), None, revision);
-                let message = if let Some(permit) = permit {
-                    permit.revoke(self);
-                    format!("快速保存已关闭。{error}")
+                if intent == Intent::Save {
+                    self.status = format!("未保存 · {error} · 草稿已保留");
                 } else {
-                    error
-                };
-                self.present_review(Box::new(review), message);
+                    let review = Review::draft(file.clone(), original.clone(), None, revision);
+                    self.present_review(Box::new(review), error);
+                }
                 return;
             }
             Ok(text) if text == original.as_ref() => {
@@ -275,14 +268,13 @@ impl Workspace {
                     {
                         s.verify_review(review, Some(permit), cx);
                     }
-                    Some(permit) => {
-                        permit.revoke(s);
+                    Some(_) => {
                         let reason = if !review.replaceable() {
                             review.replacement_hint()
                         } else {
                             "SSH 会话已变化或有其他传输正在进行。"
                         };
-                        s.present_review(review, format!("快速保存已关闭。{reason}"));
+                        s.status = format!("未保存 · {reason} · 草稿已保留");
                     }
                 }
                 cx.notify();
@@ -332,14 +324,14 @@ impl Workspace {
                     return;
                 };
                 let ready = review.current(s) && permit.valid(s) && review.allowed(true);
-                let attempt = FastSave { permit, review };
+                let attempt = FastSave { review };
                 if ready {
                     s.publish_fast(attempt, cx);
                 } else {
                     let reason = if !error.is_empty() {
                         error.as_str()
                     } else if attempt.review.state == State::Conflict {
-                        "远端原文已变化，草稿已保留。"
+                        "远端原文已变化"
                     } else {
                         "SSH 会话、授权或草稿已变化，未提交写入。"
                     };

@@ -4,9 +4,9 @@ use super::*;
 use crate::icons::icon;
 use std::time::Duration;
 
-struct Tip {
-    text: String,
-    palette: Palette,
+pub(crate) struct Tip {
+    pub(crate) text: String,
+    pub(crate) palette: Palette,
 }
 
 impl Render for Tip {
@@ -84,7 +84,7 @@ fn icon_btn(
         .rounded(px(R_SM))
         .cursor_pointer()
         .hover(move |d| d.bg(rgb(p.hover)))
-        .child(icon(glyph, 14., glyph_color))
+        .child(icon(glyph, crate::icons::IconSize::Small, glyph_color))
         .tooltip(move |_, cx| {
             cx.new(|_| Tip {
                 text: tip.into(),
@@ -108,7 +108,7 @@ impl Workspace {
                 .px_4()
                 .gap_2()
                 .items_center()
-                .child(icon("server", 16., p.accent))
+                .child(icon("server", crate::icons::IconSize::Control, p.accent))
                 .child(
                     div()
                         .flex_1()
@@ -445,7 +445,7 @@ impl Workspace {
                             })
                             .child(icon(
                                 "more",
-                                13.,
+                                crate::icons::IconSize::Small,
                                 if menu_open { p.accent } else { p.secondary },
                             ))
                             .tooltip(move |_, cx| {
@@ -461,7 +461,7 @@ impl Workspace {
                                 cx.notify();
                             })),
                     )
-                    .child(icon("chevron", 11., p.muted));
+                    .child(icon("chevron", crate::icons::IconSize::Marker, p.muted));
             } else {
                 let root_target = if path.starts_with('/') { "/" } else { "." };
                 let root_within = scope_root.as_ref().is_some_and(|root| root == root_target);
@@ -499,7 +499,7 @@ impl Workspace {
                                 }
                             })),
                     )
-                    .child(icon("chevron", 11., p.muted));
+                    .child(icon("chevron", crate::icons::IconSize::Marker, p.muted));
             }
             let last_idx = visible_crumbs.len() - 1;
             for (i, (label, target)) in visible_crumbs.into_iter().enumerate() {
@@ -514,7 +514,7 @@ impl Workspace {
                 let host = host.clone();
                 let target_click = target.clone();
                 if i > 0 {
-                    crumb_row = crumb_row.child(icon("chevron", 11., p.muted));
+                    crumb_row = crumb_row.child(icon("chevron", crate::icons::IconSize::Marker, p.muted));
                 }
                 crumb_row = crumb_row.child(
                     div()
@@ -604,7 +604,7 @@ impl Workspace {
                         .cursor_pointer()
                         .text_color(rgb(p.secondary))
                         .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
-                        .child(icon("folder", 13., p.muted))
+                        .child(icon("folder", crate::icons::IconSize::Small, p.muted))
                         .child(div().min_w_0().flex_1().truncate().child(label))
                         .on_click(cx.listener(move |s, _, w, cx| {
                             let Some(d) = s.desk() else { return };
@@ -667,13 +667,14 @@ impl Workspace {
                                     .items_center()
                                     .gap_2()
                                     .cursor_pointer()
+                                    .rounded(px(R_SM))
                                     .when(current, |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
                                     .hover(move |d| d.bg(rgb(p.hover)))
                                     .map(|d| {
                                         if item.is_dir {
                                             d.child(icon(
                                                 "folder",
-                                                16.,
+                                                crate::icons::IconSize::Control,
                                                 if current { p.accent } else { 0xdcb67a },
                                             ))
                                         } else if let Some(badge) =
@@ -683,7 +684,7 @@ impl Workspace {
                                         } else {
                                             d.child(icon(
                                                 "file",
-                                                16.,
+                                                crate::icons::IconSize::Control,
                                                 if current { p.accent } else { p.secondary },
                                             ))
                                         }
@@ -697,7 +698,7 @@ impl Workspace {
                                             .text_ellipsis()
                                             .child(item.name.clone()),
                                     )
-                                    .when(item.is_dir, |d| d.child(icon("right", 16., p.muted)))
+                                    .when(item.is_dir, |d| d.child(icon("right", crate::icons::IconSize::Control, p.muted)))
                                     .on_click(cx.listener(move |s, _, w, cx| {
                                         w.focus(&s.focus);
                                         s.prompt = None;

@@ -143,7 +143,7 @@ impl Workspace {
                 .cursor_pointer()
                 .hover(move |d| d.bg(rgba((p.hover << 8) | 0xe6)))
                 .active(move |d| d.bg(rgb(p.active)))
-                .child(icon(glyph, 16., p.secondary))
+                .child(icon(glyph, crate::icons::IconSize::Control, p.secondary))
                 .child(
                     div()
                         .flex_1()
@@ -238,7 +238,7 @@ impl Workspace {
                 .gap(px(9.))
                 .h(px(if compact { 32. } else { 40. }))
                 .mb(px(if compact { 8. } else { 16. }))
-                .child(icon("terminal", 20., p.secondary))
+                .child(icon("terminal", crate::icons::IconSize::Feature, p.secondary))
                 .child(
                     div()
                         .text_size(px(18.))
@@ -291,7 +291,7 @@ impl Workspace {
                             .justify_between()
                             .child(icon(
                                 glyph,
-                                20.,
+                                crate::icons::IconSize::Feature,
                                 if focused { p.accent } else { p.secondary },
                             ))
                             .child(
