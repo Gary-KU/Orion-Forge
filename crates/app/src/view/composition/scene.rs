@@ -72,14 +72,9 @@ impl Workspace {
             self.tabs.get(self.active).map(|t| &t.content),
             Some(Content::Code(_))
         );
-        let minimap_cols = ((minimap::WIDTH / face.cell()).ceil() as u16).max(1);
-        let minimap_width =
-            if code_active && !self.minimap.hidden && grid.0 > minimap_cols.saturating_add(44) {
-                grid.0 -= minimap_cols;
-                minimap::WIDTH
-            } else {
-                0.
-            };
+        let (minimap_cols, minimap_width) =
+            Panes::minimap_columns(grid.0, face, code_active, self.minimap.hidden);
+        grid.0 -= minimap_cols;
         let minimap_pane_h = (f32::from(active_bounds.size.height) - INSET_Y * 2.).max(1.);
         if self.grid != grid {
             self.interaction.selection = None;
@@ -90,10 +85,13 @@ impl Workspace {
             .panes
             .iter()
             .map(|&(i, b)| {
-                (
-                    i,
-                    self.serial_grid(i, Panes::extent(b.size, self.face(i))).0,
-                )
+                let f = self.face(i);
+                let mut g = self.serial_grid(i, Panes::extent(b.size, f)).0;
+                let is_code =
+                    matches!(self.tabs.get(i).map(|t| &t.content), Some(Content::Code(_)));
+                let (mc, _) = Panes::minimap_columns(g.0, f, is_code, self.minimap.hidden);
+                g.0 -= mc;
+                (i, g)
             })
             .collect();
         if std::mem::take(&mut self.layout.reveal_layout) {
@@ -161,6 +159,8 @@ impl Workspace {
                         "{} {}/{}  ·  Ctrl PgUp / PgDn    F4 追踪    Ctrl F 查找    F8 错误",
                         if ed.log.following() {
                             "追踪中"
+                        } else if ed.log.paused() {
+                            "追踪已暂停"
                         } else {
                             "只读块"
                         },
@@ -171,19 +171,7 @@ impl Workspace {
                 ed.sync_folds();
                 if minimap_width > 0. {
                     let frac_override = if self.prefs.wrap {
-                        let wrap = wrapped::Wrap::new(code_grid, ed.typography(code_ty));
-                        let end =
-                            wrap.last_page_folded(&ed.doc, &ed.folding.state, code_grid.1 as usize);
-                        Some(if end <= 0. {
-                            0.
-                        } else {
-                            (wrapped::Wrap::position_folded(
-                                &ed.doc,
-                                &ed.folding.state,
-                                ed.top,
-                                ed.wrap_start,
-                            ) / end) as f32
-                        })
+                        ed.wrap_minimap_frac(code_grid, code_ty)
                     } else {
                         None
                     };
@@ -216,7 +204,7 @@ impl Workspace {
         let (col, row) = frame.cursor.unwrap_or_default();
         self.origin = text_origin(active_bounds, rail, slide + stamp_width);
         self.origin.y += px(self.glide_offset(self.active));
-        if self.prompt.is_none() {
+        if self.prompt.is_none() && !self.interaction.term_search.open {
             self.interaction.ime = box_at(
                 f32::from(self.origin.x) + col as f32 * face.cell(),
                 f32::from(self.origin.y) + row as f32 * f32::from(face.height),
@@ -235,6 +223,8 @@ impl Workspace {
             mark,
             minimap,
             minimap_width,
+            titles,
+            self.grid,
             cx,
         );
         let active = self.active;
@@ -249,8 +239,13 @@ impl Workspace {
                         .child(self.git_preview(repo, index, cx))
                         .into_any_element();
                 }
-                let (peer_grid, stamp_width, prefix_width) =
-                    self.serial_grid(index, Panes::extent(bounds.size, self.face(index)));
+                let peer_face = self.face(index);
+                let (mut peer_grid, stamp_width, prefix_width) =
+                    self.serial_grid(index, Panes::extent(bounds.size, peer_face));
+                let peer_code = matches!(self.tabs[index].content, Content::Code(_));
+                let (peer_map_cols, peer_minimap_width) =
+                    Panes::minimap_columns(peer_grid.0, peer_face, peer_code, self.minimap.hidden);
+                peer_grid.0 -= peer_map_cols;
                 let frame = match &mut self.tabs[index].content {
                     Content::Graph(_) => unreachable!(),
                     Content::Shell(s) => {
@@ -294,10 +289,12 @@ impl Workspace {
                         prefix_width,
                         mark,
                         None,
-                        0.,
+                        peer_minimap_width,
+                        titles,
+                        peer_grid,
                         cx,
                     ))
-                    .children(self.grid_bars(index, peer_grid, cx))
+                    .children(self.grid_bars(index, peer_grid, peer_minimap_width, cx))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, e, w, cx| {
@@ -353,7 +350,7 @@ impl Workspace {
                 d.when_else(mark.is_some(), |d| d.cursor_pointer(), |d| d.cursor_text())
             })
             .child(screen)
-            .children(self.grid_bars(active, self.grid, cx))
+            .children(self.grid_bars(active, self.grid, minimap_width, cx))
             .when(
                 self.tabs.is_empty()
                     && (self.prompt.is_none() || self.appearance_open())
@@ -363,11 +360,19 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::click_grid))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::context_grid))
             .on_mouse_move(cx.listener(Self::drag))
+            .when(self.interaction.link_hover.is_some(), |d| {
+                d.on_modifiers_changed(cx.listener(|_, _: &ModifiersChangedEvent, _, cx| {
+                    cx.notify();
+                }))
+            })
             .on_hover(cx.listener(|s, hovered: &bool, _, cx| {
                 if !*hovered
-                    && (s.interaction.gutter_hover.is_some() || s.interaction.pill_hover.is_some())
+                    && (s.interaction.gutter_hover.is_some()
+                        || s.interaction.pill_hover.is_some()
+                        || s.interaction.link_hover.is_some())
                 {
                     crate::folding_ui::clear_hover(&mut s.interaction);
+                    s.interaction.link_hover = None;
                     cx.notify();
                 }
             }))

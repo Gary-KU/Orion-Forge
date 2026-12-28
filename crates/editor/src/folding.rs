@@ -219,9 +219,44 @@ struct PpFrame {
 enum LexMode {
     Code,
     LineComment,
-    BlockComment { start: usize, depth: usize },
-    Str { quote: u8 },
-    TripleStr { quote: u8 },
+    BlockComment {
+        start: usize,
+        depth: usize,
+    },
+    Str {
+        quote: u8,
+    },
+    TripleStr {
+        quote: u8,
+    },
+    RawStrOpen {
+        hashes: usize,
+    },
+    RawStr {
+        hashes: usize,
+        closing: Option<usize>,
+    },
+}
+
+fn rust_char_literal_starts(rest: &[u8]) -> bool {
+    match rest.first().copied() {
+        Some(b'\\') => true,
+        Some(b'\n' | b'\r' | b'\'') | None => false,
+        Some(first) => {
+            let char_len = if first < 0x80 {
+                1
+            } else if first & 0xE0 == 0xC0 {
+                2
+            } else if first & 0xF0 == 0xE0 {
+                3
+            } else if first & 0xF8 == 0xF0 {
+                4
+            } else {
+                return false;
+            };
+            rest.get(char_len) == Some(&b'\'') && std::str::from_utf8(&rest[..char_len]).is_ok()
+        }
+    }
 }
 
 fn matching_closer(open: u8) -> u8 {
@@ -335,6 +370,7 @@ struct Scanner {
     line_suppressed: bool,
     line_prev_non_cr: u8,
     pending_byte: u8,
+    ident_len: u8,
     escape: bool,
     quote_run: u8,
     brace_blocks: usize,
@@ -364,6 +400,7 @@ impl Scanner {
             line_suppressed: false,
             line_prev_non_cr: 0,
             pending_byte: 0,
+            ident_len: 0,
             escape: false,
             quote_run: 0,
             brace_blocks: 0,
@@ -412,7 +449,9 @@ impl Scanner {
                     self.line_has_code = true;
                     if matches!(
                         self.mode,
-                        LexMode::BlockComment { .. } | LexMode::TripleStr { .. }
+                        LexMode::BlockComment { .. }
+                            | LexMode::TripleStr { .. }
+                            | LexMode::RawStr { .. }
                     ) {
                         self.line_suppressed = true;
                     }
@@ -423,14 +462,20 @@ impl Scanner {
             }
             let prev = self.pending_byte;
             self.pending_byte = b;
-            let next = bytes.get(i).copied();
-            self.step_byte(b, prev, next);
+            let rest = &bytes[i..];
+            self.step_byte(b, prev, rest);
+            if b.is_ascii_alphanumeric() || b == b'_' {
+                self.ident_len = self.ident_len.saturating_add(1);
+            } else {
+                self.ident_len = 0;
+            }
             self.line_prev_non_cr = b;
         }
         false
     }
 
-    fn step_byte(&mut self, b: u8, prev: u8, next: Option<u8>) {
+    fn step_byte(&mut self, b: u8, prev: u8, rest: &[u8]) {
+        let next = rest.first().copied();
         match self.mode {
             LexMode::LineComment => {
                 // Keep scanning only to detect trailing line splice on `\n`.
@@ -483,6 +528,50 @@ impl Scanner {
                     self.quote_run = 0;
                 }
             }
+            LexMode::RawStrOpen { hashes } => {
+                if b == b'#' {
+                    self.mode = LexMode::RawStrOpen {
+                        hashes: hashes.saturating_add(1),
+                    };
+                } else if b == b'"' {
+                    self.mode = LexMode::RawStr {
+                        hashes,
+                        closing: None,
+                    };
+                } else {
+                    self.mode = LexMode::Code;
+                    self.step_byte(b, prev, rest);
+                }
+            }
+            LexMode::RawStr { hashes, closing } => {
+                if hashes == 0 {
+                    if b == b'"' {
+                        self.mode = LexMode::Code;
+                    }
+                } else if b == b'"' {
+                    self.mode = LexMode::RawStr {
+                        hashes,
+                        closing: Some(0),
+                    };
+                } else if let Some(seen) = closing {
+                    if b == b'#' {
+                        let next_seen = seen + 1;
+                        if next_seen >= hashes {
+                            self.mode = LexMode::Code;
+                        } else {
+                            self.mode = LexMode::RawStr {
+                                hashes,
+                                closing: Some(next_seen),
+                            };
+                        }
+                    } else {
+                        self.mode = LexMode::RawStr {
+                            hashes,
+                            closing: None,
+                        };
+                    }
+                }
+            }
             LexMode::Code => {
                 // Line / block comments
                 if self.lang.has_line_slash_comments() && prev == b'/' && b == b'/' {
@@ -502,31 +591,29 @@ impl Scanner {
                     self.mode = LexMode::LineComment;
                     return;
                 }
+                // Rust raw strings: `r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`.
+                if self.lang == ScanLang::Rust
+                    && b == b'r'
+                    && (self.ident_len == 0 || (self.ident_len == 1 && matches!(prev, b'b' | b'c')))
+                    && matches!(next, Some(b'#' | b'"') | None)
+                {
+                    self.mode = LexMode::RawStrOpen { hashes: 0 };
+                    return;
+                }
                 // Strings & chars
                 if b == b'"' || b == b'\'' {
                     if self.lang == ScanLang::Cpp && b == b'\'' && prev.is_ascii_alphanumeric() {
                         return;
                     }
-                    if self.lang == ScanLang::Rust && b == b'\'' {
-                        // Avoid treating lifetimes like `'a` or `'static` as char literals.
-                        let looks_char = matches!(next, Some(b'\\'))
-                            || (next.is_some() && next != Some(b'\n'));
-                        if !looks_char {
-                            return;
-                        }
-                        if next.is_some_and(|n| n != b'\\' && n != b'\'') {
-                            // Best-effort: only enter char literal if followed within same chunk by `'`.
-                            return;
-                        }
+                    // Distinguish Rust char literals (`'{'`, `'\''`, `'中'`) from lifetimes (`'a`).
+                    if self.lang == ScanLang::Rust && b == b'\'' && !rust_char_literal_starts(rest)
+                    {
+                        return;
                     }
                     if self.lang == ScanLang::Python && prev == b && next == Some(b) {
                         self.mode = LexMode::TripleStr { quote: b };
                         self.quote_run = 0;
                         self.pending_byte = 0;
-                        return;
-                    }
-                    if self.lang == ScanLang::Rust && b == b'"' && prev == b'r' {
-                        self.mode = LexMode::Str { quote: b };
                         return;
                     }
                     if !(self.lang == ScanLang::HashLine && b == b'\'') {
@@ -603,8 +690,8 @@ impl Scanner {
                     }
                 }
                 b"elif" | b"elifdef" | b"elifndef" | b"else" => {
-                    let parent_zero = self.pp_stack.len() >= 2
-                        && self.pp_stack[self.pp_stack.len() - 2].in_zero;
+                    let parent_zero =
+                        self.pp_stack.len() >= 2 && self.pp_stack[self.pp_stack.len() - 2].in_zero;
                     let next_zero = parent_zero || (kw == b"elif" && is_zero_condition(rest));
                     let emit_range = self.pp_stack.last().and_then(|frame| {
                         (self.line >= frame.branch_start + 2)
@@ -652,6 +739,18 @@ impl Scanner {
                 self.mode = LexMode::Code;
                 self.escape = false;
             }
+            LexMode::RawStrOpen { .. } => {
+                self.mode = LexMode::Code;
+            }
+            LexMode::RawStr {
+                hashes,
+                closing: Some(_),
+            } => {
+                self.mode = LexMode::RawStr {
+                    hashes,
+                    closing: None,
+                };
+            }
             _ => {}
         }
         if self.line_has_code {
@@ -670,6 +769,7 @@ impl Scanner {
         self.line_suppressed = false;
         self.line_prev_non_cr = 0;
         self.pending_byte = 0;
+        self.ident_len = 0;
         self.line_entry_bracket_depth = self.brackets.len();
     }
 
@@ -711,7 +811,8 @@ impl Scanner {
             IndentPolicy::Always => true,
             IndentPolicy::Never => false,
             IndentPolicy::WhenNoDominantBraces => {
-                self.brace_blocks == 0 || self.brace_covered.saturating_mul(4) < self.non_blank_lines
+                self.brace_blocks == 0
+                    || self.brace_covered.saturating_mul(4) < self.non_blank_lines
             }
         };
         if run_indent {
@@ -1057,13 +1158,60 @@ int bar(void) {\n\
     return 2;\n\
 }\n\
 #endif\n";
-        let report = detect_for_rope(&Rope::from_str(src), Path::new("drv.c"), 1, FoldOptions::for_path(Path::new("drv.c")));
-        assert_eq!(report.find(0), Some(FoldRange { start: 0, end: 2, kind: FoldKind::Comment }));
-        assert_eq!(report.find(3), Some(FoldRange { start: 3, end: 10, kind: FoldKind::Preprocessor }));
-        assert_eq!(report.find(4), Some(FoldRange { start: 4, end: 9, kind: FoldKind::Block }));
-        assert_eq!(report.find(6), Some(FoldRange { start: 6, end: 7, kind: FoldKind::Block }));
-        assert_eq!(report.find(11), Some(FoldRange { start: 11, end: 14, kind: FoldKind::Preprocessor }));
-        assert_eq!(report.find(12), Some(FoldRange { start: 12, end: 13, kind: FoldKind::Block }));
+        let report = detect_for_rope(
+            &Rope::from_str(src),
+            Path::new("drv.c"),
+            1,
+            FoldOptions::for_path(Path::new("drv.c")),
+        );
+        assert_eq!(
+            report.find(0),
+            Some(FoldRange {
+                start: 0,
+                end: 2,
+                kind: FoldKind::Comment
+            })
+        );
+        assert_eq!(
+            report.find(3),
+            Some(FoldRange {
+                start: 3,
+                end: 10,
+                kind: FoldKind::Preprocessor
+            })
+        );
+        assert_eq!(
+            report.find(4),
+            Some(FoldRange {
+                start: 4,
+                end: 9,
+                kind: FoldKind::Block
+            })
+        );
+        assert_eq!(
+            report.find(6),
+            Some(FoldRange {
+                start: 6,
+                end: 7,
+                kind: FoldKind::Block
+            })
+        );
+        assert_eq!(
+            report.find(11),
+            Some(FoldRange {
+                start: 11,
+                end: 14,
+                kind: FoldKind::Preprocessor
+            })
+        );
+        assert_eq!(
+            report.find(12),
+            Some(FoldRange {
+                start: 12,
+                end: 13,
+                kind: FoldKind::Block
+            })
+        );
     }
 
     #[test]
@@ -1083,9 +1231,30 @@ int bar(void) {\n\
             1,
             FoldOptions::for_path(Path::new("test.py")),
         );
-        assert_eq!(report.find(0), Some(FoldRange { start: 0, end: 3, kind: FoldKind::Indent }));
-        assert_eq!(report.find(2), Some(FoldRange { start: 2, end: 3, kind: FoldKind::Indent }));
-        assert_eq!(report.find(5), Some(FoldRange { start: 5, end: 6, kind: FoldKind::Indent }));
+        assert_eq!(
+            report.find(0),
+            Some(FoldRange {
+                start: 0,
+                end: 3,
+                kind: FoldKind::Indent
+            })
+        );
+        assert_eq!(
+            report.find(2),
+            Some(FoldRange {
+                start: 2,
+                end: 3,
+                kind: FoldKind::Indent
+            })
+        );
+        assert_eq!(
+            report.find(5),
+            Some(FoldRange {
+                start: 5,
+                end: 6,
+                kind: FoldKind::Indent
+            })
+        );
 
         let mut state = FoldState::new();
         assert!(state.toggle(0, &report.ranges));
@@ -1112,17 +1281,48 @@ void broken( {\n\
 int ok(void) {\n\
     return 1;\n\
 }\n";
-        let report = detect_for_rope(&Rope::from_str(src), Path::new("m.c"), 1, FoldOptions::for_path(Path::new("m.c")));
-        assert_eq!(report.find(2), Some(FoldRange { start: 2, end: 3, kind: FoldKind::Preprocessor }));
-        assert_eq!(report.find(5), Some(FoldRange { start: 5, end: 6, kind: FoldKind::Block }));
+        let report = detect_for_rope(
+            &Rope::from_str(src),
+            Path::new("m.c"),
+            1,
+            FoldOptions::for_path(Path::new("m.c")),
+        );
+        assert_eq!(
+            report.find(2),
+            Some(FoldRange {
+                start: 2,
+                end: 3,
+                kind: FoldKind::Preprocessor
+            })
+        );
+        assert_eq!(
+            report.find(5),
+            Some(FoldRange {
+                start: 5,
+                end: 6,
+                kind: FoldKind::Block
+            })
+        );
     }
 
     #[test]
     fn handles_one_line_blocks_and_reconciles_edits() {
         let src = "void f(void) {}\nvoid g(void) {\n    return;\n}\n";
-        let report = detect_for_rope(&Rope::from_str(src), Path::new("x.c"), 1, FoldOptions::for_path(Path::new("x.c")));
+        let report = detect_for_rope(
+            &Rope::from_str(src),
+            Path::new("x.c"),
+            1,
+            FoldOptions::for_path(Path::new("x.c")),
+        );
         assert!(report.find(0).is_none());
-        assert_eq!(report.find(1), Some(FoldRange { start: 1, end: 2, kind: FoldKind::Block }));
+        assert_eq!(
+            report.find(1),
+            Some(FoldRange {
+                start: 1,
+                end: 2,
+                kind: FoldKind::Block
+            })
+        );
         let mut state = FoldState::new();
         state.fold_all(&report.ranges, 1);
         assert!(state.is_collapsed(1));
@@ -1171,5 +1371,48 @@ int ok(void) {\n\
         assert_eq!(state.fold_rev(), r1);
         assert!(state.unfold(7));
         assert!(state.fold_rev() > r1);
+    }
+
+    #[test]
+    fn rust_char_literals_lifetimes_and_raw_strings_preserve_folds() {
+        let src = concat!(
+            "fn parse<'a>(s: &'a str) -> bool {\n",
+            "    let open = '{';\n",
+            "    let close = '}';\n",
+            "    let esc = '\\'';\n",
+            "    let uni = '\\u{7b}';\n",
+            "    let cjk = '中';\n",
+            "    let raw1 = r#\"{\"#;\n",
+            "    let raw2 = r##\"}\"##;\n",
+            "    let raw3 = br#\"\n",
+            "        fn fake() {\n",
+            "    \"#;\n",
+            "    if s.contains(open) && s.contains(close) {\n",
+            "        let _ = (esc, uni, cjk, raw1, raw2, raw3);\n",
+            "        return true;\n",
+            "    }\n",
+            "    false\n",
+            "}\n",
+        );
+        let path = Path::new("parser.rs");
+        let report = detect_for_rope(&Rope::from_str(src), path, 1, FoldOptions::for_path(path));
+        assert_eq!(
+            report.find(0),
+            Some(FoldRange {
+                start: 0,
+                end: 15,
+                kind: FoldKind::Block,
+            })
+        );
+        assert_eq!(
+            report.find(11),
+            Some(FoldRange {
+                start: 11,
+                end: 13,
+                kind: FoldKind::Block,
+            })
+        );
+        assert!(report.find(1).is_none());
+        assert!(report.find(9).is_none());
     }
 }

@@ -22,7 +22,7 @@ pub(super) fn row(h: f32) -> Div {
         .gap(px(4.))
         .px(px(12.))
         .py(px(4.))
-        .min_h(px(h.max(40.)))
+        .min_h(px(h.max(36.)))
 }
 
 pub(super) fn heading(title: &'static str) -> Div {
@@ -70,12 +70,14 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<H> {
         let p = self.theme.palette();
+        let managed = self.config_file.manages(op);
         let hint: SharedString = hint.into();
         row(h)
             .id(title)
-            .cursor_pointer()
-            .when(self.config_file.manages(op), |d| d.cursor_not_allowed())
-            .hover(move |d| d.bg(rgb(p.hover)))
+            .when(managed, |d| d.cursor_not_allowed().opacity(0.62))
+            .when(!managed, |d| {
+                d.cursor_pointer().hover(move |d| d.bg(rgb(p.hover)))
+            })
             .child(
                 div()
                     .flex_1()
@@ -84,7 +86,14 @@ impl Workspace {
                     .flex_col()
                     .py(px(3.))
                     .line_height(px(18.))
-                    .child(title)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(title)
+                            .when(managed, |d| d.child(managed_badge(p))),
+                    )
                     .when(!hint.is_empty(), |d| {
                         d.child(
                             div()
@@ -179,7 +188,17 @@ impl Workspace {
                 cx,
             ));
         }
-        let mut cursor = row(h).child(label("光标"));
+        let cursor_managed = self.config_file.manages(Choice::Cursor(prefs.cursor));
+        let mut cursor = row(h).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child("光标")
+                .when(cursor_managed, |d| d.child(managed_badge(p))),
+        );
         for (id, label) in ["竖线", "方块", "下划线"].into_iter().enumerate() {
             cursor = cursor.child(self.chip(
                 70 + id,
@@ -234,7 +253,41 @@ impl Workspace {
         let p = self.theme.palette();
         let h = if compact { 35. } else { 36. };
         let ty = self.current_typography();
-        let mut indent = row(h).child(label("Tab 宽度"));
+        let indent_managed = self.config_file.manages(Choice::TabWidth(ty.tab_width));
+        let auto_indent_override = if ty.auto_indent {
+            match self.tabs.get(self.active).map(|t| &t.content) {
+                Some(Content::Code(ed)) => {
+                    let path = ed.origin.syntax_path();
+                    forge_editor::indent_for_path(path).and_then(|(width, spaces)| {
+                        let differs =
+                            width != self.prefs.ty.tab_width || spaces != self.prefs.ty.spaces;
+                        differs.then(|| {
+                            let file = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("当前文件");
+                            let kind = if spaces { "空格" } else { "制表符" };
+                            format!(
+                                "当前文件 {file} 已按类型覆写为 {width} 列{kind}；手动调整 Tab 或空格将关闭自动缩进"
+                            )
+                        })
+                    })
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let mut indent = row(h).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child("Tab 宽度")
+                .when(indent_managed, |d| d.child(managed_badge(p))),
+        );
         for n in [2, 4, 8] {
             indent = indent.child(self.chip(
                 80 + n,
@@ -259,6 +312,17 @@ impl Workspace {
                 Choice::AutoIndent,
                 cx,
             ))
+            .when_some(auto_indent_override, |d, info| {
+                d.child(
+                    div()
+                        .px(px(12.))
+                        .pb(px(6.))
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(rgb(p.secondary))
+                        .child(info),
+                )
+            })
             .child(self.setting_toggle(
                 h,
                 "使用空格缩进",
@@ -368,8 +432,8 @@ impl Workspace {
         }
         group(p).child(
             row(h)
-                .child(label("版本与配置"))
-                .child(note(p, concat!("ForgeTerm ", env!("CARGO_PKG_VERSION"))))
+                .child(label("配置目录"))
+                .child(note(p, "forgeterm.toml 与本地偏好"))
                 .child(action("folder", "打开配置目录", Choice::OpenConfig, cx)),
         )
     }

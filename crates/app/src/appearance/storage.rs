@@ -529,7 +529,7 @@ mod tests {
             valid.replace("terminal-face\t1", "terminal-face\t9"),
             valid.replace("selection-bg\t-\n", "selection-bg\tGGGGGG\n"),
             valid.replace("terminal-custom\t-\n", "terminal-custom\t\n"),
-            valid.replace("\t14\t18", "\t14\t15"),
+            valid.replace("\t14\t20", "\t14\t15"),
             valid.replace("\t13\t20", "\t13\t14"),
             valid.replace("\t13\t20", "\t0\t20"),
             valid.trim_end().to_owned(),
@@ -779,9 +779,9 @@ mod tests {
             ..Face::default()
         };
         face.zoom(i8::MAX);
-        assert_eq!((face.size, face.height), (30, 37));
+        assert_eq!((face.size, face.height), (30, 46));
         face.zoom(i8::MIN);
-        assert_eq!((face.size, face.height), (10, 17));
+        assert_eq!((face.size, face.height), (10, 15));
         face.reset_zoom(true);
         assert_eq!(
             (face.size, face.height, face.name()),

@@ -8,13 +8,72 @@ enum HomeKey {
     Activate(usize),
 }
 
-fn home_action(index: Option<usize>, key: &str, shift: bool) -> Option<HomeKey> {
+const HOME_CARDS: usize = 4;
+
+fn home_action_with_recents(
+    index: Option<usize>,
+    recents: usize,
+    key: &str,
+    shift: bool,
+) -> Option<HomeKey> {
+    let total = HOME_CARDS + recents;
     let next = match key {
-        "tab" if shift => index.map_or(3, |i| (i + 3) % 4),
-        "tab" => index.map_or(0, |i| (i + 1) % 4),
-        // Horizontal movement wraps in the same row, vertical in the same column.
-        "left" | "right" => index.map_or(if key == "left" { 3 } else { 0 }, |i| i ^ 1),
-        "up" | "down" => index.map_or(if key == "up" { 3 } else { 0 }, |i| i ^ 2),
+        "tab" if shift => index.map_or(total - 1, |i| (i + total - 1) % total),
+        "tab" => index.map_or(0, |i| (i + 1) % total),
+        // Horizontal movement toggles columns on the 2x2 card grid.
+        "left" | "right" => match index {
+            None => {
+                if key == "left" {
+                    3
+                } else {
+                    0
+                }
+            }
+            Some(i) if i < HOME_CARDS => i ^ 1,
+            Some(i) => i,
+        },
+        "down" => match index {
+            None => 0,
+            Some(0) => 2,
+            Some(1) => 3,
+            Some(2) => {
+                if recents > 0 {
+                    HOME_CARDS
+                } else {
+                    0
+                }
+            }
+            Some(3) => {
+                if recents > 0 {
+                    HOME_CARDS
+                } else {
+                    1
+                }
+            }
+            Some(i) if i + 1 < total => i + 1,
+            Some(_) => 0,
+        },
+        "up" => match index {
+            None => total - 1,
+            Some(0) => {
+                if recents > 0 {
+                    total - 1
+                } else {
+                    2
+                }
+            }
+            Some(1) => {
+                if recents > 0 {
+                    total - 1
+                } else {
+                    3
+                }
+            }
+            Some(2) => 0,
+            Some(3) => 1,
+            Some(HOME_CARDS) => 2,
+            Some(i) => i.saturating_sub(1),
+        },
         "escape" => return Some(HomeKey::Focus(None)),
         "enter" => return Some(HomeKey::Activate(index.unwrap_or(0))),
         "1" | "2" | "3" | "4" => {
@@ -23,6 +82,20 @@ fn home_action(index: Option<usize>, key: &str, shift: bool) -> Option<HomeKey> 
         _ => return None,
     };
     Some(HomeKey::Focus(Some(next)))
+}
+
+#[cfg(test)]
+fn home_action(index: Option<usize>, key: &str, shift: bool) -> Option<HomeKey> {
+    home_action_with_recents(index, 0, key, shift)
+}
+
+fn recent_window(total: usize, rows: usize, focused_slot: Option<usize>) -> std::ops::Range<usize> {
+    let visible = total.min(rows);
+    let start = focused_slot
+        .map(|slot| slot.saturating_add(1).saturating_sub(visible))
+        .unwrap_or(0)
+        .min(total.saturating_sub(visible));
+    start..start + visible
 }
 
 struct HomeLayout {
@@ -80,12 +153,58 @@ impl Workspace {
         ]
     }
 
+    fn home_recents(&self) -> Vec<(usize, Entry)> {
+        self.recents
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| match entry {
+                Entry::Host(_) => entry.host(&self.hub.entries).is_some(),
+                Entry::File(_) | Entry::Project(_) => true,
+            })
+            .map(|(i, entry)| (i, entry.clone()))
+            .collect()
+    }
+
+    fn open_recent_entry(&mut self, item: &Entry, cx: &mut Context<Self>) {
+        self.paint.motion.focus_home(None);
+        match item {
+            Entry::Host(_) => {
+                if !self.hub.busy
+                    && let Some(host) = item.host(&self.hub.entries)
+                {
+                    self.act(
+                        Action::Host(host.label.clone(), host.destination.clone()),
+                        cx,
+                    );
+                } else {
+                    self.status = "请先在会话中核对 SSH 主机".into();
+                }
+            }
+            Entry::Project(path) | Entry::File(path) => {
+                self.reopen_local(path.clone(), matches!(item, Entry::File(_)), cx);
+            }
+        }
+    }
+
     pub(crate) fn home_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) -> bool {
-        match home_action(self.paint.motion.home_index, key, shift) {
+        let recents = self.home_recents();
+        let current = self
+            .paint
+            .motion
+            .home_index
+            .filter(|&i| i < HOME_CARDS + recents.len());
+        match home_action_with_recents(current, recents.len(), key, shift) {
             Some(HomeKey::Focus(index)) => self.paint.motion.focus_home(index),
             Some(HomeKey::Activate(index)) => {
-                self.paint.motion.focus_home(None);
-                self.act(self.home_items()[index].3.clone(), cx);
+                if let Some((_, _, _, action)) = self.home_items().into_iter().nth(index) {
+                    self.paint.motion.focus_home(None);
+                    self.act(action, cx);
+                } else if let Some((_, entry)) = recents.get(index.saturating_sub(HOME_CARDS)) {
+                    self.open_recent_entry(entry, cx);
+                } else {
+                    self.paint.motion.focus_home(None);
+                }
             }
             None => return false,
         }
@@ -95,11 +214,13 @@ impl Workspace {
     fn recent_row(
         &self,
         i: usize,
+        focus_slot: usize,
         entry: &Entry,
         height: f32,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
         let p = self.theme.palette();
+        let focused = self.paint.motion.home_index == Some(focus_slot);
         let (glyph, title, detail) = match entry {
             Entry::Host(_) => {
                 let host = entry.host(&self.hub.entries)?;
@@ -133,6 +254,7 @@ impl Workspace {
         Some(
             div()
                 .id(("home-recent", i))
+                .relative()
                 .flex()
                 .flex_none()
                 .items_center()
@@ -141,9 +263,14 @@ impl Workspace {
                 .h(px(height))
                 .rounded(px(R_MD))
                 .cursor_pointer()
+                .when(focused, |d| d.bg(rgba((p.active << 8) | 0xe6)))
                 .hover(move |d| d.bg(rgba((p.hover << 8) | 0xe6)))
                 .active(move |d| d.bg(rgb(p.active)))
-                .child(icon(glyph, crate::icons::IconSize::Control, p.secondary))
+                .child(icon(
+                    glyph,
+                    crate::icons::IconSize::Control,
+                    if focused { p.accent } else { p.secondary },
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -160,6 +287,13 @@ impl Workspace {
                         .truncate()
                         .child(labels::fit(&detail, 17)),
                 )
+                .when(focused, |d| {
+                    d.child(forge_ui::focus_ring(
+                        div().absolute().inset_0(),
+                        R_MD,
+                        p.accent,
+                    ))
+                })
                 .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
                     if s.prompt.is_some()
                         || s.picker.is_some()
@@ -173,24 +307,7 @@ impl Workspace {
                         return;
                     }
                     w.focus(&s.focus);
-                    s.paint.motion.focus_home(None);
-                    match &item {
-                        Entry::Host(_) => {
-                            if !s.hub.busy
-                                && let Some(host) = item.host(&s.hub.entries)
-                            {
-                                s.act(
-                                    Action::Host(host.label.clone(), host.destination.clone()),
-                                    cx,
-                                );
-                            } else {
-                                s.status = "请先在会话中核对 SSH 主机".into();
-                            }
-                        }
-                        Entry::Project(path) | Entry::File(path) => {
-                            s.reopen_local(path.clone(), matches!(item, Entry::File(_)), cx);
-                        }
-                    }
+                    s.open_recent_entry(&item, cx);
                     cx.notify();
                 })),
         )
@@ -231,33 +348,42 @@ impl Workspace {
         let scene = self.appearance.backdrop.has_source() || self.appearance.busy();
         let plan = HomeLayout::new(width, height, scene, self.prefs.hide_figure);
         let compact = plan.compact;
-        let mut content = div().flex().flex_none().flex_col().w(px(plan.cards)).child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(9.))
-                .h(px(if compact { 32. } else { 40. }))
-                .mb(px(if compact { 8. } else { 16. }))
-                .child(icon(
-                    "terminal",
-                    crate::icons::IconSize::Feature,
-                    p.secondary,
-                ))
-                .child(
-                    div()
-                        .text_size(px(18.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("ForgeTerm"),
-                )
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_family(fonts::mono())
-                        .text_color(rgb(p.secondary))
-                        .child(concat!("v", env!("CARGO_PKG_VERSION"))),
-                ),
-        );
+        let mut content = div()
+            .id("home-content")
+            .flex()
+            .flex_none()
+            .flex_col()
+            .w(px(plan.cards))
+            .max_h(px((height - 16.).max(0.)))
+            .overflow_y_scroll()
+            .py(px(4.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(9.))
+                    .h(px(if compact { 32. } else { 40. }))
+                    .mb(px(if compact { 8. } else { 16. }))
+                    .child(icon(
+                        "terminal",
+                        crate::icons::IconSize::Feature,
+                        p.secondary,
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("ForgeTerm"),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_family(fonts::mono())
+                            .text_color(rgb(p.secondary))
+                            .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+                    ),
+            );
         let gap = if compact { 8. } else { 12. };
         let mut grid = div().flex().flex_col().gap(px(gap));
         for (row, pair) in self.home_items().chunks_exact(2).enumerate() {
@@ -266,6 +392,7 @@ impl Workspace {
                 let i = 2 * row + column;
                 let focused = self.paint.motion.home_index == Some(i);
                 let level = self.paint.motion.home_level(i).clamp(0., 1.);
+                let alpha = if scene { 0xd8 } else { 0xff };
                 let surface = if focused {
                     p.active
                 } else if scene {
@@ -273,8 +400,8 @@ impl Workspace {
                 } else {
                     p.elevated
                 };
-                // Lift the inner surface only. Moving the hit box under a stationary
-                // pointer would retrigger hover on its bottom edge.
+                // Lift the inner surface only on keyboard focus; hover stays
+                // purely visual so pointer motion never overwrites keyboard focus.
                 let card = div()
                     .relative()
                     .top(px(-2. * level))
@@ -285,9 +412,18 @@ impl Workspace {
                     .rounded(px(R_MD))
                     .px(px(14.))
                     .py(px(if compact { 6. } else { 12. }))
-                    .bg(rgba((surface << 8) | if scene { 0xd8 } else { 0xff }))
+                    .bg(rgba((surface << 8) | alpha))
                     .border_1()
                     .border_color(rgba(if focused { p.edge } else { p.hairline }))
+                    .when(!focused, |d| {
+                        d.hover(move |d| {
+                            d.bg(rgba((p.hover << 8) | alpha))
+                                .border_color(rgba(p.edge))
+                        })
+                    })
+                    .when(focused, |d| {
+                        d.hover(move |d| d.bg(rgba((p.hover << 8) | alpha)))
+                    })
                     .child(
                         div()
                             .flex()
@@ -325,7 +461,14 @@ impl Workspace {
                                     .truncate()
                                     .child(self.keys.hint(hint).into_owned()),
                             ),
-                    );
+                    )
+                    .when(focused, |d| {
+                        d.child(forge_ui::focus_ring(
+                            div().absolute().inset_0(),
+                            R_MD,
+                            p.accent,
+                        ))
+                    });
                 line = line.child(
                     div()
                         .id(("home", i))
@@ -334,14 +477,6 @@ impl Workspace {
                         .h(px(if compact { 68. } else { 92. }))
                         .cursor_pointer()
                         .active(|d| d.opacity(0.84))
-                        .on_hover(cx.listener(move |s, hovered: &bool, _, cx| {
-                            if *hovered {
-                                s.paint.motion.focus_home(Some(i));
-                            } else if s.paint.motion.home_index == Some(i) {
-                                s.paint.motion.focus_home(None);
-                            }
-                            cx.notify();
-                        }))
                         .child(card)
                         .on_click(cx.listener(move |s, _, w, cx| {
                             w.focus(&s.focus);
@@ -353,13 +488,33 @@ impl Workspace {
             grid = grid.child(line);
         }
         content = content.child(grid);
-        let mut recent = self
-            .recents
-            .items
-            .iter()
+        let recents = self.home_recents();
+        let total_recents = recents.len();
+        let focused_recent = self
+            .paint
+            .motion
+            .home_index
+            .and_then(|i| i.checked_sub(HOME_CARDS));
+        let window = recent_window(total_recents, plan.rows, focused_recent);
+        let recent_heading = if total_recents > window.len() {
+            format!("最近 · {}–{}/{total_recents}", window.start + 1, window.end)
+        } else {
+            "最近".to_owned()
+        };
+        let mut recent = recents
+            .into_iter()
             .enumerate()
-            .filter_map(|(i, item)| self.recent_row(i, item, if compact { 32. } else { 36. }, cx))
-            .take(plan.rows)
+            .skip(window.start)
+            .take(window.len())
+            .filter_map(|(slot, (i, item))| {
+                self.recent_row(
+                    i,
+                    HOME_CARDS + slot,
+                    &item,
+                    if compact { 32. } else { 36. },
+                    cx,
+                )
+            })
             .peekable();
         if recent.peek().is_some() {
             content = content.child(
@@ -375,7 +530,7 @@ impl Workspace {
                             .justify_between()
                             .text_size(px(12.))
                             .text_color(rgb(p.secondary))
-                            .child("最近")
+                            .child(recent_heading)
                             .child(
                                 div()
                                     .id("home-clear-recent")
@@ -389,6 +544,13 @@ impl Workspace {
                                     .child("清空")
                                     .on_click(cx.listener(|s, _, _, cx| {
                                         s.recents.clear();
+                                        if s.paint
+                                            .motion
+                                            .home_index
+                                            .is_some_and(|i| i >= HOME_CARDS)
+                                        {
+                                            s.paint.motion.focus_home(None);
+                                        }
                                         cx.notify();
                                     })),
                             ),
@@ -414,8 +576,75 @@ impl Workspace {
 mod tests {
     use super::{
         HomeKey::{Activate, Focus},
-        HomeLayout, home_action,
+        HomeLayout, home_action, home_action_with_recents, recent_window,
     };
+
+    #[test]
+    fn recent_window_keeps_focused_slot_visible_in_compact_bounds() {
+        assert_eq!(recent_window(0, 3, None), 0..0);
+        assert_eq!(recent_window(2, 3, Some(1)), 0..2);
+        assert_eq!(recent_window(6, 3, None), 0..3);
+        assert_eq!(recent_window(6, 3, Some(2)), 0..3);
+        assert_eq!(recent_window(6, 3, Some(3)), 1..4);
+        assert_eq!(recent_window(6, 3, Some(5)), 3..6);
+        assert_eq!(recent_window(6, 3, Some(99)), 3..6);
+    }
+
+    #[test]
+    fn home_keyboard_reaches_recent_rows_and_activates_them() {
+        assert_eq!(
+            home_action_with_recents(Some(3), 2, "tab", false),
+            Some(Focus(Some(4)))
+        );
+        assert_eq!(
+            home_action_with_recents(Some(4), 2, "tab", false),
+            Some(Focus(Some(5)))
+        );
+        assert_eq!(
+            home_action_with_recents(Some(5), 2, "tab", false),
+            Some(Focus(Some(0)))
+        );
+        assert_eq!(
+            home_action_with_recents(Some(0), 2, "tab", true),
+            Some(Focus(Some(5)))
+        );
+        assert_eq!(
+            home_action_with_recents(Some(2), 2, "down", false),
+            Some(Focus(Some(4)))
+        );
+        assert_eq!(
+            home_action_with_recents(Some(3), 2, "down", false),
+            Some(Focus(Some(4)))
+        );
+        assert_eq!(
+            home_action_with_recents(Some(4), 2, "down", false),
+            Some(Focus(Some(5)))
+        );
+        assert_eq!(
+            home_action_with_recents(Some(5), 2, "down", false),
+            Some(Focus(Some(0)))
+        );
+        assert_eq!(
+            home_action_with_recents(Some(5), 2, "up", false),
+            Some(Focus(Some(4)))
+        );
+        assert_eq!(
+            home_action_with_recents(Some(4), 2, "up", false),
+            Some(Focus(Some(2)))
+        );
+        assert_eq!(
+            home_action_with_recents(Some(0), 2, "up", false),
+            Some(Focus(Some(5)))
+        );
+        assert_eq!(
+            home_action_with_recents(Some(4), 2, "enter", false),
+            Some(Activate(4))
+        );
+        assert_eq!(
+            home_action_with_recents(Some(5), 2, "escape", false),
+            Some(Focus(None))
+        );
+    }
 
     #[test]
     fn home_cards_cover_physical_arrows_tab_and_direct_actions() {

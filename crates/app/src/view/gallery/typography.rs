@@ -20,6 +20,14 @@ fn preset_family(face: Face, family: u8) -> Face {
     }
 }
 
+fn compact_face(face: Face) -> Face {
+    Face {
+        size: Face::COMPACT.size,
+        height: Face::COMPACT.height,
+        ..face
+    }
+}
+
 fn step(mut face: Face, line_height: bool, delta: i8) -> Face {
     if line_height {
         face.height = face
@@ -122,6 +130,7 @@ impl Workspace {
         let value = if line_height { face.height } else { face.size };
         let button = |delta| {
             let next = step(face, line_height, delta);
+            let managed = self.config_file.manages(Choice::Face(editor, next));
             let id =
                 usize::from(editor) * 4 + usize::from(line_height) * 2 + usize::from(delta > 0);
             div()
@@ -133,14 +142,17 @@ impl Workspace {
                 .justify_center()
                 .text_size(px(16.))
                 .child(if delta < 0 { "−" } else { "+" })
-                .when(next == face, |d| d.text_color(rgb(p.muted)))
+                .when(next == face, |d| {
+                    d.text_color(rgb(p.muted))
+                        .when(managed, |d| d.cursor_not_allowed().opacity(0.62))
+                })
                 .when(next != face, |d| {
-                    d.cursor_pointer()
-                        .when(self.config_file.manages(Choice::Face(editor, next)), |d| {
-                            d.cursor_not_allowed()
+                    d.when(managed, |d| d.cursor_not_allowed().opacity(0.62))
+                        .when(!managed, |d| {
+                            d.cursor_pointer()
+                                .hover(move |d| d.bg(rgb(p.hover)))
+                                .active(|d| d.opacity(0.72))
                         })
-                        .hover(move |d| d.bg(rgb(p.hover)))
-                        .active(|d| d.opacity(0.72))
                         .setting_click(self, cx, move |s, cx| {
                             s.style_choice(Choice::Face(editor, next), cx);
                         })
@@ -173,6 +185,7 @@ impl Workspace {
     pub(super) fn type_controls(&self, editor: bool, compact: bool, cx: &mut Context<Self>) -> Div {
         let ty = self.prefs.ty;
         let face = if editor { ty.editor } else { ty.terminal };
+        let managed = self.config_file.manages(Choice::Face(editor, face));
         let p = self.theme.palette();
         let h = if compact { 35. } else { 38. };
         let height = f32::from(face.height);
@@ -196,13 +209,20 @@ impl Workspace {
                     .text_color(rgb(p.secondary))
                     .text_size(px(12.))
                     .line_height(px(16.))
-                    .child(if !has_family(face, cx) {
-                        "字体缺失，已用系统字体"
-                    } else if editor {
-                        "编辑器预览"
-                    } else {
-                        "终端预览"
-                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(if !has_family(face, cx) {
+                                "字体缺失，已用系统字体"
+                            } else if editor {
+                                "编辑器预览"
+                            } else {
+                                "终端预览"
+                            })
+                            .when(managed, |d| d.child(managed_badge(p))),
+                    )
                     .child(format!("每格 {} × {} px", face.cell(), face.height)),
             );
 
@@ -255,12 +275,13 @@ impl Workspace {
                 .child(self.chip(offset + 15, "取消", false, Choice::FontCancel, cx));
             fields = fields.child(controls);
         }
+        let compact_preset = compact_face(face);
         let presets = row(h)
             .child(self.chip(
                 offset + 11,
                 "紧凑 · 13/15",
-                face == Face::COMPACT && face.custom.is_none(),
-                Choice::Face(editor, Face::COMPACT),
+                face == compact_preset,
+                Choice::Face(editor, compact_preset),
                 cx,
             ))
             .child(self.chip(
@@ -276,7 +297,32 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Face, preset_family, step};
+    use super::{Face, compact_face, preset_family, step};
+
+    #[test]
+    fn compact_preset_preserves_selected_and_custom_font_family() {
+        let builtin = Face {
+            family: 2,
+            custom: None,
+            size: 16,
+            height: 22,
+        };
+        let compact = compact_face(builtin);
+        assert_eq!(compact.family, 2);
+        assert_eq!(compact.custom, None);
+        assert_eq!((compact.size, compact.height), (13, 15));
+
+        let custom = Face {
+            family: 1,
+            custom: Some("Example Mono"),
+            size: 18,
+            height: 24,
+        };
+        let compact_custom = compact_face(custom);
+        assert_eq!(compact_custom.family, 1);
+        assert_eq!(compact_custom.custom, Some("Example Mono"));
+        assert_eq!((compact_custom.size, compact_custom.height), (13, 15));
+    }
 
     #[test]
     fn choosing_a_builtin_family_replaces_the_custom_name_without_resizing() {

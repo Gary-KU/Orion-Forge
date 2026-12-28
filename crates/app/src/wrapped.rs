@@ -85,17 +85,14 @@ impl Wrap {
         } else {
             ed.folding.state.snap_forward(ed.top, line_count)
         };
-        let first = (count > 0)
-            .then_some(start)
-            .flatten()
-            .map(|line| {
-                let (s, c) = if line == ed.top {
-                    (ed.wrap_start, ed.wrap_column)
-                } else {
-                    (0, 0)
-                };
-                self.row(&ed.doc, line, s, c)
-            });
+        let first = (count > 0).then_some(start).flatten().map(|line| {
+            let (s, c) = if line == ed.top {
+                (ed.wrap_start, ed.wrap_column)
+            } else {
+                (0, 0)
+            };
+            self.row(&ed.doc, line, s, c)
+        });
         std::iter::successors(first, move |r| {
             if r.last {
                 let next_line = if ed.folding.state.is_empty() {

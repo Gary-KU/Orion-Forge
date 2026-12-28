@@ -2,8 +2,7 @@ use super::*;
 use std::cell::Cell;
 
 pub(crate) fn matches_theme(theme: Theme, filter: u8) -> bool {
-    let c = theme.palette().canvas;
-    let light = ((c >> 16) * 54 + ((c >> 8) & 255) * 183 + (c & 255) * 19) >= 128 * 256;
+    let light = theme.palette().is_light();
     match filter {
         1 => !light,
         2 => light,
@@ -24,11 +23,16 @@ impl Workspace {
 
         let columns = self.appearance.gallery_columns();
         let filter = self.appearance.theme_filter;
+        let theme_managed = self.config_file.manages(Choice::Theme(self.theme));
         let mut header = div().flex().items_center().gap(px(4.)).child(
             div()
                 .flex_1()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("颜色主题"),
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("颜色主题"))
+                .when(theme_managed, |d| d.child(managed_badge(p))),
         );
         for (index, label) in ["全部", "深色", "浅色"].into_iter().enumerate() {
             let active = index as u8 == filter;
@@ -65,6 +69,7 @@ impl Workspace {
             for &theme in themes {
                 let t = theme.palette();
                 let chosen = self.theme == theme;
+                let managed = self.config_file.manages(Choice::Theme(theme));
                 row = row.child(
                     div()
                         .id(("swatch", theme as usize))
@@ -81,14 +86,14 @@ impl Workspace {
                         } else {
                             rgba(p.edge)
                         })
-                        .cursor_pointer()
-                        .when(self.config_file.manages(Choice::Theme(theme)), |d| {
-                            d.cursor_not_allowed()
+                        .when(managed, |d| d.cursor_not_allowed().opacity(0.62))
+                        .when(!managed, |d| {
+                            d.cursor_pointer()
+                                .when(!chosen, |d| {
+                                    d.hover(move |d| d.border_color(rgb(p.secondary)))
+                                })
+                                .active(|s| s.opacity(0.83))
                         })
-                        .when(!chosen, |d| {
-                            d.hover(move |d| d.border_color(rgb(p.secondary)))
-                        })
-                        .active(|s| s.opacity(0.83))
                         .child(preview(t, compact, self.prefs.ty.editor.render_family()))
                         .child(
                             div()
@@ -240,6 +245,7 @@ impl Workspace {
                 );
             }
             let next = value.saturating_add_signed(delta).min(40);
+            let disabled = next == value;
             line = line.child(
                 div()
                     .id(("opacity-step", (delta + 1) as usize))
@@ -248,12 +254,17 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .rounded(px(R_SM))
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(rgb(p.hover)))
-                    .child(if delta < 0 { "−" } else { "+" })
-                    .setting_click(self, cx, move |s, cx| {
-                        s.style_choice(Choice::Strength(next), cx)
-                    }),
+                    .text_color(rgb(if disabled { p.muted } else { p.primary }))
+                    .when(disabled, |d| d.opacity(0.45))
+                    .when(!disabled, |d| {
+                        d.cursor_pointer()
+                            .hover(move |d| d.bg(rgb(p.hover)))
+                            .active(|d| d.opacity(0.74))
+                            .setting_click(self, cx, move |s, cx| {
+                                s.style_choice(Choice::Strength(next), cx)
+                            })
+                    })
+                    .child(if delta < 0 { "−" } else { "+" }),
             );
         }
         line.child(div().w(px(42.)).text_right().child(format!("{value}%")))

@@ -3,6 +3,17 @@ use super::*;
 use crate::language::index::Op;
 use forge_remote::toolchain::Tool;
 
+/// Strip trailing copyright/vendor tails (e.g. `, Copyright (C) ...`) from a
+/// tool version banner so the binary path stays legible in the compact detail row.
+fn short_version(version: &str) -> &str {
+    version
+        .split(',')
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(version)
+}
+
 impl Workspace {
     pub(crate) fn index_chip(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let remote = self.tool_desk_index().is_some();
@@ -472,20 +483,35 @@ impl Workspace {
             let status = catalog.map(|c| c.report.get(tool));
             let custom = state.paths.entry(tool);
             let deployed = status.is_some_and(|s| s.found.is_ok());
-            let (state_text, state_color, detail) = match status.map(|s| &s.found) {
+            let (state_text, state_color, detail, detail_tip) = match status.map(|s| &s.found) {
                 Some(Ok(f)) => (
                     "已可用",
                     p.ok,
-                    format!("{}  ·  {}  ·  {}", f.source.label(), f.version, f.path),
+                    format!(
+                        "{}  ·  {}  ·  {}",
+                        f.source.label(),
+                        short_version(&f.version),
+                        f.path
+                    ),
+                    Some(format!(
+                        "{}  ·  {}  ·  {}",
+                        f.source.label(),
+                        f.version,
+                        f.path
+                    )),
                 ),
-                Some(Err(e)) => ("未安装或未找到", p.warn, e.clone()),
-                None if !custom.is_empty() => {
-                    ("等待重新检查", p.secondary, format!("自定义路径：{custom}"))
-                }
+                Some(Err(e)) => ("未安装或未找到", p.warn, e.clone(), Some(e.clone())),
+                None if !custom.is_empty() => (
+                    "等待重新检查",
+                    p.secondary,
+                    format!("自定义路径：{custom}"),
+                    Some(format!("自定义路径：{custom}")),
+                ),
                 None => (
                     "未检查",
                     p.secondary,
                     "点击「检查环境」后显示版本与来源".into(),
+                    None,
                 ),
             };
             let mut card = div()
@@ -510,17 +536,26 @@ impl Workspace {
                         ),
                 );
             // Keep the semantic-clarity text on separate compact rows.
-            let mut actions = row(36.).child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(12.))
-                    .text_color(rgb(p.secondary))
-                    .child(detail),
-            );
+            let mut detail_el = div()
+                .id(("tool-detail", id))
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(12.))
+                .text_color(rgb(p.secondary))
+                .child(detail);
+            if let Some(tip) = detail_tip {
+                detail_el = detail_el.tooltip(move |_, cx| {
+                    cx.new(|_| FindHint {
+                        text: tip.clone(),
+                        palette: p,
+                    })
+                    .into()
+                });
+            }
+            let mut actions = row(36.).child(detail_el);
             if idle && root.is_some() {
                 actions = actions.child(self.chip(
                     id,
@@ -537,26 +572,57 @@ impl Workspace {
             if tool == Tool::Jdtls {
                 let java = catalog.map(|c| c.report.get(Tool::Java));
                 let java_custom = state.paths.entry(Tool::Java);
-                let java_text = match java.map(|s| &s.found) {
-                    Some(Ok(f)) => {
-                        format!("JDK：{}  ·  {}  ·  {}", f.source.label(), f.version, f.path)
-                    }
-                    Some(Err(e)) => format!("JDK：{e}"),
-                    None if !java_custom.is_empty() => format!("JDK：自定义路径 {java_custom}"),
-                    None => "JDK：随 JDT LS 一起部署".into(),
+                let (java_text, java_tip) = match java.map(|s| &s.found) {
+                    Some(Ok(f)) => (
+                        format!(
+                            "JDK：{}  ·  {}  ·  {}",
+                            f.source.label(),
+                            short_version(&f.version),
+                            f.path
+                        ),
+                        Some(format!(
+                            "JDK：{}  ·  {}  ·  {}",
+                            f.source.label(),
+                            f.version,
+                            f.path
+                        )),
+                    ),
+                    Some(Err(e)) => (format!("JDK：{e}"), Some(format!("JDK：{e}"))),
+                    None if !java_custom.is_empty() => (
+                        format!("JDK：自定义路径 {java_custom}"),
+                        Some(format!("JDK：自定义路径 {java_custom}")),
+                    ),
+                    None => ("JDK：随 JDT LS 一起部署".into(), None),
                 };
-                card = card.child(row(32.).child(note(p, java_text)).when(
-                    idle && root.is_some(),
-                    |d| {
-                        d.child(self.chip(
-                            6390,
-                            "JDK 路径…",
-                            !java_custom.is_empty(),
-                            Choice::Index(Op::Path(Tool::Java)),
-                            cx,
-                        ))
-                    },
-                ));
+                let mut java_el = div()
+                    .id("tool-detail-java")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(rgb(p.secondary))
+                    .child(java_text);
+                if let Some(tip) = java_tip {
+                    java_el = java_el.tooltip(move |_, cx| {
+                        cx.new(|_| FindHint {
+                            text: tip.clone(),
+                            palette: p,
+                        })
+                        .into()
+                    });
+                }
+                card = card.child(row(32.).child(java_el).when(idle && root.is_some(), |d| {
+                    d.child(self.chip(
+                        6390,
+                        "JDK 路径…",
+                        !java_custom.is_empty(),
+                        Choice::Index(Op::Path(Tool::Java)),
+                        cx,
+                    ))
+                }));
             }
             if idle
                 && root.is_some()
@@ -758,17 +824,24 @@ impl Workspace {
                                             .child(
                                                 div()
                                                     .id("run-kernel-compdb")
-                                                    .px_2()
-                                                    .py(px(3.))
+                                                    .h(px(32.))
+                                                    .px(px(12.))
+                                                    .flex()
+                                                    .flex_none()
+                                                    .items_center()
+                                                    .justify_center()
                                                     .rounded(px(R_SM))
                                                     .bg(rgba(p.soft))
+                                                    .border_1()
+                                                    .border_color(rgba((p.accent << 8) | 0x55))
                                                     .text_color(rgb(p.accent))
-                                                    .text_size(px(11.))
-                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_size(px(12.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
                                                     .cursor_pointer()
                                                     .hover(move |d| d.bg(rgb(p.hover)))
+                                                    .active(|d| d.opacity(0.78))
                                                     .child("一键生成编译库")
-                                                    .setting_click(self, cx, move |s,cx| {
+                                                    .setting_click(self, cx, move |s, cx| {
                                                         s.generate_compdb_one_click(false, cx);
                                                         cx.notify();
                                                     }),
@@ -776,16 +849,26 @@ impl Workspace {
                                             .child(
                                                 div()
                                                     .id("copy-kernel-compdb")
-                                                    .px_2()
-                                                    .py(px(3.))
+                                                    .h(px(32.))
+                                                    .px(px(12.))
+                                                    .flex()
+                                                    .flex_none()
+                                                    .items_center()
+                                                    .justify_center()
                                                     .rounded(px(R_SM))
                                                     .bg(rgb(p.hover))
+                                                    .border_1()
+                                                    .border_color(rgba(p.edge))
                                                     .text_color(rgb(p.primary))
-                                                    .text_size(px(11.))
+                                                    .text_size(px(12.))
+                                                    .font_weight(FontWeight::MEDIUM)
                                                     .cursor_pointer()
-                                                    .hover(move |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
+                                                    .hover(move |d| {
+                                                        d.bg(rgba(p.soft)).text_color(rgb(p.accent))
+                                                    })
+                                                    .active(|d| d.opacity(0.78))
                                                     .child("复制命令")
-                                                    .setting_click(self, cx, move |s,cx| {
+                                                    .setting_click(self, cx, move |s, cx| {
                                                         let cmd = crate::language::index::KERNEL_COMPDB_CMD;
                                                         cx.write_to_clipboard(
                                                             ClipboardItem::new_string(cmd.into()),
@@ -875,5 +958,23 @@ impl Workspace {
             .child(s2)
             .child(s3)
             .child(footer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_version;
+
+    #[test]
+    fn short_version_strips_trailing_copyright_tail() {
+        assert_eq!(
+            short_version("Universal Ctags 5.9.0, Copyright (C) 2015-2022 Universal Ctags Team"),
+            "Universal Ctags 5.9.0"
+        );
+        assert_eq!(
+            short_version("clangd version 18.1.3"),
+            "clangd version 18.1.3"
+        );
+        assert_eq!(short_version(", trailing"), ", trailing");
     }
 }

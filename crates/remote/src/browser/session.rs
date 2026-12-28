@@ -35,6 +35,12 @@ const MAX_HOSTS: usize = 4;
 const TEXT_LIMIT: usize = 1024 * 1024;
 const BAD: &str = "SFTP 响应格式或请求编号无效";
 const PATH_ERROR: &str = "请选择安全的相对路径，目录名称不可含分隔符、通配符或控制字符";
+const FXF_WRITE: u32 = 0x0000_0002;
+const FXF_CREAT: u32 = 0x0000_0008;
+const FXF_EXCL: u32 = 0x0000_0020;
+const CREATE_FILE_FLAGS: u32 = FXF_WRITE | FXF_CREAT | FXF_EXCL;
+const ATTR_PERMISSIONS: u32 = 4;
+const CREATE_FILE_MODE: u32 = 0o644;
 
 #[derive(Clone, Copy)]
 enum Access {
@@ -286,6 +292,32 @@ impl ReadSession {
         })
         .map_err(|e| format!("{}。未重试创建目录，请刷新核对结果", e.message()))
     }
+
+    /// One attempt. Creates an empty file atomically with FXF_EXCL so an
+    /// existing target is never overwritten.
+    pub fn create_file(
+        &mut self,
+        destination: &str,
+        path: &str,
+    ) -> std::result::Result<(), String> {
+        validate(path, false)?;
+        self.run(destination, |wire| wire.create_empty_file(path))
+            .map_err(|e| {
+                format!(
+                    "{}。若目标已存在则未覆盖，未重试创建文件，请刷新核对结果",
+                    e.message()
+                )
+            })
+    }
+}
+
+fn create_file_open_body(path: &str) -> Vec<u8> {
+    let mut body = Vec::new();
+    put(&mut body, path.as_bytes());
+    body.extend_from_slice(&CREATE_FILE_FLAGS.to_be_bytes()); // FXF_WRITE | FXF_CREAT | FXF_EXCL
+    body.extend_from_slice(&ATTR_PERMISSIONS.to_be_bytes());
+    body.extend_from_slice(&CREATE_FILE_MODE.to_be_bytes());
+    body
 }
 
 fn subsystem(destination: &str) -> Result<Command> {
@@ -428,6 +460,21 @@ impl Channel {
         self.request(CLOSE, handle, STATUS)?.ok_or(BAD)?.end()
     }
 
+    fn create_empty_file(&mut self, path: &str) -> Result<()> {
+        self.check_directories(parent(path))?;
+        let mut reply = self
+            .request(OPEN, create_file_open_body(path), HANDLE)?
+            .ok_or(BAD)?;
+        let raw_handle = reply.string()?;
+        if raw_handle.len() > 256 {
+            return Err(BAD.into());
+        }
+        reply.end()?;
+        let mut handle = Vec::new();
+        put(&mut handle, raw_handle);
+        self.close_handle(handle)
+    }
+
     fn list(&mut self, dir: &str) -> Result<Vec<Entry>> {
         self.list_literal(dir, None)
     }
@@ -537,5 +584,84 @@ impl Channel {
             return Err("文件中含有二进制内容".into());
         }
         String::from_utf8(data).map_err(|_| "只支持 UTF-8 文本".into())
+    }
+}
+
+#[cfg(test)]
+mod create_file_tests {
+    use super::*;
+
+    #[test]
+    fn create_file_rejects_invalid_paths_before_connecting() {
+        let mut session = ReadSession::default();
+        for path in [
+            "",
+            ".",
+            "./",
+            "/abs/file.txt",
+            "file.txt",
+            "../out.txt",
+            "./../out.txt",
+            "./a/../b.txt",
+            "./a/./b.txt",
+            "./a//b.txt",
+            "./a/",
+            "./*.txt",
+            "./a?.txt",
+            "./a[1].txt",
+            "./{a,b}.txt",
+            "./a\"b.txt",
+            "./a'b.txt",
+            "./a\\b.txt",
+            "./a\nb.txt",
+            "./a\0b.txt",
+            "./a\u{202e}b.txt",
+            "./~root",
+            "./a:b",
+            "./trailing ",
+            "./trailing.",
+        ] {
+            assert!(session.create_file("-invalid", path).is_err(), "{path:?}");
+        }
+        for name in ["", ".", "..", "a/b", "a*b", "a\"b", "a\\b", "a\nb"] {
+            assert!(directory_path(".", name).is_err(), "{name:?}");
+        }
+        assert_eq!(
+            directory_path("./docs", "notes.txt").unwrap(),
+            "./docs/notes.txt"
+        );
+        assert_eq!(session.connections(), 0);
+    }
+
+    #[test]
+    fn create_file_open_body_sets_exclusive_create_flags_and_permissions() {
+        assert_eq!(CREATE_FILE_FLAGS, 0x0000_0002 | 0x0000_0008 | 0x0000_0020);
+        assert_eq!(CREATE_FILE_FLAGS, 0x2a);
+        let path = "./docs/readme.md";
+        let body = create_file_open_body(path);
+        assert_eq!(body.len(), 4 + path.len() + 12);
+        let name_len = u32::from_be_bytes([body[0], body[1], body[2], body[3]]) as usize;
+        assert_eq!(name_len, path.len());
+        assert_eq!(&body[4..4 + name_len], path.as_bytes());
+        let rest = &body[4 + name_len..];
+        let flags = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]);
+        let attr_flags = u32::from_be_bytes([rest[4], rest[5], rest[6], rest[7]]);
+        let permissions = u32::from_be_bytes([rest[8], rest[9], rest[10], rest[11]]);
+        assert_eq!(flags, FXF_WRITE | FXF_CREAT | FXF_EXCL);
+        assert_eq!(flags, 0x2a);
+        assert_eq!(attr_flags, 4);
+        assert_eq!(permissions, 0o644);
+    }
+
+    #[test]
+    fn create_file_error_reports_no_overwrite_and_no_retry() {
+        let mut session = ReadSession::default();
+        let err = session
+            .create_file("-oProxyCommand=bad", "./docs/readme.md")
+            .unwrap_err();
+        assert!(err.contains("未覆盖"), "{err}");
+        assert!(err.contains("未重试"), "{err}");
+        assert!(err.contains("请刷新核对结果"), "{err}");
+        assert_eq!(session.connections(), 0);
     }
 }

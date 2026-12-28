@@ -192,7 +192,7 @@ impl Draw {
         bounds: Bounds<Pixels>,
         cache: &mut shapes::Cache,
         w: &mut Window,
-        cx: &mut App,
+        _cx: &mut App,
     ) {
         let clip = w.content_mask().bounds;
         if !bounds.intersects(&clip) {
@@ -204,7 +204,9 @@ impl Draw {
         let left = f32::from(bounds.left()) + INSET_X + key.left + self.shift;
         let top = f32::from(bounds.top()) + INSET_Y + self.glide;
         let cell = key.face.cell();
-        let soft = key.theme.palette().soft;
+        let (sel_fg, sel_bg) = key.theme.palette().selection_colors(self.selection_style);
+        let sel_ink: Hsla = rgb(sel_fg).into();
+        let explicit_fg = self.selection_style.fg.is_some();
         let mut store = self.store.borrow_mut();
         let Store { order, rows, .. } = &mut *store;
         w.paint_layer(bounds, |w| {
@@ -223,11 +225,10 @@ impl Draw {
                     let start = a as f32 * cell;
                     let end = (b as f32 * cell).min(row.list.width);
                     if end > start {
-                        let paint = match self.selection_style.bg {
-                            Some(bg) => rgb(bg),
-                            None => rgba(soft),
-                        };
-                        w.paint_quad(fill(box_at(left + start, y, end - start, height), paint))
+                        w.paint_quad(fill(
+                            box_at(left + start, y, end - start, height),
+                            rgb(sel_bg),
+                        ))
                     }
                 }
             }
@@ -237,11 +238,6 @@ impl Draw {
                 let origin = point(px(left), px(top + i as f32 * height));
                 let selected = highlight(self.selection, i);
                 for glyph in &rows[idx].list.glyphs {
-                    if self.selection_style.fg.is_some()
-                        && super::glyph_selected(glyph.offset.x, cell, selected)
-                    {
-                        continue;
-                    }
                     let at = origin + glyph.offset;
                     if at.x >= clip.right() || at.x + size * 2. < clip.left() {
                         continue;
@@ -249,30 +245,17 @@ impl Draw {
                     if glyph.emoji {
                         let _ = w.paint_emoji(at, glyph.font, glyph.id, size);
                     } else {
-                        let _ = w.paint_glyph(at, glyph.font, glyph.id, size, glyph.color);
+                        let color = if super::glyph_selected(glyph.offset.x, cell, selected)
+                            && super::override_selected_fg(glyph.fg, sel_bg, explicit_fg)
+                        {
+                            sel_ink
+                        } else {
+                            glyph.color
+                        };
+                        let _ = w.paint_glyph(at, glyph.font, glyph.id, size, color);
                     }
                 }
             }
         });
-        if let Some(fg) = self.selection_style.fg {
-            w.paint_layer(bounds, |w| {
-                for (i, &idx) in order.iter().enumerate() {
-                    if let Some(selected) = highlight(self.selection, i) {
-                        super::paint_selected_text(
-                            &rows[idx].runs,
-                            selected,
-                            left,
-                            top + i as f32 * height,
-                            cell,
-                            key.face,
-                            fg,
-                            cache,
-                            w,
-                            cx,
-                        );
-                    }
-                }
-            });
-        }
     }
 }

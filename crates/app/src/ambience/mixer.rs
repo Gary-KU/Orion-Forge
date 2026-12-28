@@ -6,6 +6,8 @@ use super::{
 };
 
 const FADE: usize = RATE * 3 / 2;
+const MUTE_FADE: usize = RATE / 10;
+const PREVIEW_FADE: usize = RATE / 4;
 const RELEASE: usize = RATE * 3 / 10;
 const ATTACK: usize = RATE / 100;
 const DUCK: f32 = 0.5011872; // -6 dB
@@ -32,6 +34,13 @@ impl Ramp {
         if self.target != target {
             self.from = self.value;
             self.target = target;
+            self.length = length;
+            self.pos = 0;
+        }
+    }
+    fn shorten(&mut self, length: usize) {
+        if self.pos < self.length && self.length - self.pos > length {
+            self.from = self.value;
             self.length = length;
             self.pos = 0;
         }
@@ -101,6 +110,7 @@ impl Mixer {
         }
     }
     pub(super) fn commands(&mut self, c: Commands, suspended: bool) {
+        let mute_toggled = c.prefs.is_some_and(|p| p.audible() != self.prefs.audible());
         if let Some(p) = c.prefs {
             self.prefs = p;
             if !p.audible() {
@@ -152,14 +162,23 @@ impl Mixer {
             // Drain one last block even when a longer fade was in progress.
             self.gate = Ramp::fixed(self.gate.value);
             self.gate.set(0., BLOCK);
-        } else if suspended || !self.prefs.audible() {
+        } else if !self.prefs.audible() {
+            if mute_toggled {
+                self.gate = Ramp::fixed(self.gate.value);
+            }
+            self.gate.set(0., MUTE_FADE);
+        } else if suspended {
             self.gate.set(0., FADE);
         } else {
             if !self.needs_audio() {
                 self.gate = Ramp::fixed(1.);
                 self.duck = Ramp::fixed(1.);
             }
-            self.gate.set(1., FADE);
+            let fade = if mute_toggled { MUTE_FADE } else { FADE };
+            if mute_toggled {
+                self.gate = Ramp::fixed(self.gate.value);
+            }
+            self.gate.set(1., fade);
             self.master.set(self.prefs.master as f32 / 100., RATE / 20);
             if let Some(ok) = c.cue {
                 // Duck before the attack. A second cue tapers any remaining
@@ -211,14 +230,23 @@ impl Mixer {
     // Drive fades from actual sample positions. A third voice waits for a
     // slot even when switching rapidly between two full pairs or previews.
     fn voices(&mut self) -> [Option<usize>; 2] {
-        // Direct timer controls should respond faster than a background fade.
-        let fade = if self.focus.is_some() { RATE / 4 } else { FADE };
+        // Direct timer controls and preview takeovers should respond faster
+        // than a background fade so preempting two active scenes stays snappy.
+        let fast = self.focus.is_some() || self.preview.is_some();
+        let fade = if fast { PREVIEW_FADE } else { FADE };
         let mut ids = [None; 2];
         let mut n = 0;
         for i in 0..5 {
             let target = self.target(i);
             if self.gains[i].value > 0. {
-                self.gains[i].set(target, if target == 0. { fade } else { RATE / 20 });
+                let length = if target == 0. { fade } else { RATE / 20 };
+                if self.gains[i].target == target {
+                    if fast && target == 0. {
+                        self.gains[i].shorten(PREVIEW_FADE);
+                    }
+                } else {
+                    self.gains[i].set(target, length);
+                }
                 ids[n] = Some(i);
                 n += 1;
             }

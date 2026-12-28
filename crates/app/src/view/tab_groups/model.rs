@@ -11,7 +11,7 @@ pub(super) enum Place {
 
 impl Place {
     pub(super) fn at(x: f32, width: f32) -> Self {
-        let edge = (width * 0.08).min(10.);
+        let edge = (width * 0.25).clamp(20., 36.);
         if x < edge {
             Self::Before
         } else if x > width - edge {
@@ -308,13 +308,16 @@ mod tests {
     }
 
     #[test]
-    fn most_of_each_card_merges_only_the_narrow_edges_reorder() {
-        for width in [92., 120., 174.] {
-            for fraction in [0.09, 0.15, 0.45, 0.85, 0.91] {
-                assert_eq!(Place::at(width * fraction, width), Place::Merge);
+    fn reorder_edges_give_generous_targets_and_center_merges() {
+        for width in [92.0f32, 120., 174.] {
+            let edge = (width * 0.25).clamp(20., 36.);
+            for x in [4., edge - 1.] {
+                assert_eq!(Place::at(x, width), Place::Before);
+                assert_eq!(Place::at(width - x, width), Place::After);
             }
-            assert_eq!(Place::at(4., width), Place::Before);
-            assert_eq!(Place::at(width - 4., width), Place::After);
+            for x in [edge + 1., width * 0.5, width - edge - 1.] {
+                assert_eq!(Place::at(x, width), Place::Merge);
+            }
         }
     }
 

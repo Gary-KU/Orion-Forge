@@ -6,6 +6,105 @@ enum Saved {
     Ssh(Vec<Profile>),
     Device(devices::Library),
 }
+
+fn infer_error_field(form: &Form, error: &str, from_identity: bool) -> Option<Field> {
+    for field in [
+        Field::Address,
+        Field::User,
+        Field::SshPort,
+        Field::Host,
+        Field::TelnetPort,
+        Field::Port,
+        Field::Baud,
+        Field::Directory,
+        Field::Name,
+        Field::Group,
+        Field::Description,
+    ] {
+        let tag = match field {
+            Field::Address => "「SSH 主机」",
+            Field::User => "「登录用户」",
+            Field::SshPort if form.kind == Kind::Ssh => "「端口」",
+            Field::TelnetPort if form.kind == Kind::Telnet => "「端口」",
+            Field::Host => "「Telnet 主机」",
+            Field::Port => "「串口」",
+            Field::Baud => "「波特率」",
+            Field::Directory => "「启动目录」",
+            Field::Name => "「会话名称」",
+            Field::Group => "「分组」",
+            Field::Description => "「描述」",
+            _ => continue,
+        };
+        if error.contains(tag) {
+            return Some(field);
+        }
+    }
+    if from_identity {
+        let name = form.value(Field::Name).trim();
+        if name.is_empty() || profiles::validate_name(name).is_err() {
+            return Some(Field::Name);
+        }
+        if profiles::validate_description(form.value(Field::Description).trim()).is_err() {
+            return Some(Field::Description);
+        }
+        let group = form.value(Field::Group).trim();
+        if !group.is_empty() && profiles::validate_group(group).is_err() {
+            return Some(Field::Group);
+        }
+        return Some(Field::Name);
+    }
+    match form.kind {
+        Kind::Ssh => {
+            let host = form.value(Field::Address).trim();
+            let user = form.value(Field::User).trim();
+            let port = form.value(Field::SshPort).trim();
+            if error.contains("用户") || (!user.is_empty() && user.contains('@')) {
+                Some(Field::User)
+            } else if error.contains("端口")
+                || (!port.is_empty()
+                    && (!port.bytes().all(|b| b.is_ascii_digit())
+                        || port.parse::<u16>().ok().is_none_or(|n| n == 0)))
+            {
+                Some(Field::SshPort)
+            } else if host.is_empty() || !error.contains("窗口") {
+                Some(Field::Address)
+            } else {
+                None
+            }
+        }
+        Kind::Telnet => {
+            let port = form.value(Field::TelnetPort).trim();
+            if (error.contains("端口") && !error.contains("主机"))
+                || !port.bytes().all(|b| b.is_ascii_digit())
+                || port.parse::<u16>().ok().is_none_or(|n| n == 0)
+            {
+                Some(Field::TelnetPort)
+            } else {
+                Some(Field::Host)
+            }
+        }
+        Kind::Serial => {
+            let port = form.value(Field::Port).trim();
+            let baud = form.value(Field::Baud).trim();
+            if port.is_empty() {
+                Some(Field::Port)
+            } else if error.contains("波特率")
+                || !baud.bytes().all(|b| b.is_ascii_digit())
+                || baud
+                    .parse::<u32>()
+                    .ok()
+                    .is_none_or(|n| !(50..=12_000_000).contains(&n))
+            {
+                Some(Field::Baud)
+            } else {
+                Some(Field::Port)
+            }
+        }
+        Kind::Shell => {
+            (error.contains("目录") || error.contains("路径")).then_some(Field::Directory)
+        }
+    }
+}
 impl Workspace {
     pub(crate) fn new_ssh_favorite(&mut self, group: Option<String>, cx: &mut Context<Self>) {
         self.present_form(Form::ssh_favorite(group), cx);
@@ -164,6 +263,11 @@ impl Workspace {
             return false;
         };
         form.insert(value, text);
+        if form.error.is_some() {
+            form.nav.error_field = Some((form.kind, form.active));
+        } else if form.nav.error_field == Some((form.kind, form.active)) {
+            form.nav.error_field = None;
+        }
         true
     }
     pub(crate) fn session_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
@@ -211,14 +315,29 @@ impl Workspace {
                 );
             }
             "tab" if form.busy == Busy::Idle && !m.control && !m.alt && !m.platform => {
-                form.cycle(m.shift, value)
+                if form.nav.order.borrow().is_empty() && form.nav.focus.is_some() {
+                    form.nav.focus = None;
+                    form.nav.reveal.set(true);
+                } else {
+                    form.cycle(m.shift, value);
+                }
             }
             "up" | "down" | "home" | "end"
                 if form.busy == Busy::Idle && !m.modified() && form.nav.move_row(k) => {}
-            "up" | "down" | "left" | "right"
+            "left" | "right"
                 if form.busy == Busy::Idle && !m.modified() && form.nav.focus.is_some() =>
             {
-                form.cycle(matches!(k, "left" | "up"), value)
+                let back = k == "left";
+                if let Some(next) = form.nav.step_group(back, form.can_switch_protocol()) {
+                    self.apply_group_step(next, cx);
+                } else {
+                    form.cycle(back, value);
+                }
+            }
+            "up" | "down"
+                if form.busy == Busy::Idle && !m.modified() && form.nav.focus.is_some() =>
+            {
+                form.cycle(k == "up", value)
             }
             "v" if m.secondary() && !m.alt && form.editable() => self.paste(cx),
             "a" if m.secondary() && form.editable() => {
@@ -230,12 +349,20 @@ impl Workspace {
                 form.caret = 0;
                 form.selected = false;
                 form.corrected(form.active);
+                if form.error.is_none() && form.nav.error_field == Some((form.kind, form.active)) {
+                    form.nav.error_field = None;
+                }
             }
             "backspace" | "delete" | "left" | "right" | "home" | "end" if form.editable() => {
                 let before = value.len();
                 hub::field::edit(value, &mut form.caret, &mut form.selected, k);
                 if before != value.len() {
                     form.corrected(form.active);
+                    if form.error.is_none()
+                        && form.nav.error_field == Some((form.kind, form.active))
+                    {
+                        form.nav.error_field = None;
+                    }
                 }
             }
             _ => return true,
@@ -295,7 +422,13 @@ impl Workspace {
             Intent::ChooseDirectory => self.choose_shell_directory(cx),
             _ => {
                 let before = form.kind;
+                let is_port = matches!(intent, Intent::Port(_));
                 form.change(intent, value);
+                if form.error.is_none() {
+                    form.nav.error_field = None;
+                } else if is_port {
+                    form.nav.error_field = Some((form.kind, Field::Port));
+                }
                 if before == Kind::Serial && form.kind != Kind::Serial {
                     form.scan = Rc::new(());
                 }
@@ -305,6 +438,35 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    fn apply_group_step(&mut self, next: Intent, cx: &mut Context<Self>) {
+        if matches!(next, Intent::Page(_)) {
+            self.session_action(next.clone(), cx);
+            if let Some(Prompt {
+                mode: Mode::Connect(form),
+                ..
+            }) = &mut self.prompt
+                && form.busy == Busy::Idle
+            {
+                form.nav.focus = Some(next);
+                form.nav.reveal.set(true);
+            }
+            return;
+        }
+        if let Some(Prompt {
+            mode: Mode::Connect(form),
+            value,
+        }) = &mut self.prompt
+            && form.busy == Busy::Idle
+        {
+            form.change(next.clone(), value);
+            if form.error.is_none() {
+                form.nav.error_field = None;
+            }
+            form.nav.focus = Some(next);
+            form.nav.reveal.set(true);
+        }
     }
 
     // Preserve field contents and focus after validation and I/O errors.
@@ -325,18 +487,31 @@ impl Workspace {
         if !ready {
             return;
         }
-        if let Err(e) = self.prepare_session(saving, save_only, cx) {
-            self.session_error(e);
+        if let Err((e, field)) = self.prepare_session(saving, save_only, cx) {
+            self.session_error_at(e, field);
         }
     }
     fn session_error(&mut self, e: String) {
+        self.session_error_at(e, None);
+    }
+    fn session_error_at(&mut self, e: String, field: Option<Field>) {
         if let Some(Prompt {
             mode: Mode::Connect(f),
-            ..
+            value,
         }) = &mut self.prompt
         {
-            f.error = Some(e);
             f.busy = Busy::Idle;
+            if let Some(target) = field {
+                if f.active != target || f.nav.focus.is_some() {
+                    f.change(Intent::Focus(target), value);
+                }
+                f.nav.focus = None;
+                f.nav.error_field = Some((f.kind, target));
+                f.nav.reveal.set(true);
+            } else {
+                f.nav.error_field = None;
+            }
+            f.error = Some(e);
         }
     }
     fn prepare_session(
@@ -344,17 +519,25 @@ impl Workspace {
         saving: bool,
         save_only: bool,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let form = self.discovery().ok_or("窗口已关闭")?;
-        let plan = form.plan()?;
+    ) -> Result<(), (String, Option<Field>)> {
+        let form = self
+            .discovery()
+            .ok_or_else(|| ("窗口已关闭".into(), None))?;
+        let plan = form.plan().map_err(|e| {
+            let field = infer_error_field(form, &e, false);
+            (e, field)
+        })?;
         if !saving {
             self.launch_plan(plan, None, cx);
             return Ok(());
         }
         if !self.can_edit_device() {
-            return Err("请等待上一次设备操作完成".into());
+            return Err(("请等待上一次设备操作完成".into(), None));
         }
-        let (name, group) = form.identity()?;
+        let (name, group) = form.identity().map_err(|e| {
+            let field = infer_error_field(form, &e, true);
+            (e, field)
+        })?;
         let old = form.editing.clone();
         let original_ssh = form.original_ssh.clone();
         let settings = form.ssh_settings();
@@ -400,6 +583,7 @@ impl Workspace {
         {
             f.busy = Busy::Saving;
             f.error = None;
+            f.nav.error_field = None;
         }
         cx.spawn(async move |this, cx| {
             let saved = work.await;
@@ -427,7 +611,12 @@ impl Workspace {
                             }
                         }
                     }
-                    Err(e) if current => s.session_error(e),
+                    Err(e) if current => {
+                        let field =
+                            (e.contains("名称") || e.contains("同名") || e.contains("已存在"))
+                                .then_some(Field::Name);
+                        s.session_error_at(e, field);
+                    }
                     Err(e) => s.status = e,
                 }
                 cx.notify();
@@ -490,7 +679,10 @@ impl Workspace {
                 } else {
                     let path = PathBuf::from(&extras.directory);
                     if let Err(e) = layout::check_directory(&path) {
-                        self.session_error(format!("启动目录不可用 · {e}"));
+                        self.session_error_at(
+                            format!("启动目录不可用 · {e}"),
+                            Some(Field::Directory),
+                        );
                         return;
                     }
                     path
@@ -515,6 +707,7 @@ impl Workspace {
                 };
                 form.busy = Busy::Opening;
                 form.error = None;
+                form.nav.error_field = None;
                 let id = Rc::downgrade(&form.id);
                 let (cols, rows) = self.grid;
                 let extras = form.extras();

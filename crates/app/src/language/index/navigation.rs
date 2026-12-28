@@ -197,7 +197,7 @@ impl Workspace {
                     return (None, false);
                 };
                 let module = compdb::detect_module_dir(root.physical(), &path);
-                let kernel = compdb::detect_kernel_dir(root.physical(), Some(&path)).is_some();
+                let kernel = is_kernel_path(root.login(), &path);
                 (module, kernel)
             })
             .unwrap_or((None, false));
@@ -221,18 +221,32 @@ impl Workspace {
         &self,
         active_bounds: Bounds<Pixels>,
         room: f32,
+        height: f32,
         minimap_width: f32,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let hint = self.interaction.jump_hint.as_ref()?;
         let recovery = recovery_for(hint.code);
-        let show_compile_cmd = recovery == Recovery::CompileDatabase && hint.is_kernel;
-        let aosp_primary = recovery == Recovery::CompileDatabase && hint.aosp_root.is_some();
         if self.prompt.is_some() || self.picker.is_some() {
             return None;
         }
         let p = self.theme.palette();
+        let cursor_near_top = match self.tabs.get(self.active).map(|t| &t.content) {
+            Some(Content::Code(ed)) => {
+                let (doc_row, _) = ed.doc.cursor();
+                let (top_vis, _) = ed.top_visual();
+                let cursor_vis = if ed.folding.state.is_empty() {
+                    doc_row
+                } else {
+                    ed.folding.state.doc_to_visual(doc_row).unwrap_or(doc_row)
+                };
+                cursor_vis >= top_vis && cursor_vis - top_vis < 8
+            }
+            _ => false,
+        };
         let top = f32::from(active_bounds.origin.y) + 12.;
+        let pane_bottom_gap = (height - f32::from(active_bounds.bottom())).max(0.);
+        let bottom = pane_bottom_gap + 12.;
         let pane_right_gap = (room - f32::from(active_bounds.right())).max(0.);
         let inset = if minimap_width > 0. {
             minimap_width + 16.
@@ -240,182 +254,131 @@ impl Workspace {
             16.
         };
         let right = pane_right_gap + inset;
-        let max_w = (f32::from(active_bounds.size.width) - inset - 16.).clamp(220., 380.);
-        let mut actions = div().flex().items_center().flex_wrap().gap(px(6.)).pt_1();
-        if let Some(aosp) = hint.aosp_root.clone() {
-            let label = if aosp.has_compdb {
-                format!("关联 AOSP 根「{}」并重试 F12", middle_ellipsis(&aosp.label, 12))
-            } else {
-                format!("关联 AOSP 根「{}」", middle_ellipsis(&aosp.label, 12))
-            };
-            actions = actions.child(
-                div()
-                    .id("jump-hint-aosp-root")
-                    .px_2()
-                    .py(px(3.))
-                    .rounded(px(R_SM))
-                    .bg(if aosp_primary {
-                        rgba(p.soft)
-                    } else {
-                        rgb(p.hover)
-                    })
-                    .text_color(rgb(if aosp_primary { p.accent } else { p.primary }))
-                    .text_size(px(11.5))
-                    .when(aosp_primary, |d| d.font_weight(FontWeight::MEDIUM))
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
-                    .child(label)
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.interaction.jump_hint = None;
-                        w.focus(&s.focus);
-                        s.rebind_aosp_root_keeping_explorer(aosp.clone(), cx);
-                        cx.notify();
-                    })),
-            );
-        }
-        if let Some(sym) = hint.symbol.clone().filter(|s| agentless::valid_symbol(s)) {
-            let primary =
-                recovery == Recovery::Agentless || (recovery == Recovery::CompileDatabase && !show_compile_cmd && !aosp_primary);
-            actions = actions.child(
-                div()
-                    .id("jump-hint-agentless")
-                    .px_2()
-                    .py(px(3.))
-                    .rounded(px(R_SM))
-                    .bg(if primary { rgba(p.soft) } else { rgb(p.hover) })
-                    .text_color(rgb(if primary { p.accent } else { p.primary }))
-                    .text_size(px(11.5))
-                    .when(primary, |d| d.font_weight(FontWeight::MEDIUM))
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
-                    .child("无代理直找定义")
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.interaction.jump_hint = None;
-                        w.focus(&s.focus);
-                        s.agentless_definition(sym.clone(), cx);
-                        cx.notify();
-                    })),
-            );
-        }
-        if show_compile_cmd {
-            let primary_label = "一键生成编译库";
-            actions = actions.child(
-                div()
-                    .id("jump-hint-compile-run")
-                    .px_2()
-                    .py(px(3.))
-                    .rounded(px(R_SM))
-                    .bg(rgba(p.soft))
-                    .text_color(rgb(p.accent))
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(rgb(p.hover)))
-                    .child(primary_label)
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.interaction.jump_hint = None;
-                        w.focus(&s.focus);
-                        s.generate_compdb_one_click(true, cx);
-                        cx.notify();
-                    })),
-            );
-        }
-        if let Some(module) = hint.ctags_module.clone() {
-            let primary = recovery == Recovery::Module;
-            actions = actions.child(
-                div()
-                    .id("jump-hint-ctags-module")
-                    .px_2()
-                    .py(px(3.))
-                    .rounded(px(R_SM))
-                    .bg(if primary { rgba(p.soft) } else { rgb(p.hover) })
-                    .text_color(rgb(if primary { p.accent } else { p.primary }))
-                    .text_size(px(11.5))
-                    .when(primary, |d| d.font_weight(FontWeight::MEDIUM))
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
-                    .child("快速索引此模块")
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.interaction.jump_hint = None;
-                        w.focus(&s.focus);
-                        s.quick_ctags_module(module.clone());
-                        cx.notify();
-                    })),
-            );
-        }
-        if let Some(sym) = hint.symbol.clone() {
-            let label = format!("搜索「{}」", middle_ellipsis(&sym, 14));
-            actions = actions.child(
-                div()
-                    .id("jump-hint-search")
-                    .px_2()
-                    .py(px(3.))
-                    .rounded(px(R_SM))
-                    .bg(rgb(p.hover))
-                    .text_color(rgb(p.primary))
-                    .text_size(px(11.5))
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
-                    .child(label)
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.interaction.jump_hint = None;
-                        w.focus(&s.focus);
-                        s.directory_search_prefill(sym.clone());
-                        cx.notify();
-                    })),
-            );
-        }
-        if hint.show_dev_tools {
-            actions = actions.child(
-                div()
-                    .id("jump-hint-devtools")
-                    .px_2()
-                    .py(px(3.))
-                    .rounded(px(R_SM))
-                    .bg(rgb(p.hover))
-                    .text_color(rgb(p.secondary))
-                    .text_size(px(11.5))
-                    .cursor_pointer()
-                    .hover(move |d| d.text_color(rgb(p.primary)))
-                    .child("远端开发工具")
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.interaction.jump_hint = None;
-                        s.open_dev_tools(cx);
-                    })),
-            );
-        }
-        if show_compile_cmd {
-            actions = actions.child(
-                div()
-                    .id("jump-hint-compile-cmd")
-                    .px_2()
-                    .py(px(3.))
-                    .rounded(px(R_SM))
-                    .text_color(rgb(p.muted))
-                    .text_size(px(11.))
-                    .cursor_pointer()
-                    .hover(move |d| d.text_color(rgb(p.primary)))
-                    .child("复制命令")
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(KERNEL_COMPDB_CMD.into()));
-                        s.status =
-                            "已复制自动探测命令：若产出 [] 会自动查找 ../out/KERNEL_OBJ 重跑"
-                                .into();
-                        s.interaction.jump_hint = None;
-                        cx.notify();
-                    })),
-            );
-        }
+        let pane_w = f32::from(active_bounds.size.width);
+        let max_w = (pane_w - inset - 16.).clamp(0., 380.);
+        let selected = select_hint_actions(hint, recovery);
+        let action_btn = |id: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .h(px(28.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded(px(R_SM))
+                .border_1()
+                .text_size(px(forge_ui::TEXT_META))
+                .cursor_pointer()
+                .when(primary, |d| {
+                    d.bg(rgba(p.soft))
+                        .border_color(rgba((p.accent << 8) | 0x77))
+                        .text_color(rgb(p.accent))
+                        .font_weight(FontWeight::MEDIUM)
+                        .hover(move |d| {
+                            d.bg(rgba((p.accent << 8) | 0x30))
+                                .border_color(rgb(p.accent))
+                        })
+                })
+                .when(!primary, |d| {
+                    d.bg(rgb(p.hover))
+                        .border_color(rgba(p.hairline))
+                        .text_color(rgb(p.secondary))
+                        .hover(move |d| d.bg(rgb(p.active)).text_color(rgb(p.primary)))
+                })
+        };
+        let actions = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(6.))
+            .pt_1()
+            .children(selected.into_iter().map(|(action, primary)| {
+                match action {
+                    HintAction::AospRoot(aosp) => {
+                        let label = if aosp.has_compdb {
+                            format!(
+                                "关联 AOSP 根「{}」并重试 F12",
+                                middle_ellipsis(&aosp.label, 12)
+                            )
+                        } else {
+                            format!("关联 AOSP 根「{}」", middle_ellipsis(&aosp.label, 12))
+                        };
+                        action_btn("jump-hint-aosp-root", primary)
+                            .child(label)
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.interaction.jump_hint = None;
+                                w.focus(&s.focus);
+                                s.rebind_aosp_root_keeping_explorer(aosp.clone(), cx);
+                                cx.notify();
+                            }))
+                    }
+                    HintAction::Agentless(sym) => action_btn("jump-hint-agentless", primary)
+                        .child("无代理直找定义")
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.interaction.jump_hint = None;
+                            w.focus(&s.focus);
+                            s.agentless_definition(sym.clone(), cx);
+                            cx.notify();
+                        })),
+                    HintAction::CompileRun => action_btn("jump-hint-compile-run", primary)
+                        .child("一键生成编译库")
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.interaction.jump_hint = None;
+                            w.focus(&s.focus);
+                            s.generate_compdb_one_click(true, cx);
+                            cx.notify();
+                        })),
+                    HintAction::CtagsModule(module) => {
+                        action_btn("jump-hint-ctags-module", primary)
+                            .child("快速索引此模块")
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.interaction.jump_hint = None;
+                                w.focus(&s.focus);
+                                s.quick_ctags_module(module.clone());
+                                cx.notify();
+                            }))
+                    }
+                    HintAction::Search(sym) => {
+                        let label = format!("搜索「{}」", middle_ellipsis(&sym, 14));
+                        action_btn("jump-hint-search", primary)
+                            .child(label)
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.interaction.jump_hint = None;
+                                w.focus(&s.focus);
+                                s.directory_search_prefill(sym.clone());
+                                cx.notify();
+                            }))
+                    }
+                    HintAction::DevTools => action_btn("jump-hint-devtools", primary)
+                        .child("远端开发工具")
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.interaction.jump_hint = None;
+                            s.open_dev_tools(cx);
+                        })),
+                    HintAction::CompileCmd => action_btn("jump-hint-compile-cmd", primary)
+                        .child("复制命令")
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                KERNEL_COMPDB_CMD.into(),
+                            ));
+                            s.status =
+                                "已复制自动探测命令：若产出 [] 会自动查找 ../out/KERNEL_OBJ 重跑"
+                                    .into();
+                            s.interaction.jump_hint = None;
+                            cx.notify();
+                        })),
+                }
+            }));
         Some(
             div()
                 .id("jump-hint-banner")
                 .absolute()
-                .top(px(top))
+                .when(cursor_near_top, |d| d.bottom(px(bottom)))
+                .when(!cursor_near_top, |d| d.top(px(top)))
                 .right(px(right))
                 .max_w(px(max_w))
                 .px_3()
                 .py_2()
-                .rounded(px(R_SM))
+                .rounded(px(crate::view::R_LG))
                 .bg(rgb(p.elevated))
                 .border_1()
                 .border_color(rgba(p.edge))
@@ -439,15 +402,25 @@ impl Workspace {
                             div()
                                 .id("jump-hint-close")
                                 .flex_none()
-                                .px_1()
-                                .rounded(px(3.))
+                                .size(px(forge_ui::metrics::HIT_COMPACT))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(R_SM))
                                 .cursor_pointer()
-                                .text_color(rgb(p.muted))
+                                .text_color(rgb(p.secondary))
                                 .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| crate::view::FindHint {
+                                        text: "关闭 (Esc)".into(),
+                                        palette: p,
+                                    })
+                                    .into()
+                                })
                                 .child(crate::icons::icon(
                                     "close",
                                     crate::icons::IconSize::Marker,
-                                    p.muted,
+                                    p.secondary,
                                 ))
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     s.interaction.jump_hint = None;
@@ -460,7 +433,7 @@ impl Workspace {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Recovery {
     Agentless,
     CompileDatabase,
@@ -475,9 +448,151 @@ fn recovery_for(code: ErrorCode) -> Recovery {
     }
 }
 
+fn is_kernel_path(login: &str, path: &str) -> bool {
+    if device_tree(path) {
+        return true;
+    }
+    if rpc::preferred(path) == Provider::Jdtls {
+        return false;
+    }
+    let scoped = path
+        .strip_prefix(login.trim_end_matches('/'))
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(path);
+    scoped.rsplit_once('/').is_some_and(|(dir, _)| {
+        dir.split('/')
+            .any(|seg| seg == "kernel" || seg.starts_with("kernel-") || seg.starts_with("linux-"))
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HintAction {
+    AospRoot(compdb::AospRoot),
+    CompileRun,
+    Agentless(String),
+    CtagsModule(String),
+    Search(String),
+    CompileCmd,
+    DevTools,
+}
+
+impl HintAction {
+    fn kind(&self) -> u8 {
+        match self {
+            Self::AospRoot(_) => 0,
+            Self::CompileRun => 1,
+            Self::Agentless(_) => 2,
+            Self::CtagsModule(_) => 3,
+            Self::Search(_) => 4,
+            Self::CompileCmd => 5,
+            Self::DevTools => 6,
+        }
+    }
+}
+
+fn select_hint_actions(hint: &JumpHint, recovery: Recovery) -> Vec<(HintAction, bool)> {
+    let show_compile_cmd = recovery == Recovery::CompileDatabase && hint.is_kernel;
+    let valid_sym = hint
+        .symbol
+        .as_ref()
+        .filter(|s| agentless::valid_symbol(s))
+        .cloned();
+    let raw_sym = hint.symbol.clone();
+    let module = hint.ctags_module.clone();
+
+    let primary = if let Some(aosp) = hint.aosp_root.clone() {
+        Some(HintAction::AospRoot(aosp))
+    } else if show_compile_cmd {
+        Some(HintAction::CompileRun)
+    } else if recovery == Recovery::Module {
+        module
+            .clone()
+            .map(HintAction::CtagsModule)
+            .or_else(|| valid_sym.clone().map(HintAction::Agentless))
+            .or_else(|| raw_sym.clone().map(HintAction::Search))
+    } else {
+        valid_sym
+            .clone()
+            .map(HintAction::Agentless)
+            .or_else(|| module.clone().map(HintAction::CtagsModule))
+            .or_else(|| raw_sym.clone().map(HintAction::Search))
+    }
+    .or_else(|| hint.show_dev_tools.then_some(HintAction::DevTools));
+
+    let mut secondary_pool = Vec::new();
+    if show_compile_cmd {
+        if let Some(sym) = valid_sym {
+            secondary_pool.push(HintAction::Agentless(sym));
+        }
+        secondary_pool.push(HintAction::CompileCmd);
+        if hint.show_dev_tools {
+            secondary_pool.push(HintAction::DevTools);
+        }
+        if let Some(sym) = raw_sym {
+            secondary_pool.push(HintAction::Search(sym));
+        }
+    } else if recovery == Recovery::Agentless {
+        if hint.show_dev_tools {
+            secondary_pool.push(HintAction::DevTools);
+        }
+        if let Some(sym) = raw_sym {
+            secondary_pool.push(HintAction::Search(sym));
+        }
+        if let Some(m) = module {
+            secondary_pool.push(HintAction::CtagsModule(m));
+        }
+    } else if hint.aosp_root.is_some() {
+        if let Some(sym) = valid_sym {
+            secondary_pool.push(HintAction::Agentless(sym));
+        }
+        if hint.show_dev_tools {
+            secondary_pool.push(HintAction::DevTools);
+        }
+        if let Some(sym) = raw_sym {
+            secondary_pool.push(HintAction::Search(sym));
+        }
+    } else {
+        if let Some(sym) = valid_sym {
+            secondary_pool.push(HintAction::Agentless(sym));
+        }
+        if let Some(m) = module {
+            secondary_pool.push(HintAction::CtagsModule(m));
+        }
+        if hint.show_dev_tools {
+            secondary_pool.push(HintAction::DevTools);
+        }
+        if let Some(sym) = raw_sym {
+            secondary_pool.push(HintAction::Search(sym));
+        }
+    }
+
+    let mut out = Vec::with_capacity(3);
+    let primary_kind = primary.as_ref().map(HintAction::kind);
+    if let Some(action) = primary {
+        out.push((action, true));
+    }
+    for action in secondary_pool {
+        if out.len() >= 3 {
+            break;
+        }
+        if primary_kind == Some(action.kind())
+            || out
+                .iter()
+                .any(|(existing, _)| existing.kind() == action.kind())
+        {
+            continue;
+        }
+        out.push((action, false));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ErrorCode, Recovery, recovery_for};
+    use super::{
+        ErrorCode, HintAction, JumpHint, Recovery, is_kernel_path, recovery_for,
+        select_hint_actions,
+    };
 
     #[test]
     fn database_recovery_is_not_for_a_missing_file_entry() {
@@ -490,5 +605,51 @@ mod tests {
         for code in [ErrorCode::CompileEntryMissing, ErrorCode::Other] {
             assert_eq!(recovery_for(code), Recovery::Module);
         }
+    }
+
+    #[test]
+    fn is_kernel_path_matches_real_kernel_dirs_and_dts_only() {
+        assert!(is_kernel_path(
+            "/home/dev",
+            "/home/dev/alps/kernel-5.10/drivers/gpu/msm.c"
+        ));
+        assert!(is_kernel_path(
+            "/home/dev",
+            "/home/dev/alps/vendor/board/rk3566.dts"
+        ));
+        assert!(is_kernel_path(
+            "/home/dev",
+            "/home/dev/alps/vendor/board/rk3566.dtsi"
+        ));
+        assert!(!is_kernel_path(
+            "/home/dev",
+            "/home/dev/alps/vendor/mediatek/kernel_helper.c"
+        ));
+        assert!(!is_kernel_path(
+            "/home/kernel",
+            "/home/kernel/app/src/main.c"
+        ));
+        assert!(!is_kernel_path(
+            "/home/dev",
+            "/home/dev/alps/kernel-5.10/tools/App.java"
+        ));
+    }
+
+    #[test]
+    fn jump_hint_actions_stay_capped_at_one_primary_and_two_secondary() {
+        let hint = JumpHint {
+            message: "missing compile_commands.json".into(),
+            symbol: Some("drm_dev_alloc".into()),
+            show_dev_tools: true,
+            code: ErrorCode::DatabaseMissing,
+            ctags_module: Some("drivers/gpu/drm".into()),
+            is_kernel: true,
+            aosp_root: None,
+        };
+        let actions = select_hint_actions(&hint, Recovery::CompileDatabase);
+        assert_eq!(actions.len(), 3);
+        assert_eq!(actions.iter().filter(|(_, primary)| *primary).count(), 1);
+        assert_eq!(actions[0].0, HintAction::CompileRun);
+        assert!(actions.iter().any(|(a, _)| *a == HintAction::CompileCmd));
     }
 }

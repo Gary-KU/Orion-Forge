@@ -241,6 +241,9 @@ fn reply_detail_handles_legacy_json_and_sanitizes_diagnostics() {
         detailed_err.contains("[openat2(dir): EACCES (errno 13)]"),
         "{detailed_err}"
     );
-    assert!(!detailed_err.chars().any(char::is_control), "{detailed_err}");
+    assert!(
+        !detailed_err.chars().any(char::is_control),
+        "{detailed_err}"
+    );
     assert!(!detailed_err.contains("旧版"), "{detailed_err}");
 }

@@ -121,6 +121,8 @@ impl Prompt {
                 | Mode::Browse
                 | Mode::AgentSearch(_)
                 | Mode::Mkdir(_)
+                | Mode::NewRemoteEntry { .. }
+                | Mode::NewLocalEntry { .. }
                 | Mode::Sftp
                 | Mode::GitFilter(_)
                 | Mode::Search
@@ -458,6 +460,44 @@ fn ime_columns(text: &str, utf16: usize) -> usize {
 mod ime;
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn new_entry_prompts_are_editable() {
+        use super::{Mode, Prompt};
+        use std::path::PathBuf;
+
+        for mode in [
+            Mode::NewRemoteEntry {
+                host: "dev@box".into(),
+                dir: "/srv/app".into(),
+                is_dir: true,
+            },
+            Mode::NewRemoteEntry {
+                host: "dev@box".into(),
+                dir: "/srv/app".into(),
+                is_dir: false,
+            },
+            Mode::NewLocalEntry {
+                dir: PathBuf::from("src"),
+                is_dir: true,
+            },
+            Mode::NewLocalEntry {
+                dir: PathBuf::new(),
+                is_dir: false,
+            },
+        ] {
+            let mut prompt = Prompt {
+                mode,
+                value: String::new(),
+            };
+            assert!(prompt.editable());
+            assert!(!prompt.mount_consent());
+            assert!(!prompt.tool_confirmation());
+            assert_eq!(prompt.field_error(), None);
+            prompt.edit_value().push_str("helper.cpp");
+            assert_eq!(prompt.value, "helper.cpp");
+        }
+    }
+
     #[test]
     fn ssh_port_errors_stay_local_to_the_field_until_edited() {
         use super::{Mode, Prompt};

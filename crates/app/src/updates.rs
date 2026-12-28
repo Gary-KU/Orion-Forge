@@ -234,7 +234,10 @@ fn receive(
     layout::check_directory(dir)?;
     let target = dir.join(release.installer_name());
     if target.try_exists().map_err(|_| BAD_FILE)? {
-        return Err("同名安装包已存在，请先检查该文件。未覆盖".into());
+        return Err(format!(
+            "同名安装包已存在，请先检查或清理该文件（未覆盖）：{}",
+            target.display()
+        ));
     }
     let mut staged = tempfile::Builder::new()
         .prefix(".ft-update-")
@@ -271,11 +274,12 @@ fn receive(
         .sync_all()
         .map_err(|_| "安装包同步到磁盘失败")?;
     layout::check_directory(dir)?;
-    drop(
-        staged
-            .persist_noclobber(&target)
-            .map_err(|_| "无法保存安装包，未覆盖同名文件")?,
-    );
+    drop(staged.persist_noclobber(&target).map_err(|_| {
+        format!(
+            "无法保存安装包，未覆盖已存在的同名文件：{}",
+            target.display()
+        )
+    })?);
     verify_download(release, &target)?;
     progress(written, asset.size);
     Ok(target)

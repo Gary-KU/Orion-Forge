@@ -1,9 +1,10 @@
 //! Framed per-workspace SSH RPC, intentionally separate from save and install.
 //! The client and server each pin the first project and never accept a host
 //! or an executable command in a result. One outstanding operation per pipe.
+pub(crate) use crate::tags::Symbol;
 use crate::{
     intel::pool::Pool,
-    tags::{self, Mode, Symbol},
+    tags::{self, Mode},
 };
 pub use forge_remote::index_error::{ErrorCode, IndexError};
 use forge_remote::{
@@ -832,16 +833,50 @@ impl Server {
         if cancel() {
             return Err("查询已取消".into());
         }
-        let items = tags::query(root, mode, q, cancel).map_err(|e| match &fallback {
-            Some(reason) => IndexError::new(reason.code, format!("{reason} · {e}")),
-            None => e.into(),
-        })?;
-        Ok(ResultSet::Matches(Matches {
-            source: Provider::Ctags,
-            fallback: fallback.as_ref().map(|e| e.code),
-            note: fallback.map(|e| e.message).unwrap_or_default(),
-            items,
-        }))
+        match tags::query(root, mode, q, &cancel) {
+            Ok(items) if !items.is_empty() => Ok(ResultSet::Matches(Matches {
+                source: Provider::Ctags,
+                fallback: fallback.as_ref().map(|e| e.code),
+                note: fallback.map(|e| e.message).unwrap_or_default(),
+                items,
+            })),
+            ctags_result => {
+                if let Action::Definition {
+                    file,
+                    symbol,
+                    doc: Some(doc),
+                } = &req.action
+                    && preferred(file) == Provider::Clangd
+                    && !cancel()
+                {
+                    let items = crate::intel::fallback::find_definition(
+                        root,
+                        &root.join(file),
+                        &doc.text,
+                        symbol,
+                        &cancel,
+                    );
+                    if !items.is_empty() {
+                        return Ok(ResultSet::Matches(Matches {
+                            source: Provider::Clangd,
+                            fallback: None,
+                            note: "已按头文件与模块源码定位（免 compile_commands.json）".into(),
+                            items,
+                        }));
+                    }
+                }
+                let items = ctags_result.map_err(|e| match &fallback {
+                    Some(reason) => IndexError::new(reason.code, format!("{reason} · {e}")),
+                    None => e.into(),
+                })?;
+                Ok(ResultSet::Matches(Matches {
+                    source: Provider::Ctags,
+                    fallback: fallback.as_ref().map(|e| e.code),
+                    note: fallback.map(|e| e.message).unwrap_or_default(),
+                    items,
+                }))
+            }
+        }
     }
 }
 

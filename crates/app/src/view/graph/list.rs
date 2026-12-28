@@ -1,28 +1,114 @@
 use super::*;
 use forge_remote_agent::git::Detail;
 
-// Git returns epoch seconds. Keep dates unambiguous between workstations and SSH hosts.
-fn utc(seconds: i64) -> String {
+fn civil_from_epoch(seconds: i64) -> Option<(i64, i64, i64, i64, i64, i64)> {
     let days = seconds.div_euclid(86_400);
     if !(-719_162..=2_932_896).contains(&days) {
-        return "—".into();
+        return None;
     }
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let day = z.rem_euclid(146097);
-    let yr = (day - day / 1460 + day / 36524 - day / 146096) / 365;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day = z.rem_euclid(146_097);
+    let yr = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
     let yday = day - (365 * yr + yr / 4 - yr / 100);
     let mp = (5 * yday + 2) / 153;
     let d = yday - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yr + era * 400 + i64::from(m <= 2);
-    let t = seconds.rem_euclid(86400);
-    format!(
-        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",
-        t / 3600,
-        t / 60 % 60,
-        t % 60
-    )
+    let t = seconds.rem_euclid(86_400);
+    Some((y, m, d, t / 3600, t / 60 % 60, t % 60))
+}
+
+fn format_offset(seconds: i64, offset_secs: i64, suffix: &str) -> String {
+    let Some(shifted) = seconds.checked_add(offset_secs) else {
+        return "—".into();
+    };
+    let Some((y, m, d, hh, mm, ss)) = civil_from_epoch(shifted) else {
+        return "—".into();
+    };
+    format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02}{suffix}")
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn utc(seconds: i64) -> String {
+    format_offset(seconds, 0, " UTC")
+}
+
+#[cfg(windows)]
+fn local_offset_secs() -> i64 {
+    use windows_sys::Win32::{
+        Foundation::SYSTEMTIME,
+        System::SystemInformation::{GetLocalTime, GetSystemTime},
+    };
+    fn epoch_secs(st: SYSTEMTIME) -> i64 {
+        let mut y = i64::from(st.wYear);
+        let m = i64::from(st.wMonth);
+        let d = i64::from(st.wDay);
+        if m <= 2 {
+            y -= 1;
+        }
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let mp = if m > 2 { m - 3 } else { m + 9 };
+        let doy = (153 * mp + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        let days = era * 146_097 + doe - 719_468;
+        days * 86_400
+            + i64::from(st.wHour) * 3600
+            + i64::from(st.wMinute) * 60
+            + i64::from(st.wSecond)
+    }
+    let mut utc_st = std::mem::MaybeUninit::<SYSTEMTIME>::uninit();
+    let mut local_st = std::mem::MaybeUninit::<SYSTEMTIME>::uninit();
+    // SAFETY: GetSystemTime and GetLocalTime initialize the entire SYSTEMTIME struct.
+    let (utc_t, local_t) = unsafe {
+        GetSystemTime(utc_st.as_mut_ptr());
+        GetLocalTime(local_st.as_mut_ptr());
+        (utc_st.assume_init(), local_st.assume_init())
+    };
+    let raw = epoch_secs(local_t) - epoch_secs(utc_t);
+    let rounded = if raw >= 0 {
+        (raw + 30) / 60 * 60
+    } else {
+        (raw - 30) / 60 * 60
+    };
+    rounded.clamp(-14 * 3600, 14 * 3600)
+}
+
+// Git returns epoch seconds; render in the system's local timezone when available.
+fn local_time(seconds: i64) -> String {
+    let days = seconds.div_euclid(86_400);
+    if !(-719_162..=2_932_896).contains(&days) {
+        return "—".into();
+    }
+    #[cfg(unix)]
+    {
+        if let Ok(t) = libc::time_t::try_from(seconds) {
+            let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
+            // SAFETY: both pointers live through this call; read `tm` only on non-null return.
+            if !unsafe { libc::localtime_r(&t, local.as_mut_ptr()) }.is_null() {
+                let tm = unsafe { local.assume_init() };
+                return format!(
+                    "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                    i64::from(tm.tm_year) + 1900,
+                    tm.tm_mon + 1,
+                    tm.tm_mday,
+                    tm.tm_hour,
+                    tm.tm_min,
+                    tm.tm_sec,
+                );
+            }
+        }
+        utc(seconds)
+    }
+    #[cfg(windows)]
+    {
+        format_offset(seconds, local_offset_secs(), "")
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        utc(seconds)
+    }
 }
 
 fn badge(reference: &str) -> String {
@@ -47,8 +133,10 @@ fn commit_row(
     let target = c.sha.clone();
     let repo = g.clone();
     let room = width - lanes::width(m.layout.columns());
+    let row_group = SharedString::from(format!("git-row-{i}"));
     let mut d = div()
         .id(("git-row", i))
+        .group(row_group.clone())
         .flex()
         .w_full()
         .h(px(36.))
@@ -59,7 +147,15 @@ fn commit_row(
         .cursor_pointer()
         .when(selected, |d| d.bg(rgb(p.active)))
         .when(!selected, |d| d.hover(move |d| d.bg(rgb(p.hover))))
-        .child(lanes::graph_row(row, m.layout.columns(), head, selected, p))
+        .child(lanes::graph_row_in(
+            row,
+            m.layout.columns(),
+            head,
+            selected,
+            None,
+            (!selected).then_some(row_group),
+            p,
+        ))
         .on_click(cx.listener(move |s, _, w, cx| {
             w.focus(&s.focus);
             s.git_op(&repo, Op::Select(target.clone()), cx)
@@ -102,7 +198,7 @@ fn commit_row(
         .when(room > 620., |d| {
             d.child(
                 label(
-                    utc(c.time).chars().take(10).collect::<String>(),
+                    local_time(c.time).chars().take(10).collect::<String>(),
                     p.secondary,
                 )
                 .w(px(82.))
@@ -114,13 +210,16 @@ fn commit_row(
         d.child(
             control(
                 ("git-sha", i),
-                c.sha[..8].to_owned(),
+                c.sha.get(..8).unwrap_or(&c.sha).to_owned(),
                 p,
                 g,
                 Op::Copy(c.sha.clone()),
                 cx,
             )
             .flex_none()
+            .h(px(24.))
+            .rounded(px(R_SM))
+            .font_family(fonts::mono())
             .text_size(px(12.)),
         ),
     )
@@ -194,7 +293,7 @@ impl Workspace {
                 div()
                     .text_color(rgb(p.primary))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("{author}    ·    {}", utc(*time))),
+                    .child(format!("{author}    ·    {}", local_time(*time))),
             )
             .when(g.model.borrow().terminal.is_some(), |d| {
                 d.child(
@@ -210,7 +309,13 @@ impl Workspace {
                     .mt_1(),
                 )
             })
-            .child(div().text_size(px(12.)).mt_1().child(sha.clone()))
+            .child(
+                div()
+                    .font_family(fonts::mono())
+                    .text_size(px(12.))
+                    .mt_1()
+                    .child(sha.clone()),
+            )
             .when(!refs.is_empty(), |d| {
                 d.child(
                     div().text_color(rgb(p.accent)).child(
@@ -227,16 +332,20 @@ impl Workspace {
                     .text_color(rgb(p.primary))
                     .child(detail.message.clone()),
             )
-            .children(
-                parents
-                    .iter()
-                    .map(|v| div().text_size(px(12.)).child(format!("父提交  {v}"))),
-            );
+            .children(parents.iter().map(|v| {
+                div()
+                    .font_family(fonts::mono())
+                    .text_size(px(12.))
+                    .child(format!("父提交  {v}"))
+            }));
+        let files_w = (w * 0.4).max(136.);
+        let dir_chars = (((files_w - 56.).max(80.)) / 6.5) as usize;
+        let dir_chars = dir_chars.clamp(14, 42);
         let files = div()
             .h_full()
             .flex()
             .flex_col()
-            .w(px((w * 0.4).max(136.)))
+            .w(px(files_w))
             .min_w_0()
             .child(
                 div()
@@ -273,15 +382,18 @@ impl Workspace {
                                         i,
                                         Some(&detail.commit.sha),
                                         &repo,
+                                        dir_chars,
                                         p,
                                         cx,
                                     )
                                     .when(
                                         m.file_cursor == Some(i),
                                         |d| {
-                                            d.bg(rgb(p.active))
-                                                .border_1()
-                                                .border_color(rgb(p.accent))
+                                            d.bg(rgb(p.active)).child(forge_ui::focus_ring(
+                                                div().absolute().inset_0(),
+                                                R_SM,
+                                                p.accent,
+                                            ))
                                         },
                                     ),
                                 )
@@ -307,11 +419,14 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::utc;
+    use super::{format_offset, utc};
     #[test]
     fn timestamps_on_each_side_of_epoch_are_stable() {
         assert_eq!(utc(-1), "1969-12-31 23:59:59 UTC");
         assert_eq!(utc(951782400), "2000-02-29 00:00:00 UTC");
         assert_eq!(utc(i64::MAX), "—");
+        assert_eq!(format_offset(0, 8 * 3600, ""), "1970-01-01 08:00:00");
+        assert_eq!(format_offset(0, -5 * 3600, ""), "1969-12-31 19:00:00");
+        assert_eq!(format_offset(i64::MAX, 8 * 3600, ""), "—");
     }
 }

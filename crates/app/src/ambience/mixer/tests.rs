@@ -364,3 +364,170 @@ fn switches_and_duck_are_continuous_and_sample_accurate() {
     }
     assert_eq!(last, 0.);
 }
+
+#[test]
+fn mute_fade_reaches_silence_smoothly_in_100ms() {
+    assert_eq!(MUTE_FADE, RATE / 10);
+    const { assert!(MUTE_FADE < FADE / 10) };
+
+    let mut p = Preferences {
+        master: 80,
+        volume: [80; 5],
+        ..Default::default()
+    };
+    p.enabled[0] = true;
+    let mut m = mix(11, p);
+    let mut pcm = [0; BLOCK * 2];
+    for _ in 0..16 {
+        m.render(&mut pcm);
+    }
+    assert_eq!(m.gate.value, 1.);
+    assert!(m.gains[0].value > 0.7 && !m.paused());
+
+    // Global mute tapers smoothly to digital zero within MUTE_FADE (100ms).
+    p.muted = true;
+    m.commands(
+        Commands {
+            prefs: Some(p),
+            ..Default::default()
+        },
+        false,
+    );
+    let ids = m.voices();
+    let mut prev = m.gate.value;
+    for i in 0..MUTE_FADE {
+        m.frame(&ids);
+        let cur = m.gate.value;
+        assert!(cur <= prev, "mute ramp should decrease monotonically");
+        assert!((prev - cur) < 0.001, "mute click step: {}", prev - cur);
+        if i == MUTE_FADE / 2 - 1 {
+            assert!((cur - 0.5).abs() < 0.01 && !m.paused());
+        }
+        prev = cur;
+    }
+    assert_eq!(m.gate.value, 0.);
+    assert!(m.paused());
+    m.render(&mut pcm);
+    assert_eq!(pcm, [0; BLOCK * 2]);
+
+    // Unmuting restores the gate smoothly in the same 100ms window.
+    p.muted = false;
+    m.commands(
+        Commands {
+            prefs: Some(p),
+            ..Default::default()
+        },
+        false,
+    );
+    let ids = m.voices();
+    let mut prev = m.gate.value;
+    for _ in 0..MUTE_FADE {
+        m.frame(&ids);
+        let cur = m.gate.value;
+        assert!(cur >= prev, "unmute ramp should increase monotonically");
+        assert!((cur - prev) < 0.001, "unmute click step: {}", cur - prev);
+        prev = cur;
+    }
+    assert_eq!(m.gate.value, 1.);
+
+    // Muting during an already-running slow suspend fade (1.5s) overrides it
+    // and still completes within 100ms.
+    m.commands(Commands::default(), true);
+    m.render(&mut pcm);
+    assert!(m.gate.value > 0.9 && !m.paused());
+    p.muted = true;
+    m.commands(
+        Commands {
+            prefs: Some(p),
+            ..Default::default()
+        },
+        true,
+    );
+    let ids = m.voices();
+    for _ in 0..MUTE_FADE {
+        m.frame(&ids);
+    }
+    assert_eq!(m.gate.value, 0.);
+    assert!(m.paused());
+}
+
+#[test]
+fn preview_fade_fast_cuts_and_shortens_in_progress_fade_out() {
+    assert_eq!(PREVIEW_FADE, RATE / 4);
+    const { assert!(PREVIEW_FADE < FADE / 4) };
+
+    let mut p = Preferences {
+        master: 80,
+        volume: [80; 5],
+        ..Default::default()
+    };
+    p.enabled[0] = true;
+    p.enabled[1] = true;
+    let mut m = mix(22, p);
+    let mut pcm = [0; BLOCK * 2];
+    for _ in 0..16 {
+        m.render(&mut pcm);
+    }
+    assert_eq!(m.gains[0].value, 0.8);
+    assert_eq!(m.gains[1].value, 0.8);
+
+    // Begin a slow 1.5s background fade-out on scene 0.
+    p.enabled[0] = false;
+    m.commands(
+        Commands {
+            prefs: Some(p),
+            ..Default::default()
+        },
+        false,
+    );
+    m.render(&mut pcm);
+    assert!(m.gains[0].value > 0.75);
+
+    // Starting a preview on scene 2 must shorten scene 0's remaining slow
+    // fade-out AND fade scene 1 out within PREVIEW_FADE (250ms).
+    m.commands(
+        Commands {
+            preview: Some(Some(2)),
+            ..Default::default()
+        },
+        false,
+    );
+    let ids = m.voices();
+    assert_eq!(ids, [Some(0), Some(1)]);
+    let mut prev0 = m.gains[0].value;
+    let mut prev1 = m.gains[1].value;
+    for _ in 0..PREVIEW_FADE {
+        m.frame(&ids);
+        assert!(m.gains[0].value <= prev0 && prev0 - m.gains[0].value < 0.0002);
+        assert!(m.gains[1].value <= prev1 && prev1 - m.gains[1].value < 0.0002);
+        prev0 = m.gains[0].value;
+        prev1 = m.gains[1].value;
+    }
+    assert_eq!(m.gains[0].value, 0.);
+    assert_eq!(m.gains[1].value, 0.);
+
+    // Once both slots clear, preview scene 2 fades in smoothly in PREVIEW_FADE.
+    let ids = m.voices();
+    assert_eq!(ids, [Some(2), None]);
+    let mut prev2 = m.gains[2].value;
+    for _ in 0..PREVIEW_FADE {
+        m.frame(&ids);
+        assert!(m.gains[2].value >= prev2 && m.gains[2].value - prev2 < 0.0002);
+        prev2 = m.gains[2].value;
+    }
+    assert_eq!(m.gains[2].value, 0.8);
+
+    // Shortening must never extend a ramp that already has less time left.
+    let mut r = Ramp::fixed(1.);
+    r.set(0., FADE);
+    let tail = PREVIEW_FADE / 2;
+    for _ in 0..(FADE - tail) {
+        r.next();
+    }
+    assert!(r.value > 0.);
+    r.shorten(PREVIEW_FADE);
+    for _ in 0..tail {
+        r.next();
+    }
+    assert_eq!(r.value, 0.);
+}

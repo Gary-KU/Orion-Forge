@@ -11,6 +11,109 @@ pub(crate) use hits::{LocalPosition, SearchHit};
 
 const MAX_ROWS: usize = 4096;
 
+fn validate_local_entry_name(name: &str) -> Result<&str, String> {
+    if name.is_empty() || name.trim().is_empty() {
+        return Err("名称不能为空".into());
+    }
+    if name.len() > 255 {
+        return Err("名称过长（最多 255 字节）".into());
+    }
+    if matches!(name, "." | "..") {
+        return Err("名称不能为 . 或 ..".into());
+    }
+    if name.contains(['/', '\\', ':']) {
+        return Err("名称不能包含路径分隔符或冒号".into());
+    }
+    if name.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{061c}'
+                    | '\u{200e}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+    }) {
+        return Err("名称包含不允许的控制字符".into());
+    }
+    if name.ends_with(['.', ' ']) || name.contains(['*', '?', '"', '<', '>', '|']) {
+        return Err("名称不能以空格或句点结尾，且不可含通配符或特殊符号".into());
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix).is_some_and(|n| {
+            n.chars().count() == 1
+                && n.starts_with([
+                    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '¹', '²', '³',
+                ])
+        })
+    });
+    if reserved {
+        return Err("名称为系统保留设备名，请更换其他名称".into());
+    }
+    Ok(name)
+}
+
+fn resolve_local_entry_target(root: &Path, dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let name = validate_local_entry_name(name)?;
+    if dir.is_absolute()
+        || !dir
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err("目标目录不在当前项目内".into());
+    }
+    let parent = if dir.as_os_str().is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(dir)
+    };
+    let target = parent.join(name);
+    if !target.starts_with(root) {
+        return Err("目标路径超出当前项目目录".into());
+    }
+    Ok(target)
+}
+
+fn create_local_entry_on_disk(
+    root: &Path,
+    dir: &Path,
+    name: &str,
+    is_dir: bool,
+) -> Result<PathBuf, String> {
+    let target = resolve_local_entry_target(root, dir, name)?;
+    let canon_root =
+        std::fs::canonicalize(root).map_err(|e| format!("无法访问项目根目录 · {e}"))?;
+    let parent = target.parent().ok_or_else(|| "目标目录无效".to_owned())?;
+    let canon_parent =
+        std::fs::canonicalize(parent).map_err(|e| format!("目标目录不存在或无法访问 · {e}"))?;
+    if !canon_parent.starts_with(&canon_root) {
+        return Err("目标路径超出当前项目目录".into());
+    }
+    let result = if is_dir {
+        std::fs::create_dir(&target)
+    } else {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .map(|_| ())
+    };
+    result.map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => "已存在同名文件或目录，未覆盖".to_owned(),
+        _ => format!("创建失败 · {e}"),
+    })?;
+    Ok(target)
+}
+
 pub struct Row {
     pub entry: Entry,
     pub depth: usize,
@@ -140,10 +243,109 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(crate) fn start_new_local_entry(
+        &mut self,
+        dir: PathBuf,
+        is_dir: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.status.clear();
+        self.prompt = Some(Prompt {
+            mode: Mode::NewLocalEntry { dir, is_dir },
+            value: String::new(),
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn create_local_entry(
+        &mut self,
+        dir: PathBuf,
+        name: String,
+        is_dir: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let valid_name = match validate_local_entry_name(&name) {
+            Ok(valid) => valid.to_owned(),
+            Err(err) => {
+                self.status = err;
+                self.prompt = Some(Prompt {
+                    mode: Mode::NewLocalEntry { dir, is_dir },
+                    value: name,
+                });
+                cx.notify();
+                return;
+            }
+        };
+        if let Err(err) = resolve_local_entry_target(&self.cwd, &dir, &valid_name) {
+            self.status = err;
+            cx.notify();
+            return;
+        }
+        let root = self.cwd.clone();
+        self.status = if is_dir {
+            "正在新建本地文件夹…".into()
+        } else {
+            "正在新建本地文件…".into()
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (base, rel, entry_name) = (root.clone(), dir.clone(), valid_name.clone());
+            let created = cx
+                .background_executor()
+                .spawn(async move { create_local_entry_on_disk(&base, &rel, &entry_name, is_dir) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                match created {
+                    Ok(target) => {
+                        let done_status = if is_dir {
+                            format!("已创建本地文件夹 {valid_name}")
+                        } else {
+                            format!("已创建本地文件 {valid_name}")
+                        };
+                        s.status = done_status.clone();
+                        if s.cwd == root {
+                            if !dir.as_os_str().is_empty()
+                                && let Some(index) = s.project.tree_index(&dir)
+                                && s.project.rows[index].expanded
+                            {
+                                s.project.collapse(index);
+                            }
+                            s.load_tree_and_open(
+                                root,
+                                dir,
+                                (!is_dir).then_some(target),
+                                Some(done_status),
+                                cx,
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        s.status = err;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn load_tree(&mut self, root: PathBuf, relative: PathBuf, cx: &mut Context<Self>) {
-        let ticket = relative
-            .as_os_str()
-            .is_empty()
+        self.load_tree_and_open(root, relative, None, None, cx);
+    }
+
+    fn load_tree_and_open(
+        &mut self,
+        root: PathBuf,
+        relative: PathBuf,
+        open_after: Option<PathBuf>,
+        done_status: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let refresh_same_root = done_status.is_some()
+            && relative.as_os_str().is_empty()
+            && self.cwd == root
+            && self.project.has_tree;
+        let ticket = (relative.as_os_str().is_empty() && !refresh_same_root)
             .then(|| self.ticket("正在打开项目…"));
         let cancel = Arc::new(AtomicBool::new(false));
         self.project.loading = Some(Loading {
@@ -173,8 +375,16 @@ impl Workspace {
                         s.jobs.language_worker = Default::default();
                         s.navigation.set_root(root.clone());
                         s.recents.project(&root);
-                        s.cwd = root;
+                        s.cwd = root.clone();
                         s.project = Project::default();
+                        s.reveal_section(Section::Project);
+                    }
+                } else if refresh_same_root {
+                    if s.cwd != root {
+                        return;
+                    }
+                    if result.is_ok() {
+                        s.project.rows.clear();
                         s.reveal_section(Section::Project);
                     }
                 }
@@ -182,7 +392,7 @@ impl Workspace {
                     Ok(entries) => {
                         let empty = entries.is_empty();
                         match s.project.insert(&relative, entries) {
-                            Err(e) => e,
+                            Err(e) => done_status.unwrap_or(e),
                             Ok(()) => {
                                 if !relative.as_os_str().is_empty()
                                     && s.panels.section == Section::Project
@@ -191,7 +401,9 @@ impl Workspace {
                                         .motion
                                         .disclose(crate::motion::Branch::Folder(relative), true);
                                 }
-                                if empty {
+                                if let Some(msg) = done_status {
+                                    msg
+                                } else if empty {
                                     "没有可见文件".into()
                                 } else {
                                     String::new()
@@ -204,6 +416,11 @@ impl Workspace {
                 // An expansion may finish while a different command owns the footer.
                 if s.jobs.operation.is_none() {
                     s.status = status;
+                }
+                if let Some(target) = open_after
+                    && s.cwd == root
+                {
+                    s.open_checked(target, None, Some(s.cwd.clone()), cx);
                 }
             });
         })
@@ -280,7 +497,10 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Loading, MAX_ROWS, Project};
+    use super::{
+        Entry, Loading, MAX_ROWS, Project, create_local_entry_on_disk, resolve_local_entry_target,
+        validate_local_entry_name,
+    };
     use std::{
         path::Path,
         sync::{
@@ -350,5 +570,71 @@ mod tests {
         drop(p);
         assert!(cancel.load(Ordering::Acquire));
         assert!(search.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn local_entry_name_rejects_invalid_and_reserved_inputs() {
+        for bad in [
+            "",
+            "   ",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "foo\0",
+            "foo\nbar",
+            "a:b",
+            "foo.",
+            "foo ",
+            "CON",
+            "nul.txt",
+            "COM1",
+            "LPT2.log",
+            "a*b",
+            "a?b",
+            "a\"b",
+            "a<b",
+            "a>b",
+            "a|b",
+            "a\u{202e}b",
+        ] {
+            assert!(validate_local_entry_name(bad).is_err(), "{bad:?}");
+        }
+        for good in ["main.rs", "README.md", "新文件.txt", "sub_dir", "a.b.c"] {
+            assert_eq!(validate_local_entry_name(good).unwrap(), good);
+        }
+    }
+
+    #[test]
+    fn local_entry_creation_is_atomic_and_confined_to_project_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        let dir_path = create_local_entry_on_disk(root, Path::new(""), "src", true).unwrap();
+        assert_eq!(dir_path, root.join("src"));
+        assert!(dir_path.is_dir());
+
+        let file_path =
+            create_local_entry_on_disk(root, Path::new("src"), "main.rs", false).unwrap();
+        assert_eq!(file_path, root.join("src").join("main.rs"));
+        assert!(file_path.is_file());
+
+        std::fs::write(&file_path, b"keep").unwrap();
+        let dup_file =
+            create_local_entry_on_disk(root, Path::new("src"), "main.rs", false).unwrap_err();
+        assert!(
+            dup_file.contains("已存在同名文件或目录，未覆盖"),
+            "{dup_file}"
+        );
+        assert_eq!(std::fs::read(&file_path).unwrap(), b"keep");
+
+        let dup_dir = create_local_entry_on_disk(root, Path::new(""), "src", true).unwrap_err();
+        assert!(
+            dup_dir.contains("已存在同名文件或目录，未覆盖"),
+            "{dup_dir}"
+        );
+
+        assert!(resolve_local_entry_target(root, Path::new(".."), "escape.txt").is_err());
+        assert!(resolve_local_entry_target(root, root, "abs.txt").is_err());
     }
 }

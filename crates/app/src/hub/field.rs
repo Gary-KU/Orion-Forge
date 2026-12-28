@@ -463,6 +463,20 @@ impl Workspace {
             self.hub_action(Op::Search(action), cx);
         } else if key == "escape" {
             self.hub_action(Op::Cancel, cx);
+        } else if matches!(self.hub.page, Page::Confirm(_)) {
+            if key == "enter"
+                && !event.is_held
+                && m.control
+                && !m.shift
+                && !m.alt
+                && !m.platform
+                && !self.hub.busy
+            {
+                self.accept_hub(cx);
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
         } else if key == "enter" {
             if m.shift && matches!(self.hub.page, Page::Query { .. }) {
                 self.hub_action(Op::Search(SearchAction::Previous), cx);
@@ -514,7 +528,7 @@ impl Workspace {
                 let next = (*index + if key == "left" { n - 1 } else { 1 }) % n;
                 self.open_menu(Menu::Bar(next), *at, cx);
             }
-        } else if self.hub.busy || matches!(self.hub.page, Page::Confirm(_)) {
+        } else if self.hub.busy {
             cx.stop_propagation();
             return;
         } else if key == "tab" {

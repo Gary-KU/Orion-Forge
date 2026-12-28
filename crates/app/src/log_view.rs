@@ -12,6 +12,7 @@ use std::{
 };
 
 const STALE: &str = "项目或会话已变化，已停止读取日志";
+const PAUSED_TAIL: &str = "追踪已暂停 · 按 F4 恢复";
 const ERRORS: &[&str] = &[
     "error",
     "failed",
@@ -26,12 +27,18 @@ const ERRORS: &[&str] = &[
 #[derive(Default)]
 pub(super) struct LogView {
     follow: Option<Arc<()>>,
+    paused: bool,
+    paused_notice: bool,
     last: Option<(String, bool)>,
 }
 
 impl LogView {
     pub fn following(&self) -> bool {
         self.follow.is_some()
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused
     }
 }
 
@@ -160,7 +167,32 @@ impl Workspace {
 
     pub(super) fn stop_tail(&mut self) {
         if let Some(e) = self.log_editor() {
+            if e.log.follow.take().is_some() {
+                e.log.paused = true;
+                e.log.paused_notice = true;
+            } else if e.log.paused {
+                e.log.paused_notice = true;
+            }
+        }
+    }
+
+    fn clear_tail(&mut self) {
+        if let Some(e) = self.log_editor() {
             e.log.follow = None;
+            e.log.paused = false;
+            e.log.paused_notice = false;
+        }
+    }
+
+    pub(crate) fn sync_log_pause_status(&mut self) {
+        if !self.status.is_empty() {
+            return;
+        }
+        let show = self.log_editor().is_some_and(|e| {
+            !e.log.following() && e.log.paused() && std::mem::take(&mut e.log.paused_notice)
+        });
+        if show {
+            self.status = PAUSED_TAIL.into();
         }
     }
 
@@ -204,6 +236,7 @@ impl Workspace {
                 }
         }) {
             self.select(i);
+            self.sync_log_pause_status();
             return;
         }
         let source = Source::Remote(file.clone(), root.clone());
@@ -255,6 +288,8 @@ impl Workspace {
         let Some(e) = self.log_editor() else { return };
         if key == "f4" {
             if e.log.follow.take().is_some() {
+                e.log.paused = false;
+                e.log.paused_notice = false;
                 self.status = "已停止追踪日志".into();
             } else {
                 self.read_log(
@@ -341,7 +376,7 @@ impl Workspace {
     }
 
     fn read_log(&mut self, mut read: Read, cx: &mut Context<Self>) {
-        self.stop_tail();
+        self.clear_tail();
         let Some(source) = self.log_source() else {
             self.status = STALE.into();
             return;
@@ -457,7 +492,7 @@ impl Workspace {
             self.jobs.operation = None;
         }
         if self.log_source().is_none() {
-            self.stop_tail();
+            self.clear_tail();
             self.status = STALE.into();
             cx.notify();
             return false;
@@ -473,6 +508,8 @@ impl Workspace {
         match result {
             Err(err) => {
                 e.log.follow = None;
+                e.log.paused = false;
+                e.log.paused_notice = false;
                 self.status = err;
                 cx.notify();
                 return false;

@@ -9,6 +9,33 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let p = self.theme.palette();
+        let tip = if title.is_empty() && self.prompt.is_none() && self.picker.is_none() {
+            let split = self.split.is_some();
+            let (label, chord) = match &action {
+                Action::Switch => ("快速切换标签", Some("Ctrl+Shift+P")),
+                Action::Cmd | Action::PowerShell | Action::PreferredShell => {
+                    ("新建终端", Some("Ctrl+Shift+T"))
+                }
+                Action::Split if split => ("合并分屏", None),
+                Action::Split => ("分屏", None),
+                Action::RemoteSearch => ("远端搜索", Some("Ctrl+Shift+F")),
+                Action::Search => ("全文搜索", Some("Ctrl+Shift+F")),
+                _ => ("", None),
+            };
+            (!label.is_empty()).then(|| match chord {
+                Some(chord) => {
+                    let hint = self.keys.hint(chord);
+                    if hint == "未设置" || hint.is_empty() {
+                        label.to_owned()
+                    } else {
+                        format!("{label} ({hint})")
+                    }
+                }
+                None => label.to_owned(),
+            })
+        } else {
+            None
+        };
         div()
             .id(glyph)
             .flex()
@@ -16,17 +43,26 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap(px(6.))
-            .h(px(CONTROL))
+            .h(px(TOP))
             .min_w(px(CONTROL))
             .px(px(8.))
             .cursor_pointer()
-            .rounded(px(R_SM))
+            .rounded_b(px(R_SM))
             .text_color(rgb(p.secondary))
             .text_size(px(12.))
             .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
             .active(move |d| d.bg(rgb(p.active)))
             .child(icon(glyph, crate::icons::IconSize::Control, p.secondary))
             .when(!title.is_empty(), |d| d.child(title))
+            .when_some(tip, |d, text| {
+                d.tooltip(move |_, cx| {
+                    cx.new(|_| FindHint {
+                        text: text.clone(),
+                        palette: p,
+                    })
+                    .into()
+                })
+            })
             .on_click(cx.listener(move |s, _, w, cx| {
                 w.focus(&s.focus);
                 s.act(action.clone(), cx);
@@ -51,7 +87,7 @@ impl Workspace {
         } else {
             0
         };
-        let close_target = if compact { 22. } else { 26. };
+        let close_target = if compact { 26. } else { 28. };
         let show_glyph = !compact || !numbers;
         let glyph_size = if compact { 14. } else { 16. };
         // Keep every name stable across selection changes, including 100+ tabs.
@@ -83,7 +119,7 @@ impl Workspace {
             .flex()
             .h_full()
             .flex_none()
-            .items_center()
+            .items_start()
             .left(px(start as f32 * g.tab - offset));
         if self.tabs.is_empty() {
             strip = strip.child(div().flex().h_full().items_center().pl_2().child("工作台"));
@@ -133,10 +169,10 @@ impl Workspace {
                 .flex()
                 .flex_none()
                 .overflow_hidden()
-                .h(px(36.))
+                .h(px(TOP))
                 .w(px(g.tab - 4.))
                 .mx(px(2.))
-                .rounded(px(R_MD))
+                .rounded_b(px(R_MD))
                 .items_center()
                 .gap(px(gap))
                 .pl(px(11.))
@@ -215,7 +251,7 @@ impl Workspace {
                 })
                 .when(show_glyph && group.is_none(), |d| {
                     if let Content::Code(_) = &t.content
-                        && let Some(badge) = file_icons::badge_for_name(&t.name)
+                        && let Some(badge) = file_icons::badge_for_palette(&t.name, p)
                     {
                         d.child(file_icons::render_badge(badge, glyph_size + 2.))
                     } else {
@@ -233,10 +269,8 @@ impl Workspace {
                 .when(dirty || unseen, |d| {
                     d.child(
                         div()
-                            .absolute()
-                            .top(px(4.))
-                            .right(px(6.))
-                            .size(px(5.))
+                            .flex_none()
+                            .size(px(6.))
                             .rounded_full()
                             .bg(rgb(if dirty { p.accent } else { p.info })),
                     )
@@ -259,7 +293,7 @@ impl Workspace {
                             .child(text.clone()),
                     )
                 })
-                .when(group.is_none(), |d| {
+                .when(group.is_none() && (!compact || active), |d| {
                     d.child(
                         div()
                             .id(("close-tab", i))
@@ -289,6 +323,22 @@ impl Workspace {
                             })),
                     )
                 })
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        if s.prompt.is_some()
+                            || s.picker.is_some()
+                            || i >= s.tabs.len()
+                            || s.paint.tab_names.groups.group(i).is_some()
+                        {
+                            return;
+                        }
+                        w.focus(&s.focus);
+                        s.close_tab(i);
+                        cx.notify();
+                    }),
+                )
                 .on_click(cx.listener(move |s, _, w, cx| {
                     w.focus(&s.focus);
                     if s.paint.tab_names.groups.group(i).is_some() {
@@ -301,7 +351,7 @@ impl Workspace {
                     div()
                         .absolute()
                         .inset_0()
-                        .rounded(px(R_MD))
+                        .rounded_b(px(R_MD))
                         .border_2()
                         .border_color(rgb(p.accent)),
                 )
@@ -309,6 +359,7 @@ impl Workspace {
             let left = self.rail_width() + 8. + slot as f32 * g.tab - offset;
             strip = strip.child(self.draggable_tab(tab, i, left, g.tab - 4., cx));
         }
+        let (left_overflow, right_overflow) = tab_overflow_edges(offset, g.limit);
         let tabs = div()
             .id("tabs")
             .relative()
@@ -352,6 +403,41 @@ impl Workspace {
                     )
                 },
             )
+            // Soft 18px theme-surface fades hint at hidden tabs without occluding pointer events.
+            .when(left_overflow, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(px(18.))
+                        .border_l_1()
+                        .border_color(rgba(p.edge))
+                        .bg(linear_gradient(
+                            90.,
+                            linear_color_stop(rgba((p.surface << 8) | 0xf2), 0.),
+                            linear_color_stop(rgba(p.surface << 8), 1.),
+                        )),
+                )
+            })
+            .when(right_overflow, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(18.))
+                        .border_r_1()
+                        .border_color(rgba(p.edge))
+                        .bg(linear_gradient(
+                            270.,
+                            linear_color_stop(rgba((p.surface << 8) | 0xf2), 0.),
+                            linear_color_stop(rgba(p.surface << 8), 1.),
+                        )),
+                )
+            })
             .on_scroll_wheel(cx.listener(move |s, event: &ScrollWheelEvent, _, cx| {
                 if g.limit > 0. {
                     if s.paint.motion.wheel(event, g.limit) {
@@ -366,7 +452,7 @@ impl Workspace {
         div()
             .flex()
             .flex_none()
-            .items_center()
+            .items_start()
             .h(px(TOP))
             .gap(px(2.))
             .pl(px(6.))
@@ -404,5 +490,24 @@ impl Workspace {
             .when(self.client_caption, |d| {
                 d.child(crate::view::caption_buttons(p, maxed))
             })
+    }
+}
+
+fn tab_overflow_edges(offset: f32, limit: f32) -> (bool, bool) {
+    (offset > 0.5, offset < limit - 0.5)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tab_overflow_edges;
+
+    #[test]
+    fn overflow_edges_track_hidden_tabs_on_both_sides() {
+        assert_eq!(tab_overflow_edges(0., 0.), (false, false));
+        assert_eq!(tab_overflow_edges(0., 120.), (false, true));
+        assert_eq!(tab_overflow_edges(0.4, 120.), (false, true));
+        assert_eq!(tab_overflow_edges(48., 120.), (true, true));
+        assert_eq!(tab_overflow_edges(119.6, 120.), (true, false));
+        assert_eq!(tab_overflow_edges(120., 120.), (true, false));
     }
 }

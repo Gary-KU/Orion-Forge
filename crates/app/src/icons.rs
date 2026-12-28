@@ -37,13 +37,16 @@ glyphs! {
     "powershell" => r#"<path d="M6.6 4.5h13.1q2.7 0 2 2.6l-3 10.4q-.6 2-2.8 2H3.7q-2.6 0-1.9-2.6L4.7 6.4q.5-1.9 1.9-1.9Z"/><path d="m9.5 8.5 3 3.4-5 3.4M12.5 15.4h3"/>"#,
     "server" => r#"<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.1M7 17.5h.1M14 6.5h3m-3 11h3"/>"#,
     "folder" => r#"<path d="M2.5 7a2.5 2.5 0 0 1 2.5-2.5h4l2.6 2.7H19a2.5 2.5 0 0 1 2.5 2.5V17a2.5 2.5 0 0 1-2.5 2.5H5A2.5 2.5 0 0 1 2.5 17ZM3 10h18"/>"#,
+    "folder-plus" => r#"<path d="M2.5 7a2.5 2.5 0 0 1 2.5-2.5h4l2.6 2.7H19a2.5 2.5 0 0 1 2.5 2.5V17a2.5 2.5 0 0 1-2.5 2.5H5A2.5 2.5 0 0 1 2.5 17ZM12 11.5v5M9.5 14h5"/>"#,
     "file" => r#"<path d="M5 4.8A2.3 2.3 0 0 1 7.3 2.5H14l5 5v11.7a2.3 2.3 0 0 1-2.3 2.3H7.3A2.3 2.3 0 0 1 5 19.2ZM13.5 3v5H19m-10 5h6m-6 3.5h4"/>"#,
+    "file-plus" => r#"<path d="M5 4.8A2.3 2.3 0 0 1 7.3 2.5H14l5 5v11.7a2.3 2.3 0 0 1-2.3 2.3H7.3A2.3 2.3 0 0 1 5 19.2ZM13.5 3v5H19M12 11.5v5M9.5 14h5"/>"#,
     "search" => r#"<circle cx="10.5" cy="10.5" r="7"/><path d="m15.5 15.5 5 5"/>"#,
     "plus" => r#"<path d="M5 12h14M12 5v14"/>"#,
     "split" => r#"<rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M12 4v16"/>"#,
     "merge" => r#"<path d="M3 8V5.5A2.5 2.5 0 0 1 5.5 3h13A2.5 2.5 0 0 1 21 5.5V8M3 16v2.5A2.5 2.5 0 0 0 5.5 21h13a2.5 2.5 0 0 0 2.5-2.5V16M2 12h7m-3-3 3 3-3 3m16-3h-7m3-3-3 3 3 3"/>"#,
     "close" => r#"<path d="m6 6 12 12M18 6 6 18"/>"#,
     "down" => r#"<path d="m6 9 6 6 6-6"/>"#,
+    "collapse-all" => r#"<path d="M7 5l5 5 5-5M7 19l5-5 5 5"/>"#,
     "right" => r#"<path d="m9 6 6 6-6 6"/>"#,
     "chevron" => r#"<path d="m9 6 6 6-6 6"/>"#,
     "more" => r#"<g stroke="none" fill="black"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></g>"#,
@@ -65,13 +68,14 @@ glyphs! {
     "arrow" => r#"<path d="M4 12h16m-6-6 6 6-6 6"/>"#,
     "check" => r#"<path d="m4 12 5 5L20 6"/>"#,
     "clock" => r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>"#,
+    "info" => r#"<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.1"/>"#,
     "globe" => r#"<circle cx="12" cy="12" r="9.4"/><ellipse cx="12" cy="12" rx="4" ry="9.4"/><path d="M3 12h18"/>"#,
     "panel" => r#"<rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M3 14h18"/>"#,
     "link" => r#"<path d="m10 7 2.5-2.5a5 5 0 0 1 7 7L17 14M7 10l-2.5 2.5a5 5 0 0 0 7 7L14 17M8.5 15.5l7-7"/>"#,
     "bolt" => r#"<path d="M14 2.5 4 13h7l-1 8.5L20 11h-7z"/>"#,
     "upload" => r#"<path d="M12 15V3M6.5 8.5 12 3l5.5 5.5M3.5 15.5V18A2.5 2.5 0 0 0 6 20.5h12a2.5 2.5 0 0 0 2.5-2.5v-2.5"/>"#,
     "stop" => r#"<rect x="5" y="5" width="14" height="14" rx="2.5"/>"#,
-    "play" => r#"<path d="M6 5.5q0-2.2 2-1.1l11 6.4q2 1.2 0 2.4L8 19.6q-2 1.1-2-1.1Z"/>"#,
+    "play" => r#"<path d="M7 5.5q0-2.2 2-1.1l11 6.4q2 1.2 0 2.4L9 19.6q-2 1.1-2-1.1Z"/>"#,
     "step" => r#"<path d="M3 13a8 8 0 0 1 15.7-2.1L20 14m-5.5-2.4L20 14l1.4-5.8"/><circle cx="11" cy="17.5" r="2.3"/>"#,
     "trash" => r#"<path d="M3.5 6.5h17m-12 0V4A1.5 1.5 0 0 1 10 2.5h4A1.5 1.5 0 0 1 15.5 4v2.5m-10 0 .9 12.4a2.3 2.3 0 0 0 2.3 2.2h6.6a2.3 2.3 0 0 0 2.3-2.2l.9-12.4M10 11v5.5M14 11v5.5"/>"#,
     "win-min" => r#"<path d="M5 12h14"/>"#,
@@ -115,6 +119,7 @@ pub fn icon(name: &'static str, size: IconSize, color: u32) -> Svg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn glyphs_use_shared_outline_and_unique_keys() {
         let mut keys = std::collections::HashSet::new();
@@ -125,5 +130,94 @@ mod tests {
                 assert_eq!(xml.matches(attr).count(), 1, "{name} {attr}");
             }
         }
+    }
+
+    #[test]
+    fn core_builtin_icons_exist_and_have_non_empty_paths() {
+        const REQUIRED: &[&str] = &[
+            "info",
+            "play",
+            "globe",
+            "up",
+            "down",
+            "collapse-all",
+            "close",
+            "transfer",
+            "search",
+            "chevron",
+            "right",
+            "refresh",
+            "win-min",
+            "win-max",
+            "win-restore",
+            "terminal",
+            "powershell",
+            "server",
+            "folder",
+            "folder-plus",
+            "file",
+            "file-plus",
+            "plus",
+            "sliders",
+            "panel",
+            "layout",
+            "link",
+            "code",
+            "copy",
+            "cloud",
+            "plug",
+            "star",
+            "window",
+            "git",
+            "bolt",
+            "clock",
+            "merge",
+            "split",
+            "step",
+            "stop",
+            "trash",
+            "debug",
+            "arrow",
+            "upload",
+            "check",
+            "more",
+            "grip",
+        ];
+        for &key in REQUIRED {
+            let loaded = Assets
+                .load(key)
+                .expect("asset lookup should succeed")
+                .unwrap_or_else(|| panic!("missing builtin icon key: {key}"));
+            let xml = std::str::from_utf8(&loaded).expect("icon svg must be valid utf-8");
+            assert!(
+                xml.contains("<path ")
+                    || xml.contains("<circle ")
+                    || xml.contains("<rect ")
+                    || xml.contains("<ellipse "),
+                "icon {key} must define at least one vector shape"
+            );
+        }
+
+        let play_bytes = Assets
+            .load("play")
+            .expect("play lookup should succeed")
+            .expect("play icon must exist");
+        let play_xml = std::str::from_utf8(&play_bytes).expect("play svg must be valid utf-8");
+        assert!(
+            play_xml.contains(r#"d="M7 5.5"#),
+            "play glyph should carry +1px optical right alignment"
+        );
+    }
+
+    #[test]
+    fn collapse_all_icon_uses_converging_arrows() {
+        let bytes = Assets
+            .load("collapse-all")
+            .expect("collapse-all lookup should succeed")
+            .expect("collapse-all icon must exist");
+        let xml = std::str::from_utf8(&bytes).expect("collapse-all svg must be valid utf-8");
+        assert!(xml.contains(r#"viewBox="0 0 24 24""#));
+        assert!(xml.contains(r#"stroke-width="1.9""#));
+        assert!(xml.contains(r#"M7 5l5 5 5-5M7 19l5-5 5 5"#));
     }
 }

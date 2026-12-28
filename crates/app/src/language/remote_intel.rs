@@ -69,25 +69,31 @@ impl Workspace {
         }
         if !intel::supported(&file.path) {
             let msg = "远程语言服务支持 CSS、SCSS、Less 和 C/C++ 普通文档";
-            self.status = msg.into();
             if definition {
+                self.status = "F12 未就绪（此文件类型不支持）· 见建议浮窗".into();
                 self.set_jump_hint(msg, self.current_symbol(), true);
+            } else {
+                self.status = msg.into();
             }
             return;
         }
         let Some(owner) = self.live_intel_owner() else {
             let msg = "请从仍在线的原 SSH 标签打开文件后再使用远程语言服务";
-            self.status = msg.into();
             if definition {
+                self.status = "F12 未就绪（原 SSH 已断开）· 见建议浮窗".into();
                 self.set_jump_hint(msg, self.current_symbol(), true);
+            } else {
+                self.status = msg.into();
             }
             return;
         };
         if self.is_publishing() || e.doc.syntax_input().is_none() {
             let msg = "当前文件超过 1 MiB 或正在写入，暂不支持 clangd 查询";
-            self.status = msg.into();
             if definition {
+                self.status = "F12 未就绪（文件过大或写入中）· 见建议浮窗".into();
                 self.set_jump_hint(msg, self.current_symbol(), false);
+            } else {
+                self.status = msg.into();
             }
             return;
         }

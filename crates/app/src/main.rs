@@ -1,4 +1,12 @@
 #![windows_subsystem = "windows"]
+// NOTE: `view` (`view.rs`) and `forge-ui` enforce
+// `#![cfg_attr(not(test), deny(clippy::unwrap_used))]` with zero production
+// `.unwrap()` calls. Crate-wide enforcement is deferred until legacy `.unwrap()`
+// calls in non-view infrastructure modules (`ambience.rs`, `appearance/logs.rs`,
+// `board/panes.rs`, `drafts/store.rs`, `hosts.rs`, `language.rs`, `restore.rs`,
+// plus smoke helpers in `hub/menu.rs`, `transfer.rs`, `config_file/smoke.rs`,
+// `language/index/run/{replay,smoke}.rs`, and `smoke/**`) are cleaned up or
+// explicitly scoped.
 mod agent;
 mod ambience;
 mod appearance;
@@ -126,6 +134,15 @@ enum Mode {
     SerialLog(Box<serial_log::Panel>),
     AgentSearch(Box<agent::Search>),
     Mkdir(Box<picker::Picker>),
+    NewRemoteEntry {
+        host: String,
+        dir: String,
+        is_dir: bool,
+    },
+    NewLocalEntry {
+        dir: PathBuf,
+        is_dir: bool,
+    },
     Restore(Box<layout::Layout>),
     Upload(RemoteFile, Upload, Box<picker::Picker>),
     DropUpload(Box<transfer::UploadOffer>),
@@ -343,15 +360,16 @@ fn main() {
         let sandbox = tempfile::Builder::new()
             .prefix("bridge-probe-")
             .tempdir()
-            .unwrap();
+            .expect("create bridge probe sandbox");
         // This probe supplies its own remote command, so opt out of ft
         // startup only in the newly allocated disposable profile.
         if std::env::args().skip(1).eq(["--smoke-grid", "--ssh-vim"]) {
             let host = std::env::var("FORGETERM_VIM_HOST").expect("set FORGETERM_VIM_HOST");
             ft_hosts::Hosts::set(&sandbox.path().join("bridge-probe-profile"), &host, false)
-                .unwrap();
+                .expect("disable ft startup for ssh-vim probe");
         }
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let exe = std::env::current_exe().expect("resolve current executable");
+        let status = std::process::Command::new(exe)
             .args(std::env::args_os().skip(1))
             .env("FORGETERM_BRIDGE_PROBE", "1")
             .env_remove("FORGETERM_CONFIG_FILE")
@@ -360,7 +378,7 @@ fn main() {
                 sandbox.path().join("bridge-probe-profile"),
             )
             .status()
-            .unwrap();
+            .expect("run isolated bridge probe");
         drop(sandbox);
         std::process::exit(status.code().unwrap_or(1));
     }

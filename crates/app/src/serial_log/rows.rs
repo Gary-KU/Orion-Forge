@@ -1,6 +1,7 @@
 use super::*;
 use forge_terminal::{Keywords, SerialLine, SerialPage};
 use std::{collections::VecDeque, ops::Range};
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Default)]
 pub(super) struct Visible {
@@ -68,30 +69,148 @@ impl Visible {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StyleRun {
+    color: u32,
+    matched: bool,
+}
+
 fn spans(
     text: &str,
     filter: &str,
     skin: theme::Palette,
     rules: Option<&Keywords>,
-) -> Vec<(Range<usize>, u32)> {
-    // ASCII case folding leaves UTF-8 byte ranges unchanged. The active
-    // search takes priority, so highlight ranges are disjoint and ordered.
-    if !filter.is_empty() {
-        return text
-            .to_ascii_lowercase()
-            .match_indices(filter)
+) -> Vec<(Range<usize>, StyleRun)> {
+    let keywords: Vec<(Range<usize>, u32)> = match rules {
+        Some(rules) => {
+            let ansi = skin.ansi();
+            rules
+                .hits(text)
+                .filter(|(r, _)| !r.is_empty())
+                .map(|(range, ink)| (range, ink.resolve(&ansi)))
+                .collect()
+        }
+        None => Vec::new(),
+    };
+    // ASCII case folding leaves UTF-8 byte ranges unchanged.
+    let matches: Vec<Range<usize>> = if filter.is_empty() {
+        Vec::new()
+    } else {
+        let lowered = filter.to_ascii_lowercase();
+        text.to_ascii_lowercase()
+            .match_indices(&lowered)
             .take(96)
-            .map(|(at, _)| (at..at + filter.len(), skin.accent))
+            .map(|(at, _)| at..at + lowered.len())
+            .collect()
+    };
+    if matches.is_empty() {
+        return keywords
+            .into_iter()
+            .map(|(range, color)| {
+                (
+                    range,
+                    StyleRun {
+                        color,
+                        matched: false,
+                    },
+                )
+            })
             .collect();
     }
-    let Some(rules) = rules else {
-        return Vec::new();
-    };
-    let ansi = skin.ansi();
-    rules
-        .hits(text)
-        .map(|(range, ink)| (range, ink.resolve(&ansi)))
-        .collect()
+    if keywords.is_empty() {
+        return matches
+            .into_iter()
+            .map(|range| {
+                (
+                    range,
+                    StyleRun {
+                        color: skin.accent,
+                        matched: true,
+                    },
+                )
+            })
+            .collect();
+    }
+    let mut points = Vec::with_capacity((keywords.len() + matches.len()) * 2);
+    for (r, _) in &keywords {
+        points.push(r.start);
+        points.push(r.end);
+    }
+    for r in &matches {
+        points.push(r.start);
+        points.push(r.end);
+    }
+    points.sort_unstable();
+    points.dedup();
+    let mut out = Vec::with_capacity(points.len());
+    let (mut ki, mut mi) = (0, 0);
+    for pair in points.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        if start >= end {
+            continue;
+        }
+        while ki < keywords.len() && keywords[ki].0.end <= start {
+            ki += 1;
+        }
+        while mi < matches.len() && matches[mi].end <= start {
+            mi += 1;
+        }
+        let kw_color = keywords
+            .get(ki)
+            .filter(|(r, _)| r.start <= start && end <= r.end)
+            .map(|(_, c)| *c);
+        let matched = matches
+            .get(mi)
+            .is_some_and(|r| r.start <= start && end <= r.end);
+        let style = match (kw_color, matched) {
+            (Some(color), matched) => StyleRun { color, matched },
+            (None, true) => StyleRun {
+                color: skin.accent,
+                matched: true,
+            },
+            (None, false) => continue,
+        };
+        out.push((start..end, style));
+    }
+    out
+}
+
+struct RowTip {
+    stamp: Option<String>,
+    text: SharedString,
+    palette: theme::Palette,
+}
+
+impl Render for RowTip {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        let viewport = window.viewport_size();
+        div()
+            .max_w(px((f32::from(viewport.width) - 24.).clamp(1., 640.)))
+            .max_h(px((f32::from(viewport.height) - 24.).clamp(1., 320.)))
+            .overflow_hidden()
+            .px_2()
+            .py_1()
+            .rounded(px(crate::view::R_SM))
+            .bg(rgb(p.elevated))
+            .border_1()
+            .border_color(rgba(p.edge))
+            .shadow_md()
+            .font_family(fonts::mono())
+            .text_size(px(12.))
+            .line_height(px(18.))
+            .whitespace_normal()
+            .text_color(rgb(p.primary))
+            .when_some(self.stamp.as_ref(), |d, stamp| {
+                d.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.secondary))
+                        .child(stamp.clone()),
+                )
+            })
+            .child(div().child(self.text.clone()))
+    }
 }
 
 pub(super) fn render(
@@ -104,12 +223,28 @@ pub(super) fn render(
     cx: &Context<Workspace>,
 ) -> impl IntoElement {
     let text = line.text.clone();
-    let body = StyledText::new(SharedString::new(text.clone())).with_highlights(
+    let shared = SharedString::new(text.clone());
+    let body = StyledText::new(shared.clone()).with_highlights(
         spans(&text, filter, skin, rules)
             .into_iter()
-            .map(|(range, color)| (range, rgb(color).into())),
+            .map(|(range, style)| {
+                let highlight = if style.matched {
+                    HighlightStyle {
+                        color: Some(rgb(style.color).into()),
+                        background_color: Some(rgba(skin.soft).into()),
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        ..Default::default()
+                    }
+                } else {
+                    rgb(style.color).into()
+                };
+                (range, highlight)
+            }),
     );
     let stamp = line.local_timestamp();
+    let long = text.width() > if narrow { 36 } else { 64 };
+    let tip_text = long.then_some(shared);
+    let tip_stamp = (long && timestamps).then(|| stamp.clone());
     div()
         .id(("serial-row", line.number as usize))
         .flex()
@@ -122,6 +257,16 @@ pub(super) fn render(
         .overflow_hidden()
         .cursor_pointer()
         .hover(move |s| s.bg(rgb(skin.hover)))
+        .when_some(tip_text, |d, full| {
+            d.tooltip(move |_, cx| {
+                cx.new(|_| RowTip {
+                    stamp: tip_stamp.clone(),
+                    text: full.clone(),
+                    palette: skin,
+                })
+                .into()
+            })
+        })
         .when(timestamps, |d| {
             d.child(
                 div()
@@ -175,7 +320,7 @@ mod tests {
         let sample = "rockchip-drm RK3566 foo_rockchip Kernel panic ERROR WARN";
         let colors = spans(sample, "", skin, rules)
             .into_iter()
-            .map(|(range, color)| (&sample[range], color))
+            .map(|(range, style)| (&sample[range], style.color))
             .collect::<Vec<_>>();
         assert_eq!(
             colors,
@@ -187,10 +332,36 @@ mod tests {
                 ("WARN", skin.warn)
             ]
         );
-        assert_eq!(spans("设备", "", skin, rules), vec![(0..6, skin.ansi()[5])]);
+        assert_eq!(
+            spans("设备", "", skin, rules),
+            vec![(
+                0..6,
+                StyleRun {
+                    color: skin.ansi()[5],
+                    matched: false,
+                }
+            )]
+        );
         let hits = spans(text, "错误", skin, None);
         assert_eq!(hits.len(), 1);
         assert_eq!(&text[hits[0].0.clone()], "错误");
-        assert_eq!(hits[0].1, skin.accent);
+        assert_eq!(hits[0].1.color, skin.accent);
+        assert!(hits[0].1.matched);
+
+        let merged = spans(sample, "err", skin, rules)
+            .into_iter()
+            .map(|(range, style)| (&sample[range], style.color, style.matched))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            merged,
+            vec![
+                ("rockchip", skin.info, false),
+                ("RK3566", skin.info, false),
+                ("Kernel panic", skin.error, false),
+                ("ERR", skin.error, true),
+                ("OR", skin.error, false),
+                ("WARN", skin.warn, false),
+            ]
+        );
     }
 }

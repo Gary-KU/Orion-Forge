@@ -178,6 +178,25 @@ fn new_path(dir: &str, name: &str, entries: &[Entry]) -> Reply<String> {
     Ok(path)
 }
 
+fn remote_entry_path(dir: &str, name: &str) -> Reply<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("名称不能为空".into());
+    }
+    if name.contains(['/', '\\'])
+        || matches!(name, "." | "..")
+        || name.chars().any(char::is_control)
+    {
+        return Err("名称不能包含路径分隔符、相对路径或控制字符".into());
+    }
+    let dir = if dir == "/" {
+        "/"
+    } else {
+        dir.trim_end_matches('/')
+    };
+    browser::directory_path(dir, name)
+}
+
 impl Workspace {
     pub(super) fn file_request<T: Send + 'static>(
         &mut self,
@@ -397,11 +416,104 @@ impl Workspace {
             cx,
         );
     }
+
+    pub(crate) fn start_new_remote_entry(
+        &mut self,
+        dir: String,
+        is_dir: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self.desk().map(|d| d.host.clone()) else {
+            self.status = "没有活动的远程连接，请先打开远程目录".into();
+            cx.notify();
+            return;
+        };
+        self.status.clear();
+        self.interaction.crumb_menu = false;
+        self.prompt = Some(Prompt {
+            mode: Mode::NewRemoteEntry { host, dir, is_dir },
+            value: String::new(),
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn create_remote_entry(
+        &mut self,
+        host: String,
+        dir: String,
+        name: String,
+        is_dir: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = name.trim().to_owned();
+        let path = match remote_entry_path(&dir, &trimmed) {
+            Ok(path) => path,
+            Err(err) => {
+                self.status = err;
+                self.prompt = Some(Prompt {
+                    mode: Mode::NewRemoteEntry { host, dir, is_dir },
+                    value: name,
+                });
+                cx.notify();
+                return;
+            }
+        };
+        let Some(owner) = self.remote_owner(&host) else {
+            self.status = "原 SSH 标签已关闭，未创建远程项目".into();
+            cx.notify();
+            return;
+        };
+        let dir_clean = if dir == "/" {
+            "/".to_owned()
+        } else {
+            dir.trim_end_matches('/').to_owned()
+        };
+        let progress = if is_dir {
+            "正在新建远程文件夹…  Esc 仅隐藏进度"
+        } else {
+            "正在新建远程文件…  Esc 仅隐藏进度"
+        };
+        let req_host = host.clone();
+        let req_path = path.clone();
+        self.file_request_with_context(
+            Request::Commit,
+            progress,
+            move |session| {
+                if is_dir {
+                    session.mkdir(&req_host, &req_path)
+                } else {
+                    session.create_file(&req_host, &req_path)
+                }
+            },
+            move |s, result, cx| match result {
+                Ok(()) => {
+                    s.status = if is_dir {
+                        format!("已创建远程文件夹 {trimmed}")
+                    } else {
+                        format!("已创建远程文件 {trimmed}")
+                    };
+                    if s.remote_owner(&host)
+                        .is_some_and(|current| current.ptr_eq(&owner))
+                    {
+                        s.refresh_remote_dir(dir_clean, (!is_dir).then_some(path), cx);
+                    }
+                }
+                Err(err) => {
+                    s.status = if is_dir {
+                        format!("创建远程文件夹失败 · {err}")
+                    } else {
+                        format!("创建远程文件失败 · {err}")
+                    };
+                }
+            },
+            cx,
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BUSY, Choices, Entry, Picker, Sort, Worker, new_path};
+    use super::{BUSY, Choices, Entry, Picker, Sort, Worker, new_path, remote_entry_path};
     use std::{
         sync::{Arc, mpsc},
         time::Duration,
@@ -470,6 +582,18 @@ mod tests {
         assert_eq!(
             new_path("./dir", "新目录", &entries).unwrap(),
             "./dir/新目录"
+        );
+    }
+
+    #[test]
+    fn remote_entry_path_rejects_unsafe_names_and_builds_clean_paths() {
+        for bad in ["", "   ", ".", "..", "a/b", "a\\b", "foo\0", "a\nb", "*.rs"] {
+            assert!(remote_entry_path("./dir", bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(remote_entry_path(".", "main.rs").unwrap(), "./main.rs");
+        assert_eq!(
+            remote_entry_path("./src/", " 新文件.rs ").unwrap(),
+            "./src/新文件.rs"
         );
     }
 

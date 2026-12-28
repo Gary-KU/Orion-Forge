@@ -15,9 +15,9 @@ impl Palette {
 
     pub(crate) fn brackets(self) -> [u32; 3] {
         if self.is_light() {
-            [0x9c6e00, 0x8e35a0, 0x0451a5]
+            [0x7f5600, 0x8e35a0, 0x0451a5]
         } else {
-            [0xffd700, 0xda70d6, 0x179fff]
+            [0xd9b84e, 0xda70d6, 0x179fff]
         }
     }
 
@@ -46,7 +46,7 @@ impl Palette {
     pub(crate) const SETTINGS_SCRIM: u32 = 0x00000042;
 
     pub(crate) fn is_light(self) -> bool {
-        luma(self.canvas) >= 128
+        forge_ui::is_light_rgb(self.canvas)
     }
 
     pub(crate) fn activity_ink(self) -> u32 {
@@ -95,12 +95,13 @@ impl Palette {
 
 #[cfg(test)]
 mod tests {
-    use crate::theme::{Theme, ratio};
+    use crate::theme::{Palette, Theme, ratio};
 
     #[test]
     fn all_themes_classify_canvas_and_keep_suggestions_legible() {
         for theme in Theme::ALL {
             let p = theme.palette();
+            assert_eq!(p.is_light(), forge_ui::is_light_rgb(p.canvas), "{theme:?}");
             assert_eq!(
                 p.is_light(),
                 ratio(p.primary, 0) < ratio(p.primary, 0xffffff),
@@ -110,6 +111,25 @@ mod tests {
                 assert!(
                     ratio(surface, p.suggestion_ink(surface)) >= 4.5,
                     "{theme:?} {surface:x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn close_icon_and_brackets_meet_contrast_thresholds() {
+        assert!(ratio(forge_ui::CLOSE_ICON_ON_DANGER, Palette::CLOSE_HOVER) >= 4.5);
+        assert!(ratio(forge_ui::CLOSE_ICON_ON_DANGER, Palette::CLOSE_PRESSED) >= 4.5);
+        for theme in Theme::ALL {
+            let p = theme.palette();
+            let brackets = p.brackets();
+            for c in brackets {
+                assert!(ratio(c, p.canvas) >= 4.5, "{theme:?} bracket {c:06x}");
+            }
+            if p.is_light() {
+                assert!(
+                    ratio(brackets[0], p.canvas) >= 5.4,
+                    "{theme:?} light bracket 0"
                 );
             }
         }

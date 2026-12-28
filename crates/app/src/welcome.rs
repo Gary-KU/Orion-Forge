@@ -77,8 +77,8 @@ impl Draft {
             "c" if self.page == Page::Start => Intent::Kit(0),
             "j" if self.page == Page::Start => Intent::Kit(1),
             "t" if self.page == Page::Start => Intent::Kit(2),
-            "enter" | "space" => Intent::Next,
-            "backspace" => Intent::Back,
+            "enter" => Intent::Next,
+            "backspace" if self.page == Page::Start => Intent::Back,
             "escape" => Intent::Cancel,
             "tab" if shift => Intent::Select((at + count - 1) % count),
             "tab" => Intent::Select((at + 1) % count),
@@ -114,7 +114,7 @@ pub(crate) fn plate(width: f32, height: f32, forest: bool) -> Div {
         .flex_none()
         .w(px(width))
         .h(px(height))
-        .rounded(px(5.))
+        .rounded(px(view::R_SM))
         .overflow_hidden()
         .child(
             img(backdrop::cover(forest))
@@ -206,11 +206,34 @@ impl Workspace {
             .welcome
             .as_ref()
             .and_then(|g| g.draft.key(&key.key, m.shift))
+            && !(event.is_held
+                && matches!(
+                    intent,
+                    Intent::Next | Intent::Back | Intent::Cancel | Intent::Kit(_)
+                ))
         {
             self.guide_action(intent, cx);
         }
         cx.stop_propagation();
     }
+}
+
+fn key_hint(label: &'static str, p: Palette, on_primary: bool) -> Div {
+    div()
+        .flex_none()
+        .font_family(fonts::mono())
+        .text_size(px(11.))
+        .px(px(5.))
+        .py(px(1.))
+        .rounded(px(forge_ui::R_XS))
+        .when(!on_primary, |d| {
+            d.bg(rgb(p.canvas))
+                .border_1()
+                .border_color(rgba(p.edge))
+                .text_color(rgb(p.secondary))
+        })
+        .when(on_primary, |d| d.opacity(0.8))
+        .child(label)
 }
 
 impl Guide {
@@ -273,7 +296,7 @@ impl Guide {
             .min_w_0()
             .flex()
             .flex_col()
-            .rounded(px(7.))
+            .rounded(px(view::R_MD))
             .overflow_hidden()
             .border_1()
             .border_color(rgba(p.edge))
@@ -331,7 +354,19 @@ impl Guide {
                                 ),
                         )
                         .when(chosen, |d| {
-                            d.child(icon("check", crate::icons::IconSize::Control, p.accent))
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .when(!compact, |d| d.child(key_hint("Enter", p, false)))
+                                    .child(icon(
+                                        "check",
+                                        crate::icons::IconSize::Control,
+                                        p.accent,
+                                    )),
+                            )
                         })
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.guide_action(Intent::Select(index), cx)
@@ -352,28 +387,35 @@ impl Guide {
     ) -> Div {
         let w = f32::from(viewport.width);
         let h = f32::from(viewport.height);
+        let caption = view::CAPTION;
+        let body_h = (h - caption).max(0.);
         let compact = w < 900. || h < 590.;
         let width = (w - if compact { 40. } else { 96. }).clamp(0., 976.);
-        let art = width >= 588. && h >= 360.;
+        let art = width >= 760. && h >= 480.;
         let gap = if art { (width * 0.052).min(48.) } else { 0. };
         let art_width = if art {
-            (width * 0.33).min(width - gap - 362.).min((h - 72.) * 0.85)
+            (width * 0.33)
+                .min(width - gap - 362.)
+                .min((body_h - 32.).max(0.) * 0.85)
         } else {
             0.
         };
         let first = self.draft.page == Page::Shell;
         let (title, detail) = if first {
-            ("终端与布局", "方向键选终端，按 2 或 3 切换布局")
+            (
+                "终端与布局",
+                "方向键 / Tab 选终端 · 按 2（标准）或 3（会话）切换布局",
+            )
         } else {
             (
                 "启动方式与远端工具",
-                "F1 查看指南 · SSH 内也可按 Ctrl+Shift+I 管理工具",
+                "方向键 / Tab 选启动方式 · C / J / T 勾选工具 · F1 查看指南",
             )
         };
-        let (secondary, back) = match (first, self.draft.reopened) {
-            (false, _) => ("上一步", Intent::Back),
-            (true, true) => ("返回工作区", Intent::Cancel),
-            (true, false) => ("本次跳过", Intent::Cancel),
+        let (secondary, back, back_key) = match (first, self.draft.reopened) {
+            (false, _) => ("上一步", Intent::Back, "Backspace"),
+            (true, true) => ("返回工作区", Intent::Cancel, "Esc"),
+            (true, false) => ("本次跳过", Intent::Cancel, "Esc"),
         };
         let header = div()
             .flex()
@@ -430,7 +472,11 @@ impl Guide {
                     div()
                         .text_size(px(12.))
                         .text_color(rgb(p.secondary))
-                        .child("方向键选择，Enter 确认"),
+                        .child(if first {
+                            "↑↓ / Tab 选终端 · 2 / 3 切布局 · Enter 继续"
+                        } else {
+                            "方向键 / Tab 选择 · C / J / T 工具 · Enter 开始"
+                        }),
                 )
             })
             .child(div().flex_1())
@@ -440,14 +486,16 @@ impl Guide {
                     .flex()
                     .flex_none()
                     .items_center()
+                    .gap(px(6.))
                     .cursor_pointer()
                     .h(button_height)
                     .px(px(12.))
-                    .rounded(px(5.))
+                    .rounded(px(view::R_SM))
                     .text_color(rgb(p.secondary))
                     .hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.primary)))
                     .active(move |s| s.bg(rgb(p.active)))
                     .child(secondary)
+                    .when(!compact, |d| d.child(key_hint(back_key, p, false)))
                     .on_click(cx.listener(move |s, _, _, cx| s.guide_action(back, cx))),
             )
             .child(
@@ -458,9 +506,9 @@ impl Guide {
                     .items_center()
                     .cursor_pointer()
                     .h(button_height)
-                    .gap(px(12.))
+                    .gap(px(8.))
                     .px(px(17.))
-                    .rounded(px(5.))
+                    .rounded(px(view::R_SM))
                     .font_weight(FontWeight::SEMIBOLD)
                     .bg(rgb(p.primary))
                     .text_color(rgb(p.canvas))
@@ -471,6 +519,7 @@ impl Guide {
                     } else {
                         "保存并开始"
                     })
+                    .when(!compact, |d| d.child(key_hint("Enter", p, true)))
                     .child(icon("arrow", crate::icons::IconSize::Control, p.canvas))
                     .on_click(cx.listener(|s, _, _, cx| s.guide_action(Intent::Next, cx))),
             );
@@ -501,6 +550,7 @@ impl Guide {
 
         div()
             .size_full()
+            .pt(px(caption))
             .flex()
             .items_center()
             .justify_center()
@@ -513,19 +563,28 @@ impl Guide {
             .child(
                 div()
                     .id("welcome-page")
-                    .overflow_y_scroll()
-                    .max_h(px((h - 12.).max(0.)))
-                    .w(px(width))
                     .flex()
-                    .items_center()
-                    .gap(px(gap))
-                    .when(art, |d| {
-                        let art_height = (art_width * 1.22)
-                            .max(if compact { 300. } else { 438. })
-                            .min(h - 38.);
-                        d.child(plate(art_width, art_height, !first))
-                    })
-                    .child(choices),
+                    .flex_none()
+                    .flex_col()
+                    .items_start()
+                    .overflow_y_scroll()
+                    .max_h(px((h - caption - 16.).max(0.)))
+                    .w(px(width))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(gap))
+                            .when(art, |d| {
+                                let art_height = (art_width * 1.22)
+                                    .max(if compact { 300. } else { 438. })
+                                    .min((h - caption - 38.).max(0.));
+                                d.child(plate(art_width, art_height, !first))
+                            })
+                            .child(choices),
+                    ),
             )
     }
 }
@@ -618,5 +677,23 @@ mod tests {
         draft.apply(draft.key("2", false).unwrap());
         assert!(!draft.right && draft.powershell);
         assert!(super::Guide::new(false, true).with_right(true).draft.right);
+    }
+
+    #[test]
+    fn space_does_not_accidentally_advance_pages() {
+        let mut draft = Draft {
+            page: Page::Shell,
+            powershell: false,
+            right: false,
+            start: 0,
+            reopened: false,
+        };
+        assert!(draft.key("space", false).is_none());
+        assert!(draft.key("backspace", false).is_none());
+        assert_eq!(draft.apply(draft.key("enter", false).unwrap()), None);
+        assert_eq!(draft.page, Page::Start);
+        assert!(draft.key("space", false).is_none());
+        assert_eq!(draft.apply(draft.key("backspace", false).unwrap()), None);
+        assert_eq!(draft.page, Page::Shell);
     }
 }

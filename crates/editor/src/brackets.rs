@@ -8,8 +8,8 @@ use std::path::Path;
 
 type Position = (usize, usize);
 type Pair = (Position, Position);
-const LINES: usize = 128;
-const BYTES: usize = 32 * 1024;
+const LINES: usize = 512;
+const BYTES: usize = 64 * 1024;
 const DEPTH: usize = 256;
 
 fn bracket(c: char) -> bool {
@@ -108,5 +108,33 @@ mod tests {
             let d = Document::from_remote(&s).unwrap();
             assert!(d.bracket_pair(Path::new("a.c")).is_none());
         }
+    }
+
+    #[test]
+    fn long_function_matches_across_200_plus_lines_in_both_directions() {
+        let path = Path::new("drivers/media/hal_probe.c");
+        let header = "static int hal_probe(struct device *dev) ";
+        let open_col = header.chars().count();
+        let mut src = format!("{header}{{\n");
+        for i in 0..240 {
+            src.push_str(&format!("    ret += hal_write_reg(dev, 0x{i:04x}, val);\n"));
+        }
+        src.push_str("    return ret;\n}\n");
+        let close_line = 242;
+        let mut d = Document::from_remote(&src).unwrap();
+        d.set_cursor(0, open_col);
+        assert_eq!(d.bracket_pair(path), Some(((0, open_col), (close_line, 0))));
+        d.set_cursor(close_line, 0);
+        assert_eq!(d.bracket_pair(path), Some(((0, open_col), (close_line, 0))));
+        d.set_cursor(close_line, 1);
+        assert_eq!(d.bracket_pair(path), Some(((0, open_col), (close_line, 0))));
+
+        // Beyond the 512-line safety bound, lookup stops cleanly without false matches.
+        let far = format!("{{\n{}}}\n", "\n".repeat(LINES + 2));
+        let mut over = Document::from_remote(&far).unwrap();
+        over.set_cursor(0, 0);
+        assert!(over.bracket_pair(path).is_none());
+        over.set_cursor(LINES + 3, 0);
+        assert!(over.bracket_pair(path).is_none());
     }
 }

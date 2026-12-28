@@ -72,6 +72,7 @@ impl Workspace {
         self.prompt = None;
         self.interaction.marked.clear();
         self.status.clear();
+        self.sync_log_pause_status();
     }
     pub(crate) fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.open_at(path, None, cx);
@@ -228,6 +229,10 @@ impl Workspace {
             }
             Mode::AgentSearch(panel) => self.search_remote(*panel, value, cx),
             Mode::Mkdir(picker) => self.create_directory(*picker, value, cx),
+            Mode::NewRemoteEntry { host, dir, is_dir } => {
+                self.create_remote_entry(host, dir, value, is_dir, cx)
+            }
+            Mode::NewLocalEntry { dir, is_dir } => self.create_local_entry(dir, value, is_dir, cx),
             Mode::Restore(snapshot) => self.restore_layout(*snapshot, cx),
             Mode::Keys | Mode::Appearance => self.close_settings(cx),
             Mode::Switch(index) => self.commit_switcher(&value, index, cx),

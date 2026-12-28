@@ -56,10 +56,10 @@ categories! {
     8, "step", "动态效果", [Animation, Weather];
     3, "terminal", "终端", [TerminalType, Terminal, Logs];
     4, "code", "编辑器", [EditorType, Editor];
-    5, "cloud", "连接与远程", [Shell, Index, Config];
+    5, "cloud", "连接与远程", [Shell, Index];
     #[cfg(windows)] 7, "play", "声音", [Timer, Master, Beds, Music, Cues];
     2, "bolt", "快捷键", [Shortcuts];
-    6, "logo", "关于", [Updates, Contact];
+    6, "logo", "关于", [Updates, Config, Contact];
 }
 
 impl Category {
@@ -102,25 +102,27 @@ impl Card {
             Weather => {
                 "长命令完成时的天气反馈 天气反馈 长命令 成功 失败 预览极光 遮云 云层 weather"
             }
-            Master => "音量 总音量 一键静音",
+            Master => "音量 总音量 一键静音 静音 volume mute",
             Cues => "提示音 音色 木琴 毛毡木琴 松木溪石 长命令 成功 失败 试听 保存设置 chime",
-            Beds => "自然音效 自然声 音量 氛围 声景 白噪音 林间微风 小雨 溪流 壁炉 峡湾夜 试听",
+            Beds => {
+                "自然音效 自然声 音量 氛围 声景 白噪音 林间微风 小雨 溪流 壁炉 峡湾夜 试听 volume"
+            }
             #[cfg(windows)]
             Music => "音乐 音效 歌曲 本地 曲库 随机 播放 白噪声 Minecraft",
-            Timer => "番茄钟 计时器 25 分钟 50 专注 休息 自定义 远鸟",
+            Timer => "番茄钟 番茄 计时器 25 分钟 50 专注 休息 自定义 远鸟 pomodoro",
             Workspace => {
-                "标签与面板 启动与恢复 标签栏样式 圆角滑轨 极简线条 标签编号 显示状态栏 紧凑侧栏 首页插图 恢复上次工作区 分屏"
+                "标签与面板 启动与恢复 标签栏样式 圆角滑轨 极简线条 标签编号 显示状态栏 紧凑侧栏 首页插图 恢复上次工作区 分屏 sidebar tab 标签 侧栏"
             }
             TerminalType | EditorType => "字体 字号 行高 还原 紧凑 缩放 自定义 font",
             Terminal => {
-                "默认 shell cmd powershell git bash wsl 光标 竖线 方块 下划线 回滚行数 历史 选中自动复制 右键粘贴"
+                "默认 shell cmd powershell git bash wsl 光标 竖线 方块 下划线 回滚行数 历史 选中自动复制 右键粘贴 行号 终端行号 时间戳"
             }
             Logs => "高亮与日志 关键词 颜色 规则 正则 串口自动记录 行时间戳 ssh error warn ipv4",
             Editor => "tab 宽度 空格 制表符 文件类型缩进 行号 换行符 自动换行 crlf",
             Shortcuts => "按键 绑定 搜索命令 键盘 快捷方式 hotkeys ctrl",
-            Shell => "集成 bash ssh ft 启用命令 打开方式 并排 标签 快速原位保存 开发模式 备份",
+            Shell => "集成 bash ssh ft 启用命令 底部 终端 远程文件 快速原位保存 备份 核对目录",
             Index => "代码索引 远端工具 部署 探测 clangd ctags jdtls jdk java forge-remote-agent",
-            Config => "版本 配置目录",
+            Config => "配置目录 toml forgeterm.toml 配置文件",
             Updates => "版本 自动检查更新 发布页 下载 安装 私有发布 github cli forgeterm",
             Contact => {
                 "远程诊断 导出脱敏诊断 日志 diagnostics 问题反馈 邮件反馈 邮箱 地址 github issues"
@@ -161,7 +163,19 @@ mod tests {
     fn search_uses_matching_cards_and_respects_category_qualifiers() {
         assert_eq!(results("字号"), [Card::TerminalType, Card::EditorType]);
         assert_eq!(results("字号 终端"), [Card::TerminalType]);
-        assert_eq!(results("Tab"), [Card::Editor]);
+        assert_eq!(results("Tab"), [Card::Workspace, Card::Editor]);
+        assert_eq!(results("Tab 编辑器"), [Card::Editor]);
+        assert_eq!(results("sidebar"), [Card::Workspace]);
+        assert_eq!(results("toml"), [Card::Config]);
+        assert_eq!(results("forgeterm.toml"), [Card::Config]);
+        assert_eq!(results("关于 配置文件"), [Card::Config]);
+        assert_eq!(results("终端行号"), [Card::Terminal]);
+        assert_eq!(results("行号"), [Card::Terminal, Card::Editor]);
+        assert_eq!(results("时间戳"), [Card::Terminal, Card::Logs]);
+        assert_eq!(results("底部 ssh"), [Card::Shell]);
+        assert_eq!(results("远程文件"), [Card::Shell]);
+        assert!(results("开发模式").is_empty());
+        assert!(results("打开方式").is_empty());
         assert_eq!(results("极光"), [Card::Weather]);
         assert_eq!(results("动态效果 动画"), [Card::Animation]);
         assert_eq!(results("外观 磨砂"), [Card::Scenery]);
@@ -180,6 +194,10 @@ mod tests {
             assert_eq!(results("木琴"), [Card::Cues]);
             assert_eq!(results("minecraft"), [Card::Music]);
             assert_eq!(results("自然声"), [Card::Beds]);
+            assert_eq!(results("volume"), [Card::Master, Card::Beds]);
+            assert_eq!(results("mute"), [Card::Master]);
+            assert_eq!(results("pomodoro"), [Card::Timer]);
+            assert_eq!(results("番茄"), [Card::Timer]);
         }
         assert_eq!(results("现代暗"), [Card::Themes]);
         assert_eq!(results("modern dark"), [Card::Themes]);

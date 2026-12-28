@@ -34,7 +34,10 @@ impl SaveError {
     }
 
     fn errno(kind: Failure, step: &str, err: Errno) -> Self {
-        Self::new(kind, format!("{step}: {err} (errno {})", err.raw_os_error()))
+        Self::new(
+            kind,
+            format!("{step}: {err} (errno {})", err.raw_os_error()),
+        )
     }
 }
 
@@ -50,7 +53,14 @@ fn map_open_errno(step: &str, err: Errno, is_old: bool) -> SaveError {
     SaveError::errno(kind, step, err)
 }
 
-fn open_leaf(dir: &File, name: &str, flags: OFlags, mode: Mode, step: &str, is_old: bool) -> Result<File> {
+fn open_leaf(
+    dir: &File,
+    name: &str,
+    flags: OFlags,
+    mode: Mode,
+    step: &str,
+    is_old: bool,
+) -> Result<File> {
     let open_flags = flags | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
     match fs::openat2(dir, name, open_flags, mode, ResolveFlags::BENEATH) {
         Ok(fd) => Ok(File::from(fd)),
@@ -79,8 +89,15 @@ fn directory(parent: &str) -> Result<File> {
     )
     .map(File::from)
     .map_err(|e| SaveError::errno(Failure::Restricted, "open(cwd)", e))?;
-    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY;
-    match fs::openat2(&root_fd, parent, dir_flags, Mode::empty(), ResolveFlags::BENEATH) {
+    let dir_flags =
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY;
+    match fs::openat2(
+        &root_fd,
+        parent,
+        dir_flags,
+        Mode::empty(),
+        ResolveFlags::BENEATH,
+    ) {
         Ok(fd) => return Ok(File::from(fd)),
         Err(Errno::NOSYS | Errno::PERM | Errno::XDEV) => {}
         Err(e) => return Err(map_open_errno("openat2(dir)", e, false)),
@@ -132,7 +149,10 @@ fn regular(file: &File, step: &str) -> Result<Metadata> {
     if info.mode() & 0o4000 != 0 {
         return Err(SaveError::new(
             Failure::Restricted,
-            format!("{step}: setuid file refused (mode {:o})", info.mode() & 0o7777),
+            format!(
+                "{step}: setuid file refused (mode {:o})",
+                info.mode() & 0o7777
+            ),
         ));
     }
     Ok(info)
@@ -171,7 +191,10 @@ fn sync_dir(dir: &File) -> Result<()> {
     match dir.sync_all() {
         Ok(()) => Ok(()),
         Err(e) if matches!(e.raw_os_error(), Some(22 | 95)) => Ok(()), // EINVAL / EOPNOTSUPP on some FUSE/network dirs
-        Err(e) => Err(SaveError::new(Failure::Unavailable, format!("fsync(dir): {e}"))),
+        Err(e) => Err(SaveError::new(
+            Failure::Unavailable,
+            format!("fsync(dir): {e}"),
+        )),
     }
 }
 
@@ -204,7 +227,14 @@ pub(super) fn replace(request: &Save<'_>) -> Result<()> {
             format!("target is {ftype:?}, not a regular file"),
         ));
     }
-    let old = open_leaf(&dir, original, OFlags::RDONLY, Mode::empty(), "open(target)", true)?;
+    let old = open_leaf(
+        &dir,
+        original,
+        OFlags::RDONLY,
+        Mode::empty(),
+        "open(target)",
+        true,
+    )?;
     lock(&old, "flock(target)")?;
     let attrs = regular(&old, "target")?;
     if initial.st_dev != attrs.dev() || initial.st_ino != attrs.ino() {
@@ -232,7 +262,10 @@ pub(super) fn replace(request: &Save<'_>) -> Result<()> {
             || !named(&dir, original, &attrs)
             || !named(&dir, stage, &new_id)
         {
-            return Err(SaveError::new(Failure::Changed, "directory or target changed"));
+            return Err(SaveError::new(
+                Failure::Changed,
+                "directory or target changed",
+            ));
         }
         compare(&new, request.text, "stage")?;
         compare(&old, request.base, "target")
@@ -264,7 +297,8 @@ pub(super) fn replace(request: &Save<'_>) -> Result<()> {
         // Only discard our uncommitted new inode. A successful commit, even
         // with a lost reply, leaves the original safely backed up.
         if !fallback_used
-            && (!named(&dir, stage, &new_id) || fs::unlinkat(&dir, stage, AtFlags::empty()).is_err())
+            && (!named(&dir, stage, &new_id)
+                || fs::unlinkat(&dir, stage, AtFlags::empty()).is_err())
         {
             return Err(SaveError::new(
                 Failure::Uncertain,
@@ -276,7 +310,10 @@ pub(super) fn replace(request: &Save<'_>) -> Result<()> {
 
     sync_dir(&dir).map_err(|e| SaveError::new(Failure::Uncertain, e.detail))?;
     if !named(&dir, original, &new_id) {
-        return Err(SaveError::new(Failure::Uncertain, "post-commit target mismatch"));
+        return Err(SaveError::new(
+            Failure::Uncertain,
+            "post-commit target mismatch",
+        ));
     }
     Ok(())
 }
@@ -307,14 +344,17 @@ fn replace_via_rename(
                     false,
                 )?;
                 created_backup = true;
-                (&bfile)
-                    .write_all(request.base.as_bytes())
-                    .map_err(|e| SaveError::new(Failure::Unavailable, format!("write(backup): {e}")))?;
+                (&bfile).write_all(request.base.as_bytes()).map_err(|e| {
+                    SaveError::new(Failure::Unavailable, format!("write(backup): {e}"))
+                })?;
                 sync_file(&bfile, "backup")?;
             }
         }
         if !named(dir, original, attrs) {
-            return Err(SaveError::new(Failure::Changed, "target changed before rename"));
+            return Err(SaveError::new(
+                Failure::Changed,
+                "target changed before rename",
+            ));
         }
         compare(old, request.base, "target")?;
         fs::renameat(dir, &tmp_name, dir, original)

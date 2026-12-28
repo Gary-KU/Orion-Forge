@@ -11,6 +11,7 @@ pub(crate) struct RowFoldMeta {
     pub is_last_visual_row: bool,
     pub foldable: bool,
     pub collapsed: bool,
+    pub hidden_lines: usize,
     pub leading_cols: usize,
     pub pill_cells: Option<(usize, usize)>,
 }
@@ -21,6 +22,7 @@ pub(crate) struct CodeFoldOverlay {
     pub tab_width: usize,
     pub scroll_left: usize,
     pub rows: Vec<RowFoldMeta>,
+    pub pair_cells: Vec<(usize, usize, usize)>,
 }
 
 #[derive(Clone, Default)]
@@ -38,8 +40,22 @@ impl EditorFold {
         self.report = FoldReport::default();
         self.path_key.clear();
         self.initialized = false;
-        self.overlay.borrow_mut().rows.clear();
+        let mut overlay = self.overlay.borrow_mut();
+        overlay.rows.clear();
+        overlay.pair_cells.clear();
     }
+}
+
+fn first_non_blank_col(doc: &forge_editor::Document, line: usize) -> usize {
+    let mut col = 0usize;
+    for ch in doc.line_chars(line) {
+        if ch == ' ' || ch == '\t' {
+            col += 1;
+        } else {
+            return col;
+        }
+    }
+    0
 }
 
 impl Editor {
@@ -69,7 +85,8 @@ impl Editor {
         let row = self.doc.cursor().0;
         if self.folding.state.is_hidden(row) {
             let safe = self.folding.state.snap_backward(row);
-            self.doc.set_cursor(safe, 0);
+            let col = first_non_blank_col(&self.doc, safe);
+            self.doc.set_cursor(safe, col);
         }
         if self.folding.state.is_hidden(self.top) {
             self.top = self.folding.state.snap_backward(self.top);
@@ -80,10 +97,7 @@ impl Editor {
 
     pub(crate) fn toggle_fold(&mut self, line: usize) -> bool {
         self.sync_folds();
-        let changed = self
-            .folding
-            .state
-            .toggle(line, &self.folding.report.ranges);
+        let changed = self.folding.state.toggle(line, &self.folding.report.ranges);
         if changed {
             self.snap_cursor_out_of_folds();
         }
@@ -118,7 +132,8 @@ impl Editor {
         };
         let changed = self.folding.state.fold(range);
         if changed && self.folding.state.is_hidden(row) {
-            self.doc.set_cursor(range.start, 0);
+            let col = first_non_blank_col(&self.doc, range.start);
+            self.doc.set_cursor(range.start, col);
         }
         changed
     }
@@ -239,7 +254,10 @@ mod tests {
         assert_eq!(ed.top, 0);
         let (vis_top, vis_total) = ed.top_visual();
         assert_eq!(vis_top, 0);
-        assert!(vis_total <= 40, "expected <= 40 visible lines, got {vis_total}");
+        assert!(
+            vis_total <= 40,
+            "expected <= 40 visible lines, got {vis_total}"
+        );
         // Minimap layout for folded file reports full-height thumb & zero scroll travel.
         let layout = crate::view::minimap::Layout::compute(vis_total, vis_top, 40, 0, 500., None);
         assert_eq!(layout.thumb_h, 500.);
@@ -254,12 +272,15 @@ mod tests {
 
     #[test]
     fn fold_at_cursor_climbs_out_of_already_collapsed_inner_block() {
-        let src = "void outer(void) {\n    if (1) {\n        int x = 1;\n        int y = 2;\n    }\n}\n";
+        let src =
+            "void outer(void) {\n    if (1) {\n        int x = 1;\n        int y = 2;\n    }\n}\n";
         let mut ed = c_editor(src);
         ed.doc.set_cursor(2, 8);
         assert!(ed.fold_at_cursor());
         assert!(ed.folding.state.is_collapsed(1));
         assert!(!ed.folding.state.is_collapsed(0));
+        // Cursor lands on first non-whitespace column of `    if (1) {`.
+        assert_eq!(ed.doc.cursor(), (1, 4));
         // Second Ctrl+Shift+[ on the collapsed inner header climbs to outer block.
         assert!(ed.fold_at_cursor());
         assert!(ed.folding.state.is_collapsed(0));

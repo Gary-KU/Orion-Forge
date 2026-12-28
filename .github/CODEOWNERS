@@ -1,0 +1,213 @@
+# ForgeTerm Code Ownership Map (CODEOWNERS)
+#
+# Ownership is aligned with the 10 UI business domains, the shared `forge-ui`
+# design system crate, and backend/agent crates documented in:
+#   docs/architecture/ui-collaboration.md
+#
+# NOTE: Replace `@forgeterm/*` placeholder teams with your organization's
+# actual GitHub team slugs or member handles before enabling branch protection.
+
+# ==============================================================================
+# Default Repository Fallback (100% Coverage Guard)
+# ==============================================================================
+*                                            @forgeterm/maintainers
+
+# ==============================================================================
+# Core Architecture, Governance & CI
+# ==============================================================================
+/DESIGN.md                                   @forgeterm/ui-design-system
+/docs/architecture/ui-collaboration.md       @forgeterm/ui-design-system @forgeterm/ui-settings
+/docs/guides/                                @forgeterm/maintainers
+/.github/CODEOWNERS                          @forgeterm/maintainers
+/.github/                                    @forgeterm/maintainers
+/Cargo.toml                                  @forgeterm/maintainers
+
+# ==============================================================================
+# Shared Design System Crate (`forge-ui`)
+# ==============================================================================
+/crates/ui/                                  @forgeterm/ui-design-system
+
+# ==============================================================================
+# Backend & Agent Crates
+# ==============================================================================
+/crates/remote-agent/                        @forgeterm/remote-agent
+/crates/remote/                              @forgeterm/remote-agent @forgeterm/ui-hosts
+/crates/terminal/                            @forgeterm/core-terminal
+/crates/editor/                              @forgeterm/core-editor
+/crates/project/                             @forgeterm/ui-explorer
+/crates/tools/                               @forgeterm/remote-agent @forgeterm/ui-settings
+
+# ==============================================================================
+# App Entry, Workspace Core, Updates, Platform Runtime & Smoke Harnesses
+# ==============================================================================
+/crates/app/src/main.rs                      @forgeterm/maintainers
+/crates/app/src/workspace_state.rs           @forgeterm/maintainers
+/crates/app/src/workspace_actions.rs         @forgeterm/maintainers
+/crates/app/src/workspace_files.rs           @forgeterm/maintainers
+/crates/app/src/view.rs                      @forgeterm/ui-design-system @forgeterm/maintainers
+/crates/app/src/startup.rs                   @forgeterm/maintainers
+/crates/app/src/timing.rs                    @forgeterm/maintainers
+/crates/app/src/win_paint.rs                 @forgeterm/maintainers
+/crates/app/src/updates.rs                   @forgeterm/maintainers
+/crates/app/src/updates/                     @forgeterm/maintainers
+/crates/app/src/support.rs                   @forgeterm/maintainers
+/crates/app/src/smoke.rs                     @forgeterm/maintainers
+/crates/app/src/smoke/                       @forgeterm/maintainers
+
+# ==============================================================================
+# Domain 1: Design System, Themes, Icons, Fonts & Motion
+# ==============================================================================
+/crates/app/src/theme.rs                     @forgeterm/ui-design-system
+/crates/app/src/theme/                       @forgeterm/ui-design-system
+/crates/app/src/icons.rs                     @forgeterm/ui-design-system
+/crates/app/src/fonts.rs                     @forgeterm/ui-design-system
+/crates/app/src/fonts/                       @forgeterm/ui-design-system
+/crates/app/src/motion.rs                    @forgeterm/ui-design-system
+/crates/app/src/motion/                      @forgeterm/ui-design-system
+/crates/app/src/study.svg                    @forgeterm/ui-design-system
+/crates/app/src/view/file_icons.rs           @forgeterm/ui-design-system
+
+# ==============================================================================
+# Domain 2: Window Chrome, Tabs, Status Bar, Layout & Activity Rail
+# ==============================================================================
+/crates/app/src/view/caption.rs              @forgeterm/ui-chrome
+/crates/app/src/view/chrome.rs               @forgeterm/ui-chrome
+/crates/app/src/view/chrome/tabs.rs          @forgeterm/ui-chrome
+/crates/app/src/view/chrome/rows.rs          @forgeterm/ui-chrome
+/crates/app/src/view/tab_groups.rs           @forgeterm/ui-chrome
+/crates/app/src/view/tab_groups/             @forgeterm/ui-chrome
+/crates/app/src/view/tab_marks.rs            @forgeterm/ui-chrome
+/crates/app/src/view/labels.rs               @forgeterm/ui-chrome
+/crates/app/src/view/rail.rs                 @forgeterm/ui-chrome
+/crates/app/src/layout.rs                    @forgeterm/ui-chrome
+/crates/app/src/tiles.rs                     @forgeterm/ui-chrome @forgeterm/ui-canvas
+/crates/app/src/restore.rs                   @forgeterm/ui-chrome
+
+# ==============================================================================
+# Domain 3: Workspace Panes, Terminal Grid, Editor Canvas, Logs & Drafts
+# ==============================================================================
+/crates/app/src/view/panes.rs                @forgeterm/ui-canvas
+/crates/app/src/view/pane_titles.rs          @forgeterm/ui-canvas
+/crates/app/src/view/surface.rs              @forgeterm/ui-canvas
+/crates/app/src/view/code.rs                 @forgeterm/ui-canvas
+/crates/app/src/view/grid.rs                 @forgeterm/ui-canvas
+/crates/app/src/view/grid/                   @forgeterm/ui-canvas
+/crates/app/src/view/shapes.rs               @forgeterm/ui-canvas
+/crates/app/src/view/shapes/                 @forgeterm/ui-canvas
+/crates/app/src/view/minimap.rs              @forgeterm/ui-canvas
+/crates/app/src/view/scrollbars.rs           @forgeterm/ui-canvas
+/crates/app/src/view/scrollbars/             @forgeterm/ui-canvas
+/crates/app/src/view/lanes.rs                @forgeterm/ui-canvas
+/crates/app/src/view/composition.rs          @forgeterm/ui-canvas
+/crates/app/src/view/composition/            @forgeterm/ui-canvas
+/crates/app/src/board.rs                     @forgeterm/ui-canvas @forgeterm/core-terminal
+/crates/app/src/board/                       @forgeterm/ui-canvas @forgeterm/core-terminal
+/crates/app/src/completion.rs                @forgeterm/core-terminal
+/crates/app/src/folding_ui.rs                @forgeterm/ui-canvas @forgeterm/core-editor
+/crates/app/src/jump_mark.rs                 @forgeterm/ui-canvas @forgeterm/core-editor
+/crates/app/src/links.rs                     @forgeterm/ui-canvas @forgeterm/core-terminal
+/crates/app/src/log_view.rs                  @forgeterm/ui-canvas @forgeterm/core-editor
+/crates/app/src/syntax.rs                    @forgeterm/ui-canvas @forgeterm/core-editor
+/crates/app/src/wrapped.rs                   @forgeterm/ui-canvas @forgeterm/core-editor
+/crates/app/src/drafts.rs                    @forgeterm/core-editor
+/crates/app/src/drafts/                      @forgeterm/core-editor
+/crates/app/src/reload.rs                    @forgeterm/core-editor
+/crates/app/src/debug.rs                     @forgeterm/core-editor
+
+# ==============================================================================
+# Domain 4: Home, Onboarding, Backdrop, Weather & Audio Ambience
+# ==============================================================================
+/crates/app/src/view/home.rs                 @forgeterm/ui-atmosphere
+/crates/app/src/view/weather_preview.rs      @forgeterm/ui-atmosphere
+/crates/app/src/view/glass.rs                @forgeterm/ui-atmosphere
+/crates/app/src/welcome.rs                   @forgeterm/ui-atmosphere
+/crates/app/src/welcome/                     @forgeterm/ui-atmosphere
+/crates/app/src/weather.rs                   @forgeterm/ui-atmosphere
+/crates/app/src/backdrop.rs                  @forgeterm/ui-atmosphere
+/crates/app/src/backdrop/                    @forgeterm/ui-atmosphere
+/crates/app/src/landscape.rs                 @forgeterm/ui-atmosphere
+/crates/app/src/landscape/                   @forgeterm/ui-atmosphere
+/crates/app/src/ambience.rs                  @forgeterm/ui-atmosphere @forgeterm/ui-settings
+/crates/app/src/ambience/                    @forgeterm/ui-atmosphere @forgeterm/ui-settings
+/crates/app/src/chime.rs                     @forgeterm/ui-atmosphere @forgeterm/ui-settings
+
+# ==============================================================================
+# Domain 5: File Explorer, Project Panel, Recent Files & Remote File Bridge
+# ==============================================================================
+/crates/app/src/view/explorer.rs             @forgeterm/ui-explorer
+/crates/app/src/view/project_panel.rs        @forgeterm/ui-explorer
+/crates/app/src/view/chrome/sidebar.rs       @forgeterm/ui-explorer
+/crates/app/src/view/chrome/search.rs        @forgeterm/ui-explorer
+/crates/app/src/project.rs                   @forgeterm/ui-explorer
+/crates/app/src/project/                     @forgeterm/ui-explorer
+/crates/app/src/project_grants.rs            @forgeterm/ui-explorer @forgeterm/remote-agent
+/crates/app/src/files.rs                     @forgeterm/ui-explorer
+/crates/app/src/recent.rs                    @forgeterm/ui-explorer
+/crates/app/src/bridge.rs                    @forgeterm/ui-explorer @forgeterm/remote-agent
+/crates/app/src/bridge/                      @forgeterm/ui-explorer @forgeterm/remote-agent
+
+# ==============================================================================
+# Domain 6: Hosts Hub, Session Dialog, Devices, Serial Tools & Remote Bootstrap
+# ==============================================================================
+/crates/app/src/hub.rs                       @forgeterm/ui-hosts
+/crates/app/src/hub/                         @forgeterm/ui-hosts
+/crates/app/src/session_dialog/              @forgeterm/ui-hosts
+/crates/app/src/serial_tools.rs              @forgeterm/ui-hosts
+/crates/app/src/serial_tools/                @forgeterm/ui-hosts
+/crates/app/src/serial_log.rs                @forgeterm/ui-hosts @forgeterm/core-terminal
+/crates/app/src/serial_log/                  @forgeterm/ui-hosts @forgeterm/core-terminal
+/crates/app/src/devices.rs                   @forgeterm/ui-hosts
+/crates/app/src/devices/                     @forgeterm/ui-hosts
+/crates/app/src/connect.rs                   @forgeterm/ui-hosts
+/crates/app/src/hosts.rs                     @forgeterm/ui-hosts
+/crates/app/src/profile_tree.rs              @forgeterm/ui-hosts
+/crates/app/src/profile_tree/                @forgeterm/ui-hosts
+/crates/app/src/agent.rs                     @forgeterm/remote-agent
+/crates/app/src/ft_bootstrap.rs              @forgeterm/remote-agent @forgeterm/ui-hosts
+/crates/app/src/ft_hosts.rs                  @forgeterm/remote-agent @forgeterm/ui-hosts
+
+# ==============================================================================
+# Domain 7: Command Palette, Quick Commands, Switcher & Bindings
+# ==============================================================================
+/crates/app/src/commands.rs                  @forgeterm/ui-commands
+/crates/app/src/commands/                    @forgeterm/ui-commands
+/crates/app/src/quick.rs                     @forgeterm/ui-commands
+/crates/app/src/picker.rs                    @forgeterm/ui-commands
+/crates/app/src/view/switcher.rs             @forgeterm/ui-commands
+/crates/app/src/bindings.rs                  @forgeterm/ui-commands
+/crates/app/src/bindings/                    @forgeterm/ui-commands
+
+# ==============================================================================
+# Domain 8: Dialogs, Search Overlays, Focus Routing & Input Pipeline
+# ==============================================================================
+/crates/app/src/view/dialogs.rs              @forgeterm/ui-overlays
+/crates/app/src/view/overlays.rs             @forgeterm/ui-overlays
+/crates/app/src/focus.rs                     @forgeterm/ui-overlays
+/crates/app/src/panel_keys.rs                @forgeterm/ui-overlays
+/crates/app/src/input.rs                     @forgeterm/ui-overlays @forgeterm/ui-commands
+/crates/app/src/input/                       @forgeterm/ui-overlays @forgeterm/ui-commands
+
+# ==============================================================================
+# Domain 9: Git Graph, Patches, Review Panel & Transfers
+# ==============================================================================
+/crates/app/src/view/graph.rs                @forgeterm/ui-review
+/crates/app/src/view/graph/                  @forgeterm/ui-review
+/crates/app/src/view/review_panel.rs         @forgeterm/ui-review
+/crates/app/src/git.rs                       @forgeterm/ui-review
+/crates/app/src/git/                         @forgeterm/ui-review
+/crates/app/src/review.rs                    @forgeterm/ui-review
+/crates/app/src/transfer.rs                  @forgeterm/ui-review
+/crates/app/src/transfer/                    @forgeterm/ui-review
+
+# ==============================================================================
+# Domain 10: Settings Gallery, Hotkeys, Config & Remote Language Intelligence
+# ==============================================================================
+/crates/app/src/view/gallery.rs              @forgeterm/ui-settings
+/crates/app/src/view/gallery/                @forgeterm/ui-settings
+/crates/app/src/view/hotkeys.rs              @forgeterm/ui-settings
+/crates/app/src/appearance.rs                @forgeterm/ui-settings
+/crates/app/src/appearance/                  @forgeterm/ui-settings
+/crates/app/src/config_file.rs               @forgeterm/ui-settings
+/crates/app/src/config_file/                 @forgeterm/ui-settings
+/crates/app/src/language.rs                  @forgeterm/remote-agent @forgeterm/core-editor
+/crates/app/src/language/                    @forgeterm/remote-agent @forgeterm/core-editor

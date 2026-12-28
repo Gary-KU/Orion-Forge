@@ -178,6 +178,28 @@ pub(super) enum Intent {
     Inspect,
 }
 
+fn short_path_name(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    let mut parts = trimmed
+        .rsplit(['/', '\\'])
+        .filter(|s| !s.is_empty() && *s != ".");
+    let Some(file) = parts.next() else {
+        return path.to_owned();
+    };
+    if let Some(parent) = parts.next() {
+        let two = format!("{parent}/{file}");
+        if two.chars().count() <= 40 {
+            return two;
+        }
+    }
+    file.to_owned()
+}
+
+fn save_aborted_status(path: &str, reason: &str) -> String {
+    let short_name = short_path_name(path);
+    format!("保存未写入（草稿已保留）· {short_name} · {reason}")
+}
+
 pub(super) struct FastSave {
     pub(super) review: Box<Review>,
 }
@@ -185,7 +207,7 @@ pub(super) struct FastSave {
 impl FastSave {
     pub(super) fn failed(self, s: &mut Workspace, error: &str) {
         // A subsequent explicit save always captures a fresh owner and rechecks the base.
-        s.status = format!("未能保存 {} · {error} · 草稿已保留", self.review.file.path);
+        s.status = save_aborted_status(&self.review.file.path, error);
     }
 }
 
@@ -202,14 +224,15 @@ impl Workspace {
             .project_for(file)
             .filter(|_| file.path.starts_with('/'));
         if file.path.starts_with('/') && project.is_none() {
-            self.status = "此文件的项目授权已失效，请在原终端重新打开项目。草稿仍保留".into();
+            self.status = save_aborted_status(&file.path, "项目授权已失效，请在原终端重新打开项目");
             return;
         }
         let permit = match intent {
             Intent::Inspect => None,
             Intent::Save => {
                 let Some(permit) = Permit::capture(self) else {
-                    self.status = "未保存 · 需原 SSH 会话并开启快速原位保存 · 草稿已保留".into();
+                    self.status =
+                        save_aborted_status(&file.path, "需原 SSH 会话并开启快速原位保存");
                     return;
                 };
                 Some(permit)
@@ -219,7 +242,7 @@ impl Workspace {
         let edited: Arc<str> = match e.doc.export_text() {
             Err(error) => {
                 if intent == Intent::Save {
-                    self.status = format!("未保存 · {error} · 草稿已保留");
+                    self.status = save_aborted_status(&file.path, &error);
                 } else {
                     let review = Review::draft(file.clone(), original.clone(), None, revision);
                     self.present_review(Box::new(review), error);
@@ -274,7 +297,7 @@ impl Workspace {
                         } else {
                             "SSH 会话已变化或有其他传输正在进行。"
                         };
-                        s.status = format!("未保存 · {reason} · 草稿已保留");
+                        s.status = save_aborted_status(&review.file.path, reason);
                     }
                 }
                 cx.notify();
@@ -527,5 +550,29 @@ mod tests {
         file.path = "./project/.env".into();
         let review = Review::draft(file, "a".into(), Some("b".into()), 1);
         assert!(!review.replaceable());
+    }
+
+    #[test]
+    fn short_path_name_keeps_tail_segments_and_falls_back_to_basename() {
+        assert_eq!(short_path_name("main.c"), "main.c");
+        assert_eq!(short_path_name("./project/main.c"), "project/main.c");
+        assert_eq!(
+            short_path_name("/home/dev/alps/kernel-5.10/drivers/gpu/drm/msm_drv.c"),
+            "drm/msm_drv.c"
+        );
+        assert_eq!(
+            short_path_name(
+                "/a/very_long_directory_segment_name_here/very_long_source_filename_here.c"
+            ),
+            "very_long_source_filename_here.c"
+        );
+        let msg = save_aborted_status(
+            "/home/dev/alps/kernel-5.10/drivers/gpu/drm/msm_drv.c",
+            "远端原文已变化",
+        );
+        assert_eq!(
+            msg,
+            "保存未写入（草稿已保留）· drm/msm_drv.c · 远端原文已变化"
+        );
     }
 }

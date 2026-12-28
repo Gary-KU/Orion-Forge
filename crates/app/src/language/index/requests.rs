@@ -40,11 +40,18 @@ impl Workspace {
             }
             Ok(prompt) => self.prompt = Some(prompt),
             Err(error) => {
-                self.index_status(error.into(), true);
                 if matches!(op, Op::Definition) {
                     let sym = self.current_symbol();
+                    let status = if self.appearance_open() {
+                        error.into()
+                    } else {
+                        compact_definition_status(error, sym.as_deref())
+                    };
+                    self.index_status(status, true);
                     self.set_jump_hint(error, sym, true);
                     self.probe_aosp_root_for_hint(cx);
+                } else {
+                    self.index_status(error.into(), true);
                 }
             }
         }
@@ -255,5 +262,40 @@ impl Workspace {
         } else {
             self.read_remote(file, location, cx);
         }
+    }
+}
+
+fn compact_definition_status(error: &str, symbol: Option<&str>) -> String {
+    if error.contains("Ctrl+Shift+E") {
+        "F12 未就绪（未绑定项目）· 见建议浮窗".to_owned()
+    } else if error.contains("SSH 会话已结束") {
+        "F12 未就绪（SSH 已断开）· 见建议浮窗".to_owned()
+    } else if error.contains("请先等待当前远端操作结束") {
+        "F12 未就绪（远端操作中）· 见建议浮窗".to_owned()
+    } else if error.contains("请将光标放在符号名称上") {
+        "F12 未找到符号 · 见建议浮窗".to_owned()
+    } else {
+        match symbol {
+            Some(sym) => format!("F12 未就绪「{}」· 见建议浮窗", middle_ellipsis(sym, 18)),
+            None => "F12 未就绪 · 见建议浮窗".to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compact_definition_status;
+
+    #[test]
+    fn definition_precheck_status_stays_short_and_points_to_banner() {
+        let project = compact_definition_status(
+            "请在关联的 SSH 终端按 Ctrl+Shift+E 确认具体项目目录，再查询代码",
+            Some("drm_dev_alloc"),
+        );
+        assert!(project.contains("未就绪") && project.contains("见建议浮窗"));
+        assert!(project.chars().count() <= 24);
+
+        let missing_sym = compact_definition_status("请将光标放在符号名称上", None);
+        assert!(missing_sym.contains("未找到") && missing_sym.contains("见建议浮窗"));
     }
 }

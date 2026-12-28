@@ -19,7 +19,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_between()
-                .px(px(20.))
+                .px(px(16.))
                 .pt(px(17.))
                 .pb(px(7.))
                 .text_size(px(12.))
@@ -61,7 +61,7 @@ impl Workspace {
                     .relative()
                     .h(px(SESSION_ROW))
                     .mx(px(8.))
-                    .px(px(11.))
+                    .px(px(8.))
                     .gap(px(8.))
                     .items_center()
                     .cursor_pointer()
@@ -70,7 +70,7 @@ impl Workspace {
                     .when(active, |d| d.bg(rgba(p.soft)))
                     .when(self.prefs.hide_numbers, |d| {
                         if let Content::Code(_) = &t.content
-                            && let Some(badge) = file_icons::badge_for_name(&t.name)
+                            && let Some(badge) = file_icons::badge_for_palette(&t.name, p)
                         {
                             d.child(file_icons::render_badge(badge, 18.))
                         } else {
@@ -83,7 +83,7 @@ impl Workspace {
                     })
                     .when(!self.prefs.hide_numbers, |d| {
                         if let Content::Code(_) = &t.content
-                            && let Some(badge) = file_icons::badge_for_name(&t.name)
+                            && let Some(badge) = file_icons::badge_for_palette(&t.name, p)
                         {
                             d.child(
                                 div()
@@ -317,7 +317,7 @@ impl Workspace {
                     .flex_none()
                     .items_center()
                     .justify_between()
-                    .px_4()
+                    .px(px(16.))
                     .h(px(34.))
                     .text_size(px(12.))
                     .text_color(rgb(p.secondary))
@@ -357,13 +357,15 @@ impl Workspace {
             .id("tree-switch")
             .flex()
             .flex_none()
-            .mx_3()
-            .px_2()
+            .mx(px(8.))
+            .px(px(8.))
             .h(px(36.))
             .gap_2()
             .items_center()
+            .rounded(px(R_SM))
             .cursor_pointer()
             .hover(move |d| d.bg(rgb(p.hover)))
+            .active(move |d| d.bg(rgb(p.active)))
             .child(icon("panel", crate::icons::IconSize::Control, p.secondary))
             .child(title)
             .map(|button| {

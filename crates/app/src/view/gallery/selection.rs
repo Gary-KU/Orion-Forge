@@ -20,6 +20,9 @@ impl Workspace {
             .pb(px(12.));
         for (i, color) in Palette::SELECTION_PALETTE.into_iter().enumerate() {
             let active = selected == Some(color);
+            let managed = self
+                .config_file
+                .manages(Choice::SelectionSet(part, Some(color)));
             list = list.child(
                 div()
                     .id(("selection-swatch", i))
@@ -31,8 +34,10 @@ impl Workspace {
                     .rounded(px(R_SM))
                     .border_1()
                     .border_color(if active { rgb(p.accent) } else { rgba(0) })
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(rgb(p.hover)))
+                    .when(managed, |d| d.cursor_not_allowed().opacity(0.62))
+                    .when(!managed, |d| {
+                        d.cursor_pointer().hover(move |d| d.bg(rgb(p.hover)))
+                    })
                     .child(
                         div()
                             .size(px(22.))
@@ -59,6 +64,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         let p = self.theme.palette();
         let active = self.appearance.color_editor == Some(part);
+        let managed = self.config_file.manages(Choice::SelectionEdit(part));
         let id: usize = if part == SelectionPart::Background {
             2010
         } else {
@@ -73,18 +79,17 @@ impl Workspace {
             .h(px(32.))
             .px(px(8.))
             .rounded(px(R_SM))
-            .cursor_pointer()
-            .when(self.config_file.manages(Choice::SelectionEdit(part)), |d| {
-                d.cursor_not_allowed()
+            .when(managed, |d| d.cursor_not_allowed().opacity(0.62))
+            .when(!managed, |d| {
+                d.cursor_pointer().hover(move |d| d.bg(rgb(p.hover)))
             })
             .text_size(px(12.))
             .text_color(rgb(p.primary))
             .when(active, |d| d.bg(rgba(p.soft)))
-            .hover(move |d| d.bg(rgb(p.hover)))
             .child(
                 div()
                     .size(px(14.))
-                    .rounded(px(4.))
+                    .rounded(px(forge_ui::R_XS))
                     .border_1()
                     .border_color(rgba(p.edge))
                     .bg(rgb(swatch)),
@@ -93,6 +98,7 @@ impl Workspace {
                 "{title} {}",
                 value.map_or_else(|| "跟随主题".into(), |c| format!("#{c:06X}"))
             ))
+            .when(managed, |d| d.child(managed_badge(p)))
             .setting_click(self, cx, move |s, cx| {
                 s.style_choice(Choice::SelectionEdit(part), cx);
             })
@@ -116,7 +122,7 @@ impl Workspace {
                     div()
                         .bg(rgb(bg))
                         .text_color(rgb(fg))
-                        .rounded(px(2.))
+                        .rounded(px(forge_ui::R_XS))
                         .px_1()
                         .child("选中的终端文本与代码  123 ABC"),
                 ),

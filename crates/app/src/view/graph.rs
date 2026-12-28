@@ -78,22 +78,87 @@ fn status_color(kind: char, p: Palette) -> u32 {
     }
 }
 
+fn split_leaf(path: &str) -> (&str, Option<&str>) {
+    match path.rsplit_once('/') {
+        Some((dir, file)) if !file.is_empty() => (file, (!dir.is_empty()).then_some(dir)),
+        _ => (path, None),
+    }
+}
+
+fn format_change_path(
+    path: &str,
+    old_path: Option<&str>,
+    dir_chars: usize,
+) -> (String, Option<String>, String) {
+    let dir_budget = dir_chars.max(12);
+    match old_path {
+        Some(old) => {
+            let (new_file, new_dir) = split_leaf(path);
+            let (old_file, old_dir) = split_leaf(old);
+            let full = format!("{old} → {path}");
+            if old_file == new_file {
+                let half = (dir_budget.saturating_sub(3) / 2).max(10);
+                let dir = format!(
+                    "{} → {}",
+                    middle_ellipsis(old_dir.unwrap_or("."), half),
+                    middle_ellipsis(new_dir.unwrap_or("."), half)
+                );
+                (new_file.to_owned(), Some(dir), full)
+            } else {
+                (
+                    format!("{old_file} → {new_file}"),
+                    new_dir.map(|d| middle_ellipsis(d, dir_budget)),
+                    full,
+                )
+            }
+        }
+        None => {
+            let (file, dir) = split_leaf(path);
+            (
+                file.to_owned(),
+                dir.map(|d| middle_ellipsis(d, dir_budget)),
+                path.to_owned(),
+            )
+        }
+    }
+}
+
 fn change(
     row: &Change,
     i: usize,
     sha: Option<&str>,
     repo: &Rc<Repo>,
+    dir_chars: usize,
     p: Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let tag = row.status;
     let path = row.path.clone();
-    let title = match &row.old_path {
-        Some(old) => format!("{old} → {path}"),
-        None => path.clone(),
-    };
+    let (file_name, dir_hint, full_tip) =
+        format_change_path(&path, row.old_path.as_deref(), dir_chars);
     let repo = repo.clone();
     let action = Op::Patch(sha.map(str::to_owned), path);
+    let name_col = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .overflow_hidden()
+        .child(
+            label(file_name, p.primary)
+                .text_size(px(12.))
+                .line_height(px(15.))
+                .font_weight(FontWeight::MEDIUM),
+        )
+        .when_some(dir_hint, |d, dir| {
+            d.child(
+                label(dir, p.secondary)
+                    .font_family(fonts::mono())
+                    .text_size(px(forge_ui::TEXT_CAPTION))
+                    .line_height(px(13.)),
+            )
+        });
     div()
         .id((
             if sha.is_some() {
@@ -103,10 +168,11 @@ fn change(
             },
             i,
         ))
+        .relative()
         .flex()
         .flex_none()
         .items_center()
-        .gap_2()
+        .gap(px(6.))
         .h(px(34.))
         .w_full()
         .px(px(7.))
@@ -119,12 +185,29 @@ fn change(
                 .flex_none()
                 .font_weight(FontWeight::SEMIBOLD),
         )
-        .child(label(title, p.primary).flex_1().text_size(px(12.)))
+        .child(name_col)
         .when_some(row.added, |d, n| {
-            d.child(label(format!("+{n}"), p.ok).flex_none())
+            d.child(
+                label(format!("+{n}"), p.ok)
+                    .flex_none()
+                    .font_family(fonts::mono())
+                    .text_size(px(11.)),
+            )
         })
         .when_some(row.deleted, |d, n| {
-            d.child(label(format!("−{n}"), p.error).flex_none())
+            d.child(
+                label(format!("−{n}"), p.error)
+                    .flex_none()
+                    .font_family(fonts::mono())
+                    .text_size(px(11.)),
+            )
+        })
+        .tooltip(move |_, cx| {
+            cx.new(|_| explorer::Tip {
+                text: full_tip.clone(),
+                palette: p,
+            })
+            .into()
         })
         .on_click(cx.listener(move |s, _, w, cx| {
             w.focus(&s.focus);
@@ -154,6 +237,7 @@ impl Workspace {
                         .bg(rgb(p.active))
                         .rounded(px(R_MD))
                         .cursor_pointer()
+                        .hover(move |d| d.bg(rgb(p.hover)))
                         .child("读取当前项目")
                         .map(|button| {
                             self.panel_button(button, false, cx, |s, _, _, cx| {
@@ -194,6 +278,7 @@ impl Workspace {
         list = list
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .h(px(36.))
@@ -221,7 +306,12 @@ impl Workspace {
                         cx,
                     )),
             )
-            .child(label(repo.caption(), p.secondary).text_size(px(11.)).px_1())
+            .child(
+                label(repo.caption(), p.secondary)
+                    .flex_none()
+                    .text_size(px(11.))
+                    .px_1(),
+            )
             .child(
                 side_control("git-card", "打开 Git Graph", p, repo, Op::Open, cx)
                     .my_2()
@@ -242,18 +332,21 @@ impl Workspace {
                     .bg(rgb(p.active))
             });
         } else if repo.remote() {
-            list = list.child(side_control(
-                "git-untracked",
-                if m.tracked_only {
-                    "已跟踪文件 · 加载未跟踪"
-                } else {
-                    "含未跟踪 · 仅看已跟踪"
-                },
-                p,
-                repo,
-                Op::IncludeUntracked,
-                cx,
-            ));
+            list = list.child(
+                side_control(
+                    "git-untracked",
+                    if m.tracked_only {
+                        "已跟踪文件 · 加载未跟踪"
+                    } else {
+                        "含未跟踪 · 仅看已跟踪"
+                    },
+                    p,
+                    repo,
+                    Op::IncludeUntracked,
+                    cx,
+                )
+                .flex_none(),
+            );
         }
         if let Some(e) = &m.status_error {
             return list.child(div().text_color(rgb(p.warn)).p_2().child(e.clone()));
@@ -261,6 +354,7 @@ impl Workspace {
         if let Some(status) = &m.status {
             list = list.child(
                 label(format!("可见更改    {}", status.files.len()), p.secondary)
+                    .flex_none()
                     .px_1()
                     .py_1()
                     .text_size(px(12.)),
@@ -274,8 +368,10 @@ impl Workspace {
                 );
             }
             // Avoid constructing thousands of elements for a large Android tree.
+            // Fill the sidebar viewport so only the virtualized list scrolls (no nested dual scroll).
             let repo = repo.clone();
-            let visible = status.files.len().min(12);
+            let dir_chars = (((self.rail_width() - ICONS - 72.).max(96.)) / 6.5) as usize;
+            let dir_chars = dir_chars.clamp(16, 40);
             let target = repo.clone();
             self.panel_list(status.files.len(), move |s, i, _, cx| {
                 let path = target
@@ -289,7 +385,7 @@ impl Workspace {
                     s.git_op(&target, Op::Patch(None, path), cx);
                 }
             });
-            list = list.child(
+            list = list.h_full().min_h_0().overflow_hidden().child(
                 uniform_list(
                     "git-worktree-list",
                     status.files.len(),
@@ -298,7 +394,15 @@ impl Workspace {
                         range
                             .filter_map(|i| {
                                 Some(s.panel_row(
-                                    change(m.status.as_ref()?.files.get(i)?, i, None, &repo, p, cx),
+                                    change(
+                                        m.status.as_ref()?.files.get(i)?,
+                                        i,
+                                        None,
+                                        &repo,
+                                        dir_chars,
+                                        p,
+                                        cx,
+                                    ),
                                     i,
                                     cx,
                                 ))
@@ -308,8 +412,8 @@ impl Workspace {
                 )
                 .w_full()
                 .track_scroll(self.panels.keyboard.git.clone())
-                .h(px(visible as f32 * 34.))
-                .flex_none(),
+                .flex_1()
+                .min_h_0(),
             );
         }
         list
@@ -339,7 +443,14 @@ impl Workspace {
                     .flex()
                     .h(px(36.))
                     .items_center()
-                    .child(lanes::graph_row(row, m.layout.columns(), false, false, p))
+                    .child(lanes::graph_row(
+                        row,
+                        m.layout.columns(),
+                        false,
+                        false,
+                        None,
+                        p,
+                    ))
                     .child(label(c.subject.clone(), p.secondary)),
             );
         }
@@ -429,7 +540,9 @@ impl Workspace {
             .child(
                 control(
                     "git-path",
-                    m.path.clone().unwrap_or_else(|| "路径".into()),
+                    m.path
+                        .as_deref()
+                        .map_or_else(|| "路径".into(), |path| middle_ellipsis(path, 24)),
                     p,
                     g,
                     Op::Filter(true),
@@ -441,7 +554,16 @@ impl Workspace {
                     p.active
                 } else {
                     p.surface
-                })),
+                }))
+                .when_some(m.path.clone(), |d, full| {
+                    d.tooltip(move |_, cx| {
+                        cx.new(|_| explorer::Tip {
+                            text: full.clone(),
+                            palette: p,
+                        })
+                        .into()
+                    })
+                }),
             );
         if m.path.is_some() {
             bar = bar.child(control("git-clear", "×", p, g, Op::Path(None), cx).flex_none());
@@ -498,5 +620,36 @@ impl Workspace {
             panel = panel.child(self.git_detail(g, detail, w, (h * 0.34).clamp(84., 320.), cx));
         }
         panel
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_change_path;
+
+    #[test]
+    fn change_paths_highlight_filename_and_elide_deep_directories() {
+        let (name, dir, tip) = format_change_path("Makefile", None, 24);
+        assert_eq!(name, "Makefile");
+        assert_eq!(dir, None);
+        assert_eq!(tip, "Makefile");
+
+        let deep = "drivers/gpu/drm/mediatek/hdmi/mtk_hdmi_phy.c";
+        let (name, dir, tip) = format_change_path(deep, None, 20);
+        assert_eq!(name, "mtk_hdmi_phy.c");
+        assert_eq!(tip, deep);
+        let dir = dir.expect("deep path should show directory hint");
+        assert!(dir.contains('…'));
+        assert!(dir.starts_with("drivers/"));
+        assert!(dir.ends_with("hdmi"));
+
+        let (name, dir, tip) = format_change_path(
+            "drivers/gpu/drm/new_phy.c",
+            Some("drivers/gpu/drm/old_phy.c"),
+            24,
+        );
+        assert_eq!(name, "old_phy.c → new_phy.c");
+        assert_eq!(dir.as_deref(), Some("drivers/gpu/drm"));
+        assert_eq!(tip, "drivers/gpu/drm/old_phy.c → drivers/gpu/drm/new_phy.c");
     }
 }

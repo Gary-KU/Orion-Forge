@@ -1,6 +1,46 @@
 //! Shared picker and single-field prompts. Protocol-specific forms live in session_dialog.
 use super::*;
 
+fn paste_preview(text: &str) -> String {
+    const MAX_LINES: usize = 40;
+    let cleaned = text.replace("\r\n", "\n").replace('\r', "\n");
+    if cleaned.split('\n').nth(8).is_none() {
+        return board::preview(text);
+    }
+    let notice = if text.chars().any(forge_terminal::forbidden_paste_char) {
+        "已阻止不安全控制符"
+    } else {
+        "请核对发送内容"
+    };
+    let mut lines = cleaned.split('\n');
+    let mut snippet = Vec::new();
+    for (i, line) in lines.by_ref().take(MAX_LINES).enumerate() {
+        let mut chars = line.chars();
+        let part: String = chars
+            .by_ref()
+            .take(120)
+            .flat_map(char::escape_debug)
+            .collect();
+        snippet.push(format!(
+            "{:02}   {}{}",
+            i + 1,
+            part,
+            if chars.next().is_some() { "…" } else { "" }
+        ));
+    }
+    let more = lines.count();
+    let count = snippet.len() + more;
+    if more > 0 {
+        snippet.push(format!("… 还有 {more} 行"));
+    }
+    format!(
+        "{} 字节 · {} 行 · {notice}\n{}",
+        text.len(),
+        count,
+        snippet.join("\n")
+    )
+}
+
 impl Workspace {
     pub(super) fn picker_view(
         &self,
@@ -16,12 +56,23 @@ impl Workspace {
             picker::Choices::Trust(_) | picker::Choices::Launch(_)
         );
         let mut menu = div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .max_h(relative(1.))
             .bg(rgb(skin.elevated))
             .p_2()
             .shadow_md()
             .rounded(px(R_XL))
             .border_1()
             .border_color(rgba(skin.edge));
+        let mut body = div()
+            .id("picker-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col();
         let details = match &p.items {
             picker::Choices::Trust(prompt) => {
                 Some((["服务", "目录"].as_slice(), prompt.paths().to_vec()))
@@ -35,6 +86,7 @@ impl Workspace {
         if let Some((labels, paths)) = details {
             menu = menu.child(
                 div()
+                    .flex_none()
                     .px_2()
                     .py_1()
                     .whitespace_normal()
@@ -43,9 +95,10 @@ impl Workspace {
                     .child(p.title()),
             );
             for (i, path) in paths.into_iter().enumerate() {
-                menu = menu.child(
+                body = body.child(
                     div()
                         .flex()
+                        .flex_none()
                         .items_start()
                         .gap_2()
                         .rounded(px(R_SM))
@@ -76,6 +129,7 @@ impl Workspace {
             menu = menu.child(
                 div()
                     .flex()
+                    .flex_none()
                     .px_2()
                     .items_center()
                     .h(px(32.))
@@ -102,6 +156,7 @@ impl Workspace {
         if files {
             let mut tools = div()
                 .flex()
+                .flex_none()
                 .flex_wrap()
                 .px_2()
                 .items_center()
@@ -133,9 +188,10 @@ impl Workspace {
         for i in base..(base + 6).min(total) {
             let editable = matches!(&p.items,picker::Choices::Files{entries,..} if i>0 && !entries[i-1].is_dir);
             let (name, detail) = p.label(i);
-            menu = menu.child(
+            body = body.child(
                 div()
                     .id(("choice", i))
+                    .flex_none()
                     .h(px(32.))
                     .px_2()
                     .flex()
@@ -153,8 +209,10 @@ impl Workspace {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
+                            .when(!trust, |d| d.text_ellipsis())
                             .when(trust, |d| {
                                 d.whitespace_normal()
                                     .text_size(px(12.))
@@ -193,8 +251,9 @@ impl Workspace {
                     })),
             );
         }
-        menu.child(
+        menu.child(body).child(
             div()
+                .flex_none()
                 .pt_1()
                 .px_2()
                 .text_color(rgb(skin.secondary))
@@ -216,6 +275,7 @@ impl Workspace {
             .justify_center()
             .items_start()
             .pt(px((top - self.paint.motion.overlay_y().round()).max(0.)))
+            .pb(px(12.))
             .occlude()
             .bg(rgba((self.theme.palette().canvas << 8) | 0x62))
             .child(panel.w(px(overlay_width(room))))
@@ -338,6 +398,24 @@ impl Workspace {
             }
             Mode::DropUpload(_) => ("upload", "确认 SFTP 上传", "远程路径，含文件名", "确认上传"),
             Mode::Mkdir(_) => ("folder", "新建远程目录", "仅输入一级目录名", "新建"),
+            Mode::NewRemoteEntry { is_dir: true, .. } => {
+                ("folder-plus", "新建远程文件夹", "输入文件夹名称", "创建")
+            }
+            Mode::NewRemoteEntry { is_dir: false, .. } => (
+                "file-plus",
+                "新建远程文件",
+                "输入文件名，例如 helper.cpp",
+                "创建",
+            ),
+            Mode::NewLocalEntry { is_dir: true, .. } => {
+                ("folder-plus", "新建文件夹", "输入文件夹名称", "创建")
+            }
+            Mode::NewLocalEntry { is_dir: false, .. } => (
+                "file-plus",
+                "新建文件",
+                "输入文件名，例如 helper.cpp",
+                "创建",
+            ),
             Mode::AgentSearch(_) => ("search", "远程搜索", "输入搜索内容", "搜索"),
             Mode::AddSftp => (
                 "star",
@@ -351,7 +429,7 @@ impl Workspace {
                 "名称、分组、主机或协议",
                 "保留筛选",
             ),
-            Mode::DeleteProfile => ("trash", "移除本地收藏？", "", "移除"),
+            Mode::DeleteProfile => ("trash", "移除本地收藏？", "", "确认移除"),
             Mode::ConfirmFollow => ("link", "跟随 SSH 目录变化？", "", "启用跟随"),
             Mode::RemoteDirectory { .. } => (
                 "folder",
@@ -375,10 +453,25 @@ impl Workspace {
                 ("terminal", "换行可能立即执行命令", "", "按原文发送")
             }
             Mode::Paste(_) => ("terminal", "确认粘贴到当前终端？", "", "括号粘贴"),
-            Mode::Discard(_) => ("file", "是否放弃未保存的修改？", "", "放弃修改"),
+            Mode::Discard(_) => ("file", "放弃未保存修改并关闭？", "", "放弃并关闭"),
             Mode::ReloadLocal(_) => ("file", "从磁盘重新加载？", "", "放弃修改并重载"),
         };
+        let discard_name = if let Mode::Discard(id) = &p.mode {
+            self.tabs.iter().find_map(|tab| {
+                matches!(&tab.content, Content::Code(editor)
+                    if id.ptr_eq(&std::rc::Rc::downgrade(&editor.read_id)))
+                .then_some(tab.name.as_str())
+            })
+        } else {
+            None
+        };
+        let unsafe_paste = matches!(p.mode, Mode::Paste(_))
+            && p.value.chars().any(forge_terminal::forbidden_paste_char);
         let note = match &p.mode {
+            Mode::Discard(_) => {
+                Some("此操作将永久丢弃未保存修改并关闭文件，请按 Ctrl+Enter 或点击确认")
+            }
+            Mode::DeleteProfile => Some("移除后需重新添加该收藏，请按 Ctrl+Enter 或点击确认"),
             Mode::ReloadLocal(_) => Some("将丢弃未保存的修改和撤销记录"),
             Mode::DropUpload(offer) => Some(offer.note()),
             Mode::GitLink(_) => {
@@ -389,6 +482,9 @@ impl Workspace {
             }
             Mode::ConfirmFtProject(_) => Some("仅读取此主机上的指定项目目录"),
             Mode::EnableFt(_) => Some("仅本次会话生效，不改启动文件"),
+            Mode::Paste(_) if unsafe_paste => {
+                Some("检测到隐藏或危险控制符，已禁止发送，请按 Esc 取消")
+            }
             Mode::Paste(_) if p.raw_paste() => Some("未启用括号粘贴，原文可能逐行执行"),
             Mode::Paste(_) => Some("换行转为 LF，程序仍可能执行命令"),
             Mode::Replace(_) => Some("仅限可信私有项目，复核后原子替换"),
@@ -406,9 +502,16 @@ impl Workspace {
             Mode::AddSftp => Some("分组最多三级，用 / 分隔"),
             Mode::FilterProfiles => Some("空格分隔条件 · Ctrl+U 清空"),
             Mode::Hex { .. } => Some("发送原始字节，不转换换行"),
+            Mode::NewRemoteEntry { is_dir: true, .. }
+            | Mode::NewLocalEntry { is_dir: true, .. } => Some("仅支持单层名称，不含斜杠"),
+            Mode::NewRemoteEntry { is_dir: false, .. }
+            | Mode::NewLocalEntry { is_dir: false, .. } => {
+                Some("不覆盖已有文件，创建后自动打开编辑")
+            }
             _ => None,
         };
         let target = match &p.mode {
+            Mode::Discard(_) => discard_name.map(|name| format!("文件   {name}")),
             Mode::Hex { .. } => self
                 .tabs
                 .get(self.active)
@@ -432,21 +535,56 @@ impl Workspace {
                 }
                 _ => None,
             },
+            Mode::NewRemoteEntry { host, dir, .. } => {
+                let dir_label = if dir.is_empty() { "." } else { dir.as_str() };
+                Some(format!("目标   {host}:{dir_label}"))
+            }
+            Mode::NewLocalEntry { dir, .. } => {
+                let rel = dir.strip_prefix(&self.cwd).unwrap_or(dir.as_path());
+                let label = if rel.as_os_str().is_empty() || rel == std::path::Path::new(".") {
+                    let root = self
+                        .cwd
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if root.is_empty() {
+                        ".".to_owned()
+                    } else {
+                        root
+                    }
+                } else {
+                    rel.display().to_string()
+                };
+                Some(format!("目标   {label}"))
+            }
             _ => None,
         };
         let input = if p.editable() {
             self.prompt_input(p, hint, cx)
         } else {
+            let is_paste = matches!(p.mode, Mode::Paste(_));
             let value = match &p.mode {
-                Mode::Paste(_) => board::preview(&p.value),
-                Mode::Discard(_) => "确认后将关闭文件".to_owned(),
+                Mode::Paste(_) => paste_preview(&p.value),
+                Mode::Discard(_) => match discard_name {
+                    Some(name) => format!("将放弃「{name}」中未保存的修改并关闭文件。"),
+                    None => "确认后将放弃未保存修改并关闭文件。".to_owned(),
+                },
                 _ => p.value.clone(),
             };
             div().bg(rgb(skin.canvas)).rounded(px(R_SM)).p_3().child(
                 div()
                     .id("prompt-summary")
-                    .max_h(px(if p.tool_confirmation() { 180. } else { 88. }))
+                    .max_h(px(if p.tool_confirmation() || is_paste {
+                        180.
+                    } else {
+                        88.
+                    }))
                     .overflow_y_scroll()
+                    .when(is_paste, |d| {
+                        d.font_family(fonts::mono())
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                    })
                     .child(div().w_full().whitespace_normal().child(value)),
             )
         };
@@ -455,12 +593,14 @@ impl Workspace {
         let approval = p.approval();
         let reload = matches!(p.mode, Mode::ReloadLocal(_));
         let paste = matches!(p.mode, Mode::Paste(_));
+        let destructive = matches!(p.mode, Mode::Discard(_) | Mode::DeleteProfile);
         let raw_paste = p.raw_paste();
         let shortcut = if tool_confirmation {
             "点击"
         } else if mount_consent {
             "Ctrl+Shift+Enter"
         } else if raw_paste
+            || destructive
             || matches!(
                 p.mode,
                 Mode::DropUpload(_) | Mode::ConfirmFtProject(_) | Mode::ReloadLocal(_)
@@ -512,27 +652,47 @@ impl Workspace {
                     .items_center()
                     .h(px(32.))
                     .px(px(12.))
-                    .gap(px(6.))
-                    .cursor_pointer()
+                    .gap(px(9.))
                     .rounded(px(R_SM))
                     .border_1()
                     .border_color(rgba(skin.edge))
-                    .text_color(rgb(skin.primary))
-                    .hover(move |s| s.bg(rgb(skin.hover)))
-                    .active(move |s| s.bg(rgb(skin.active)))
+                    .when(unsafe_paste, |d| {
+                        d.opacity(0.42).text_color(rgb(skin.muted))
+                    })
+                    .when(!unsafe_paste, |d| {
+                        d.cursor_pointer()
+                            .text_color(rgb(skin.primary))
+                            .hover(move |s| s.bg(rgb(skin.hover)))
+                            .active(move |s| s.bg(rgb(skin.active)))
+                            .on_click(cx.listener(|s, click: &gpui::ClickEvent, w, cx| {
+                                if click.click_count() != 1 {
+                                    return;
+                                }
+                                w.focus(&s.focus);
+                                if s.prompt.as_ref().is_some_and(|prompt| {
+                                    prompt
+                                        .value
+                                        .chars()
+                                        .any(forge_terminal::forbidden_paste_char)
+                                }) {
+                                    return;
+                                }
+                                if let Some(prompt) = s.prompt.take()
+                                    && let Mode::Paste(p) = prompt.mode
+                                {
+                                    s.confirm_paste_lines(p, &prompt.value, cx);
+                                }
+                                cx.notify();
+                            }))
+                    })
                     .child(format!("逐行发送 ({line_count})"))
-                    .on_click(cx.listener(|s, click: &gpui::ClickEvent, w, cx| {
-                        if click.click_count() != 1 {
-                            return;
-                        }
-                        w.focus(&s.focus);
-                        if let Some(prompt) = s.prompt.take()
-                            && let Mode::Paste(p) = prompt.mode
-                        {
-                            s.confirm_paste_lines(p, &prompt.value, cx);
-                        }
-                        cx.notify();
-                    })),
+                    .child(
+                        div()
+                            .font_family(fonts::mono())
+                            .text_size(px(11.))
+                            .opacity(0.8)
+                            .child("Shift+Enter"),
+                    ),
             );
         }
         {
@@ -546,27 +706,89 @@ impl Workspace {
                 shortcut,
                 true,
             );
+            let on_danger = if skin.is_light() {
+                forge_ui::CLOSE_ICON_ON_DANGER
+            } else {
+                skin.canvas
+            };
             let approval = approval.clone();
             actions = actions.child(
                 div()
-                    .id(key)
                     .flex_none()
                     .flex()
                     .items_center()
                     .h(px(32.))
                     .px(px(12.))
                     .gap(px(9.))
-                    .cursor_pointer()
                     .rounded(px(R_SM))
-                    .text_color(rgb(if primary { skin.canvas } else { skin.secondary }))
-                    .when(primary, |d| {
-                        d.bg(rgb(skin.primary))
-                            .hover(|s| s.opacity(0.9))
-                            .active(|s| s.opacity(0.78))
+                    .when(primary && destructive, |d| {
+                        forge_ui::danger_button_style(d, skin.error, on_danger)
+                            .font_weight(FontWeight::MEDIUM)
                     })
-                    .when(!primary, |d| {
-                        d.hover(move |s| s.bg(rgb(skin.hover)).text_color(rgb(skin.primary)))
-                            .active(move |s| s.bg(rgb(skin.active)))
+                    .when(primary && !destructive, |d| {
+                        d.bg(rgb(skin.primary)).text_color(rgb(skin.canvas))
+                    })
+                    .when(!primary, |d| d.text_color(rgb(skin.secondary)))
+                    .when(unsafe_paste, |d| d.opacity(0.42))
+                    .id(key)
+                    .when(!unsafe_paste, |d| {
+                        d.cursor_pointer()
+                            .when(primary, |d| {
+                                d.hover(|s| s.opacity(0.9)).active(|s| s.opacity(0.78))
+                            })
+                            .when(!primary, |d| {
+                                d.hover(move |s| {
+                                    s.bg(rgb(skin.hover)).text_color(rgb(skin.primary))
+                                })
+                                .active(move |s| s.bg(rgb(skin.active)))
+                            })
+                            .on_click(cx.listener(move |s, click: &gpui::ClickEvent, w, cx| {
+                                // A stale callback or the second half of a double-click
+                                // on the path check must not accept the new write grant.
+                                if primary
+                                    && (mount_consent
+                                        != s.prompt.as_ref().is_some_and(Prompt::mount_consent)
+                                        || tool_confirmation
+                                            != s.prompt
+                                                .as_ref()
+                                                .is_some_and(Prompt::tool_confirmation)
+                                        || approval != s.prompt.as_ref().and_then(Prompt::approval)
+                                        || reload
+                                            != matches!(
+                                                s.prompt.as_ref().map(|p| &p.mode),
+                                                Some(Mode::ReloadLocal(_))
+                                            )
+                                        || paste
+                                            != matches!(
+                                                s.prompt.as_ref().map(|p| &p.mode),
+                                                Some(Mode::Paste(_))
+                                            )
+                                        || (paste
+                                            && s.prompt.as_ref().is_some_and(|prompt| {
+                                                prompt
+                                                    .value
+                                                    .chars()
+                                                    .any(forge_terminal::forbidden_paste_char)
+                                            }))
+                                        || destructive
+                                            != matches!(
+                                                s.prompt.as_ref().map(|p| &p.mode),
+                                                Some(Mode::Discard(_) | Mode::DeleteProfile)
+                                            )
+                                        || raw_paste
+                                            != s.prompt.as_ref().is_some_and(Prompt::raw_paste)
+                                        || ((mount_consent
+                                            || tool_confirmation
+                                            || reload
+                                            || paste
+                                            || destructive)
+                                            && click.click_count() != 1))
+                                {
+                                    return;
+                                }
+                                w.focus(&s.focus);
+                                s.prompt_key(key, cx);
+                            }))
                     })
                     .child(title)
                     .child(
@@ -575,35 +797,7 @@ impl Workspace {
                             .text_size(px(11.))
                             .opacity(0.8)
                             .child(shortcut),
-                    )
-                    .on_click(cx.listener(move |s, click: &gpui::ClickEvent, w, cx| {
-                        // A stale callback or the second half of a double-click
-                        // on the path check must not accept the new write grant.
-                        if primary
-                            && (mount_consent
-                                != s.prompt.as_ref().is_some_and(Prompt::mount_consent)
-                                || tool_confirmation
-                                    != s.prompt.as_ref().is_some_and(Prompt::tool_confirmation)
-                                || approval != s.prompt.as_ref().and_then(Prompt::approval)
-                                || reload
-                                    != matches!(
-                                        s.prompt.as_ref().map(|p| &p.mode),
-                                        Some(Mode::ReloadLocal(_))
-                                    )
-                                || paste
-                                    != matches!(
-                                        s.prompt.as_ref().map(|p| &p.mode),
-                                        Some(Mode::Paste(_))
-                                    )
-                                || raw_paste != s.prompt.as_ref().is_some_and(Prompt::raw_paste)
-                                || ((mount_consent || tool_confirmation || reload || paste)
-                                    && click.click_count() != 1))
-                        {
-                            return;
-                        }
-                        w.focus(&s.focus);
-                        s.prompt_key(key, cx);
-                    })),
+                    ),
             );
         }
         let hex = matches!(p.mode, Mode::Hex { .. });
@@ -619,7 +813,7 @@ impl Workspace {
             .child(crate::icons::icon(
                 glyph,
                 crate::icons::IconSize::Control,
-                skin.accent,
+                if destructive { skin.error } else { skin.accent },
             ))
             .child(div().flex_1().min_w_0().child(label));
         let body = div()
@@ -629,7 +823,9 @@ impl Workspace {
             .when_some(note, |d, text| {
                 d.child(
                     div()
-                        .text_color(rgb(if matches!(p.mode, Mode::Hex { .. }) {
+                        .text_color(rgb(if unsafe_paste {
+                            skin.error
+                        } else if matches!(p.mode, Mode::Hex { .. }) {
                             skin.warn
                         } else {
                             skin.secondary

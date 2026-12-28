@@ -43,6 +43,8 @@ pub(crate) struct Layout {
     pub slider_h: f32,
     pub thumb_y: f32,
     pub thumb_h: f32,
+    use_frac: bool,
+    slider_travel: f32,
 }
 
 impl Layout {
@@ -58,6 +60,7 @@ impl Layout {
         let window_lines = ((pane_height / LINE_STEP).floor() as usize).clamp(1, MAX_WINDOW_LINES);
         let visible = visible.max(1);
         let max_top = total.saturating_sub(visible);
+        let use_frac = frac_override.is_some();
         let frac = frac_override
             .unwrap_or_else(|| {
                 if max_top == 0 {
@@ -67,16 +70,26 @@ impl Layout {
                 }
             })
             .clamp(0.0, 1.0);
-        let thumb_h = ((visible as f32 / total.max(1) as f32) * pane_height)
-            .clamp(20.0_f32.min(pane_height), pane_height);
+        let thumb_h = if use_frac && total <= visible {
+            (pane_height * 0.35).clamp(28.0_f32.min(pane_height), pane_height)
+        } else {
+            ((visible as f32 / total.max(1) as f32) * pane_height)
+                .clamp(28.0_f32.min(pane_height), pane_height)
+        };
         let thumb_y = frac * (pane_height - thumb_h).max(0.0);
 
-        let (start, rows_drawn, slider_y, slider_h) = if total <= window_lines {
+        let (start, rows_drawn, slider_y, slider_h, slider_travel) = if total <= window_lines {
             let shown = visible.min(total.max(1));
-            let slider_h =
-                (shown as f32 * LINE_STEP).clamp(16.0_f32.min(pane_height), pane_height);
-            let slider_y = (top as f32 * LINE_STEP).clamp(0.0, (pane_height - slider_h).max(0.0));
-            (0, total, slider_y, slider_h)
+            let slider_h = (shown as f32 * LINE_STEP).clamp(16.0_f32.min(pane_height), pane_height);
+            let img_h = total as f32 * LINE_STEP;
+            let travel = (img_h - slider_h).max(0.0);
+            if use_frac {
+                let slider_y = (frac * travel).clamp(0.0, travel);
+                (0, total, slider_y, slider_h, travel)
+            } else {
+                let slider_y = (top as f32 * LINE_STEP).clamp(0.0, travel);
+                (0, total, slider_y, slider_h, travel)
+            }
         } else {
             let max_start = total - window_lines;
             let start = (frac * max_start as f32).round() as usize;
@@ -84,8 +97,9 @@ impl Layout {
                 24.0_f32.min(pane_height),
                 (pane_height * 0.45).max(24.0).min(pane_height),
             );
-            let slider_y = frac * (pane_height - slider_h).max(0.0);
-            (start, window_lines, slider_y, slider_h)
+            let travel = (pane_height - slider_h).max(0.0);
+            let slider_y = frac * travel;
+            (start, window_lines, slider_y, slider_h, travel)
         };
 
         Self {
@@ -100,6 +114,8 @@ impl Layout {
             slider_h,
             thumb_y,
             thumb_h,
+            use_frac,
+            slider_travel,
         }
     }
 
@@ -108,7 +124,13 @@ impl Layout {
     }
 
     pub(crate) fn scroll_frac(&self, y_local: f32, grab_offset: f32) -> f64 {
-        if self.total <= self.window_lines {
+        if self.use_frac {
+            if self.slider_travel <= 0.0 {
+                0.0
+            } else {
+                ((y_local - grab_offset) / self.slider_travel).clamp(0.0, 1.0) as f64
+            }
+        } else if self.total <= self.window_lines {
             let line = ((y_local - grab_offset) / LINE_STEP).max(0.0);
             let max_top = self.total.saturating_sub(self.visible);
             if max_top == 0 {
@@ -191,6 +213,19 @@ impl MinimapCache {
 }
 
 impl Editor {
+    pub(super) fn wrap_minimap_frac(&self, grid: (u16, u16), ty: Typography) -> Option<f32> {
+        let wrap = wrapped::Wrap::new(grid, self.typography(ty));
+        let end = wrap.last_page_folded(&self.doc, &self.folding.state, usize::from(grid.1));
+        (end > 0.).then(|| {
+            (wrapped::Wrap::position_folded(
+                &self.doc,
+                &self.folding.state,
+                self.top,
+                self.wrap_start,
+            ) / end) as f32
+        })
+    }
+
     pub(super) fn minimap_image(
         &self,
         cache: &MinimapCache,
@@ -264,13 +299,6 @@ impl Editor {
     }
 }
 
-fn is_light(rgb: u32) -> bool {
-    let r = ((rgb >> 16) & 255) as f32;
-    let g = ((rgb >> 8) & 255) as f32;
-    let b = (rgb & 255) as f32;
-    0.299 * r + 0.587 * g + 0.114 * b > 140.0
-}
-
 fn token_weight(raw: u32, light: bool) -> u8 {
     match (raw, light) {
         (COMMENT_TOKEN, false) => 162,
@@ -282,6 +310,7 @@ fn token_weight(raw: u32, light: bool) -> u8 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rasterize(
     doc: &Document,
     folds: &forge_editor::folding::FoldState,
@@ -294,7 +323,7 @@ fn rasterize(
 ) -> RgbaImage {
     let img_h = (rows * STEP_PX_Y).max(STEP_PX_Y);
     let mut pixels = vec![0u8; IMG_W * img_h * 4];
-    let light = is_light(skin.canvas);
+    let light = skin.is_light();
     let line_count = doc.line_count();
     let mut cur = if folds.is_empty() {
         (start < line_count).then_some(start)
@@ -554,7 +583,7 @@ pub(super) fn paint(
     let layout = drawn.layout;
     let m_left = bounds_right - minimap_width;
     let m_h = layout.pane_height;
-    let light = is_light(skin.canvas);
+    let light = skin.is_light();
 
     // Whisper-soft backdrop wash keeps minimap legible over custom wallpapers.
     let bg_alpha = if light { 0x36 } else { 0x4c };
@@ -617,20 +646,20 @@ pub(super) fn paint(
     ));
 
     // Ultra-clean slim scrollbar on the far right edge (hidden when all visible lines fit).
-    if layout.total > layout.visible {
+    if layout.total > layout.visible || layout.use_frac {
         let track_x = bounds_right - SCROLLBAR_W;
         let thumb_inset = 1.0;
         let thumb_w = SCROLLBAR_W - thumb_inset * 2.0;
         let thumb_alpha = if dragging {
-            0xc8
+            0xd8
         } else if hovered {
-            0x90
+            0xa8
         } else {
-            0x48
+            0x60
         };
         window.paint_quad(fill(
             box_at(track_x, top, SCROLLBAR_W, m_h),
-            rgba((slider_base << 8) | 0x0e),
+            rgba((slider_base << 8) | 0x12),
         ));
         window.paint_quad(
             fill(
@@ -699,6 +728,21 @@ mod tests {
         assert_eq!(layout.rows_drawn, 30);
         assert_eq!(layout.slider_y, 0.0);
         assert!((layout.slider_h - 60.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn short_wrapped_file_uses_frac_override_and_min_thumb_height() {
+        let wrapped = Layout::compute(30, 0, 20, 0, 600.0, Some(0.5));
+        assert!((wrapped.slider_y - 15.0).abs() < 0.1);
+        assert!((wrapped.scroll_frac(wrapped.slider_y, 0.0) - 0.5).abs() < 1e-4);
+
+        let long_lines = Layout::compute(5, 0, 20, 0, 600.0, Some(0.5));
+        assert_eq!(long_lines.slider_y, 0.0);
+        assert!(long_lines.thumb_y > 0.0);
+        assert_eq!(long_lines.scroll_frac(100.0, 0.0), 0.0);
+
+        let huge = Layout::compute(50_000, 0, 20, 0, 600.0, None);
+        assert!((huge.thumb_h - 28.0).abs() < 0.01);
     }
 
     #[test]

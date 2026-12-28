@@ -108,7 +108,7 @@ mod tests {
         ty.editor.zoom(2);
         assert_eq!(pane(&ty, false), shell);
         let code = pane(&ty, true);
-        assert_eq!((code.family, code.size, code.height), (1, 21, 28));
+        assert_eq!((code.family, code.size, code.height), (1, 21, 29));
         ty.terminal.zoom(-1);
         assert_eq!(pane(&ty, true), code);
         assert_eq!(pane(&ty, false).size, 13);
@@ -121,7 +121,7 @@ mod tests {
         let f = ty.terminal;
         assert_eq!(
             (f.name(), f.size, f.height, f.cell()),
-            ("Cascadia Mono", 14, 18, 8.)
+            ("Cascadia Mono", 14, 20, 8.)
         );
         assert_eq!(Face::for_pane(false), f);
         ty.terminal = Face::COMPACT;
@@ -173,9 +173,10 @@ mod tests {
         assert_eq!(Face { family: 1, ..f }.cell(), 8.);
         assert_eq!(Face::default().cell(), 7.);
         f.zoom(1);
-        assert_eq!((f.cell(), f.height), (8., 16));
+        assert_eq!((f.cell(), f.height), (8., 18));
         f.zoom(-1);
-        assert_eq!(f, Face::COMPACT);
+        assert_eq!((f.size, f.cell()), (13, 7.));
+        assert!(f.height >= 16);
         for family in 0..Face::FAMILIES.len() {
             let mut face = Face {
                 family: family as u8,

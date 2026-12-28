@@ -18,8 +18,31 @@ impl Workspace {
         skin: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let progress = 1. - (1. - reveal).powi(3);
+        let reduced = self.prefs.motion_level() == appearance::MotionLevel::Reduced;
+        let t = if reduced || reveal >= 1. {
+            1.
+        } else if let Some(started) = self.audio.break_decision {
+            (started.elapsed().as_secs_f32() / 0.18).clamp(0., 1.)
+        } else {
+            (reveal * (0.38 / 0.18)).clamp(0., 1.)
+        };
+        let progress = 1. - (1. - t).powi(3);
         let (_, _, minutes) = self.audio.dial(self.appearance.audio);
+        let keycap = |key: &'static str| {
+            div()
+                .flex_none()
+                .px(px(5.))
+                .py(px(1.))
+                .rounded(px(forge_ui::R_XS))
+                .bg(rgb(skin.canvas))
+                .border_1()
+                .border_color(rgba(skin.edge))
+                .font_family(fonts::mono())
+                .text_size(px(11.))
+                .line_height(px(14.))
+                .text_color(rgb(skin.secondary))
+                .child(key)
+        };
         div()
             .absolute()
             .top(px(64. + (1. - progress) * 8.))
@@ -39,12 +62,43 @@ impl Workspace {
                     .flex_col()
                     .gap_3()
                     .p_4()
-                    .rounded(px(14.))
+                    .rounded(px(R_LG))
                     .border_1()
                     .border_color(rgba(skin.edge))
                     .bg(rgba((skin.elevated << 8) | 0xe9))
                     .shadow_lg()
-                    .child(div().text_color(rgb(skin.primary)).child("专注结束"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(div().text_color(rgb(skin.primary)).child("专注结束"))
+                            .child(
+                                div()
+                                    .id("focus-break-dismiss")
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .px(px(4.))
+                                    .py(px(2.))
+                                    .rounded(px(R_SM))
+                                    .hover(move |d| d.bg(rgb(skin.hover)))
+                                    .child(keycap("Esc"))
+                                    .child(crate::icons::icon(
+                                        "close",
+                                        crate::icons::IconSize::Small,
+                                        skin.secondary,
+                                    ))
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        cx.stop_propagation();
+                                        w.focus(&s.focus);
+                                        s.audio.break_decision = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
                     .child(
                         div()
                             .text_size(px(13.))
@@ -52,23 +106,30 @@ impl Workspace {
                             .child(format!("休息 {minutes} 分钟，或开始下一轮专注。")),
                     )
                     .child(div().flex().justify_end().gap_2().children(
-                        [(false, "继续工作"), (true, "开始休息")].map(|(rest, label)| {
-                            div()
-                                .id(("focus-break-choice", usize::from(rest)))
-                                .cursor_pointer()
-                                .rounded(px(7.))
-                                .px_3()
-                                .py_1()
-                                .text_size(px(13.))
-                                .text_color(rgb(skin.primary))
-                                .bg(rgba(if rest { skin.soft } else { skin.hairline }))
-                                .hover(move |d| d.bg(rgb(skin.hover)))
-                                .child(label)
-                                .on_click(cx.listener(move |s, _, w, cx| {
-                                    w.focus(&s.focus);
-                                    s.choose_focus_break(rest, cx);
-                                }))
-                        }),
+                        [(false, "继续工作", "Space"), (true, "开始休息", "Enter")].map(
+                            |(rest, label, key)| {
+                                div()
+                                    .id(("focus-break-choice", usize::from(rest)))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .rounded(px(R_SM))
+                                    .px_3()
+                                    .py_1()
+                                    .text_size(px(13.))
+                                    .text_color(rgb(skin.primary))
+                                    .bg(rgba(if rest { skin.soft } else { skin.hairline }))
+                                    .hover(move |d| d.bg(rgb(skin.hover)))
+                                    .child(label)
+                                    .child(keycap(key))
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        cx.stop_propagation();
+                                        w.focus(&s.focus);
+                                        s.choose_focus_break(rest, cx);
+                                    }))
+                            },
+                        ),
                     )),
             )
     }
@@ -96,6 +157,7 @@ impl Workspace {
         self.interaction.term_search.open = false;
         self.interaction.term_search.hits.clear();
         self.interaction.term_search.current = 0;
+        self.interaction.marked.clear();
     }
 
     pub(crate) fn refresh_term_search(&mut self, jump: bool) {
@@ -167,7 +229,11 @@ impl Workspace {
                 self.interaction.term_search.hits.len()
             )
         };
-        let empty = self.interaction.term_search.query.is_empty();
+        let focused = self.focus_route() == crate::focus::Route::TerminalSearch;
+        let marked = &self.interaction.marked;
+        let has_marked = focused && !marked.is_empty();
+        let query_empty = self.interaction.term_search.query.is_empty();
+        let empty = query_empty && !has_marked;
         let cs = self.interaction.term_search.case_sensitive;
         Some(
             div()
@@ -175,39 +241,100 @@ impl Workspace {
                 .top(px(top))
                 .right(px(right))
                 .w(px(width))
-                .h(px(34.))
-                .px(px(8.))
+                .h(px(36.))
+                .occlude()
+                .px(px(6.))
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(4.))
                 .rounded(px(R_MD))
                 .bg(rgba((skin.elevated << 8) | 0xf2))
                 .border_1()
-                .border_color(rgba(skin.edge))
+                .border_color(rgba(if focused {
+                    (skin.accent << 8) | 0x99
+                } else {
+                    skin.edge
+                }))
+                .shadow_md()
                 .text_size(px(12.))
-                .child(crate::icons::icon(
-                    "search",
-                    crate::icons::IconSize::Small,
-                    skin.secondary,
-                ))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .font_family(fonts::mono())
-                        .text_color(rgb(if empty { skin.secondary } else { skin.primary }))
-                        .child(if empty {
-                            "查找终端输出…".to_owned()
+                        .h(px(26.))
+                        .px(px(7.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded(px(R_SM))
+                        .bg(rgb(skin.canvas))
+                        .border_1()
+                        .border_color(rgba(if focused {
+                            (skin.accent << 8) | 0xcc
                         } else {
-                            self.interaction.term_search.query.clone()
-                        }),
+                            skin.hairline
+                        }))
+                        .child(crate::icons::icon(
+                            "search",
+                            crate::icons::IconSize::Small,
+                            if focused { skin.accent } else { skin.secondary },
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .font_family(fonts::mono())
+                                .text_color(rgb(if empty { skin.secondary } else { skin.primary }))
+                                .when(empty && focused, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .w(px(1.5))
+                                            .h(px(13.))
+                                            .mr(px(2.))
+                                            .bg(rgb(skin.accent)),
+                                    )
+                                })
+                                .when(empty, |d| d.child("查找终端输出…"))
+                                .when(!query_empty, |d| {
+                                    d.child(self.interaction.term_search.query.clone())
+                                })
+                                .when(!empty && focused, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .ml(px(if query_empty { 0. } else { 1. }))
+                                            .w(px(1.5))
+                                            .h(px(13.))
+                                            .bg(rgb(skin.accent)),
+                                    )
+                                })
+                                .when(has_marked, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .ml(px(1.))
+                                            .border_b_1()
+                                            .border_color(rgb(skin.accent))
+                                            .text_color(rgb(skin.accent))
+                                            .child(marked.clone()),
+                                    )
+                                }),
+                        ),
                 )
                 .when(!count_text.is_empty(), |d| {
                     d.child(
                         div()
                             .flex_none()
+                            .px(px(4.))
                             .text_size(px(11.))
                             .text_color(rgb(if self.interaction.term_search.hits.is_empty() {
                                 skin.error
@@ -220,15 +347,25 @@ impl Workspace {
                 .child(
                     div()
                         .id("ts-case")
-                        .px(px(5.))
-                        .py(px(2.))
+                        .flex_none()
+                        .w(px(26.))
+                        .h(px(26.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .rounded(px(R_SM))
                         .cursor_pointer()
-                        .when(cs, |d| d.bg(rgb(skin.active)).text_color(rgb(skin.accent)))
+                        .text_size(px(11.))
+                        .when(cs, |d| {
+                            d.bg(rgb(skin.active))
+                                .text_color(rgb(skin.accent))
+                                .font_weight(FontWeight::SEMIBOLD)
+                        })
                         .when(!cs, |d| d.text_color(rgb(skin.secondary)))
                         .hover(move |h| h.bg(rgb(skin.hover)))
                         .child("Aa")
                         .on_click(cx.listener(|s, _, w, cx| {
+                            cx.stop_propagation();
                             w.focus(&s.focus);
                             s.interaction.term_search.case_sensitive =
                                 !s.interaction.term_search.case_sensitive;
@@ -239,14 +376,22 @@ impl Workspace {
                 .child(
                     div()
                         .id("ts-prev")
-                        .px(px(5.))
-                        .py(px(2.))
+                        .flex_none()
+                        .w(px(26.))
+                        .h(px(26.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .rounded(px(R_SM))
                         .cursor_pointer()
-                        .text_color(rgb(skin.secondary))
-                        .hover(move |h| h.bg(rgb(skin.hover)).text_color(rgb(skin.primary)))
-                        .child("↑")
+                        .hover(move |h| h.bg(rgb(skin.hover)))
+                        .child(crate::icons::icon(
+                            "up",
+                            crate::icons::IconSize::Small,
+                            skin.secondary,
+                        ))
                         .on_click(cx.listener(|s, _, w, cx| {
+                            cx.stop_propagation();
                             w.focus(&s.focus);
                             s.step_term_search(true);
                             cx.notify();
@@ -255,14 +400,22 @@ impl Workspace {
                 .child(
                     div()
                         .id("ts-next")
-                        .px(px(5.))
-                        .py(px(2.))
+                        .flex_none()
+                        .w(px(26.))
+                        .h(px(26.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .rounded(px(R_SM))
                         .cursor_pointer()
-                        .text_color(rgb(skin.secondary))
-                        .hover(move |h| h.bg(rgb(skin.hover)).text_color(rgb(skin.primary)))
-                        .child("↓")
+                        .hover(move |h| h.bg(rgb(skin.hover)))
+                        .child(crate::icons::icon(
+                            "down",
+                            crate::icons::IconSize::Small,
+                            skin.secondary,
+                        ))
                         .on_click(cx.listener(|s, _, w, cx| {
+                            cx.stop_propagation();
                             w.focus(&s.focus);
                             s.step_term_search(false);
                             cx.notify();
@@ -271,14 +424,22 @@ impl Workspace {
                 .child(
                     div()
                         .id("ts-close")
-                        .px(px(5.))
-                        .py(px(2.))
+                        .flex_none()
+                        .w(px(26.))
+                        .h(px(26.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .rounded(px(R_SM))
                         .cursor_pointer()
-                        .text_color(rgb(skin.secondary))
-                        .hover(move |h| h.bg(rgb(skin.hover)).text_color(rgb(skin.primary)))
-                        .child("×")
+                        .hover(move |h| h.bg(rgb(skin.hover)))
+                        .child(crate::icons::icon(
+                            "close",
+                            crate::icons::IconSize::Small,
+                            skin.secondary,
+                        ))
                         .on_click(cx.listener(|s, _, w, cx| {
+                            cx.stop_propagation();
                             w.focus(&s.focus);
                             s.close_term_search();
                             cx.notify();
@@ -295,13 +456,14 @@ impl Workspace {
     ) -> Stateful<Div> {
         let skin = self.theme.palette();
         let top = f32::from(active_bounds.origin.y) + 10.;
-        let right = (room - f32::from(active_bounds.right())).max(0.) + 6.;
+        let right = (room - f32::from(active_bounds.right())).max(0.) + 20.;
         div()
             .id("minimap-restore")
+            .occlude()
             .absolute()
             .top(px(top))
             .right(px(right))
-            .w(px(22.))
+            .w(px(forge_ui::metrics::HIT_COMPACT))
             .h(px(28.))
             .flex()
             .items_center()
@@ -318,6 +480,7 @@ impl Workspace {
                 skin.secondary,
             ))
             .on_click(cx.listener(|s, _, w, cx| {
+                cx.stop_propagation();
                 w.focus(&s.focus);
                 s.toggle_minimap(cx);
             }))
@@ -348,6 +511,7 @@ impl Workspace {
         Some(
             div()
                 .id("scroll-to-bottom")
+                .occlude()
                 .absolute()
                 .top(px(top))
                 .right(px(right))
@@ -373,6 +537,7 @@ impl Workspace {
                 })
                 .child("↓ 回到最新")
                 .on_click(cx.listener(|s, _, w, cx| {
+                    cx.stop_propagation();
                     w.focus(&s.focus);
                     if let Some(Tab {
                         content: Content::Shell(sh),
@@ -407,6 +572,7 @@ impl Workspace {
         Some(
             div()
                 .id("broadcast-banner")
+                .occlude()
                 .absolute()
                 .top(px(top))
                 .right(px(right))
@@ -426,6 +592,7 @@ impl Workspace {
                 .child(div().size(px(6.)).rounded_full().bg(rgb(skin.warn)))
                 .child(format!("同步输入中 · {count} 窗格 · 点击关闭"))
                 .on_click(cx.listener(|s, _, w, cx| {
+                    cx.stop_propagation();
                     w.focus(&s.focus);
                     s.toggle_broadcast(cx);
                 })),
@@ -439,26 +606,49 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let skin = self.theme.palette();
+        let dragging = self.layout.divider_drag.is_some_and(|d| d.id == drag.id);
         let mut hit = line;
         let mut strip = line;
         strip.origin = point(px(0.), px(0.));
         if drag.down {
-            hit.origin.y -= px(3.);
-            hit.size.height += px(6.);
-            strip.origin.y = px(3.);
+            hit.origin.y -= px(4.);
+            hit.size.height += px(8.);
+            strip.origin.y = px(4.);
         } else {
-            hit.origin.x -= px(3.);
-            hit.size.width += px(6.);
-            strip.origin.x = px(3.);
+            hit.origin.x -= px(4.);
+            hit.size.width += px(8.);
+            strip.origin.x = px(4.);
         }
+        let mut highlight = strip;
+        if drag.down {
+            highlight.origin.y = px(3.5);
+            highlight.size.height = px(2.);
+        } else {
+            highlight.origin.x = px(3.5);
+            highlight.size.width = px(2.);
+        }
+        let group_name = SharedString::from(format!("split-divider-{}", drag.id));
         pane_at(hit)
+            .group(group_name.clone())
             .occlude()
             .cursor(if drag.down {
                 CursorStyle::ResizeUpDown
             } else {
                 CursorStyle::ResizeLeftRight
             })
-            .child(pane_at(strip).bg(rgba(skin.hairline)))
+            .hover(move |d| d.bg(rgba((skin.accent << 8) | 0x16)))
+            .when(!dragging, |d| {
+                d.child(pane_at(strip).bg(rgba(skin.edge))).child(
+                    pane_at(highlight)
+                        .bg(rgb(skin.accent))
+                        .opacity(0.)
+                        .group_hover(group_name, |s| s.opacity(1.)),
+                )
+            })
+            .when(dragging, |d| {
+                d.bg(rgba((skin.accent << 8) | 0x1e))
+                    .child(pane_at(highlight).bg(rgb(skin.accent)))
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, _, _, cx| {
@@ -536,50 +726,60 @@ impl Workspace {
         } = self.suggest_menu()?;
         let skin = self.theme.palette();
         const ROW_H: f32 = 26.;
+        const CHROME_H: f32 = 10.;
         let has_hints = items.iter().any(|it| !it.hint.is_empty());
         let pane_w = f32::from(active_bounds.size.width).min(room);
         let pane_h = f32::from(active_bounds.size.height);
-        if pane_w < 108. || pane_h < ROW_H + 14. {
+        if pane_w < 108. || pane_h < ROW_H + CHROME_H + 4. {
             return None;
         }
-        let max_text_chars = items
+        let max_text_cols = items
             .iter()
-            .map(|it| it.text.chars().count())
+            .map(|it| columns(&it.text, usize::MAX))
             .max()
             .unwrap_or(6);
         let content_w = if has_hints {
-            (max_text_chars as f32 * 7.5 + 108.).clamp(192., 236.)
+            (max_text_cols as f32 * 7.5 + 108.).clamp(192., 236.)
         } else {
-            (max_text_chars as f32 * 7.8 + 72.).clamp(164., 304.)
+            (max_text_cols as f32 * 7.8 + 72.).clamp(164., 304.)
         };
         let popup_w = content_w.min(pane_w - 12.);
         let cell_w = face.cell();
         let line_h = f32::from(face.height);
-        let anchor_col = cur_col.saturating_sub(prefix.chars().count());
+        let (_, stamp_width, _) =
+            self.serial_grid(self.active, Panes::extent(active_bounds.size, face));
+        let anchor_col = cur_col.saturating_sub(columns(&prefix, usize::MAX));
         let left_bound = f32::from(active_bounds.left());
-        let raw_left = left_bound + INSET_X + anchor_col as f32 * cell_w;
+        let raw_left = left_bound + INSET_X + stamp_width + anchor_col as f32 * cell_w;
         let max_left = (f32::from(active_bounds.right()) - popup_w - 8.).max(left_bound + 4.);
         let left = raw_left.clamp(left_bound + 4., max_left);
-        let below =
-            f32::from(active_bounds.origin.y) + INSET_Y + (cur_row + 1) as f32 * line_h + 2.;
+        let cursor_top = f32::from(active_bounds.origin.y) + INSET_Y + cur_row as f32 * line_h;
+        let below = cursor_top + line_h + 2.;
+        let above = cursor_top - 2.;
         let bottom = f32::from(active_bounds.origin.y + active_bounds.size.height);
         let upper = f32::from(active_bounds.origin.y) + 4.;
-        let above = below - line_h - 4.;
         let down = bottom - 4. - below;
         let up = above - upper;
+        let avail = down.max(up);
+        if avail < ROW_H + CHROME_H {
+            return None;
+        }
         // Keep keyboard focus in the visible row window; preserve original
         // item indexes for mouse acceptance.
-        let capacity = (((down.max(up) - 10.) / ROW_H) as usize).max(1);
+        let capacity = ((avail - CHROME_H) / ROW_H).floor() as usize;
+        if capacity == 0 {
+            return None;
+        }
         let count = items.len().min(capacity);
         let start = selected
             .unwrap_or(0)
             .saturating_sub(count / 2)
             .min(items.len() - count);
-        let popup_h = count as f32 * ROW_H + 10.;
+        let popup_h = count as f32 * ROW_H + CHROME_H;
         let top = if popup_h <= down || down >= up {
-            below.min(bottom - 4. - popup_h).max(upper)
+            below
         } else {
-            (above - popup_h).max(upper)
+            above - popup_h
         };
         let rows = items
             .into_iter()
@@ -649,6 +849,7 @@ impl Workspace {
                         )
                     })
                     .on_click(cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
                         w.focus(&s.focus);
                         s.accept_suggestion(i, !hint.is_empty(), cx);
                         cx.notify();

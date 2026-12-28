@@ -94,7 +94,121 @@ fn group(p: Palette) -> Div {
         .bg(rgb(p.surface))
 }
 
+pub(super) fn managed_badge(p: Palette) -> Div {
+    div()
+        .flex_none()
+        .px(px(5.))
+        .py(px(1.))
+        .rounded(px(forge_ui::R_XS))
+        .bg(rgb(p.canvas))
+        .border_1()
+        .border_color(rgba(p.edge))
+        .text_size(px(11.))
+        .line_height(px(14.))
+        .text_color(rgb(p.secondary))
+        .child("toml")
+}
+
+fn matches_shortcut_command(query: &str, name: &str, binding: &str, aliases: &str) -> bool {
+    let query = query.trim().replace('＋', "+").to_ascii_lowercase();
+    if query.is_empty() {
+        return false;
+    }
+    if (query == "+" || query.ends_with("++")) && !binding.ends_with('+') {
+        return false;
+    }
+    let keys = binding.to_ascii_lowercase();
+    let name = name.to_ascii_lowercase();
+    let split = |c: char| c.is_whitespace() || c == '+';
+    let mut matched_token = false;
+    for part in query.split(split).filter(|s| !s.is_empty()) {
+        if part == "快捷键" {
+            continue;
+        }
+        let token = match part {
+            "control" | "⌃" => "ctrl",
+            "⇧" => "shift",
+            "option" | "⌥" => "alt",
+            "=" | "plus" => {
+                if !binding.ends_with('+') {
+                    return false;
+                }
+                matched_token = true;
+                continue;
+            }
+            "slash" => "/",
+            "minus" => "-",
+            word => word,
+        };
+        let hit = name.contains(token)
+            || aliases.contains(token)
+            || keys.split(split).any(|key| {
+                key == token
+                    || (token.len() > 1
+                        && token.chars().all(|c| c.is_ascii_alphabetic())
+                        && key.starts_with(token))
+            });
+        if !hit {
+            return false;
+        }
+        matched_token = true;
+    }
+    matched_token
+}
+
+fn command_aliases(title: &str) -> &'static str {
+    if title.contains("字号") {
+        "缩放 zoom"
+    } else {
+        ""
+    }
+}
+
+const FIXED_SHORTCUTS: &[(&str, &str)] = &[
+    ("命令面板", "Ctrl+K"),
+    ("快速打开", "Ctrl+P"),
+    ("跳转定义", "F12"),
+    ("专注模式", "Alt+Z"),
+    ("终端输出搜索", "Ctrl+Alt+F"),
+    ("源代码管理", "Ctrl+Shift+G"),
+    ("快捷命令", "Ctrl+Shift+K"),
+    ("远端开发工具", "Ctrl+Shift+I"),
+    ("从磁盘重载", "Ctrl+Shift+R"),
+    ("切换全局静音", "Ctrl+Alt+M"),
+];
+
+fn shortcut_matches(keys: &crate::bindings::Bindings, query: &str) -> Vec<(&'static str, String)> {
+    if query.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    for (i, &(name, default_label)) in crate::bindings::COMMANDS.iter().enumerate() {
+        let current = keys.label(i);
+        let aliases = command_aliases(name);
+        if matches_shortcut_command(query, name, &current, aliases)
+            || (current != default_label
+                && matches_shortcut_command(query, name, default_label, aliases))
+        {
+            hits.push((name, current));
+        }
+    }
+    for &(name, label) in crate::bindings::Navigation::FIXED
+        .iter()
+        .chain(FIXED_SHORTCUTS.iter())
+    {
+        if matches_shortcut_command(query, name, label, "") {
+            hits.push((name, label.to_owned()));
+        }
+    }
+    hits
+}
+
 impl Workspace {
+    fn matches_card(&self, category: &catalog::Category, query: &str, card: Card) -> bool {
+        category.matches(query, card)
+            || (card == Card::Shortcuts && !shortcut_matches(&self.keys, query).is_empty())
+    }
+
     fn chip(
         &self,
         id: usize,
@@ -104,6 +218,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let p = self.theme.palette();
+        let managed = self.config_file.manages(op);
         div()
             .id((
                 if matches!(op, Choice::Motion(_)) {
@@ -122,16 +237,15 @@ impl Workspace {
             .rounded(px(R_SM))
             .px(px(10.))
             .text_size(px(13.))
-            .cursor_pointer()
-            .when(self.config_file.manages(op), |d| d.cursor_not_allowed())
+            .when(managed, |d| d.cursor_not_allowed().opacity(0.62))
+            .when(!managed, |d| d.cursor_pointer().active(|d| d.opacity(0.74)))
             .text_color(rgb(if active { p.primary } else { p.secondary }))
             .when(active, |d| {
                 d.bg(rgba(p.soft)).font_weight(FontWeight::SEMIBOLD)
             })
-            .when(!active, |d| {
+            .when(!active && !managed, |d| {
                 d.hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
             })
-            .active(|d| d.opacity(0.74))
             .child(label.to_owned())
             .setting_click(self, cx, move |s, cx| {
                 if !(active && matches!(op, Choice::Crlf)) {
@@ -162,6 +276,7 @@ impl Workspace {
         ] {
             track = track.child(self.chip(id, label, current == level, Choice::Motion(level), cx));
         }
+        let managed = self.config_file.manages(Choice::Motion(current));
         group(p).child(preferences::heading("界面过渡")).child(
             preferences::row(h)
                 .child(
@@ -171,7 +286,14 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .child("动画强度")
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child("动画强度")
+                                .when(managed, |d| d.child(managed_badge(p))),
+                        )
                         .child(
                             div()
                                 .text_size(px(12.))
@@ -345,11 +467,16 @@ impl Workspace {
                     .bg(rgba(p.soft)),
             );
         }
+        let icon_only = nav <= 60.;
         for category in CATEGORIES {
             let i = category.id;
+            let title = category.title;
             let current = query.is_empty() && self.appearance.page == i;
-            let matched =
-                !query.is_empty() && category.cards.iter().any(|&c| category.matches(query, c));
+            let matched = !query.is_empty()
+                && category
+                    .cards
+                    .iter()
+                    .any(|&c| self.matches_card(category, query, c));
             rail = rail.child(
                 div()
                     .id(("settings-category", i))
@@ -357,8 +484,8 @@ impl Workspace {
                     .flex_none()
                     .h(px(row_height))
                     .items_center()
-                    .gap(px(10.))
-                    .px(px(12.))
+                    .when(icon_only, |d| d.justify_center())
+                    .when(!icon_only, |d| d.gap(px(10.)).px(px(12.)))
                     .rounded(px(R_MD))
                     .cursor_pointer()
                     .text_color(rgb(if current || matched {
@@ -377,7 +504,16 @@ impl Workspace {
                             p.secondary
                         },
                     ))
-                    .when(nav > 60., |d| d.child(category.title))
+                    .when(!icon_only, |d| d.child(title))
+                    .when(icon_only, |d| {
+                        d.tooltip(move |_, cx| {
+                            cx.new(|_| FindHint {
+                                text: title.into(),
+                                palette: p,
+                            })
+                            .into()
+                        })
+                    })
                     .on_click(cx.listener(move |s, _, w, cx| {
                         w.focus(&s.focus);
                         s.style_choice(Choice::Page(i), cx);
@@ -545,7 +681,7 @@ impl Workspace {
             )
     }
 
-    fn settings_card(&self, card: Card, compact: bool, cx: &mut Context<Self>) -> Div {
+    fn settings_card(&self, card: Card, query: &str, compact: bool, cx: &mut Context<Self>) -> Div {
         use Card::*;
         let p = self.theme.palette();
         match card {
@@ -566,11 +702,41 @@ impl Workspace {
             Updates | Contact => self.support_preferences(card, compact, cx),
             // Each editor has its own keyboard capture and composition field.
             // Only enter it when requested, never while typing a query.
-            Shortcuts => group(p).child(
-                preferences::row(52.)
-                    .child(preferences::note(p, "查找、录制或重置快捷键"))
-                    .child(self.chip(50, "编辑快捷键", false, Choice::Page(2), cx)),
-            ),
+            Shortcuts => {
+                let hits = shortcut_matches(&self.keys, query);
+                let hint = if hits.is_empty() {
+                    None
+                } else {
+                    let preview = hits
+                        .iter()
+                        .take(3)
+                        .map(|(name, key)| format!("{name} {key}"))
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    Some(if hits.len() > 3 {
+                        format!("命中 {} 项：{preview} 等", hits.len())
+                    } else {
+                        format!("命中快捷键：{preview}")
+                    })
+                };
+                group(p)
+                    .child(
+                        preferences::row(52.)
+                            .child(preferences::note(p, "查找、录制或重置快捷键"))
+                            .child(self.chip(50, "编辑快捷键", false, Choice::Page(2), cx)),
+                    )
+                    .when_some(hint, |d, summary| {
+                        d.child(
+                            div()
+                                .px(px(12.))
+                                .pb(px(10.))
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .text_color(rgb(p.secondary))
+                                .child(summary),
+                        )
+                    })
+            }
             Logs => group(p).child(
                 preferences::row(52.)
                     .child(preferences::note(p, "高亮规则、日志目录和自动记录"))
@@ -583,7 +749,7 @@ impl Workspace {
         let page = self.appearance.page;
         let searching = !query.is_empty();
         if !searching && page == 2 {
-            return self.hotkeys_panel(true, cx);
+            return self.hotkeys_panel(compact, cx);
         }
         let p = self.theme.palette();
         let mut list = div().flex().flex_col().gap(px(14.)).min_w_0();
@@ -610,7 +776,7 @@ impl Workspace {
                 .gap(px(12.));
             let mut first = true;
             for &card in category.cards {
-                if (!searching && card == Card::Logs) || !category.matches(query, card) {
+                if (!searching && card == Card::Logs) || !self.matches_card(category, query, card) {
                     continue;
                 }
                 if searching && first {
@@ -621,7 +787,7 @@ impl Workspace {
                             .child(category.title),
                     );
                 }
-                section = section.child(self.settings_card(card, compact, cx));
+                section = section.child(self.settings_card(card, query, compact, cx));
                 count += 1;
                 first = false;
             }
@@ -660,7 +826,9 @@ impl Workspace {
     fn settings_footer(&self, searching: bool, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
         let page = self.appearance.page;
-        let title = if self.appearance.notice == crate::config_file::MANAGED {
+        let managed_notice = self.appearance.notice == crate::config_file::MANAGED;
+        let defaults_managed = self.config_file.manages(Choice::Defaults);
+        let title = if managed_notice {
             "此项由 forgeterm.toml 管理，请在配置文件中修改".to_owned()
         } else if self.appearance.busy() && self.appearance.log_editor {
             "请选择本地日志目录…".to_owned()
@@ -716,10 +884,73 @@ impl Workspace {
                         |d| d.child(div().child("自动保存，Ctrl+Z 撤销")),
                     ),
             )
+            .when(managed_notice, |d| {
+                d.child(
+                    div()
+                        .id(("setting", 42usize))
+                        .h(px(32.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded(px(R_SM))
+                        .px(px(10.))
+                        .bg(rgb(p.surface))
+                        .border_1()
+                        .border_color(rgba(p.hairline))
+                        .text_size(px(12.))
+                        .text_color(rgb(p.primary))
+                        .cursor_pointer()
+                        .hover(move |d| d.bg(rgb(p.hover)))
+                        .active(|d| d.opacity(0.74))
+                        .child(icon("folder", crate::icons::IconSize::Small, p.secondary))
+                        .child("打开配置目录")
+                        .setting_click(self, cx, |s, cx| {
+                            s.style_choice(Choice::OpenConfig, cx);
+                        }),
+                )
+            })
             .when(self.appearance.busy(), |d| {
                 d.child(self.chip(41, "停止加载", false, Choice::StopPreview, cx))
             })
-            .child(self.chip(40, "恢复默认", false, Choice::Defaults, cx))
+            .child(
+                div()
+                    .id(("setting", 40usize))
+                    .min_w(px(32.))
+                    .h(px(32.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(R_SM))
+                    .px(px(10.))
+                    .border_1()
+                    .border_color(rgba(p.hairline))
+                    .text_size(px(13.))
+                    .when(defaults_managed, |d| d.cursor_not_allowed().opacity(0.62))
+                    .when(!defaults_managed, |d| {
+                        d.cursor_pointer()
+                            .hover(move |d| {
+                                d.bg(rgba((p.error << 8) | 0x18))
+                                    .border_color(rgba((p.error << 8) | 0x66))
+                                    .text_color(rgb(p.error))
+                            })
+                            .active(|d| d.opacity(0.74))
+                    })
+                    .text_color(rgb(p.secondary))
+                    .child("恢复全部默认")
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| FindHint {
+                            text: "将重置全部设置（含外观、终端、声音与快捷键），可按 Ctrl+Z 撤销本次修改"
+                                .into(),
+                            palette: p,
+                        })
+                        .into()
+                    })
+                    .setting_click(self, cx, |s, cx| {
+                        s.style_choice(Choice::Defaults, cx);
+                    }),
+            )
     }
 
     pub(super) fn gallery(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -778,7 +1009,68 @@ impl Workspace {
 }
 #[cfg(test)]
 mod tests {
-    use super::{SOURCE, TOKENS, Theme};
+    use super::{FIXED_SHORTCUTS, SOURCE, TOKENS, Theme, shortcut_matches};
+
+    #[test]
+    fn global_search_matches_shortcut_commands_and_chords() {
+        let keys = crate::bindings::Bindings::default();
+        let save = shortcut_matches(&keys, "保存");
+        assert!(
+            save.iter()
+                .any(|(name, key)| *name == "保存" && key == "Ctrl+S")
+        );
+        let chord = shortcut_matches(&keys, "ctrl+s");
+        assert!(
+            chord
+                .iter()
+                .any(|(name, key)| *name == "保存" && key == "Ctrl+S")
+        );
+        assert!(!chord.iter().any(|(name, _)| *name == "新建终端"));
+        let zoom = shortcut_matches(&keys, "缩放");
+        assert!(zoom.iter().any(|(name, _)| *name == "放大字号"));
+        assert!(zoom.iter().any(|(name, _)| *name == "缩小字号"));
+        assert!(zoom.iter().any(|(name, _)| *name == "还原字号"));
+        assert!(shortcut_matches(&keys, "快捷键").is_empty());
+        assert!(!shortcut_matches(&keys, "快捷键 保存").is_empty());
+        assert!(shortcut_matches(&keys, "无此设置").is_empty());
+    }
+
+    #[test]
+    fn global_search_matches_fixed_shortcuts_by_name_and_chord() {
+        let keys = crate::bindings::Bindings::default();
+        for &(name, chord) in FIXED_SHORTCUTS {
+            let by_name = shortcut_matches(&keys, name);
+            assert!(
+                by_name
+                    .iter()
+                    .any(|(hit, key)| *hit == name && key == chord),
+                "missing fixed shortcut by name: {name}"
+            );
+            let by_chord = shortcut_matches(&keys, chord);
+            assert!(
+                by_chord
+                    .iter()
+                    .any(|(hit, key)| *hit == name && key == chord),
+                "missing fixed shortcut by chord: {chord}"
+            );
+        }
+        assert!(
+            shortcut_matches(&keys, "Ctrl+K")
+                .iter()
+                .any(|(name, key)| *name == "命令面板" && key == "Ctrl+K")
+        );
+        assert!(
+            shortcut_matches(&keys, "F12")
+                .iter()
+                .any(|(name, key)| *name == "跳转定义" && key == "F12")
+        );
+        assert!(
+            shortcut_matches(&keys, "Alt+Z")
+                .iter()
+                .any(|(name, key)| *name == "专注模式" && key == "Alt+Z")
+        );
+        assert!(shortcut_matches(&keys, "F1").is_empty());
+    }
 
     #[test]
     fn sample_preserves_lexer_boundaries_and_distinct_inks() {

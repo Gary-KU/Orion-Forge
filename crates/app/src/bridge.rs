@@ -61,6 +61,7 @@ impl Folder {
         });
     }
 
+    #[cfg(test)]
     pub(super) fn group_label(&self, index: usize) -> Option<String> {
         let entry = self.entries.get(index)?;
         let group = Self::group_key(entry);
@@ -183,6 +184,17 @@ impl Desk {
     pub fn owner(&self) -> Weak<()> {
         Rc::downgrade(&self.id)
     }
+    pub(crate) fn has_expanded(&self) -> bool {
+        self.tree_rows()
+            .is_some_and(|rows| rows.iter().any(|row| row.expanded))
+    }
+    pub(crate) fn collapse_all(&mut self) -> bool {
+        if !self.has_expanded() {
+            return false;
+        }
+        self.tree = tree::Tree::default();
+        true
+    }
     fn owns(&self, file: &RemoteFile, owner: &Weak<()>) -> bool {
         file.host == self.host && self.owner().ptr_eq(owner)
     }
@@ -256,6 +268,18 @@ impl Workspace {
     }
     pub(super) fn remote_owner(&self, host: &str) -> Option<Weak<()>> {
         self.desk().filter(|d| d.host == host).map(Desk::owner)
+    }
+    pub(crate) fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        let Some(shell) = self.desk_index() else {
+            return;
+        };
+        let Some(desk) = self.tabs.get_mut(shell).and_then(Tab::desk_mut) else {
+            return;
+        };
+        if desk.collapse_all() {
+            self.interaction.crumb_menu = false;
+            cx.notify();
+        }
     }
     fn bind_remote_editor(&mut self, i: usize, link: Option<Weak<()>>) -> bool {
         if let Some(link) = link
@@ -999,6 +1023,193 @@ impl Workspace {
         );
     }
 
+    pub(crate) fn refresh_remote_dir(
+        &mut self,
+        dir: String,
+        open_after: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(shell) = self.desk_index() else {
+            return;
+        };
+        let Some(desk) = self.tabs.get(shell).and_then(Tab::desk) else {
+            return;
+        };
+        let host = desk.host.clone();
+        let owner = desk.owner();
+        let binding = desk.bound_project().cloned();
+        let root = binding
+            .as_ref()
+            .filter(|r| r.host() == host && r.contains(&dir))
+            .cloned();
+        let is_root = desk.folder.as_ref().is_some_and(|f| f.path == dir);
+        let has_listing = desk.listing_at(&dir).is_some();
+
+        // An unexpanded subdirectory that has never been listed yet has no
+        // branch slot in `desk.tree`. Expanding it through `open_tree_row`
+        // creates the branch in expanded state and fetches its fresh entries.
+        if !is_root && !has_listing {
+            let unexpanded = desk.tree_rows().and_then(|rows| {
+                rows.iter()
+                    .position(|r| r.entry().is_dir && r.path() == dir)
+                    .map(|idx| (rows, idx))
+            });
+            if let Some((rows, idx)) = unexpanded {
+                if rows.get(idx).is_some_and(|r| !r.expanded) {
+                    self.open_tree_row(&rows, idx, false, false, cx);
+                }
+                self.reveal_section(Section::Remote);
+                if let Some(file_path) = open_after {
+                    let wait_dir = dir;
+                    let wait_host = host;
+                    let wait_owner = owner;
+                    cx.spawn(async move |this, cx| {
+                        // Wait for the expansion listing to finish so we do not
+                        // collide with the 1-slot `file_worker` queue.
+                        let mut ready = false;
+                        for _ in 0..600 {
+                            Timer::after(std::time::Duration::from_millis(50)).await;
+                            let state = this.update(cx, |s, _| {
+                                let Some(d) = s.desk() else {
+                                    return Err(());
+                                };
+                                if !d.owner().ptr_eq(&wait_owner) || d.host != wait_host {
+                                    return Err(());
+                                }
+                                let still_loading = d.tree_rows().is_some_and(|rows| {
+                                    rows.iter().any(|r| {
+                                        r.entry().is_dir && r.path() == wait_dir && r.loading
+                                    })
+                                });
+                                Ok(still_loading)
+                            });
+                            match state {
+                                Ok(Ok(true)) => continue,
+                                Ok(Ok(false)) => {
+                                    ready = true;
+                                    break;
+                                }
+                                _ => return,
+                            }
+                        }
+                        if ready {
+                            let _ = this.update(cx, |s, cx| {
+                                if s.remote_owner(&wait_host)
+                                    .is_some_and(|cur| cur.ptr_eq(&wait_owner))
+                                {
+                                    s.open_listed_file(
+                                        RemoteFile {
+                                            host: wait_host,
+                                            path: file_path,
+                                        },
+                                        0,
+                                        wait_owner,
+                                        (false, Some(true)),
+                                        cx,
+                                    );
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                    .detach();
+                }
+                cx.notify();
+                return;
+            }
+            if let Some(file_path) = open_after {
+                self.open_listed_file(
+                    RemoteFile {
+                        host,
+                        path: file_path,
+                    },
+                    0,
+                    owner,
+                    (false, Some(true)),
+                    cx,
+                );
+                cx.notify();
+            }
+            return;
+        }
+
+        let preserved_status = self.status.clone();
+        let dest = host.clone();
+        let target = dir.clone();
+        let scope = root;
+        self.file_request_with_context(
+            Request::Read,
+            "正在刷新远程目录…",
+            move |session| {
+                let entries = match scope {
+                    Some(scope) => session.project_list(&scope, &target)?,
+                    None => session.list(&dest, &target)?,
+                };
+                Ok(Folder::new(target, entries))
+            },
+            move |s, result, cx| {
+                let Some(shell) = s.desk_index() else {
+                    return;
+                };
+                let Some(d) = s.tabs.get_mut(shell).and_then(Tab::desk_mut) else {
+                    return;
+                };
+                if !owner.ptr_eq(&d.owner())
+                    || d.host != host
+                    || d.bound_project() != binding.as_ref()
+                {
+                    return;
+                }
+                match result {
+                    Err(err) => {
+                        s.status = format!("刷新远程目录失败 · {err}");
+                    }
+                    Ok(folder) => {
+                        let count = folder.entries.len();
+                        if let Some(slot) = d.listing_at_mut(&dir) {
+                            *slot = Rc::new(folder);
+                        } else if is_root {
+                            d.install_folder(Some(folder));
+                        }
+                        let collapsed = (!is_root).then(|| {
+                            d.tree_rows().and_then(|rows| {
+                                rows.iter()
+                                    .position(|r| {
+                                        r.entry().is_dir && r.path() == dir && !r.expanded
+                                    })
+                                    .map(|idx| (rows, idx))
+                            })
+                        });
+                        if let Some(Some((rows, idx))) = collapsed {
+                            s.open_tree_row(&rows, idx, false, false, cx);
+                        }
+                        s.reveal_section(Section::Remote);
+                        if s.status == "正在刷新远程目录…" {
+                            if !preserved_status.is_empty() {
+                                s.status = preserved_status;
+                            } else {
+                                s.status = format!("已刷新远程目录  ·  {count} 项");
+                            }
+                        }
+                        if let Some(file_path) = open_after {
+                            s.open_listed_file(
+                                RemoteFile {
+                                    host,
+                                    path: file_path,
+                                },
+                                0,
+                                owner,
+                                (false, Some(true)),
+                                cx,
+                            );
+                        }
+                    }
+                }
+            },
+            cx,
+        );
+    }
+
     fn open_listed_file(
         &mut self,
         file: RemoteFile,
@@ -1063,7 +1274,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Desk, RemoteFile};
+    use super::{Desk, Entry, Folder, RemoteFile};
     #[test]
     fn same_host_different_shells_never_alias() {
         let a = Desk::new("dev".into());
@@ -1078,5 +1289,22 @@ mod tests {
         drop(a);
         assert!(link.upgrade().is_none());
         assert!(!Desk::new("dev".into()).owns(&file, &link));
+    }
+
+    #[test]
+    fn collapse_all_reports_false_without_expanded_branches() {
+        let mut desk = Desk::new("dev".into());
+        assert!(!desk.has_expanded());
+        assert!(!desk.collapse_all());
+        desk.install_folder(Some(Folder::new(
+            "/project".into(),
+            vec![Entry {
+                name: "src".into(),
+                is_dir: true,
+                size: 0,
+            }],
+        )));
+        assert!(!desk.has_expanded());
+        assert!(!desk.collapse_all());
     }
 }

@@ -84,7 +84,10 @@ impl Workspace {
         let Some((_, c, i)) = &mut self.hub.shortcuts.edit else {
             return;
         };
-        let value = &mut self.prompt.as_mut().unwrap().value;
+        let Some(prompt) = self.prompt.as_mut() else {
+            return;
+        };
+        let value = &mut prompt.value;
         *field(c, *i) = value.replace('↵', "\n");
         *i = idx;
         *value = field(c, idx).replace('\n', "↵");
@@ -133,7 +136,9 @@ impl Workspace {
             if q.edit.take().is_none() && q.pending.take().is_none() {
                 self.close_hub();
             } else {
-                self.prompt.as_mut().unwrap().value.clear();
+                if let Some(prompt) = self.prompt.as_mut() {
+                    prompt.value.clear();
+                }
                 self.hub.caret = 0;
                 self.hub.selected = false;
             }
@@ -153,10 +158,15 @@ impl Workspace {
         match op {
             Do::New | Do::Edit(_) => {
                 let id = if let Do::Edit(i) = op { Some(i) } else { None };
-                let c = id.map(|i| q.book.entries[i].clone()).unwrap_or_default();
-                let v = &mut self.prompt.as_mut().unwrap().value;
-                *v = c.name.clone();
-                self.hub.caret = v.len();
+                let c = id
+                    .and_then(|i| q.book.entries.get(i).cloned())
+                    .unwrap_or_default();
+                if let Some(prompt) = self.prompt.as_mut() {
+                    prompt.value = c.name.clone();
+                    self.hub.caret = prompt.value.len();
+                } else {
+                    self.hub.caret = 0;
+                }
                 self.hub.selected = false;
                 q.edit = Some((id, c, 0));
             }
@@ -175,12 +185,18 @@ impl Workspace {
                 };
                 let mut items = q.book.entries.clone();
                 if let Some(i) = id {
-                    items[*i] = c.clone();
+                    if let Some(slot) = items.get_mut(*i) {
+                        *slot = c.clone();
+                    } else {
+                        items.push(c.clone());
+                    }
                 } else {
                     items.push(c.clone());
                 }
                 q.commit(items)?;
-                self.prompt.as_mut().unwrap().value.clear();
+                if let Some(prompt) = self.prompt.as_mut() {
+                    prompt.value.clear();
+                }
                 self.hub.caret = 0;
                 self.hub.selected = false;
             }
@@ -192,12 +208,16 @@ impl Workspace {
                     }
                 }
                 q.commit(items)?;
-                self.prompt.as_mut().unwrap().value.clear();
+                if let Some(prompt) = self.prompt.as_mut() {
+                    prompt.value.clear();
+                }
                 self.hub.caret = 0;
             }
             Do::Delete(i) => q.pending = Some((i, true)),
             Do::Chosen(i) => {
-                let c = q.book.entries[i].clone();
+                let Some(c) = q.book.entries.get(i).cloned() else {
+                    return Ok(());
+                };
                 if c.risky() {
                     q.pending = Some((i, false));
                 } else {
@@ -209,11 +229,18 @@ impl Workspace {
                     return Ok(());
                 };
                 if delete {
+                    if i >= q.book.entries.len() {
+                        q.pending = None;
+                        return Ok(());
+                    }
                     let mut items = q.book.entries.clone();
                     items.remove(i);
                     q.commit(items)?;
                 } else {
-                    let command = q.book.entries[i].clone();
+                    let Some(command) = q.book.entries.get(i).cloned() else {
+                        q.pending = None;
+                        return Ok(());
+                    };
                     return self.command_run(command);
                 }
             }
@@ -256,7 +283,7 @@ impl Workspace {
             }
         }
         if self.hub.shortcuts.pending.is_some() {
-            if k == "enter" && !m.alt && !m.shift && !m.control {
+            if k == "enter" && m.control && !m.alt && !m.shift && !m.platform && !event.is_held {
                 self.dispatch_command(Do::Approve, cx);
             }
             return true;
@@ -348,6 +375,7 @@ impl Workspace {
         let mut card = div()
             .w(px((w - 24.).clamp(0., 664.)))
             .max_h(px((h - 24.).max(0.)))
+            .overflow_hidden()
             .flex()
             .flex_col()
             .gap_3()
@@ -391,21 +419,74 @@ impl Workspace {
                         false,
                     )),
             );
-        if let Some((i, delete)) = q.pending {
-            let c = &q.book.entries[i];
-            card = card
-                .child(div().text_color(rgb(p.warn)).child(if delete {
-                    "从快捷命令移除此项？"
-                } else if c.fill && serial {
-                    "立即发送到串口，不追加换行"
-                } else if c.fill {
-                    "核对目标与命令 · 仅填入，不回车"
+        if let Some((i, delete)) = q.pending
+            && let Some(c) = q.book.entries.get(i)
+        {
+            let title = if delete {
+                let name = if c.name.is_empty() {
+                    "未命名快捷命令"
                 } else {
-                    "将直接执行，核对目标及全部内容"
+                    c.name.as_str()
+                };
+                format!("确认从快捷命令移除「{name}」？")
+            } else if c.fill && serial {
+                "立即发送到串口，不追加换行".to_owned()
+            } else if c.fill {
+                "核对目标与命令 · 仅填入，不回车".to_owned()
+            } else {
+                "将直接执行，核对目标及全部内容".to_owned()
+            };
+            let on_danger = if p.is_light() {
+                forge_ui::CLOSE_ICON_ON_DANGER
+            } else {
+                p.canvas
+            };
+            let confirm_btn = if delete {
+                forge_ui::danger_button_style(
+                    div()
+                        .flex_none()
+                        .px_3()
+                        .when_else(
+                            serial,
+                            |d| d.min_h(px(32.)).min_w(px(32.)).flex().items_center(),
+                            |d| d.py_1(),
+                        )
+                        .cursor_pointer()
+                        .font_weight(FontWeight::MEDIUM),
+                    p.error,
+                    on_danger,
+                )
+                .id(("quick-op", 1usize))
+                .hover(|s| s.opacity(0.9))
+                .active(|s| s.opacity(0.78))
+                .child("确认删除  Ctrl+Enter")
+                .on_click(cx.listener(move |s, _, win, cx| {
+                    win.focus(&s.focus);
+                    s.dispatch_command(Do::Approve, cx);
                 }))
+            } else {
+                btn(
+                    1,
+                    if c.fill && !serial {
+                        "确认填入  Ctrl+Enter"
+                    } else {
+                        "确认发送  Ctrl+Enter"
+                    },
+                    Do::Approve,
+                    true,
+                )
+            };
+            card = card
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(rgb(if delete { p.error } else { p.warn }))
+                        .child(title),
+                )
                 .child(
                     div()
                         .id("quick-review")
+                        .flex_1()
                         .min_h_0()
                         .max_h(px(245.))
                         .overflow_y_scroll()
@@ -419,25 +500,31 @@ impl Workspace {
                                 .child(format!("{:02}    {line}", i + 1))
                         })),
                 )
-                .child(div().flex().justify_end().child(btn(
-                    1,
-                    if delete {
-                        "确认删除"
-                    } else if c.fill && !serial {
-                        "确认填入"
-                    } else {
-                        "确认发送"
-                    },
-                    Do::Approve,
-                    true,
-                )));
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .justify_end()
+                        .gap_2()
+                        .child(btn(2, "取消", Do::Back, false))
+                        .child(confirm_btn),
+                );
         } else if let Some((_, c, active)) = &q.edit {
+            let mut body = div()
+                .id("command-edit-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_3();
             for (i, (title, value)) in [("名称", &c.name), ("分组", &c.group), ("命令", &c.text)]
                 .into_iter()
                 .enumerate()
             {
                 let mut row = div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap_2()
                     .child(div().w(px(56.)).child(title));
@@ -467,44 +554,46 @@ impl Workspace {
                                 })),
                         );
                 }
-                card = card.child(row);
+                body = body.child(row);
             }
-            card = card
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(p.secondary))
-                        .child("勿填凭证，高风险命令须确认"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(btn(
-                            3,
-                            if c.fill && serial {
-                                "✓ 不追加换行"
-                            } else if c.fill {
-                                "✓ 仅填入"
-                            } else {
-                                "发送并回车"
-                            },
-                            Do::Fill,
-                            c.fill,
-                        ))
-                        .child(btn(
-                            4,
-                            if c.confirm {
-                                "✓ 发送前确认"
-                            } else {
-                                "发送前确认"
-                            },
-                            Do::Confirm,
-                            c.confirm,
-                        ))
-                        .child(div().flex_1())
-                        .child(btn(5, "保存命令", Do::Save, true)),
-                );
+            body = body.child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.secondary))
+                    .child("勿填凭证，高风险命令须确认"),
+            );
+            card = card.child(body).child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(btn(
+                        3,
+                        if c.fill && serial {
+                            "✓ 不追加换行"
+                        } else if c.fill {
+                            "✓ 仅填入"
+                        } else {
+                            "发送并回车"
+                        },
+                        Do::Fill,
+                        c.fill,
+                    ))
+                    .child(btn(
+                        4,
+                        if c.confirm {
+                            "✓ 发送前确认"
+                        } else {
+                            "发送前确认"
+                        },
+                        Do::Confirm,
+                        c.confirm,
+                    ))
+                    .child(div().flex_1())
+                    .child(btn(5, "保存命令", Do::Save, true)),
+            );
         } else if !q.damaged {
             let ids = self.command_choices();
             let selected = q.index.min(ids.len().saturating_sub(1));
@@ -596,7 +685,7 @@ impl Workspace {
                 }
             });
             card = card
-                .child(self.hub_field("筛选名称、分组或命令", cx))
+                .child(self.hub_field("筛选名称、分组或命令", cx).flex_none())
                 .child(list)
                 .child(
                     div()
@@ -622,7 +711,12 @@ impl Workspace {
                 );
         }
         if !self.hub.error.is_empty() {
-            card = card.child(div().text_color(rgb(p.error)).child(self.hub.error.clone()));
+            card = card.child(
+                div()
+                    .flex_none()
+                    .text_color(rgb(p.error))
+                    .child(self.hub.error.clone()),
+            );
         }
         card
     }

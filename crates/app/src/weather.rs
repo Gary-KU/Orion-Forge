@@ -156,7 +156,7 @@ fn paint_aurora(seed: u32, light: bool) -> RgbaImage {
             [168., 142., 236.],
         )
     };
-    let peak = if light { 0.28 } else { 0.46 };
+    let peak = 0.18;
     let ph1 = hash2(seed, 1, 2) * PI * 2.;
     let ph2 = hash2(seed, 3, 4) * PI * 2.;
     let shift_x = (hash2(seed, 5, 6) - 0.5) * 0.14;
@@ -234,9 +234,9 @@ fn paint_cloud(seed: u32, light: bool) -> RgbaImage {
     let (top_rgb, bot_rgb) = if light {
         ([180., 188., 198.], [118., 128., 142.])
     } else {
-        ([149., 169., 196.], [6., 10., 20.])
+        ([230., 240., 254.], [12., 18., 32.])
     };
-    let peak = if light { 0.44 } else { 0.72 };
+    let peak = 0.18;
     let ox = hash2(seed, 9, 10) * 10.;
     let oy = hash2(seed, 11, 12) * 10.;
     for y in 0..CLOUD_H {
@@ -417,6 +417,21 @@ impl Weather {
         reduced: bool,
         cx: &mut Context<crate::Workspace>,
     ) -> Option<Div> {
+        let preview = self.preview.is_some();
+        if reduced && !preview {
+            if let Some(old) = self.event.take().and_then(|e| e.texture) {
+                self.expired.push(old);
+            }
+            if !self.expired.is_empty() {
+                let old = std::mem::take(&mut self.expired);
+                cx.defer(move |cx| {
+                    for tex in old {
+                        cx.drop_image(tex, None);
+                    }
+                });
+            }
+            return None;
+        }
         let light = p.is_light();
         if let Some(recipe) = self.request(light, reduced) {
             let job = cx.background_executor().spawn(async move {
@@ -453,17 +468,10 @@ impl Weather {
                 }
             });
         }
-        let preview = self.preview.is_some();
         let active = self.preview.as_ref().or(self.event.as_ref())?;
-        if (preview || !reduced) && active.texture.is_none() {
-            return None;
-        }
+        active.texture.as_ref()?;
         let elapsed = active.start.elapsed();
-        let length = if reduced && !preview {
-            active.length.min(Duration::from_millis(1400))
-        } else {
-            active.length
-        };
+        let length = active.length;
         if elapsed >= length {
             if preview {
                 // The one-shot timer restores the sheet, not the paint pass.
@@ -657,9 +665,11 @@ mod tests {
         for seed in [1, 42, 99, 1024, u32::MAX] {
             let cloud = paint_cloud(seed, false);
             // Composite the green channel over a representative dark sky.
+            // With peak opacity capped at 0.18, silver cloud rims still lift
+            // the charcoal backdrop by >= 10 levels across > 5% of the frame.
             let visible = cloud
                 .pixels()
-                .filter(|p| (i32::from(p[1]) - 36) * i32::from(p[3]) >= 20 * 255)
+                .filter(|p| (i32::from(p[1]) - 36) * i32::from(p[3]) >= 10 * 255)
                 .count();
             assert!(
                 visible > (CLOUD_W * CLOUD_H / 20) as usize,
@@ -679,7 +689,8 @@ mod tests {
                 for p in img.pixels() {
                     peak = peak.max(p[3]);
                 }
-                assert!(peak > 40, "texture too faint: {peak}");
+                assert!(peak >= 24, "texture too faint: {peak}");
+                assert!(peak <= 46, "texture exceeds 0.18 peak opacity: {peak}");
                 for x in 0..w {
                     assert_eq!(img.get_pixel(x, 0)[3], 0);
                     assert_eq!(img.get_pixel(x, h - 1)[3], 0);

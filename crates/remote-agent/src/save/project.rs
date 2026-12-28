@@ -17,7 +17,8 @@ pub fn project_command() -> String {
 }
 
 pub fn project_command_for(hash: Option<&str>) -> String {
-    let valid_hash = hash.filter(|h| h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    let valid_hash =
+        hash.filter(|h| h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
     let base_prefix = concat!(
         "exec /usr/bin/env -i LC_ALL=C PATH=/usr/bin:/bin /bin/sh -c '",
         "set -efu; ",

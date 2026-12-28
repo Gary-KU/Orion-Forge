@@ -31,22 +31,36 @@ const SYNTH_MAX_DEPTH: usize = 5;
 const SYNTH_BUDGET: Duration = Duration::from_millis(400);
 const AOSP_COMMON_INCLUDES: &[&str] = &[
     "system/core/include",
+    "system/core/libutils/include",
+    "system/core/libcutils/include",
     "system/logging/liblog/include",
+    "system/logging/liblog/include_vndk",
     "system/libbase/include",
     "system/libhidl/base/include",
     "system/libhidl/transport/include",
     "system/libhwbinder/include",
+    "system/libfmq/include",
+    "system/libfmq/base",
+    "system/media/audio/include",
     "frameworks/native/include",
     "frameworks/native/libs/binder/include",
+    "frameworks/native/libs/binder/ndk/include_cpp",
+    "frameworks/native/libs/binder/ndk/include_ndk",
     "frameworks/native/libs/utils/include",
     "frameworks/base/include",
     "hardware/libhardware/include",
+    "hardware/libhardware_legacy/include",
     "hardware/interfaces",
     "bionic/libc/include",
     "bionic/libc/kernel/uapi",
     "bionic/libc/kernel/android/uapi",
     "external/libcxx/include",
 ];
+const INCLUDE_SCAN_MAX_BYTES: u64 = 64 * 1024;
+const INCLUDE_SCAN_MAX_HEADERS: usize = 64;
+const INCLUDE_SCAN_BUDGET: Duration = Duration::from_millis(80);
+const INCLUDE_SCAN_MAX_DIRS: usize = 160;
+const INCLUDE_SCAN_MAX_ENTRIES_PER_DIR: usize = 128;
 const MAX_DIAG_BYTES: usize = 600;
 const SCAN_MAX_DIRS: usize = 400;
 const SCAN_MAX_DEPTH: usize = 6;
@@ -234,9 +248,11 @@ fn validate_std_or_target(arg: &str, allow_target: bool) -> Option<String> {
     if !is_safe_arg(arg) {
         return None;
     }
-    let value = arg
-        .strip_prefix("-std=")
-        .or_else(|| allow_target.then(|| arg.strip_prefix("--target=")).flatten())?;
+    let value = arg.strip_prefix("-std=").or_else(|| {
+        allow_target
+            .then(|| arg.strip_prefix("--target="))
+            .flatten()
+    })?;
     if !value.is_empty()
         && value
             .bytes()
@@ -251,11 +267,7 @@ fn validate_std_or_target(arg: &str, allow_target: bool) -> Option<String> {
 fn std_matches_lang(std_flag: &str, lang: &str) -> bool {
     let val = std_flag.strip_prefix("-std=").unwrap_or("");
     let is_cpp_std = val.contains("++");
-    if lang == "c" {
-        !is_cpp_std
-    } else {
-        is_cpp_std
-    }
+    if lang == "c" { !is_cpp_std } else { is_cpp_std }
 }
 
 fn flags_cached(
@@ -538,10 +550,65 @@ pub(in crate::intel) fn write_sanitized_db_scoped(
     Ok(count)
 }
 
+fn is_aosp_root(dir: &Path) -> bool {
+    if dir.join("system/core/include").is_dir()
+        || dir.join("system/libhidl/transport/include").is_dir()
+        || dir.join("frameworks/native/include").is_dir()
+    {
+        return true;
+    }
+    let envsetup = dir.join("build/envsetup.sh");
+    let has_envsetup = envsetup.is_file()
+        || envsetup
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink());
+    has_envsetup
+        && (dir.join("vendor").is_dir()
+            || dir.join("frameworks").is_dir()
+            || dir.join("system").is_dir())
+}
+
+/// Detect the outermost AOSP source root between `root` and `file.parent()`
+/// (inclusive of `root`). All checked paths stay strictly within the authorized
+/// `root`; falls back to `root.to_path_buf()` when no AOSP markers are found.
+pub(in crate::intel) fn detect_aosp_base(root: &Path, file: &Path) -> PathBuf {
+    if !file.starts_with(root) {
+        return root.to_path_buf();
+    }
+    let root_canon = canonical(root);
+    let within_root = |dir: &Path| match (&root_canon, canonical(dir)) {
+        (Some(rc), Some(cc)) => cc.starts_with(rc),
+        _ => dir.starts_with(root),
+    };
+    let mut candidate = root.to_path_buf();
+    if within_root(&candidate) && is_aosp_root(&candidate) {
+        return candidate;
+    }
+    let Some(parent) = file.parent().filter(|p| p.starts_with(root)) else {
+        return root.to_path_buf();
+    };
+    let Ok(rel) = parent.strip_prefix(root) else {
+        return root.to_path_buf();
+    };
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(seg) => {
+                candidate.push(seg);
+                if within_root(&candidate) && is_aosp_root(&candidate) {
+                    return candidate;
+                }
+            }
+            Component::CurDir => {}
+            _ => break,
+        }
+    }
+    root.to_path_buf()
+}
+
 /// Locate a project-owned database at the file's own directory or nearest
 /// ancestor inside the verified project. Large umbrella projects commonly
-/// authorize `.../operation/alps` while the kernel database lives in
-/// `kernel-5.10/compile_commands.json`.
+/// authorize `.../operation` while the AOSP tree lives in `.../operation/alps`
+/// or the kernel database lives in `kernel-5.10/compile_commands.json`.
 pub(in crate::intel) fn path(root: &Path, file: &Path) -> Option<PathBuf> {
     let mut dir = file.parent()?;
     if !file.starts_with(root) || !dir.starts_with(root) {
@@ -553,6 +620,7 @@ pub(in crate::intel) fn path(root: &Path, file: &Path) -> Option<PathBuf> {
             .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_DB)
             && canonical(candidate).as_deref() == Some(candidate)
     };
+    let aosp_base = detect_aosp_base(root, file);
     loop {
         if valid(&dir.join(DATABASE)) {
             return Some(dir.join(DATABASE));
@@ -564,10 +632,19 @@ pub(in crate::intel) fn path(root: &Path, file: &Path) -> Option<PathBuf> {
             }
         }
         if dir == root {
-            return None;
+            break;
         }
         dir = dir.parent()?;
     }
+    if aosp_base != root && aosp_base.starts_with(root) {
+        for rel in SOONG_DATABASES {
+            let candidate = aosp_base.join(rel);
+            if valid(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 fn clamp_diagnostic(raw: String) -> String {
@@ -844,7 +921,9 @@ fn lex_android_bp(src: &str) -> Vec<BpToken> {
             let mut s = String::new();
             while i < bytes.len() && bytes[i] != b'"' {
                 if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    let ch = src[i + 1..].chars().next().unwrap();
+                    let Some(ch) = src[i + 1..].chars().next() else {
+                        break;
+                    };
                     match ch {
                         '"' => s.push('"'),
                         '\\' => s.push('\\'),
@@ -855,7 +934,9 @@ fn lex_android_bp(src: &str) -> Vec<BpToken> {
                     }
                     i += 1 + ch.len_utf8();
                 } else {
-                    let ch = src[i..].chars().next().unwrap();
+                    let Some(ch) = src[i..].chars().next() else {
+                        break;
+                    };
                     s.push(ch);
                     i += ch.len_utf8();
                 }
@@ -1018,6 +1099,19 @@ fn parse_android_mk(
                 let tokens = shlex::split(val)
                     .unwrap_or_else(|| val.split_whitespace().map(str::to_owned).collect());
                 for tok in tokens {
+                    if let Some(rel) = tok
+                        .strip_prefix("$(TOP)/")
+                        .or_else(|| tok.strip_prefix("${TOP}/"))
+                    {
+                        if !rel.contains("$(") && !rel.contains("${") {
+                            root_includes.push(rel.to_owned());
+                        }
+                        continue;
+                    }
+                    if tok == "$(TOP)" || tok == "${TOP}" {
+                        root_includes.push(".".to_owned());
+                        continue;
+                    }
                     let expanded = tok
                         .replace("$(LOCAL_PATH)", mk_dir_str)
                         .replace("${LOCAL_PATH}", mk_dir_str)
@@ -1075,22 +1169,476 @@ fn read_build_file(root: &Path, path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
+fn parse_angle_include(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix('#')?.trim_start();
+    let rest = rest.strip_prefix("include")?.trim_start();
+    let rest = rest.strip_prefix('<')?;
+    let end = rest.find('>')?;
+    let header = rest[..end].trim();
+    if header.is_empty()
+        || header.len() > 256
+        || header.starts_with('/')
+        || header.contains('\\')
+        || header.contains("..")
+        || header
+            .chars()
+            .any(|c| c.is_control() || crate::forbidden(c))
+    {
+        return None;
+    }
+    Some(header)
+}
+
+fn is_likely_stdlib_header(header: &str) -> bool {
+    if !header.contains('/') && !header.contains('.') {
+        return true;
+    }
+    if let Some((prefix, _)) = header.split_once('/')
+        && matches!(
+            prefix,
+            "sys" | "arpa" | "netinet" | "asm" | "linux" | "bits"
+        )
+    {
+        return true;
+    }
+    matches!(
+        header,
+        "assert.h"
+            | "ctype.h"
+            | "dlfcn.h"
+            | "errno.h"
+            | "fcntl.h"
+            | "float.h"
+            | "inttypes.h"
+            | "limits.h"
+            | "math.h"
+            | "poll.h"
+            | "pthread.h"
+            | "signal.h"
+            | "stdarg.h"
+            | "stdbool.h"
+            | "stddef.h"
+            | "stdint.h"
+            | "stdio.h"
+            | "stdlib.h"
+            | "string.h"
+            | "strings.h"
+            | "time.h"
+            | "unistd.h"
+    )
+}
+
+fn extract_angle_includes(file: &Path) -> Vec<String> {
+    let Ok(meta) = file.symlink_metadata() else {
+        return Vec::new();
+    };
+    if !meta.is_file() {
+        return Vec::new();
+    }
+    let Ok(f) = File::open(file) else {
+        return Vec::new();
+    };
+    let cap = meta.len().min(INCLUDE_SCAN_MAX_BYTES) as usize;
+    let mut buf = Vec::with_capacity(cap);
+    if f.take(INCLUDE_SCAN_MAX_BYTES)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
+        return Vec::new();
+    }
+    if forge_project::binary_or_private(&buf) {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let mut headers = Vec::new();
+    let mut seen = HashSet::new();
+    for line in text.lines() {
+        let Some(header) = parse_angle_include(line) else {
+            continue;
+        };
+        if is_likely_stdlib_header(header) {
+            continue;
+        }
+        if seen.insert(header.to_owned()) {
+            headers.push(header.to_owned());
+            if headers.len() >= INCLUDE_SCAN_MAX_HEADERS {
+                break;
+            }
+        }
+    }
+    headers
+}
+
+fn header_in_includes(includes: &[String], header: &str) -> bool {
+    includes
+        .iter()
+        .any(|inc| Path::new(inc).join(header).is_file())
+}
+
+fn try_add_header_root(
+    root: &Path,
+    cand_dir: &Path,
+    header: &str,
+    inc_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
+    seen_includes: &mut HashSet<String>,
+    includes: &mut Vec<String>,
+) -> bool {
+    if !cand_dir.join(header).is_file() {
+        return false;
+    }
+    if let Some(resolved) = include_cached(root, cand_dir, ".", false, inc_cache) {
+        if seen_includes.insert(resolved.clone()) {
+            includes.push(resolved);
+        }
+        return true;
+    }
+    false
+}
+
+fn collect_child_include_dirs(
+    parent: &Path,
+    started: Instant,
+    visited_dirs: &mut usize,
+    out: &mut Vec<PathBuf>,
+) {
+    if *visited_dirs >= INCLUDE_SCAN_MAX_DIRS || started.elapsed() >= INCLUDE_SCAN_BUDGET {
+        return;
+    }
+    if !parent
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_dir())
+    {
+        return;
+    }
+    *visited_dirs += 1;
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten().take(INCLUDE_SCAN_MAX_ENTRIES_PER_DIR) {
+        if started.elapsed() >= INCLUDE_SCAN_BUDGET {
+            break;
+        }
+        let path = entry.path();
+        if !path
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_dir())
+        {
+            continue;
+        }
+        for sub in ["include", "inc"] {
+            let inc_dir = path.join(sub);
+            if inc_dir
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_dir())
+            {
+                out.push(inc_dir);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn probe_soong_gen_tree(
+    root: &Path,
+    start: &Path,
+    header: &str,
+    max_depth: usize,
+    started: Instant,
+    visited_dirs: &mut usize,
+    inc_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
+    seen_includes: &mut HashSet<String>,
+    includes: &mut Vec<String>,
+) -> bool {
+    if *visited_dirs >= INCLUDE_SCAN_MAX_DIRS || started.elapsed() >= INCLUDE_SCAN_BUDGET {
+        return false;
+    }
+    if !start
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_dir())
+    {
+        return false;
+    }
+    let mut queue = VecDeque::new();
+    queue.push_back((start.to_path_buf(), 0usize));
+    while let Some((dir, depth)) = queue.pop_front() {
+        if *visited_dirs >= INCLUDE_SCAN_MAX_DIRS || started.elapsed() >= INCLUDE_SCAN_BUDGET {
+            break;
+        }
+        for sub in ["gen/include", "gen"] {
+            let cand = dir.join(sub);
+            if try_add_header_root(root, &cand, header, inc_cache, seen_includes, includes) {
+                return true;
+            }
+        }
+        if depth >= max_depth {
+            continue;
+        }
+        *visited_dirs += 1;
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten().take(INCLUDE_SCAN_MAX_ENTRIES_PER_DIR) {
+            if started.elapsed() >= INCLUDE_SCAN_BUDGET {
+                break;
+            }
+            let name = entry.file_name();
+            if let Some(name_str) = name.to_str()
+                && matches!(name_str, "gen" | "obj" | "meta_lic" | ".git")
+            {
+                continue;
+            }
+            let child = entry.path();
+            if child
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_dir())
+            {
+                queue.push_back((child, depth + 1));
+            }
+        }
+    }
+    false
+}
+
+fn resolve_missing_angle_includes(
+    root: &Path,
+    aosp_base: &Path,
+    file: &Path,
+    inc_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
+    seen_includes: &mut HashSet<String>,
+    includes: &mut Vec<String>,
+) {
+    let headers = extract_angle_includes(file);
+    if headers.is_empty() {
+        return;
+    }
+    let started = Instant::now();
+    let mut visited_dirs = 0usize;
+    let mut parent_inc_dirs: Option<Vec<PathBuf>> = None;
+
+    for header in &headers {
+        if started.elapsed() >= INCLUDE_SCAN_BUDGET {
+            break;
+        }
+        if header_in_includes(includes, header) {
+            continue;
+        }
+
+        let mut resolved = false;
+        let segs: Vec<&str> = header.split('/').collect();
+        if segs.len() >= 2 {
+            let first = segs[0];
+            let direct_candidates = [
+                aosp_base.join(first).join("include"),
+                aosp_base.join("system").join(first).join("include"),
+                aosp_base
+                    .join("system")
+                    .join(format!("lib{first}"))
+                    .join("include"),
+                aosp_base
+                    .join("system/core")
+                    .join(format!("lib{first}"))
+                    .join("include"),
+                aosp_base
+                    .join("frameworks/native/libs")
+                    .join(first)
+                    .join("include"),
+                aosp_base
+                    .join("hardware")
+                    .join(format!("lib{first}"))
+                    .join("include"),
+                aosp_base.join("external").join(first).join("include"),
+                aosp_base.join("vendor").join(first).join("include"),
+                aosp_base.to_path_buf(),
+            ];
+            for cand in &direct_candidates {
+                if try_add_header_root(root, cand, header, inc_cache, seen_includes, includes) {
+                    resolved = true;
+                    break;
+                }
+            }
+            if !resolved && aosp_base != root {
+                let root_cand = root.join(first).join("include");
+                if try_add_header_root(root, &root_cand, header, inc_cache, seen_includes, includes)
+                {
+                    resolved = true;
+                }
+            }
+        }
+        if resolved || started.elapsed() >= INCLUDE_SCAN_BUDGET {
+            continue;
+        }
+
+        let inc_dirs = parent_inc_dirs.get_or_insert_with(|| {
+            let mut dirs = Vec::new();
+            let mut scanned_containers = HashSet::new();
+            if let Some(mut cur) = file.parent() {
+                while cur.starts_with(aosp_base) && cur != aosp_base {
+                    if let Some(name) = cur.file_name().and_then(|n| n.to_str())
+                        && matches!(
+                            name,
+                            "hardware" | "hal" | "libs" | "external" | "proprietary" | "interfaces"
+                        )
+                        && scanned_containers.insert(cur.to_path_buf())
+                    {
+                        collect_child_include_dirs(cur, started, &mut visited_dirs, &mut dirs);
+                    }
+                    let Some(next) = cur.parent() else {
+                        break;
+                    };
+                    cur = next;
+                }
+            }
+            for rel in [
+                "vendor/mediatek/proprietary/hardware",
+                "vendor/mediatek/proprietary/external",
+                "vendor/mediatek/proprietary/frameworks",
+                "vendor/mediatek/proprietary/system",
+                "hardware",
+                "system",
+                "frameworks/native/libs",
+            ] {
+                let container = aosp_base.join(rel);
+                if scanned_containers.insert(container.clone()) {
+                    collect_child_include_dirs(&container, started, &mut visited_dirs, &mut dirs);
+                }
+            }
+            dirs
+        });
+        for cand in inc_dirs.iter() {
+            if started.elapsed() >= INCLUDE_SCAN_BUDGET {
+                break;
+            }
+            if try_add_header_root(root, cand, header, inc_cache, seen_includes, includes) {
+                resolved = true;
+                break;
+            }
+        }
+        if resolved || started.elapsed() >= INCLUDE_SCAN_BUDGET {
+            continue;
+        }
+
+        let dir_segs: &[&str] = if segs.len() >= 2 {
+            &segs[..segs.len() - 1]
+        } else {
+            &[]
+        };
+        for out_name in ["out", "out_vnd", "out_sys", "out_hal"] {
+            if started.elapsed() >= INCLUDE_SCAN_BUDGET || visited_dirs >= INCLUDE_SCAN_MAX_DIRS {
+                break;
+            }
+            let inter = aosp_base.join(out_name).join("soong/.intermediates");
+            if !inter
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_dir())
+            {
+                continue;
+            }
+            let mut targets: Vec<(PathBuf, usize)> = Vec::new();
+            if dir_segs.len() >= 4 && dir_segs[0] == "android" && dir_segs[1] == "hardware" {
+                targets.push((
+                    inter
+                        .join("hardware/interfaces")
+                        .join(dir_segs[2])
+                        .join(dir_segs[3]),
+                    2,
+                ));
+            }
+            if dir_segs.len() >= 4
+                && dir_segs[0] == "aidl"
+                && dir_segs[1] == "android"
+                && dir_segs[2] == "hardware"
+            {
+                targets.push((
+                    inter
+                        .join("hardware/interfaces")
+                        .join(dir_segs[3])
+                        .join("aidl"),
+                    2,
+                ));
+            }
+            if dir_segs.len() >= 4 && dir_segs[0] == "aidl" {
+                targets.push((
+                    inter.join(dir_segs[1]).join(dir_segs[2]).join(dir_segs[3]),
+                    2,
+                ));
+            }
+            if dir_segs.len() >= 5 && dir_segs[0] == "vendor" && dir_segs[2] == "hardware" {
+                let oem = dir_segs[1];
+                let name = dir_segs[3];
+                let ver = dir_segs[4];
+                for mid in [
+                    "proprietary/interfaces",
+                    "hardware/interfaces",
+                    "interfaces",
+                ] {
+                    targets.push((
+                        inter
+                            .join("vendor")
+                            .join(oem)
+                            .join(mid)
+                            .join(name)
+                            .join(ver),
+                        2,
+                    ));
+                }
+            }
+            if dir_segs.len() >= 2 {
+                targets.push((inter.join(dir_segs[0]).join(dir_segs[1]), 2));
+            }
+            if !dir_segs.is_empty() {
+                targets.push((inter.join(dir_segs[0]), 2));
+            }
+            if let Some(rel_parent) = file.parent().and_then(|p| p.strip_prefix(aosp_base).ok()) {
+                targets.push((inter.join(rel_parent), 2));
+                if let Some(grand) = rel_parent.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    targets.push((inter.join(grand), 2));
+                }
+            }
+            targets.push((inter, 1));
+
+            for (target, depth) in targets {
+                if probe_soong_gen_tree(
+                    root,
+                    &target,
+                    header,
+                    depth,
+                    started,
+                    &mut visited_dirs,
+                    inc_cache,
+                    seen_includes,
+                    includes,
+                ) {
+                    resolved = true;
+                    break;
+                }
+            }
+            if resolved {
+                break;
+            }
+        }
+    }
+}
+
 /// Synthesize a safe, allowlisted clangd argument vector when no
 /// `compile_commands.json` exists, combining local layout heuristics,
-/// nearest `Android.bp`/`Android.mk` metadata, curated AOSP roots, and
-/// Linux kernel include directories strictly inside `root`.
+/// nearest `Android.bp`/`Android.mk` metadata, curated AOSP roots,
+/// Linux kernel include directories, and bounded `#include <...>` lookup
+/// strictly inside `root`.
 pub(in crate::intel) fn synthesize_arguments(
     root: &Path,
     file: &Path,
     lang: &str,
 ) -> Result<Vec<String>, Failure> {
-    let root = canonical(root).filter(|r| absolute(r)).ok_or(Failure::Root)?;
+    let root = canonical(root)
+        .filter(|r| absolute(r))
+        .ok_or(Failure::Root)?;
     let file = canonical(file)
         .filter(|f| absolute(f) && f.starts_with(&root))
         .ok_or(Failure::Root)?;
     let file_str = file.to_str().ok_or(Failure::Root)?;
     let parent = file.parent().ok_or(Failure::Root)?;
     let scope = module_scope(&root, &file);
+    let aosp_base = detect_aosp_base(&root, &file);
 
     let mut inc_cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
     let mut includes: Vec<String> = Vec::new();
@@ -1140,7 +1688,7 @@ pub(in crate::intel) fn synthesize_arguments(
 
     // c) Lightweight read-only parser for nearest `Android.bp` / `Android.mk`.
     let mut raw_flags: Vec<String> = Vec::new();
-    let mut found_android = false;
+    let mut found_android = aosp_base != root;
     let scope_depth = scope
         .as_deref()
         .and_then(|s| s.strip_prefix(&root).ok())
@@ -1157,7 +1705,9 @@ pub(in crate::intel) fn synthesize_arguments(
                 push_include(bp_dir, rel);
             }
             for rel in &root_inc {
-                push_include(&root, rel);
+                if !push_include(&aosp_base, rel) && aosp_base != root {
+                    push_include(&root, rel);
+                }
             }
             found_android = true;
             parsed_here = true;
@@ -1169,7 +1719,7 @@ pub(in crate::intel) fn synthesize_arguments(
             parse_android_mk(
                 &src,
                 bp_dir,
-                &root,
+                &aosp_base,
                 lang,
                 &mut local_inc,
                 &mut root_inc,
@@ -1179,7 +1729,9 @@ pub(in crate::intel) fn synthesize_arguments(
                 push_include(bp_dir, rel);
             }
             for rel in &root_inc {
-                push_include(&root, rel);
+                if !push_include(&aosp_base, rel) && aosp_base != root {
+                    push_include(&root, rel);
+                }
             }
             found_android = true;
             parsed_here = true;
@@ -1196,9 +1748,20 @@ pub(in crate::intel) fn synthesize_arguments(
         bp_dir = next;
     }
 
-    // d) Curated AOSP common include roots under `root`.
+    // d) Curated AOSP common include roots under `aosp_base` (falling back to `root`).
     for rel in AOSP_COMMON_INCLUDES {
-        if push_include(&root, rel) && *rel == "system/core/include" {
+        let mut hit = push_include(&aosp_base, rel);
+        if !hit && aosp_base != root {
+            hit = push_include(&root, rel);
+        }
+        if hit
+            && matches!(
+                *rel,
+                "system/core/include"
+                    | "system/libhidl/transport/include"
+                    | "frameworks/native/include"
+            )
+        {
             found_android = true;
         }
     }
@@ -1238,6 +1801,16 @@ pub(in crate::intel) fn synthesize_arguments(
         };
         kdir = next;
     }
+
+    // f) Bounded read-only resolution of missing `#include <...>` headers.
+    resolve_missing_angle_includes(
+        &root,
+        &aosp_base,
+        &file,
+        &mut inc_cache,
+        &mut seen_includes,
+        &mut includes,
+    );
 
     // Validate extracted flags through the strict allowlist validator.
     let mut validated_flags: Vec<String> = Vec::new();
@@ -1284,7 +1857,14 @@ pub(in crate::intel) fn synthesize_arguments(
     }
     result.extend(validated_flags);
     if !has_std {
-        result.push(if lang == "c" { "-std=gnu11" } else { "-std=gnu++17" }.to_owned());
+        result.push(
+            if lang == "c" {
+                "-std=gnu11"
+            } else {
+                "-std=gnu++17"
+            }
+            .to_owned(),
+        );
     }
     if found_android && seen_flags.insert("-D__ANDROID__".to_owned()) {
         result.push("-D__ANDROID__".to_owned());
@@ -1363,7 +1943,9 @@ pub(in crate::intel) fn write_synthetic_db(
     if cancelled() {
         return Err(Failure::Unavailable);
     }
-    let root = canonical(root).filter(|r| absolute(r)).ok_or(Failure::Root)?;
+    let root = canonical(root)
+        .filter(|r| absolute(r))
+        .ok_or(Failure::Root)?;
     let active_file = canonical(active_file)
         .filter(|f| absolute(f) && f.starts_with(&root))
         .ok_or(Failure::Root)?;
@@ -1993,7 +2575,9 @@ mod tests {
         assert!(has_inc(&hwbinder_inc), "{args:?}");
         assert!(has_inc(&core_inc), "{args:?}");
         assert!(
-            !args.iter().any(|a| a.contains("outside") || a.contains("secret_inc")),
+            !args
+                .iter()
+                .any(|a| a.contains("outside") || a.contains("secret_inc")),
             "path escaped root: {args:?}"
         );
         // Deduplicated `-I` paths.
@@ -2006,7 +2590,10 @@ mod tests {
 
         assert!(args.contains(&"-DFOO=1".to_owned()), "{args:?}");
         assert!(args.contains(&"-UBAR".to_owned()), "{args:?}");
-        assert!(args.contains(&"-DLOG_TAG=\"PowerHal\"".to_owned()), "{args:?}");
+        assert!(
+            args.contains(&"-DLOG_TAG=\"PowerHal\"".to_owned()),
+            "{args:?}"
+        );
         assert!(args.contains(&"-DCPP_FLAG=2".to_owned()), "{args:?}");
         assert!(args.contains(&"-std=gnu++20".to_owned()), "{args:?}");
         assert!(args.contains(&"-D__ANDROID__".to_owned()), "{args:?}");
@@ -2019,7 +2606,10 @@ mod tests {
             "-D;evil",
             "-Wall",
         ] {
-            assert!(!args.iter().any(|a| a == rejected), "unexpected {rejected}: {args:?}");
+            assert!(
+                !args.iter().any(|a| a == rejected),
+                "unexpected {rejected}: {args:?}"
+            );
         }
         let service_cpp_canon = canonical(&service_cpp).unwrap();
         assert_eq!(
@@ -2056,7 +2646,11 @@ mod tests {
         assert!(c_args.contains(&"-DMK_OK=1".to_owned()), "{c_args:?}");
         assert!(c_args.contains(&"-std=gnu11".to_owned()), "{c_args:?}");
         assert!(c_args.contains(&"-D__ANDROID__".to_owned()), "{c_args:?}");
-        assert!(!c_args.iter().any(|a| a.contains("outside") || a.contains("bad.so")));
+        assert!(
+            !c_args
+                .iter()
+                .any(|a| a.contains("outside") || a.contains("bad.so"))
+        );
         assert_eq!(
             &c_args[c_args.len() - 3..],
             ["-x", "c", legacy_c_canon.to_str().unwrap()].as_slice()
@@ -2112,7 +2706,11 @@ mod tests {
         fs::write(&helper, "int helper() { return 1; }\n").unwrap();
         fs::write(&legacy_c, "int legacy(void) { return 2; }\n").unwrap();
         fs::write(&header, "int helper();\n").unwrap();
-        fs::write(&private_c, "const char *k = \"-----BEGIN PRIVATE KEY-----\";\n").unwrap();
+        fs::write(
+            &private_c,
+            "const char *k = \"-----BEGIN PRIVATE KEY-----\";\n",
+        )
+        .unwrap();
         fs::write(&binary_cpp, b"int x = 0;\0binary").unwrap();
         fs::write(&hidden_cpp, "int hidden() { return 0; }\n").unwrap();
 
@@ -2211,7 +2809,10 @@ mod tests {
             "too_deep.cpp",
             "power.h",
         ] {
-            assert!(!raw.contains(forbidden_name), "leaked {forbidden_name}: {raw}");
+            assert!(
+                !raw.contains(forbidden_name),
+                "leaked {forbidden_name}: {raw}"
+            );
         }
 
         // Cancelled returns Err(Failure::Unavailable).
@@ -2227,5 +2828,152 @@ mod tests {
             ),
             Err(Failure::Unavailable)
         ));
+    }
+
+    #[test]
+    fn detects_nested_aosp_base_and_synthesizes_includes_and_soong_db() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path()).unwrap();
+        let root = base.join("operation");
+        let alps = root.join("alps");
+        let hidl_inc = alps.join("system/libhidl/transport/include");
+        let libutils_inc = alps.join("system/core/libutils/include");
+        let mtk_hw_inc = alps.join("vendor/mediatek/proprietary/hardware/libpowerhal/include");
+        let custom_inc = alps.join("custom_mod/include");
+        let soong_gen_inc = alps.join(
+            "out/soong/.intermediates/hardware/interfaces/power/1.3/android.hardware.power@1.3_genc++_headers/gen",
+        );
+        let bp_shared_inc = alps.join("vendor/mediatek/shared/inc");
+        let svc_dir = alps.join("vendor/mediatek/power/service");
+        let main_dir = svc_dir.join("main");
+        for d in [
+            hidl_inc.join("hidl"),
+            libutils_inc.clone(),
+            mtk_hw_inc.join("powerhal"),
+            custom_inc.join("custom_mod"),
+            soong_gen_inc.join("android/hardware/power/1.3"),
+            bp_shared_inc.clone(),
+            main_dir.clone(),
+        ] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(
+            hidl_inc.join("hidl/HidlTransportSupport.h"),
+            "namespace android::hardware { void joinRpcThreadpool(); }\n",
+        )
+        .unwrap();
+        fs::write(
+            mtk_hw_inc.join("powerhal/PowerHal.h"),
+            "struct PowerHal {};\n",
+        )
+        .unwrap();
+        fs::write(custom_inc.join("custom_mod/extra.h"), "int extra();\n").unwrap();
+        fs::write(
+            soong_gen_inc.join("android/hardware/power/1.3/IPower.h"),
+            "struct IPower {};\n",
+        )
+        .unwrap();
+        fs::write(
+            svc_dir.join("Android.bp"),
+            r#"
+            cc_binary {
+                name: "mtk-power-service",
+                include_dirs: ["vendor/mediatek/shared/inc"],
+            }
+            "#,
+        )
+        .unwrap();
+
+        let service_cpp = main_dir.join("service.cpp");
+        fs::write(
+            &service_cpp,
+            "#include <hidl/HidlTransportSupport.h>\n\
+             #include <powerhal/PowerHal.h>\n\
+             #include <custom_mod/extra.h>\n\
+             #include <android/hardware/power/1.3/IPower.h>\n\
+             int main() { android::hardware::joinRpcThreadpool(); return 0; }\n",
+        )
+        .unwrap();
+
+        // Outermost AOSP base below `root` is `operation/alps`.
+        assert_eq!(detect_aosp_base(&root, &service_cpp), alps);
+
+        let args = synthesize_arguments(&root, &service_cpp, "cpp").unwrap();
+        let has_inc = |p: &Path| {
+            let s = canonical(p).unwrap().display().to_string();
+            args.windows(2).any(|pair| pair[0] == "-I" && pair[1] == s)
+        };
+        assert!(
+            has_inc(&hidl_inc),
+            "missing hidl transport include: {args:?}"
+        );
+        assert!(has_inc(&libutils_inc), "missing libutils include: {args:?}");
+        assert!(
+            has_inc(&bp_shared_inc),
+            "missing Android.bp include_dirs under alps: {args:?}"
+        );
+        assert!(
+            has_inc(&mtk_hw_inc),
+            "missing mtk vendor hardware include: {args:?}"
+        );
+        assert!(has_inc(&custom_inc), "missing first-seg include: {args:?}");
+        assert!(
+            has_inc(&soong_gen_inc),
+            "missing soong intermediates include: {args:?}"
+        );
+        assert!(args.contains(&"-D__ANDROID__".to_owned()), "{args:?}");
+
+        // Android.mk `$(TOP)` resolves against `aosp_base` (`alps`).
+        let mk_dir = alps.join("vendor/mediatek/legacy");
+        fs::create_dir_all(&mk_dir).unwrap();
+        fs::write(
+            mk_dir.join("Android.mk"),
+            "LOCAL_C_INCLUDES += $(TOP)/vendor/mediatek/shared/inc\n",
+        )
+        .unwrap();
+        let legacy_c = mk_dir.join("legacy.c");
+        fs::write(&legacy_c, "int f(void) { return 0; }\n").unwrap();
+        let mk_args = synthesize_arguments(&root, &legacy_c, "c").unwrap();
+        let bp_shared_str = canonical(&bp_shared_inc).unwrap().display().to_string();
+        assert!(
+            mk_args
+                .windows(2)
+                .any(|pair| pair[0] == "-I" && pair[1] == bp_shared_str),
+            "missing Android.mk $(TOP) include under alps: {mk_args:?}"
+        );
+
+        // `path()` discovers Soong compdb under `alps` when `root = operation`.
+        let soong_dir = alps.join("out/soong/development/ide/compdb");
+        fs::create_dir_all(&soong_dir).unwrap();
+        let soong_db = soong_dir.join(DATABASE);
+        fs::write(&soong_db, "[]").unwrap();
+        assert_eq!(
+            path(&root, &service_cpp).as_deref(),
+            Some(soong_db.as_path())
+        );
+
+        // `build/envsetup.sh` + `vendor/` also marks an AOSP base; absent markers fall back to `root`.
+        let env_root = base.join("env_workspace");
+        let env_alps = env_root.join("alps");
+        let env_file = env_alps.join("vendor/demo/main.cpp");
+        fs::create_dir_all(env_alps.join("build/make")).unwrap();
+        fs::create_dir_all(env_file.parent().unwrap()).unwrap();
+        fs::write(env_alps.join("build/make/envsetup.sh"), "# envsetup\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            env_alps.join("build/make/envsetup.sh"),
+            env_alps.join("build/envsetup.sh"),
+        )
+        .unwrap();
+        #[cfg(not(unix))]
+        fs::write(env_alps.join("build/envsetup.sh"), "# envsetup\n").unwrap();
+        fs::write(&env_file, "int main() { return 0; }\n").unwrap();
+        assert_eq!(detect_aosp_base(&env_root, &env_file), env_alps);
+
+        let plain_root = base.join("plain_repo");
+        let plain_file = plain_root.join("src/main.cpp");
+        fs::create_dir_all(plain_file.parent().unwrap()).unwrap();
+        fs::write(&plain_file, "int main() { return 0; }\n").unwrap();
+        assert_eq!(detect_aosp_base(&plain_root, &plain_file), plain_root);
     }
 }

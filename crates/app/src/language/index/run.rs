@@ -32,13 +32,31 @@ enum Output {
 fn is_aosp_hint_error(code: ErrorCode, message: &str) -> bool {
     matches!(
         code,
-        ErrorCode::DatabaseMissing
-            | ErrorCode::DatabaseInvalid
-            | ErrorCode::CompileEntryMissing
+        ErrorCode::DatabaseMissing | ErrorCode::DatabaseInvalid | ErrorCode::CompileEntryMissing
     ) || (code == ErrorCode::Other
         && (message.contains("compile_commands.json")
             || message.contains("编译库")
             || message.contains("语义定义")))
+}
+
+fn compact_jump_status(error: &IndexError, symbol: Option<&str>) -> Option<String> {
+    let verbose = error.code != ErrorCode::Other || error.message.chars().count() > 40;
+    if !verbose {
+        return None;
+    }
+    Some(match error.code {
+        ErrorCode::AgentNotInstalled | ErrorCode::AgentUnavailable => {
+            "F12 代理未部署 · 见建议浮窗".to_owned()
+        }
+        ErrorCode::DatabaseMissing | ErrorCode::DatabaseInvalid => {
+            "F12 缺失编译库 · 见建议浮窗".to_owned()
+        }
+        ErrorCode::CompileEntryMissing => "F12 缺失编译项 · 见建议浮窗".to_owned(),
+        ErrorCode::Other => match symbol {
+            Some(sym) => format!("F12 未找到「{}」· 见建议浮窗", middle_ellipsis(sym, 18)),
+            None => "F12 未找到符号 · 见建议浮窗".to_owned(),
+        },
+    })
 }
 
 fn local_catalog(report: Box<Report>) -> (Catalog, String) {
@@ -369,10 +387,12 @@ impl Workspace {
         .detach();
     }
 
-    /// Lightweight read-only background check: when a non-kernel subdirectory
-    /// (e.g. `vendor/mediatek`) lacks `compile_commands.json`, look upward for
-    /// an enclosing AOSP/MTK root (`out/soong/...` or `out_sys/soong/...`) and
-    /// attach a one-click rebind button to the jump hint banner.
+    /// Lightweight read-only background check: when a non-kernel workspace lacks
+    /// `compile_commands.json`, probe intermediate subdirectories between the
+    /// bound project root and the active file first (e.g. `operation` ->
+    /// `operation/alps`), then walk upward for an enclosing AOSP/MTK root
+    /// (`out*/soong/...`) and attach a one-click rebind button to the jump hint
+    /// banner.
     pub(in crate::language) fn probe_aosp_root_for_hint(&mut self, cx: &mut Context<Self>) {
         let Some(hint) = self.interaction.jump_hint.as_ref() else {
             return;
@@ -398,11 +418,18 @@ impl Workspace {
             return;
         };
         let current_root = root.physical().to_owned();
-        let script = match compdb::detect_aosp_root_script(&current_root) {
-            Ok(s) => s,
-            Err(_) => return,
-        };
+        let file_path = self
+            .tabs
+            .get(self.active)
+            .and_then(Tab::remote_file)
+            .and_then(|file| physical_file(root, &file.path));
+        let script =
+            match compdb::detect_aosp_root_for_file_script(&current_root, file_path.as_deref()) {
+                Ok(s) => s,
+                Err(_) => return,
+            };
         let expected_sym = hint.symbol.clone();
+        let probe_root = current_root.clone();
         let job = cx.background_executor().spawn(async move {
             forge_remote::native_ssh::exec_stdout(
                 &host,
@@ -412,7 +439,9 @@ impl Workspace {
                 || false,
             )
             .and_then(Result::ok)
-            .and_then(|out| compdb::parse_aosp_root(&current_root, &out))
+            .and_then(|out| {
+                compdb::parse_aosp_root_for_file(&probe_root, file_path.as_deref(), &out)
+            })
         });
         cx.spawn(async move |this, cx| {
             let Some(found) = job.await else {
@@ -430,18 +459,28 @@ impl Workspace {
                     && hint.symbol == expected_sym
                     && hint.aosp_root.is_none()
                 {
+                    let cur = current_root.trim_end_matches('/');
+                    let dir_kind = if found
+                        .root
+                        .strip_prefix(cur)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                    {
+                        "子目录"
+                    } else {
+                        "上级目录"
+                    };
                     let extra = if found.has_compdb {
                         let rel = found
                             .compdb_rel
                             .as_deref()
                             .unwrap_or("out/soong/.../compile_commands.json");
                         format!(
-                            "已在上级目录「{}」发现 {rel}：点下方按钮一键关联（左侧文件树保持不变）。",
+                            "已在{dir_kind}「{}」发现 {rel}：点下方按钮一键关联（左侧文件树保持不变）。",
                             found.label
                         )
                     } else {
                         format!(
-                            "已在上级目录发现 AOSP 根「{}」：点下方按钮一键关联并重试（左侧文件树保持不变；生成 compdb 可设置 SOONG_GEN_COMPDB=1）。",
+                            "已在{dir_kind}发现 AOSP 根「{}」：点下方按钮一键关联并重试（左侧文件树保持不变；生成 compdb 可设置 SOONG_GEN_COMPDB=1）。",
                             found.label
                         )
                     };
@@ -1017,7 +1056,6 @@ impl Workspace {
         let message = match result {
             Err(e) => {
                 if visible {
-                    self.index_status(e.message.clone(), true);
                     let sym = self.current_symbol();
                     let has_remote_file = self
                         .tabs
@@ -1028,10 +1066,16 @@ impl Workspace {
                         && has_remote_file
                         && sym.is_some()
                         && is_aosp_hint_error(e.code, &e.message);
-                    if definition
+                    let show_hint = definition
                         || (key.retry_definition.is_some() && follow_up)
-                        || semantic_db_err
-                    {
+                        || semantic_db_err;
+                    let status = if show_hint && !self.appearance_open() {
+                        compact_jump_status(&e, sym.as_deref()).unwrap_or_else(|| e.message.clone())
+                    } else {
+                        e.message.clone()
+                    };
+                    self.index_status(status, true);
+                    if show_hint {
                         self.set_jump_hint(e, sym, true);
                         self.probe_aosp_root_for_hint(cx);
                     }
@@ -1189,9 +1233,14 @@ impl Workspace {
                 let count = hits.items.len();
                 let source = hits.source.label();
                 if count == 0 {
-                    self.status = format!("{source} · 暂无匹配符号   {note}");
                     if definition {
                         let sym = self.current_symbol();
+                        self.status = match &sym {
+                            Some(s) => {
+                                format!("F12 未找到「{}」· 见建议浮窗", middle_ellipsis(s, 18))
+                            }
+                            None => "F12 未找到符号 · 见建议浮窗".into(),
+                        };
                         let msg = if let Some(s) = &sym {
                             format!(
                                 "未找到「{s}」的语义定义（可能缺少 compile_commands.json 或未建模块索引）"
@@ -1212,10 +1261,12 @@ impl Workspace {
                             .and_then(Tab::remote_file)
                             .is_some()
                         && let Some(sym) = self.current_symbol()
-                        && let Some(code) = hits
-                            .fallback
-                            .filter(|&c| is_aosp_hint_error(c, &note))
+                        && let Some(code) = hits.fallback.filter(|&c| is_aosp_hint_error(c, &note))
                     {
+                        self.status = format!(
+                            "{source} · 未找到「{}」· 见建议浮窗",
+                            middle_ellipsis(&sym, 18)
+                        );
                         let msg = if !note.is_empty() {
                             format!("{source} · {note}")
                         } else {
@@ -1225,6 +1276,8 @@ impl Workspace {
                         };
                         self.set_jump_hint(IndexError::new(code, msg), Some(sym), true);
                         self.probe_aosp_root_for_hint(cx);
+                    } else {
+                        self.status = format!("{source} · 暂无匹配符号   {note}");
                     }
                     return;
                 }

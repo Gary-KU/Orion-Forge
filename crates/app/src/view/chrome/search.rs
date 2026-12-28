@@ -20,11 +20,11 @@ impl Workspace {
             .flex_none()
             .min_h(px(32.))
             .min_w_0()
-            .mx(px(11.))
-            .px(px(10.))
+            .mx(px(8.))
+            .px(px(8.))
             .py(px(6.))
             .gap(px(2.))
-            .rounded(px(7.))
+            .rounded(px(R_SM))
             .line_height(px(17.))
             .text_size(px(13.))
             .text_color(rgb(p.primary))
@@ -105,7 +105,7 @@ impl Render for Details {
             .max_h(px((f32::from(viewport.height) - 24.).clamp(1., 320.)))
             .overflow_y_scroll()
             .p(px(12.))
-            .rounded(px(8.))
+            .rounded(px(R_MD))
             .bg(rgb(p.elevated))
             .border_1()
             .border_color(rgba(p.edge))
@@ -116,13 +116,38 @@ impl Render for Details {
             .text_color(rgb(p.primary))
             .child(div().child(self.hit.full_path.clone()))
             .when_some(self.hit.excerpt.as_ref(), |d, excerpt| {
+                let preview = match excerpt
+                    .highlight
+                    .as_ref()
+                    .and_then(|r| excerpt.compact.get(r.clone()))
+                    .filter(|needle| !needle.is_empty())
+                {
+                    Some(needle) => StyledText::new(excerpt.preview.clone()).with_highlights(
+                        excerpt
+                            .preview
+                            .match_indices(needle)
+                            .take(64)
+                            .map(|(at, _)| {
+                                (
+                                    at..at + needle.len(),
+                                    HighlightStyle {
+                                        color: Some(rgb(p.accent).into()),
+                                        background_color: Some(rgba(p.soft).into()),
+                                        font_weight: Some(FontWeight::SEMIBOLD),
+                                        ..Default::default()
+                                    },
+                                )
+                            }),
+                    ),
+                    None => StyledText::new(excerpt.preview.clone()),
+                };
                 d.child(
                     div()
                         .mt(px(6.))
                         .text_color(rgb(p.accent))
                         .child(excerpt.line.clone()),
                 )
-                .child(div().child(excerpt.preview.clone()))
+                .child(div().child(preview))
             })
     }
 }

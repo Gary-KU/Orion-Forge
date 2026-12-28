@@ -89,14 +89,11 @@ impl SettingClick for Stateful<Div> {
                 .inset_0(),
             )
             .when(focused, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(px(crate::view::R_SM))
-                        .border_2()
-                        .border_color(rgb(owner.theme.palette().accent)),
-                )
+                d.child(forge_ui::focus_ring(
+                    div().absolute().inset_0(),
+                    crate::view::R_SM,
+                    owner.theme.palette().accent,
+                ))
             })
     }
 }

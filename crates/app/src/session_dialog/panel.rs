@@ -73,6 +73,50 @@ impl Sheet<'_> {
         intent: Intent,
         cx: &Context<Workspace>,
     ) -> Stateful<Div> {
+        let radius = if matches!(intent, Intent::ChooseDirectory) {
+            Some(R_MD)
+        } else {
+            Some(R_SM)
+        };
+        self.action_with_radius(base, id, intent, radius, cx)
+    }
+
+    fn is_selected_option(&self, intent: &Intent) -> bool {
+        match intent {
+            Intent::Page(k) => self.f.kind == *k,
+            Intent::Shell(id) => self.f.shell == *id,
+            Intent::Terminal(name) => self.f.terminal() == *name,
+            Intent::Timeout(s) => match self.f.kind {
+                Kind::Ssh => self.f.ssh.timeout == *s,
+                Kind::Telnet => self.f.telnet_timeout == *s,
+                _ => false,
+            },
+            Intent::Keepalive(s) => self.f.ssh.keepalive == *s,
+            Intent::Baud(n) => {
+                self.f
+                    .display(Field::Baud, self.current)
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    == Some(*n)
+            }
+            Intent::Data(bits) => self.f.config.data_bits == *bits,
+            Intent::Parity(v) => self.f.config.parity == *v,
+            Intent::Stop(v) => self.f.config.stop_bits == *v,
+            Intent::Flow(v) => self.f.config.flow_control == *v,
+            Intent::Ending(v) => self.f.config.line_ending == *v,
+            _ => false,
+        }
+    }
+
+    fn action_with_radius(
+        &self,
+        base: Div,
+        id: impl Into<ElementId>,
+        intent: Intent,
+        radius: Option<f32>,
+        cx: &Context<Workspace>,
+    ) -> Stateful<Div> {
         let ticket = Rc::downgrade(&self.f.id);
         let kind = self.f.kind;
         let p = self.p;
@@ -95,29 +139,29 @@ impl Sheet<'_> {
             }
             selected
         } else {
-            nav.order.borrow_mut().push(intent.clone());
+            nav.register(&intent, self.is_selected_option(&intent));
             nav.focus.as_ref() == Some(&intent)
         };
         button
             .when(focused, |d| {
-                d.relative()
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(px(R_SM))
-                            .border_1()
-                            .border_color(rgb(p.accent)),
-                    )
-                    .when(
-                        self.row.is_none()
-                            && nav.reveal.get()
-                            && !matches!(
-                                intent,
-                                Intent::Cancel | Intent::Page(_) | Intent::Save | Intent::Connect
-                            ),
-                        |d| d.child(self.reveal()),
-                    )
+                let ring = match radius {
+                    Some(r) => forge_ui::focus_ring(div().absolute().inset_0(), r, p.accent),
+                    None => div()
+                        .absolute()
+                        .inset_0()
+                        .rounded_full()
+                        .border_2()
+                        .border_color(rgb(p.accent)),
+                };
+                d.relative().child(ring).when(
+                    self.row.is_none()
+                        && nav.reveal.get()
+                        && !matches!(
+                            intent,
+                            Intent::Cancel | Intent::Page(_) | Intent::Save | Intent::Connect
+                        ),
+                    |d| d.child(self.reveal()),
+                )
             })
             .cursor_pointer()
             .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
@@ -166,7 +210,7 @@ impl Sheet<'_> {
             .text_color(rgb(if active { p.primary } else { p.secondary }))
             .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
             .child(div().truncate().min_w_0().child(title.into()));
-        self.action(d, id, intent, cx)
+        self.action_with_radius(d, id, intent, None, cx)
     }
     fn toggle(
         &self,
@@ -177,7 +221,7 @@ impl Sheet<'_> {
         cx: &Context<Workspace>,
     ) -> Stateful<Div> {
         let p = self.p;
-        self.action(
+        self.action_with_radius(
             div()
                 .gap_2()
                 .rounded(px(R_MD))
@@ -203,6 +247,7 @@ impl Sheet<'_> {
                 .child(title),
             id,
             intent,
+            Some(R_MD),
             cx,
         )
     }
@@ -215,8 +260,9 @@ impl Sheet<'_> {
     ) -> Div {
         let p = self.p;
         let nav = &self.f.nav;
-        nav.order.borrow_mut().push(Intent::Focus(key));
+        nav.register(&Intent::Focus(key), false);
         let active = self.f.active == key && nav.focus.is_none();
+        let invalid = self.f.error.is_some() && nav.error_field == Some((self.f.kind, key));
         let text = self.f.display(key, self.current);
         let mut d = div()
             .flex()
@@ -226,12 +272,21 @@ impl Sheet<'_> {
             .px(px(11.))
             .rounded(px(R_MD))
             .bg(rgb(if active { p.canvas } else { p.surface }))
+            .when(invalid && !active, |d| {
+                d.border_1().border_color(rgb(p.error))
+            })
             .cursor_text()
             .overflow_hidden();
         if active {
             d = d
+                .relative()
+                .child(forge_ui::focus_ring(
+                    div().absolute().inset_0(),
+                    R_MD,
+                    if invalid { p.error } else { p.accent },
+                ))
                 .child(self.ws.hub_field(hint, cx))
-                .when(nav.reveal.get(), |d| d.relative().child(self.reveal()));
+                .when(nav.reveal.get(), |d| d.child(self.reveal()));
         } else {
             let value = if text.is_empty() { hint } else { text };
             d = d
@@ -261,7 +316,9 @@ impl Sheet<'_> {
             .gap_1()
             .min_w_0()
             .flex_1()
-            .child(caption(label, p).when(active, |d| d.text_color(rgb(p.accent))))
+            .child(caption(label, p).when(invalid || active, |d| {
+                d.text_color(rgb(if invalid { p.error } else { p.accent }))
+            }))
             .child(d)
     }
     fn options(
@@ -432,7 +489,13 @@ impl Sheet<'_> {
             tabs = if editing {
                 tabs.child(pill.when(!on, |d| d.opacity(0.48)))
             } else {
-                tabs.child(self.action(pill, ("protocol", i), Intent::Page(k), cx))
+                tabs.child(self.action_with_radius(
+                    pill,
+                    ("protocol", i),
+                    Intent::Page(k),
+                    None,
+                    cx,
+                ))
             };
         }
         stack()
@@ -549,7 +612,7 @@ impl Sheet<'_> {
             Busy::Idle => "连接   Enter",
         };
         buttons = buttons.child(
-            self.action(
+            self.action_with_radius(
                 div()
                     .px_4()
                     .rounded(px(R_MD))
@@ -568,6 +631,7 @@ impl Sheet<'_> {
                 } else {
                     Intent::Connect
                 },
+                Some(R_MD),
                 cx,
             ),
         );
@@ -615,18 +679,13 @@ impl Workspace {
             small,
             row: None,
         };
-        f.nav.order.borrow_mut().clear();
-        f.nav.rendered.take();
+        f.nav.begin_frame();
         let heading = ui.heading(cx);
         let pad = if small || h < 480. { 12. } else { 20. };
         let avail = (h - 24.).max(120.);
         let content = div()
             .id(("session-scroll", f.kind as usize))
-            .max_h(px((avail
-                - 2. * pad
-                - 146.
-                - if f.error.is_some() { 40. } else { 0. })
-            .max(68.)))
+            .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&f.nav.scroll)
@@ -640,6 +699,8 @@ impl Workspace {
             .occlude()
             .w(px((w - 24.).clamp(216., 580.)))
             .max_h(px(avail))
+            .min_h_0()
+            .overflow_hidden()
             .rounded(px(R_XL))
             .shadow_lg()
             .bg(rgb(p.elevated))

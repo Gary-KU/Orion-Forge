@@ -1,6 +1,6 @@
 //! Derived on demand from the active overlay. Never cache a second focus stack:
 //! cancelling a child immediately restores its parent and the current pane.
-use crate::{Action, Content, Mode, Workspace, hub};
+use crate::{Action, Content, Mode, Prompt, Workspace, hub};
 use gpui::{Context, KeyDownEvent, Window, point, px};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +55,31 @@ impl Workspace {
                 Route::TerminalSearch
             }
             None => Route::Workspace,
+        }
+    }
+
+    pub(crate) fn accepts_text_input(&self) -> bool {
+        match self.focus_route() {
+            Route::Preview | Route::Welcome | Route::Picker => false,
+            Route::Workspace => {
+                !self.region_active()
+                    && matches!(
+                        self.tabs.get(self.active).map(|t| &t.content),
+                        Some(Content::Shell(_) | Content::Code(_))
+                    )
+            }
+            Route::TerminalSearch | Route::Drawer | Route::EditorTool => true,
+            Route::Hub | Route::Menu => self.hub.accepts_text_input(),
+            Route::Session | Route::Prompt => self.prompt.as_ref().is_some_and(Prompt::editable),
+            Route::Settings => {
+                let a = &self.appearance;
+                a.recording.is_none()
+                    && !a.controls.focused()
+                    && (a.search_focused
+                        || a.font_editor.is_some()
+                        || a.color_editor.is_some()
+                        || (a.search.is_empty() && (a.page == 2 || a.log_editor)))
+            }
         }
     }
 }
@@ -120,6 +145,9 @@ impl Workspace {
 
     pub(crate) fn focus_region(&mut self, region: Region, cx: &mut Context<Self>) {
         self.blur_drawer_filter();
+        if region != Region::Content {
+            self.interaction.marked.clear();
+        }
         self.panels.region = region;
         match region {
             Region::Left | Region::Right => self.enter_panel(region == Region::Right, cx),

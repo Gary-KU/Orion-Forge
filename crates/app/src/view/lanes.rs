@@ -3,7 +3,8 @@
 use crate::theme::Palette;
 use forge_project::lanes::{COLORS, Row, VISIBLE};
 use gpui::{
-    Bounds, Div, PathBuilder, Pixels, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
+    Bounds, Div, PathBuilder, Pixels, SharedString, Window, canvas, div, fill, point, prelude::*,
+    px, rgb, size,
 };
 
 const SPACING: f32 = 12.;
@@ -126,36 +127,99 @@ impl Strip {
     }
 }
 
-pub(crate) fn graph_row(row: &Row, columns: usize, head: bool, selected: bool, p: Palette) -> Div {
-    let row = row.clone();
-    div()
+fn resolve_paper(selected: bool, row_bg: Option<u32>, p: Palette) -> u32 {
+    row_bg.unwrap_or(if selected { p.active } else { p.canvas })
+}
+
+fn row_uses_paper(row: &Row) -> bool {
+    if row.parents.len() > 1 {
+        return true;
+    }
+    let lane = row.lane.min(VISIBLE);
+    if let Some(right) = row.join_from
+        && right.min(VISIBLE).abs_diff(lane) > 1
+    {
+        return true;
+    }
+    row.parents
+        .iter()
+        .any(|parent| parent.lane.min(VISIBLE).abs_diff(lane) > 1)
+}
+
+fn lane_canvas(row: Row, head: bool, paper: u32, p: Palette) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds: Bounds<Pixels>, _, w, _| {
+            let top = f32::from(bounds.top());
+            let bottom = f32::from(bounds.bottom());
+            Strip {
+                left: f32::from(bounds.left()),
+                top,
+                mid: (top + bottom) / 2.,
+                bottom,
+                paper,
+            }
+            .paint(w, &row, head, p);
+        },
+    )
+    .size_full()
+}
+
+pub(crate) fn graph_row(
+    row: &Row,
+    columns: usize,
+    head: bool,
+    selected: bool,
+    row_bg: Option<u32>,
+    p: Palette,
+) -> Div {
+    graph_row_in(row, columns, head, selected, row_bg, None, p)
+}
+
+pub(crate) fn graph_row_in(
+    row: &Row,
+    columns: usize,
+    head: bool,
+    selected: bool,
+    row_bg: Option<u32>,
+    hover_group: Option<SharedString>,
+    p: Palette,
+) -> Div {
+    let paper = resolve_paper(selected, row_bg, p);
+    let base = div()
         .flex_none()
         .w(px(width(columns)))
         .h_full()
-        .overflow_hidden()
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds: Bounds<Pixels>, _, w, _| {
-                    let top = f32::from(bounds.top());
-                    let bottom = f32::from(bounds.bottom());
-                    Strip {
-                        left: f32::from(bounds.left()),
-                        top,
-                        mid: (top + bottom) / 2.,
-                        bottom,
-                        paper: if selected { p.active } else { p.canvas },
-                    }
-                    .paint(w, &row, head, p);
-                },
+        .overflow_hidden();
+    if !selected
+        && row_bg.is_none()
+        && row_uses_paper(row)
+        && let Some(group) = hover_group
+    {
+        return base
+            .relative()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .group_hover(group.clone(), |d| d.opacity(0.))
+                    .child(lane_canvas(row.clone(), head, paper, p)),
             )
-            .size_full(),
-        )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(0.)
+                    .group_hover(group, |d| d.opacity(1.))
+                    .child(lane_canvas(row.clone(), head, p.hover, p)),
+            );
+    }
+    base.child(lane_canvas(row.clone(), head, paper, p))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{INSET, SPACING, Strip, VISIBLE, inks, width};
+    use super::{INSET, SPACING, Strip, VISIBLE, inks, resolve_paper, width};
     use crate::theme::Theme;
 
     #[test]
@@ -185,6 +249,17 @@ mod tests {
             for i in 0..colors.len() {
                 assert_ne!(colors[i], colors[(i + 1) % colors.len()], "{theme:?}");
             }
+        }
+    }
+
+    #[test]
+    fn bridge_paper_color_respects_default_selection_and_hover_override() {
+        for theme in Theme::ALL {
+            let p = theme.palette();
+            assert_eq!(resolve_paper(false, None, p), p.canvas);
+            assert_eq!(resolve_paper(true, None, p), p.active);
+            assert_eq!(resolve_paper(false, Some(p.hover), p), p.hover);
+            assert_eq!(resolve_paper(true, Some(p.hover), p), p.hover);
         }
     }
 }

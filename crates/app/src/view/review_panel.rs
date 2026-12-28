@@ -59,7 +59,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .px(px(if compact { 7. } else { 11. }))
-                    .h(px(33.))
+                    .h(px(32.))
                     .gap_2()
                     .text_color(rgb(if primary { p.canvas } else { p.primary }))
                     .rounded(px(R_SM))
@@ -78,6 +78,32 @@ impl Workspace {
             );
         }
         let count = r.diff.rows.len();
+        let max_cols = r
+            .diff
+            .rows
+            .iter()
+            .map(|row| {
+                row.text
+                    .chars()
+                    .map(|c| {
+                        if c == '\t' {
+                            4
+                        } else if c.is_control()
+                            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                        {
+                            1
+                        } else {
+                            unicode_width::UnicodeWidthChar::width(c).unwrap_or(1)
+                        }
+                    })
+                    .sum::<usize>()
+            })
+            .max()
+            .unwrap_or(0);
+        // Two 48px line-number gutters + sign + horizontal padding/gaps.
+        let row_width = 156. + max_cols as f32 * 8.;
+        let list_h = ((count.max(4) as f32) * 24.)
+            .min((height - if compact { 328. } else { 296. }).clamp(48., 432.));
         let list = uniform_list(
             ("review-rows", r.diff.rows.as_ptr() as usize as u64),
             count,
@@ -95,7 +121,8 @@ impl Workspace {
                             _ => (" ", p.secondary, 0),
                         };
                         let mut line = div()
-                            .w_full()
+                            .w(px(row_width))
+                            .min_w_full()
                             .h(px(24.))
                             .px(px(10.))
                             .flex()
@@ -104,7 +131,8 @@ impl Workspace {
                             .font_family(s.prefs.ty.editor.render_family())
                             .bg(rgba((fg << 8) | tint))
                             .text_size(px(13.))
-                            .text_color(rgb(fg));
+                            .text_color(rgb(fg))
+                            .whitespace_nowrap();
                         for n in [row.old, row.new] {
                             line = line.child(
                                 div()
@@ -115,28 +143,22 @@ impl Workspace {
                                     .child(n.map(|v| v.to_string()).unwrap_or_default()),
                             );
                         }
-                        let text: String = row
-                            .text
-                            .chars()
-                            .map(|c| {
-                                if c == '\t' {
-                                    ' '
-                                } else if c.is_control()
-                                    || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
-                                {
-                                    '�'
-                                } else {
-                                    c
-                                }
-                            })
-                            .collect();
+                        let mut text = String::with_capacity(row.text.len());
+                        for c in row.text.chars() {
+                            if c == '\t' {
+                                text.push_str("    ");
+                            } else if c.is_control()
+                                || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                            {
+                                text.push('\u{fffd}');
+                            } else {
+                                text.push(c);
+                            }
+                        }
                         Some(
                             line.child(sign).child(
                                 div()
-                                    .id(("review-line", i))
-                                    .min_w_0()
-                                    .flex_1()
-                                    .overflow_x_scroll()
+                                    .flex_none()
                                     .whitespace_nowrap()
                                     .text_color(rgb(if row.old.is_none() && row.new.is_none() {
                                         fg
@@ -150,11 +172,20 @@ impl Workspace {
                     .collect::<Vec<_>>()
             }),
         )
+        // Single two-axis list avoids per-row horizontal scrollers hijacking vertical wheel input.
+        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .w_full()
-        .h(px(((count.max(4) as f32) * 24.)
-            .min((height - if compact { 328. } else { 296. }).clamp(48., 432.))));
+        .flex_1()
+        .min_h_0();
+        let top_pad = if short {
+            6.
+        } else {
+            (height * 0.092).clamp(6., 62.)
+        };
+        let max_body_h = (height - top_pad - 12.).max(120.);
         let mut body = div()
             .w(px((room - 32.).clamp(0., 868.)))
+            .max_h(px(max_body_h))
             .flex()
             .flex_col()
             .text_size(px(13.))
@@ -166,6 +197,7 @@ impl Workspace {
             .bg(rgb(p.elevated))
             .child(
                 div()
+                    .flex_none()
                     .p(px(if short { 9. } else { 16. }))
                     .flex()
                     .flex_col()
@@ -213,18 +245,38 @@ impl Workspace {
         if blocked {
             body = body.child(
                 div()
+                    .flex_none()
                     .bg(rgb(p.canvas))
                     .p_4()
                     .child("已停止比较，未向远端发送草稿。"),
             );
         } else if count > 0 {
-            body = body.child(div().w_full().bg(rgb(p.canvas)).py_2().child(list));
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_shrink()
+                    .min_h_0()
+                    .w_full()
+                    .h(px(list_h + 16.))
+                    .bg(rgb(p.canvas))
+                    .py_2()
+                    .child(list),
+            );
         } else {
-            body = body.child(div().bg(rgb(p.canvas)).p_4().child("当前对照内容相同"));
+            body = body.child(
+                div()
+                    .flex_none()
+                    .bg(rgb(p.canvas))
+                    .p_4()
+                    .child("当前对照内容相同"),
+            );
         }
         body = body
             .child(
                 div()
+                    .flex_shrink()
+                    .min_h_0()
                     .px_4()
                     .pt(px(if short { 6. } else { 12. }))
                     .flex()
@@ -246,18 +298,19 @@ impl Workspace {
                     .max_h(px(if short { 80. } else { 130. }))
                     .overflow_y_scroll(),
             )
-            .child(div().p(px(if short { 7. } else { 12. })).child(actions));
+            .child(
+                div()
+                    .flex_none()
+                    .p(px(if short { 7. } else { 12. }))
+                    .child(actions),
+            );
         div()
             .absolute()
             .inset_0()
             .flex()
             .items_start()
             .justify_center()
-            .pt(px(if short {
-                6.
-            } else {
-                (height * 0.092).clamp(6., 62.)
-            }))
+            .pt(px(top_pad))
             .occlude()
             .bg(rgba((p.canvas << 8) | 0x80))
             .child(body)

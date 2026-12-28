@@ -8,71 +8,49 @@ pub(super) struct FileBadge {
     pub color: u32,
 }
 
+impl FileBadge {
+    const fn from_spec(spec: forge_ui::file_icons::FileBadgeSpec, light: bool) -> Self {
+        Self {
+            label: spec.label,
+            color: spec.color(light),
+        }
+    }
+}
+
+/// Backward-compatible badge lookup (defaults to the dark-theme badge palette).
+#[cfg(test)]
 pub(super) fn badge_for_name(name: &str) -> Option<FileBadge> {
-    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    let stem = base.split('.').next().unwrap_or(base);
-    if stem.eq_ignore_ascii_case("Makefile")
-        || stem.eq_ignore_ascii_case("GNUmakefile")
-        || stem.eq_ignore_ascii_case("Kbuild")
-    {
-        return Some(FileBadge {
-            label: "M",
-            color: 0xe08c4f,
-        });
-    }
-    if stem.eq_ignore_ascii_case("Kconfig")
-        || base.eq_ignore_ascii_case(".config")
-        || base
-            .rsplit('_')
-            .next()
-            .is_some_and(|t| t.eq_ignore_ascii_case("defconfig"))
-    {
-        return Some(FileBadge {
-            label: "K",
-            color: 0x6f9fb8,
-        });
-    }
-    let ext = base
-        .rsplit_once('.')
-        .map(|(_, e)| e.to_ascii_lowercase())
-        .unwrap_or_default();
-    let (label, color) = match ext.as_str() {
-        "c" => ("C", 0x519aba),
-        "h" => ("h", 0x7eb8da),
-        "cpp" | "cc" | "cxx" | "c++" => ("C+", 0xa074c4),
-        "hpp" | "hxx" | "hh" | "h++" => ("H+", 0xb38cff),
-        "mk" => ("M", 0xe08c4f),
-        "bp" => ("bp", 0x5ea8e0),
-        "dts" | "dtsi" | "dtso" => ("dt", 0x4ec9b0),
-        "xml" | "html" | "htm" | "svg" => ("<>", 0xe37933),
-        "sh" | "bash" | "zsh" | "ksh" => (">_", 0x98c379),
-        "py" | "pyi" | "pyw" => ("py", 0x5ca4d6),
-        "rs" => ("rs", 0xde935f),
-        "json" | "jsonl" | "ndjson" => ("{}", 0xcb9b43),
-        "toml" => ("tm", 0xb886c9),
-        "yaml" | "yml" => ("ym", 0xc678dd),
-        "md" | "markdown" | "mdx" => ("M↓", 0x519aba),
-        "csv" | "tsv" => ("::", 0x8dc149),
-        "go" => ("go", 0x4ec9b0),
-        "js" | "mjs" | "cjs" => ("js", 0xddca58),
-        "ts" | "mts" | "cts" => ("ts", 0x4d9ad6),
-        "patch" | "diff" => ("±", 0xe06c75),
-        "s" | "asm" => ("S", 0x9e9aa8),
-        "ld" | "lds" => ("ld", 0xc99652),
-        _ => return None,
+    badge_for_name_themed(name, false)
+}
+
+/// Theme-aware file badge lookup selecting dark or light WCAG-safe palette colors.
+pub(super) fn badge_for_name_themed(name: &str, light: bool) -> Option<FileBadge> {
+    forge_ui::file_icons::lookup_badge(name).map(|spec| FileBadge::from_spec(spec, light))
+}
+
+/// Convenience badge lookup selecting dark or light palette colors from `Palette::is_light()`.
+pub(super) fn badge_for_palette(name: &str, palette: crate::theme::Palette) -> Option<FileBadge> {
+    badge_for_name_themed(name, palette.is_light())
+}
+
+/// Computes normalized square container size and optical glyph font size.
+fn badge_metrics(label: &str, size: f32) -> (f32, f32) {
+    let box_size = size.round().max(16.);
+    let multi_char = label.chars().count() >= 2;
+    let raw_text = if multi_char {
+        (box_size * 0.62).max(10.5)
+    } else {
+        (box_size * 0.72).max(11.5)
     };
-    Some(FileBadge { label, color })
+    let text_size = (raw_text * 2.0).round() / 2.0;
+    (box_size, text_size)
 }
 
 pub(super) fn render_badge(badge: FileBadge, size: f32) -> Div {
-    let text_size = if badge.label.chars().count() >= 2 {
-        10.5
-    } else {
-        13.
-    };
+    let (box_size, text_size) = badge_metrics(badge.label, size);
     div()
-        .w(px(size))
-        .h(px(size))
+        .w(px(box_size))
+        .h(px(box_size))
         .flex_none()
         .flex()
         .items_center()
@@ -80,6 +58,7 @@ pub(super) fn render_badge(badge: FileBadge, size: f32) -> Div {
         .font_family(fonts::mono())
         .font_weight(FontWeight::BOLD)
         .text_size(px(text_size))
+        .line_height(px(box_size))
         .text_color(rgb(badge.color))
         .child(badge.label)
 }
@@ -104,5 +83,40 @@ mod tests {
         );
         assert_eq!(badge_for_name("ko_order.csv").map(|b| b.label), Some("::"));
         assert!(badge_for_name("notes.txt").is_none());
+    }
+
+    #[test]
+    fn themed_badges_switch_between_dark_and_light_palettes() {
+        let dark = crate::theme::Theme::ModernDark.palette();
+        let light = crate::theme::Theme::ModernLight.palette();
+        let rs_dark = badge_for_palette("main.rs", dark).expect("rs dark badge");
+        let rs_light = badge_for_palette("main.rs", light).expect("rs light badge");
+        assert_eq!(rs_dark.label, "rs");
+        assert_eq!(rs_light.label, "rs");
+        assert_ne!(rs_dark.color, rs_light.color);
+        assert_eq!(badge_for_name("main.rs"), Some(rs_dark));
+        assert!(forge_ui::contrast_ratio(rs_light.color, light.surface) >= 4.5);
+        assert!(forge_ui::contrast_ratio(rs_light.color, light.active) >= 4.5);
+        assert!(
+            forge_ui::contrast_ratio(rs_light.color, crate::theme::Theme::Linen.palette().active)
+                >= 4.5
+        );
+        assert!(forge_ui::contrast_ratio(rs_dark.color, dark.canvas) >= 4.5);
+        assert!(forge_ui::contrast_ratio(rs_dark.color, dark.active) >= 4.5);
+        assert!(
+            forge_ui::contrast_ratio(
+                rs_dark.color,
+                crate::theme::Theme::Graphite.palette().active
+            ) >= 4.5
+        );
+    }
+
+    #[test]
+    fn optical_badge_metrics_scale_and_clamp_floors() {
+        assert_eq!(badge_metrics("rs", 14.), (16., 10.5));
+        assert_eq!(badge_metrics("rs", 16.), (16., 10.5));
+        assert_eq!(badge_metrics("rs", 18.), (18., 11.0));
+        assert_eq!(badge_metrics("C", 16.), (16., 11.5));
+        assert_eq!(badge_metrics("C", 18.), (18., 13.0));
     }
 }

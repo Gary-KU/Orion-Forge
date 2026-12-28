@@ -14,9 +14,8 @@ pub fn managed(home: &Path, name: &str) -> Vec<(String, PathBuf)> {
         return Vec::new();
     }
     let user_prefix = |p: &Path| {
-        p.symlink_metadata().is_ok_and(|m| {
-            m.uid() == uid && m.mode() & 0o4002 == 0 && m.is_dir()
-        })
+        p.symlink_metadata()
+            .is_ok_and(|m| m.uid() == uid && m.mode() & 0o4002 == 0 && m.is_dir())
     };
     let clean = |p: &Path, dir: bool| {
         p.symlink_metadata().is_ok_and(|m| {

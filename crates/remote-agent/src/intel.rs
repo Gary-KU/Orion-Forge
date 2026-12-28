@@ -2,6 +2,7 @@
 //! stays anonymous. Clang v2 additionally names a visible login-relative
 //! document. The deployment owns the server and project root.
 mod clang;
+pub(crate) mod fallback;
 pub mod pool;
 use forge_tools::{
     desktop,

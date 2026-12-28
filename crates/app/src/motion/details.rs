@@ -58,6 +58,7 @@ pub(super) struct Details {
     dialog: Option<Discriminant<Mode>>,
     entrance: Fade,
     hover: Option<(usize, Fade)>,
+    leaving: Option<(usize, Fade)>,
     branch: Option<(Branch, Fade)>,
 }
 
@@ -80,6 +81,7 @@ impl Details {
         if selection_changed {
             self.tab = Fade::begin(1., 0., now);
             self.hover = None;
+            self.leaving = None;
         }
         if sidebar_changed {
             self.branch = None;
@@ -91,6 +93,12 @@ impl Details {
             running |= hover.advance(now, 68.);
             if hover.start.is_none() && hover.to == 0. {
                 self.hover = None;
+            }
+        }
+        if let Some((_, leaving)) = &mut self.leaving {
+            running |= leaving.advance(now, 68.);
+            if leaving.start.is_none() && leaving.to == 0. {
+                self.leaving = None;
             }
         }
         if let Some((_, angle)) = &mut self.branch {
@@ -130,21 +138,60 @@ impl Motion {
         if !self.rich() {
             return false;
         }
-        let current = self.details.hover.as_ref().filter(|(id, _)| *id == i);
-        let target = if inside { 1. } else { 0. };
-        if current.map_or(0., |(_, f)| f.to) == target {
-            return false;
+        if !inside {
+            let Some((id, fade)) = &self.details.hover else {
+                return false;
+            };
+            if *id != i || fade.to == 0. {
+                return false;
+            }
+            let from = fade.value;
+            self.details.hover = (from > 0.).then(|| (i, Fade::begin(from, 0., Instant::now())));
+            return true;
         }
-        let from = current.map_or(0., |(_, f)| f.value);
-        self.details.hover = Some((i, Fade::begin(from, target, Instant::now())));
+        if let Some((id, fade)) = &self.details.hover
+            && *id == i
+        {
+            if fade.to == 1. {
+                return false;
+            }
+            let from = fade.value;
+            self.details.hover = Some((i, Fade::begin(from, 1., Instant::now())));
+            return true;
+        }
+        let now = Instant::now();
+        let from = match self.details.leaving.take() {
+            Some((id, fade)) if id == i => fade.value,
+            other => {
+                self.details.leaving = other;
+                0.
+            }
+        };
+        if let Some((prev_id, prev_fade)) = self.details.hover.take()
+            && prev_fade.value > 0.
+        {
+            let out = if prev_fade.to == 0. {
+                prev_fade
+            } else {
+                Fade::begin(prev_fade.value, 0., now)
+            };
+            self.details.leaving = Some((prev_id, out));
+        }
+        self.details.hover = Some((i, Fade::begin(from, 1., now)));
         true
     }
     pub(crate) fn hover_level(&self, i: usize) -> f32 {
-        self.details
-            .hover
-            .as_ref()
-            .filter(|(id, _)| *id == i)
-            .map_or(0., |(_, f)| f.value)
+        if let Some((id, f)) = &self.details.hover
+            && *id == i
+        {
+            return f.value;
+        }
+        if let Some((id, f)) = &self.details.leaving
+            && *id == i
+        {
+            return f.value;
+        }
+        0.
     }
 
     pub(crate) fn disclose(&mut self, id: Branch, open: bool) {
@@ -226,6 +273,41 @@ mod tests {
         );
         assert_eq!(m.hover_level(2), 1.);
         assert!(m.details.branch.is_none());
+        assert!(!m.animating());
+    }
+    #[test]
+    fn sweeping_tabs_fades_previous_slot_smoothly_and_clears_at_rest() {
+        let mut m = Motion::default();
+        m.details.enabled = true;
+        assert!(m.hover_tab(0, true));
+        m.details.update(
+            Instant::now() + Duration::from_millis(34),
+            None,
+            false,
+            false,
+        );
+        let prior = m.hover_level(0);
+        assert!(prior > 0. && prior < 1.);
+        assert!(m.hover_tab(1, true));
+        assert_eq!(m.hover_level(0), prior);
+        assert!(!m.hover_tab(0, false));
+        m.details.update(
+            Instant::now() + Duration::from_millis(20),
+            None,
+            false,
+            false,
+        );
+        assert!(m.hover_level(0) > 0. && m.hover_level(0) < prior);
+        assert!(m.hover_level(1) > 0. && m.hover_level(1) < 1.);
+        m.details.update(
+            Instant::now() + Duration::from_millis(120),
+            None,
+            false,
+            false,
+        );
+        assert_eq!(m.hover_level(0), 0.);
+        assert_eq!(m.hover_level(1), 1.);
+        assert!(m.details.leaving.is_none());
         assert!(!m.animating());
     }
 }

@@ -120,21 +120,23 @@ impl Workspace {
     }
 
     pub(crate) fn smoke_symbol_menu(&mut self, name: &str, cx: &mut Context<Self>) {
-        assert_eq!(self.desk().unwrap().host, "fixture");
-        let row = self
+        assert_eq!(self.desk().map(|d| d.host.as_str()), Some("fixture"));
+        let item = self
             .menu_items(&Menu::Surface(None))
             .into_iter()
-            .find(|item| item.title == name)
-            .unwrap();
-        assert!(row.enabled, "{name}: {}", row.hint);
-        self.open_menu(Menu::Surface(None), Point::default(), cx);
-        self.hub_action(row.op, cx);
-        assert!(
-            matches!(self.prompt.as_ref().map(|p| &p.mode), Some(Mode::Index(_))),
-            "{name} · {}",
-            self.status
-        );
-        assert!(self.jobs.operation.is_none());
+            .find(|item| item.title == name);
+        assert!(item.is_some(), "missing smoke menu item: {name}");
+        if let Some(row) = item {
+            assert!(row.enabled, "{name}: {}", row.hint);
+            self.open_menu(Menu::Surface(None), Point::default(), cx);
+            self.hub_action(row.op, cx);
+            assert!(
+                matches!(self.prompt.as_ref().map(|p| &p.mode), Some(Mode::Index(_))),
+                "{name} · {}",
+                self.status
+            );
+            assert!(self.jobs.operation.is_none());
+        }
     }
 
     pub(crate) fn open_menu(&mut self, kind: Menu, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -292,29 +294,42 @@ impl Workspace {
                     rows.extend([
                         item("复制", "copy", Action::Copy).key(fixed("Ctrl+C")),
                         I::new("剪切", "cut", Op::Cut).key(fixed("Ctrl+X")),
-                        I::new("粘贴", "clipboard", Op::Paste)
-                            .key(fixed("Ctrl+V"))
-                            .line(),
+                        I::new("粘贴", "clipboard", Op::Paste).key(fixed("Ctrl+V")),
                     ]);
                 }
                 if on_symbol {
+                    let start = rows.len();
                     push_symbol_items(&mut rows);
-                    rows.last_mut().unwrap().separator = true;
+                    if start > 0
+                        && let Some(first) = rows.get_mut(start)
+                    {
+                        first.separator = true;
+                    }
                 }
-                if !selection {
-                    rows.push(I::new("粘贴", "clipboard", Op::Paste).key(fixed("Ctrl+V")));
-                }
-                if !selection || !on_symbol {
-                    rows.push(I::new("全选", "select", Op::SelectText).key(fixed("Ctrl+A")));
-                    rows.push(command(Cmd::Goto).line());
+                {
+                    let start = rows.len();
+                    if !selection {
+                        rows.push(I::new("粘贴", "clipboard", Op::Paste).key(fixed("Ctrl+V")));
+                    }
+                    if !selection || !on_symbol {
+                        rows.push(I::new("全选", "select", Op::SelectText).key(fixed("Ctrl+A")));
+                        rows.push(command(Cmd::Goto));
+                    }
+                    if start > 0
+                        && let Some(first) = rows.get_mut(start)
+                    {
+                        first.separator = true;
+                    }
                 }
                 rows.extend([
                     minimap().line(),
-                    command(Cmd::Fold),
+                    command(Cmd::Fold).line(),
                     command(Cmd::Unfold),
                     command(Cmd::FoldAll),
-                    command(Cmd::UnfoldAll).line(),
-                    item("打开 Git Graph", "git", Action::GitGraph).key(fixed("Ctrl+Shift+G")),
+                    command(Cmd::UnfoldAll),
+                    item("打开 Git Graph", "git", Action::GitGraph)
+                        .key(fixed("Ctrl+Shift+G"))
+                        .line(),
                     item("查看当前文件提交历史", "git", Action::GitHistory).when(code),
                     command(Cmd::SwitchPeer)
                         .named("在关联终端中定位")
@@ -332,18 +347,19 @@ impl Workspace {
                     item("复制", "copy", Action::Copy).key(fixed("Ctrl+Shift+C")),
                     I::new("粘贴", "clipboard", Op::Paste).key(fixed("Ctrl+Shift+V")),
                     I::new("查找输出", "search", Op::FindOutput).key(fixed("Ctrl+Alt+F")),
-                    I::new("清屏", "panel", Op::Clear).line(),
+                    I::new("清屏", "panel", Op::Clear),
                     command(Cmd::Timestamps)
                         .named(if stamped {
                             "隐藏时间戳"
                         } else {
                             "显示时间戳"
                         })
+                        .line()
                         .when(shell.is_some()),
                     item("会话日志", "panel", Action::SerialLog)
                         .key(fixed("Ctrl+Alt+L"))
                         .when(self.can_session_log()),
-                    I::new("左右分屏", "split", Op::Split(false)),
+                    I::new("左右分屏", "split", Op::Split(false)).line(),
                     I::new("上下分屏", "stack", Op::Split(true)),
                     I::new(
                         if self.interaction.broadcast_input {
@@ -374,6 +390,7 @@ impl Workspace {
                 I::new("刷新设备配置", "clock", Op::RefreshDevices).when(self.can_edit_device()),
                 I::new("删除配置…", "trash", Op::ConfirmDeviceRemoval(d.clone()))
                     .when(self.can_edit_device())
+                    .line()
                     .destructive(),
             ],
             Menu::Device(d, true) => vec![
@@ -440,7 +457,7 @@ impl Workspace {
                 item("我的收藏", "star", Action::Favorites),
                 item("远程文件", "folder", Action::Browse).line(),
                 item("传输队列", "transfer", Action::Transfers),
-                item("串口", "plug", Action::Serial),
+                item("串口", "plug", Action::Serial).line(),
                 item("Telnet", "globe", Action::Telnet),
             ],
             Menu::Bar(1) => {
@@ -471,7 +488,7 @@ impl Workspace {
                 command(Cmd::Search),
                 command(Cmd::Goto),
                 command(Cmd::Comment),
-                command(Cmd::Fold),
+                command(Cmd::Fold).line(),
                 command(Cmd::Unfold),
                 command(Cmd::FoldAll),
                 command(Cmd::UnfoldAll),
@@ -496,7 +513,7 @@ impl Workspace {
                 command(Cmd::ZoomIn),
                 command(Cmd::ZoomOut),
                 command(Cmd::ZoomReset),
-                command(Cmd::Settings).line(),
+                command(Cmd::Settings),
                 I::new(
                     "聚焦主内容",
                     "terminal",
@@ -528,6 +545,7 @@ impl Workspace {
                 I::new("向右拆分", "split", Op::Divide(false)).when(tab.is_some()),
                 I::new("向下拆分", "stack", Op::Divide(true)).when(tab.is_some()),
                 I::new("切换焦点窗格", "panel", Op::FocusPeer)
+                    .line()
                     .when(split)
                     .key(fixed("Ctrl+Alt+→")),
                 I::new(
@@ -587,11 +605,14 @@ impl Workspace {
                     "panel",
                     Op::RightTools,
                 ),
-                item("打开 Git Graph", "git", Action::GitGraph).key(fixed("Ctrl+Shift+G")),
+                item("打开 Git Graph", "git", Action::GitGraph)
+                    .key(fixed("Ctrl+Shift+G"))
+                    .line(),
                 item("查看当前文件提交历史", "git", Action::GitHistory).when(code),
                 item("Git 状态", "git", Action::Git),
                 item("远端开发工具", "code", Action::DevTools)
                     .key(fixed("Ctrl+Shift+I"))
+                    .line()
                     .when(self.tool_desk_index().is_some()),
                 item("ADB Shell", "bolt", Action::Adb),
                 item("十六进制发送", "code", Action::Hex).when(shell),
@@ -612,7 +633,7 @@ impl Workspace {
                     Op::ForgetProjects(self.ft_destination().unwrap_or_default().to_owned()),
                 )
                 .when(self.ft_destination().is_some()),
-                item("启动设置", "terminal", Action::Welcome),
+                item("启动设置", "terminal", Action::Welcome).line(),
                 item("更新与反馈", "globe", Action::Support),
                 command(Cmd::Settings),
             ],
@@ -811,6 +832,7 @@ impl Workspace {
                 .child(
                     div()
                         .flex_none()
+                        .font_family(fonts::mono())
                         .text_size(px(11.))
                         .text_color(rgb(if item.enabled { p.secondary } else { p.muted }))
                         .child(match item.hint {
@@ -834,7 +856,7 @@ impl Workspace {
             list = list.child(row);
         }
         let progress = self.hub.progress;
-        let popup_w = (if bar.is_some() { 288_f32 } else { 268_f32 }).min((width - 12.).max(0.));
+        let popup_w = (if bar.is_some() { 288_f32 } else { 284_f32 }).min((width - 12.).max(0.));
         let travel = (top - 6.).min(8.) * (1. - progress);
         self.glass_surface(p.elevated, crate::view::R_LG)
             .absolute()

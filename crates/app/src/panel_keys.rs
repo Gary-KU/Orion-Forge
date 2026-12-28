@@ -205,22 +205,28 @@ impl Workspace {
         let bounds = k.bounds.clone();
         let entity = cx.weak_entity();
         let reveal = k.reveal.replace(false);
-        let accent = self.theme.palette().accent;
-        d.opacity(1.).child(
-            canvas(
-                move |b, w, _| {
-                    bounds.set(b);
-                    if reveal {
-                        w.on_next_frame(move |_, cx| {
-                            let _ = entity.update(cx, |s, cx| s.panel_reveal(right, b, cx));
-                        });
-                    }
-                },
-                move |b, _, w, _| w.paint_quad(outline(b, rgb(accent), BorderStyle::Solid)),
+        let p = self.theme.palette();
+        d.opacity(1.)
+            .child(
+                canvas(
+                    move |b, w, _| {
+                        bounds.set(b);
+                        if reveal {
+                            w.on_next_frame(move |_, cx| {
+                                let _ = entity.update(cx, |s, cx| s.panel_reveal(right, b, cx));
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
             )
-            .absolute()
-            .inset_0(),
-        )
+            .child(forge_ui::focus_ring(
+                div().absolute().inset_0(),
+                crate::view::R_MD,
+                p.accent,
+            ))
     }
 
     fn panel_reveal(&mut self, right: bool, b: Bounds<Pixels>, cx: &mut Context<Self>) {
@@ -242,6 +248,7 @@ impl Workspace {
         } else {
             if pos < k.content.get()
                 || self.panels.section == Section::Remote
+                || self.panels.section == Section::Git
                 || (self.panels.section == Section::Project
                     && self.project.show_tree
                     && self.project.has_tree)

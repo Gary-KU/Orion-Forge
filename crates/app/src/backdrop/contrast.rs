@@ -4,14 +4,21 @@ use crate::theme::{Theme, ratio};
 
 use forge_editor::token;
 
-pub(super) const TOKENS: [u32; 6] = [
+pub(super) const TOKENS: [u32; 9] = [
     token::COMMENT,
     token::KEYWORD,
     token::TYPE,
     token::FUNCTION,
     token::STRING,
     token::NUMBER,
+    token::STORAGE,
+    token::MACRO,
+    token::FIELD,
 ];
+
+const PRIMARY_MIN: f64 = 7.0;
+const INACTIVE_PRIMARY_MIN: f64 = 5.0;
+const TOKEN_MIN: f64 = 3.5;
 
 /// Per-channel bounds also enclose bilinear interpolation and every crop.
 pub(super) struct Range {
@@ -66,15 +73,15 @@ impl Range {
             .chain(TOKENS.map(|v| p.ink(v, true)))
             .map(|v| p.contrast(v, false))
             .min_by(|a, b| ratio(*a, p.canvas).total_cmp(&ratio(*b, p.canvas)))
-            .unwrap();
+            .unwrap_or(p.primary);
         let mut lo = 0;
         let mut hi = 41;
         while hi - lo > 1 {
             let mid = (lo + hi) / 2;
             let bg = self.worst(t, mid);
-            if ratio(p.primary, bg) >= 7.0
-                && ratio(p.contrast(p.primary, false), bg) >= 4.5
-                && ratio(weakest, bg) >= 3.0
+            if ratio(p.primary, bg) >= PRIMARY_MIN
+                && ratio(p.contrast(p.primary, false), bg) >= INACTIVE_PRIMARY_MIN
+                && ratio(weakest, bg) >= TOKEN_MIN
             {
                 lo = mid;
             } else {
@@ -102,7 +109,12 @@ mod tests {
                 for active in [true, false] {
                     let fg = p.contrast(p.primary, active);
                     assert!(
-                        ratio(fg, bg) >= if active { 7.0 } else { 4.5 },
+                        ratio(fg, bg)
+                            >= if active {
+                                PRIMARY_MIN
+                            } else {
+                                INACTIVE_PRIMARY_MIN
+                            },
                         "{t:?}: {strength}"
                     );
                     for color in p
@@ -112,7 +124,7 @@ mod tests {
                         .chain(TOKENS.map(|id| p.ink(id, true)))
                     {
                         assert!(
-                            ratio(p.contrast(color, active), bg) >= 3.0,
+                            ratio(p.contrast(color, active), bg) >= TOKEN_MIN,
                             "{t:?}: {color:x}"
                         );
                     }

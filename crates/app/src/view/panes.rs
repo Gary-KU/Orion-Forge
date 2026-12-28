@@ -25,6 +25,25 @@ impl Panes {
                 .clamp(1, 256),
         )
     }
+    /// Reserve minimap columns uniformly for any code pane wide enough to host
+    /// the minimap, regardless of active/inactive focus, preventing 112 px text
+    /// reflow jumps when switching focus between split code panes.
+    pub fn minimap_columns(
+        cols: u16,
+        face: appearance::Face,
+        code: bool,
+        hidden: bool,
+    ) -> (u16, f32) {
+        if !code || hidden {
+            return (0, 0.);
+        }
+        let map_cols = ((minimap::WIDTH / face.cell()).ceil() as u16).max(1);
+        if cols > map_cols.saturating_add(44) {
+            (map_cols, minimap::WIDTH)
+        } else {
+            (0, 0.)
+        }
+    }
     #[cfg(test)]
     pub fn peer_grid(&self, face: appearance::Face) -> (u16, u16) {
         Self::extent(self.peer_area, face)
@@ -237,7 +256,7 @@ mod tests {
         let bottom = Panes::new(748., 890., true, true, true);
         assert_eq!(
             top.grid(appearance::Typography::default().terminal),
-            (90, 23)
+            (90, 21)
         );
         assert_eq!(
             bottom.grid(appearance::Typography::default().terminal),
@@ -258,7 +277,7 @@ mod tests {
         let right = Panes::new(1497., 444., true, false, true);
         assert_eq!(
             right.grid(appearance::Typography::default().terminal),
-            (90, 23)
+            (90, 21)
         );
         assert_eq!(right.grid(appearance::Face::default()), (102, 21));
         assert_eq!(right.grid(appearance::Face::COMPACT), (102, 28));
@@ -270,7 +289,7 @@ mod tests {
         let one = Panes::new(1497., 444., false, true, true);
         assert_eq!(
             one.grid(appearance::Typography::default().terminal),
-            (183, 23)
+            (183, 21)
         );
         assert!(one.peer.is_none() && one.divider.is_none());
         assert_eq!(
@@ -297,7 +316,7 @@ mod tests {
         );
         assert_eq!(
             stack.grid(appearance::Typography::default().terminal),
-            (123, 16)
+            (123, 15)
         );
     }
 
@@ -313,5 +332,27 @@ mod tests {
             assert_eq!(layout.peer, Some(layout.active));
             assert_eq!(layout.divider, Some(layout.active));
         }
+    }
+
+    #[test]
+    fn split_code_panes_reserve_uniform_minimap_columns_across_focus_changes() {
+        let face = appearance::Face::default();
+        let left = Panes::new(1497., 600., true, false, false);
+        let right = Panes::new(1497., 600., true, false, true);
+        let (a_cols, a_width) = Panes::minimap_columns(left.grid(face).0, face, true, false);
+        let (p_cols, p_width) = Panes::minimap_columns(left.peer_grid(face).0, face, true, false);
+        let (r_cols, r_width) = Panes::minimap_columns(right.grid(face).0, face, true, false);
+        assert!(a_cols > 0 && a_width == super::minimap::WIDTH);
+        assert_eq!((a_cols, a_width), (p_cols, p_width));
+        assert_eq!((a_cols, a_width), (r_cols, r_width));
+        assert_eq!(
+            Panes::minimap_columns(left.grid(face).0, face, false, false),
+            (0, 0.)
+        );
+        assert_eq!(
+            Panes::minimap_columns(left.grid(face).0, face, true, true),
+            (0, 0.)
+        );
+        assert_eq!(Panes::minimap_columns(40, face, true, false), (0, 0.));
     }
 }

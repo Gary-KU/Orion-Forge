@@ -113,12 +113,10 @@ impl Controls {
                         nav.selected == Some(action)
                     });
                 let owner = self.owner.clone();
+                let is_port = index == 0;
+                let radius = if is_port { R_LG } else { R_SM };
                 let id = (if panel { "uart-menu" } else { "uart-foot" }, index);
                 index += 1;
-                let connection = matches!(
-                    action,
-                    Tool::Wire(SerialControl::Disconnect | SerialControl::Reconnect)
-                );
                 div()
                     .id(id)
                     .h(px(32.))
@@ -129,11 +127,11 @@ impl Controls {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(connection, |d| d.max_w(px((room - 76.).clamp(52., 240.))))
-                    .rounded(px(if connection { R_LG } else { R_SM }))
+                    .when(is_port, |d| d.max_w(px((room - 76.).clamp(52., 240.))))
+                    .rounded(px(radius))
                     .bg(rgb(if active {
                         p.active
-                    } else if connection {
+                    } else if is_port {
                         p.canvas
                     } else {
                         p.surface
@@ -143,7 +141,7 @@ impl Controls {
                         p.muted
                     } else if active {
                         p.accent
-                    } else if connection {
+                    } else if is_port {
                         p.primary
                     } else {
                         p.secondary
@@ -159,7 +157,13 @@ impl Controls {
                             .text_ellipsis()
                             .child(title.to_owned()),
                     )
-                    .when(focused, |d| d.border_1().border_color(rgb(p.accent)))
+                    .when(focused, |d| {
+                        d.relative().child(forge_ui::focus_ring(
+                            div().absolute().inset_0(),
+                            radius,
+                            p.accent,
+                        ))
+                    })
                     .when(enabled, |d| {
                         d.cursor_pointer()
                             .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
@@ -178,7 +182,11 @@ impl Controls {
         let (dot, action, suffix) = match self.state {
             SerialState::Connected => (
                 p.ok,
-                Tool::Wire(SerialControl::Disconnect),
+                if panel {
+                    Tool::Wire(SerialControl::Disconnect)
+                } else {
+                    Tool::More
+                },
                 if panel { " · 断开" } else { "" },
             ),
             SerialState::Waiting => (
@@ -234,9 +242,35 @@ impl Controls {
                     Some(if self.recording { p.error } else { p.muted }),
                 ));
         }
-        if panel || room >= 724. {
+        if panel || room >= 624. {
+            group = group
+                .child(button(
+                    "回显",
+                    Tool::Wire(SerialControl::LocalEcho(!cfg.local_echo)),
+                    cfg.local_echo,
+                    true,
+                    None,
+                ))
+                .child(button("清屏", Tool::Clear, false, true, None));
+        }
+        if panel || room >= 780. {
+            group = group
+                .child(button("快捷命令", Tool::Commands, false, true, None))
+                .child(button("日志", Tool::Log, false, true, None));
+        }
+        // Keep DTR/RTS hardware reset lines out of the compact footer so they
+        // cannot sit 4px beside view actions like Echo/Clear.
+        if panel {
             let hardware = cfg.flow_control == FlowControl::RtsCts;
             group = group
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(1.))
+                        .h(px(18.))
+                        .mx(px(8.))
+                        .bg(rgba(p.hairline)),
+                )
                 .child(button(
                     if cfg.dtr { "DTR 1" } else { "DTR 0" },
                     Tool::Wire(SerialControl::Dtr(!cfg.dtr)),
@@ -256,20 +290,7 @@ impl Controls {
                     cfg.rts,
                     connected && !hardware,
                     None,
-                ))
-                .child(button(
-                    "回显",
-                    Tool::Wire(SerialControl::LocalEcho(!cfg.local_echo)),
-                    cfg.local_echo,
-                    true,
-                    None,
-                ))
-                .child(button("清屏", Tool::Clear, false, true, None));
-        }
-        if panel || room >= 854. {
-            group = group
-                .child(button("快捷命令", Tool::Commands, false, true, None))
-                .child(button("日志", Tool::Log, false, true, None));
+                ));
         }
         if panel {
             group.child(button("关闭", Tool::Close, false, true, None))

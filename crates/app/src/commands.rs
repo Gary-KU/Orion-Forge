@@ -257,6 +257,30 @@ fn prompt_input(line: &str, x: usize) -> Option<&str> {
 }
 
 #[derive(Default)]
+struct ScannedCommands {
+    signature: Option<(u64, usize)>,
+    items: Rc<Vec<(i32, String)>>,
+}
+
+fn frame_signature(frame: &Frame) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    frame.cursor.hash(&mut h);
+    frame.exited.hash(&mut h);
+    frame.lines.len().hash(&mut h);
+    #[cfg(windows)]
+    frame.line_hashes.hash(&mut h);
+    #[cfg(not(windows))]
+    for line in &frame.lines {
+        line.len().hash(&mut h);
+        for run in line {
+            run.text.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+#[derive(Default)]
 pub(crate) struct Recall {
     pub enabled: bool,
     pub recent: Vec<String>,
@@ -264,6 +288,7 @@ pub(crate) struct Recall {
     pub last_prefix: String,
     pub engaged: bool,
     pub dismissed: Option<String>,
+    scanned: std::cell::RefCell<ScannedCommands>,
 }
 impl Recall {
     pub fn toggle(&mut self) {
@@ -360,10 +385,39 @@ impl Session {
         let next = self.recall.suggestion(&prefix)?;
         Some((prefix, next))
     }
+
+    fn scanned_commands(&self, limit: usize) -> Rc<Vec<(i32, String)>> {
+        let key = (frame_signature(&self.frame), limit);
+        {
+            let cache = self.recall.scanned.borrow();
+            if cache.signature == Some(key) {
+                return Rc::clone(&cache.items);
+            }
+        }
+        let items = Rc::new(self.term.scan_commands(limit));
+        let mut cache = self.recall.scanned.borrow_mut();
+        cache.signature = Some(key);
+        cache.items = Rc::clone(&items);
+        items
+    }
 }
 impl Workspace {
+    fn right_shell_index(&self) -> Option<usize> {
+        match self.tabs.get(self.active).map(|t| &t.content) {
+            Some(Content::Shell(_)) => Some(self.active),
+            Some(Content::Code(_)) => self.desk_index().filter(|&i| {
+                self.visible().contains(&Some(i))
+                    && matches!(
+                        self.tabs.get(i).map(|t| &t.content),
+                        Some(Content::Shell(sh)) if sh.recall_supported() && !sh.frame.exited
+                    )
+            }),
+            _ => None,
+        }
+    }
     pub fn toggle_recall(&mut self) {
-        if let Some(Content::Shell(sh)) = self.tabs.get_mut(self.active).map(|t| &mut t.content)
+        if let Some(index) = self.right_shell_index()
+            && let Some(Content::Shell(sh)) = self.tabs.get_mut(index).map(|t| &mut t.content)
             && sh.recall_supported()
         {
             sh.recall.toggle();
@@ -380,6 +434,9 @@ impl Workspace {
     }
 
     pub fn suggest_menu(&self) -> Option<suggest::Menu> {
+        if self.focus_route() != crate::focus::Route::Workspace || self.region_active() {
+            return None;
+        }
         if self.prompt.is_some()
             || self.picker.is_some()
             || !self.interaction.marked.is_empty()
@@ -516,6 +573,9 @@ impl Workspace {
         true
     }
     pub fn history_hint(&self) -> Option<String> {
+        if self.focus_route() != crate::focus::Route::Workspace {
+            return None;
+        }
         if self.prompt.is_some() || self.picker.is_some() || !self.interaction.marked.is_empty() {
             return None;
         }
@@ -535,6 +595,11 @@ impl Workspace {
             return self.shortcut_reference(width, cx);
         }
         let p = self.theme.palette();
+        let shell_index = self.right_shell_index();
+        let linked_shell = shell_index.filter(|&i| i != self.active);
+        let history_on = shell_index
+            .and_then(|i| self.tabs.get(i))
+            .is_some_and(|t| matches!(&t.content, Content::Shell(sh) if sh.recall.enabled));
         let label = |s: &'static str| {
             div()
                 .text_size(px(12.))
@@ -566,6 +631,7 @@ impl Workspace {
                             .enumerate()
                             .filter(|(_, t)| matches!(t.content, Content::Shell(_)))
                             .map(|(i, t)| {
+                                let selected = i == self.active || Some(i) == linked_shell;
                                 div()
                                     .id(("right-session", i))
                                     .flex()
@@ -574,17 +640,15 @@ impl Workspace {
                                     .rounded(px(crate::view::R_SM))
                                     .p_2()
                                     .cursor_pointer()
-                                    .when(i == self.active, |d| {
+                                    .when(selected, |d| {
                                         d.bg(rgba(p.soft)).text_color(rgb(p.accent))
                                     })
                                     .hover(move |d| d.bg(rgb(p.hover)))
-                                    .child(div().size(px(5.)).rounded_full().bg(rgb(
-                                        if i == self.active {
-                                            p.accent
-                                        } else {
-                                            p.secondary
-                                        },
-                                    )))
+                                    .child(div().size(px(5.)).rounded_full().bg(rgb(if selected {
+                                        p.accent
+                                    } else {
+                                        p.secondary
+                                    })))
                                     .child(
                                         div()
                                             .flex_1()
@@ -622,7 +686,16 @@ impl Workspace {
                     .child("快捷命令")
                     .child(label("Ctrl+Shift+K"))
                     .map(|button| {
-                        self.panel_button(button, true, cx, |s, _, _, cx| s.show_commands(cx))
+                        self.panel_button(button, true, cx, |s, _, _, cx| {
+                            if s.prompt.is_none()
+                                && s.picker.is_none()
+                                && let Some(i) = s.right_shell_index()
+                                && i != s.active
+                            {
+                                s.select(i);
+                            }
+                            s.show_commands(cx);
+                        })
                     }),
             )
             .child(
@@ -630,29 +703,38 @@ impl Workspace {
                     .border_t_1()
                     .border_color(rgba(p.hairline))
                     .pt_2()
-                    .child(label(
-                        if matches!(self.tabs.get(self.active).map(|t| &t.content),
-                        Some(Content::Shell(sh)) if sh.recall.enabled)
-                        {
-                            "当前会话历史   ·   Ctrl+R 搜索"
+                    .child(label(if linked_shell.is_some() {
+                        if history_on {
+                            "关联 SSH 历史   ·   Ctrl+R 搜索"
                         } else {
-                            "当前会话历史"
-                        },
-                    )),
+                            "关联 SSH 历史"
+                        }
+                    } else if history_on {
+                        "当前会话历史   ·   Ctrl+R 搜索"
+                    } else {
+                        "当前会话历史"
+                    })),
             );
-        if let Some(Content::Shell(sh)) = self.tabs.get(self.active).map(|t| &t.content)
+        if let Some(index) = shell_index
+            && let Some(Content::Shell(sh)) = self.tabs.get(index).map(|t| &t.content)
             && sh.recall_supported()
         {
             let on = sh.recall.enabled;
             let id = Rc::downgrade(&sh.id);
-            let scrolled_cmds = sh.term.scan_commands(40);
+            let scrolled_cmds = sh.scanned_commands(40);
             side = side
                 .child(
                     div()
                         .id("history-switch")
+                        .h(px(28.))
+                        .px(px(6.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(crate::view::R_SM))
                         .cursor_pointer()
                         .text_size(px(12.))
                         .text_color(rgb(p.accent))
+                        .hover(move |d| d.bg(rgb(p.hover)))
                         .child(if on {
                             "停止并清空"
                         } else {
@@ -701,13 +783,17 @@ impl Workspace {
                                     self.panel_button(button, true, cx, move |s, _, _, cx| {
                                         if s.prompt.is_none()
                                             && s.picker.is_none()
+                                            && let Some(idx) = s.right_shell_index()
                                             && let Some(Content::Shell(sh)) =
-                                                s.tabs.get_mut(s.active).map(|t| &mut t.content)
+                                                s.tabs.get_mut(idx).map(|t| &mut t.content)
                                             && id.ptr_eq(&Rc::downgrade(&sh.id))
                                             && sh.recall.enabled
-                                            && let Err(error) = sh.fill_history(&cmd)
                                         {
-                                            s.status = error.into();
+                                            match sh.fill_history(&cmd) {
+                                                Ok(()) if idx != s.active => s.select(idx),
+                                                Ok(()) => {}
+                                                Err(error) => s.status = error.into(),
+                                            }
                                         }
                                         cx.notify();
                                     })
@@ -724,58 +810,58 @@ impl Workspace {
                                     .child(label("输出中的命令 · 点击定位")),
                             )
                             .children(
-                                scrolled_cmds
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(i, (raw, cmd))| {
-                                        let id = id.clone();
-                                        div()
-                                            .id(("scroll-cmd", i))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.))
-                                            .cursor_pointer()
-                                            .py_1()
-                                            .px_1()
-                                            .rounded(px(crate::view::R_SM))
-                                            .hover(move |d| d.bg(rgb(p.hover)))
-                                            .font_family(fonts::mono())
-                                            .text_size(px(12.))
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .overflow_hidden()
-                                            .child(
-                                                div()
-                                                    .size(px(5.))
-                                                    .flex_none()
-                                                    .rounded_full()
-                                                    .bg(rgb(p.accent)),
+                                scrolled_cmds.iter().enumerate().map(|(i, (raw, cmd))| {
+                                    let id = id.clone();
+                                    let raw = *raw;
+                                    let cmd = cmd.clone();
+                                    div()
+                                        .id(("scroll-cmd", i))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .cursor_pointer()
+                                        .py_1()
+                                        .px_1()
+                                        .rounded(px(crate::view::R_SM))
+                                        .hover(move |d| d.bg(rgb(p.hover)))
+                                        .font_family(fonts::mono())
+                                        .text_size(px(12.))
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .size(px(5.))
+                                                .flex_none()
+                                                .rounded_full()
+                                                .bg(rgb(p.accent)),
+                                        )
+                                        .child(cmd.clone())
+                                        .map(|button| {
+                                            self.panel_button(
+                                                button,
+                                                true,
+                                                cx,
+                                                move |s, _, w, cx| {
+                                                    w.focus(&s.focus);
+                                                    if s.prompt.is_none()
+                                                        && s.picker.is_none()
+                                                        && let Some(idx) = s.right_shell_index()
+                                                        && let Some(Content::Shell(sh)) = s
+                                                            .tabs
+                                                            .get_mut(idx)
+                                                            .map(|t| &mut t.content)
+                                                        && id.ptr_eq(&Rc::downgrade(&sh.id))
+                                                        && sh.term.scroll_to_raw_line(raw)
+                                                    {
+                                                        s.interaction.selection = None;
+                                                        s.status = format!("已定位命令：{cmd}");
+                                                    }
+                                                    cx.notify();
+                                                },
                                             )
-                                            .child(cmd.clone())
-                                            .map(|button| {
-                                                self.panel_button(
-                                                    button,
-                                                    true,
-                                                    cx,
-                                                    move |s, _, w, cx| {
-                                                        w.focus(&s.focus);
-                                                        if s.prompt.is_none()
-                                                            && s.picker.is_none()
-                                                            && let Some(Content::Shell(sh)) = s
-                                                                .tabs
-                                                                .get_mut(s.active)
-                                                                .map(|t| &mut t.content)
-                                                            && id.ptr_eq(&Rc::downgrade(&sh.id))
-                                                            && sh.term.scroll_to_raw_line(raw)
-                                                        {
-                                                            s.interaction.selection = None;
-                                                            s.status = format!("已定位命令：{cmd}");
-                                                        }
-                                                        cx.notify();
-                                                    },
-                                                )
-                                            })
-                                    }),
+                                        })
+                                }),
                             )
                         }),
                 );

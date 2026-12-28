@@ -162,6 +162,25 @@ impl Workspace {
         true
     }
 
+    fn scroll_history(&mut self, delta: isize) {
+        let Page::History(search) = &self.hub.page else {
+            return;
+        };
+        let Some((_, results)) = self.history_results(search) else {
+            return;
+        };
+        if results.is_empty() {
+            return;
+        }
+        let last = results.len() - 1;
+        let current = self.hub.menu_index.min(last);
+        self.hub.menu_index = if delta > 0 {
+            current.saturating_add(delta as usize).min(last)
+        } else {
+            current.saturating_sub(delta.unsigned_abs())
+        };
+    }
+
     pub(super) fn history_panel(
         &self,
         search: &Search,
@@ -185,6 +204,14 @@ impl Workspace {
             .shadow_md()
             .text_size(px(13.))
             .text_color(rgb(p.primary))
+            .on_scroll_wheel(cx.listener(|s, event: &ScrollWheelEvent, _, cx| {
+                let dy = f32::from(event.delta.pixel_delta(px(30.)).y);
+                if dy != 0. {
+                    s.scroll_history(if dy < 0. { 1 } else { -1 });
+                    cx.notify();
+                }
+                cx.stop_propagation();
+            }))
             .child(
                 div()
                     .flex()
@@ -285,7 +312,7 @@ impl Workspace {
                 .text_size(px(12.))
                 .text_color(rgb(p.secondary))
                 .child(format!(
-                    "{} / {}    ↑ ↓ 选择    Enter 仅填入，无回车",
+                    "{} / {}    ↑ ↓ / 滚轮选择    Enter 仅填入，无回车",
                     selected + 1,
                     count
                 )),

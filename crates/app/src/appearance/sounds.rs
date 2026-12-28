@@ -24,6 +24,15 @@ pub(crate) enum Sound {
     #[cfg(windows)]
     MusicVolume(bool, i8),
 }
+
+impl Sound {
+    /// Percentage step used by volume stepper buttons (`0%..=100%` in 20 steps).
+    pub(crate) const VOLUME_STEP: i8 = 5;
+    /// Focus duration bounds in minutes.
+    pub(crate) const FOCUS_MIN_RANGE: (u8, u8) = (1, 120);
+    /// Break duration bounds in minutes.
+    pub(crate) const BREAK_MIN_RANGE: (u8, u8) = (1, 60);
+}
 impl Workspace {
     pub(super) fn sound_choice(&mut self, op: Sound, _cx: &mut Context<Self>) {
         #[cfg(windows)]
@@ -120,12 +129,12 @@ impl Workspace {
             }
             Sound::Adjust(rest, delta) => {
                 a.duration_picker = None;
-                let (value, max) = if rest {
-                    (&mut p.break_minutes, 60)
+                let (value, (min, max)) = if rest {
+                    (&mut p.break_minutes, Sound::BREAK_MIN_RANGE)
                 } else {
-                    (&mut p.minutes, 120)
+                    (&mut p.minutes, Sound::FOCUS_MIN_RANGE)
                 };
-                *value = value.saturating_add_signed(delta).clamp(1, max);
+                *value = value.saturating_add_signed(delta).clamp(min, max);
                 return;
             }
             Sound::Pause => return self.audio.toggle_pause(_cx),
@@ -135,9 +144,11 @@ impl Workspace {
             }
             Sound::SetDuration(rest, n) => {
                 if rest {
-                    p.break_minutes = n.clamp(1, 60);
+                    let (min, max) = Sound::BREAK_MIN_RANGE;
+                    p.break_minutes = n.clamp(min, max);
                 } else {
-                    p.minutes = n.clamp(1, 120);
+                    let (min, max) = Sound::FOCUS_MIN_RANGE;
+                    p.minutes = n.clamp(min, max);
                 }
                 a.duration_picker = None;
                 return;

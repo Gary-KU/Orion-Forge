@@ -4,7 +4,9 @@ use super::*;
 
 const MIN: f32 = ICONS + 200.;
 const MAX: f32 = ICONS + 480.;
-const MIN_WORK: f32 = 422.;
+// Keeps `MIN + TAB + MIN_WORK == 660` (window_min_size.width) so 660–705px
+// narrow windows never crush the left drawer below its 200px minimum.
+const MIN_WORK: f32 = 376.;
 const TAB: f32 = 32.;
 
 pub(crate) struct Rail {
@@ -51,7 +53,7 @@ impl Rail {
             TAB
         };
         self.limit = (viewport - right - MIN_WORK).clamp(ICONS, MAX);
-        self.folded_left = !hidden && right > TAB && self.limit < MIN;
+        self.folded_left = !hidden && self.limit < MIN;
         self.width = if hidden || self.folded_left {
             ICONS
         } else {
@@ -61,7 +63,7 @@ impl Rail {
     }
 
     fn press(&mut self, x: f32, double: bool) {
-        if self.limit < MIN {
+        if self.limit <= MIN {
             self.release();
         } else if double {
             self.preferred = BAR;
@@ -75,7 +77,7 @@ impl Rail {
         let Some(offset) = self.grab else {
             return false;
         };
-        if self.limit < MIN {
+        if self.limit <= MIN {
             self.release();
             return false;
         }
@@ -155,9 +157,7 @@ impl Workspace {
     }
 
     pub(super) fn left_resizable(&self) -> bool {
-        !self.panels.sidebar_hidden
-            && !self.panels.rail.folded_left
-            && self.panels.rail.limit >= MIN
+        !self.panels.sidebar_hidden && !self.panels.rail.folded_left && self.panels.rail.limit > MIN
     }
 
     pub(super) fn reveal_left(&mut self) {
@@ -303,5 +303,23 @@ mod tests {
         rail.layout(1920., false, false);
         rail.update(1000.);
         assert_eq!(rail.layout(1920., false, false).0, MAX);
+    }
+
+    #[test]
+    fn narrow_windows_keep_drawer_at_least_min_and_fold_below_floor() {
+        let mut rail = Rail::default();
+        for width in [660., 680., 700., 705.] {
+            let (left, room, right) = rail.layout(width, false, false);
+            assert_eq!(right, TAB);
+            assert!(!rail.folded_left);
+            assert!(left >= MIN && left - ICONS >= 200., "{width}: left={left}");
+            assert!(room >= MIN_WORK, "{width}: room={room}");
+            assert_eq!(left + room + right, width);
+        }
+        // Below 660px the drawer folds cleanly instead of crushing below 200px.
+        let (folded, _, right) = rail.layout(620., false, false);
+        assert_eq!(right, TAB);
+        assert!(rail.folded_left);
+        assert_eq!(folded, ICONS);
     }
 }

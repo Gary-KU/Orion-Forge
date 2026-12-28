@@ -6,11 +6,40 @@ use crate::{
 use preferences::{heading, label, row};
 
 impl Workspace {
+    fn step_chip(
+        &self,
+        id: usize,
+        label: &'static str,
+        disabled: bool,
+        op: Choice,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if !disabled {
+            return self.chip(id, label, false, op, cx).into_any_element();
+        }
+        let p = self.theme.palette();
+        div()
+            .id(("setting", id))
+            .min_w(px(32.))
+            .h(px(32.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(px(R_SM))
+            .px(px(10.))
+            .text_size(px(13.))
+            .text_color(rgb(p.muted))
+            .opacity(0.45)
+            .child(label)
+            .into_any_element()
+    }
+
     fn volume_control(&self, which: Option<usize>, volume: u8, cx: &mut Context<Self>) -> Div {
         self.sound_steps(
             740 + which.unwrap_or(5) * 2,
             volume,
-            |delta| Sound::Volume(which, delta * 5),
+            |delta| Sound::Volume(which, delta * Sound::VOLUME_STEP),
             cx,
         )
     }
@@ -27,7 +56,7 @@ impl Workspace {
             .flex()
             .items_center()
             .flex_none()
-            .child(self.chip(id, "−", false, Choice::Sound(change(-1)), cx))
+            .child(self.step_chip(id, "−", volume == 0, Choice::Sound(change(-1)), cx))
             .child(
                 div()
                     .w(px(42.))
@@ -36,7 +65,7 @@ impl Workspace {
                     .text_color(rgb(p.secondary))
                     .child(format!("{volume}%")),
             )
-            .child(self.chip(id + 1, "+", false, Choice::Sound(change(1)), cx))
+            .child(self.step_chip(id + 1, "+", volume >= 100, Choice::Sound(change(1)), cx))
     }
 
     pub(super) fn sound_card(&self, card: Card, compact: bool, cx: &mut Context<Self>) -> Div {
@@ -191,7 +220,7 @@ impl Workspace {
             card = card.child(row(h).child(label(name)).child(self.sound_steps(
                 id,
                 volume,
-                |delta| Sound::MusicVolume(noise, delta),
+                |delta| Sound::MusicVolume(noise, delta * Sound::VOLUME_STEP),
                 cx,
             )));
         }
@@ -233,7 +262,7 @@ impl Workspace {
                     .child(self.sound_steps(
                         id,
                         volume,
-                        |delta| Sound::MusicVolume(noise, delta),
+                        |delta| Sound::MusicVolume(noise, delta * Sound::VOLUME_STEP),
                         cx,
                     )),
             );
@@ -358,7 +387,7 @@ impl Workspace {
                 |d| {
                     d.child(self.chip(
                         730,
-                        "恢复默认",
+                        "重置时长 (25/5)",
                         false,
                         Choice::Sound(Sound::Minutes(25)),
                         cx,
@@ -392,9 +421,15 @@ impl Workspace {
             .gap(px(8.))
             .px(px(12.))
             .pb(px(12.));
-        for (rest, name, value, base) in [
-            (false, "专注", audio.minutes, 760),
-            (true, "休息", audio.break_minutes, 764),
+        for (rest, name, value, (min, max), base) in [
+            (false, "专注", audio.minutes, Sound::FOCUS_MIN_RANGE, 760),
+            (
+                true,
+                "休息",
+                audio.break_minutes,
+                Sound::BREAK_MIN_RANGE,
+                764,
+            ),
         ] {
             let selected = settings.duration_picker == Some(rest);
             let field = div()
@@ -414,7 +449,13 @@ impl Workspace {
                         .text_color(rgb(p.secondary))
                         .child(name),
                 )
-                .child(self.chip(base, "−", false, Choice::Sound(Sound::Adjust(rest, -1)), cx))
+                .child(self.step_chip(
+                    base,
+                    "−",
+                    value <= min,
+                    Choice::Sound(Sound::Adjust(rest, -1)),
+                    cx,
+                ))
                 .child(self.chip(
                     base + 1,
                     &format!("{value} 分钟 ▾"),
@@ -422,10 +463,10 @@ impl Workspace {
                     Choice::Sound(Sound::PickDuration(rest)),
                     cx,
                 ))
-                .child(self.chip(
+                .child(self.step_chip(
                     base + 2,
                     "+",
-                    false,
+                    value >= max,
                     Choice::Sound(Sound::Adjust(rest, 1)),
                     cx,
                 ));

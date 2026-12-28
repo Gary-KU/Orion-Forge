@@ -14,6 +14,10 @@ const MIN_THUMB: f32 = 36.;
 // The sidebar resize grip extends 4 px into the pane; split handles take 3 px.
 const ENDS: f32 = 5.;
 const EDGE: f32 = 3.;
+const FULL_SCAN_LINE_LIMIT: usize = 2_000;
+const EDGE_SAMPLE_LINES: usize = 100;
+const VIEWPORT_MARGIN_LINES: usize = 250;
+const SAMPLE_BAND_LINES: usize = 64;
 
 #[cfg(test)]
 mod tests;
@@ -76,6 +80,8 @@ enum Measure {
         revision: u64,
         fold_rev: u64,
         tab: usize,
+        band: usize,
+        height: usize,
         columns: usize,
     },
 }
@@ -148,7 +154,12 @@ impl Scrollbars {
                 let vis_total = ed.folding.state.visible_lines(ed.doc.line_count());
                 (
                     Span {
-                        at: Wrap::position_folded(&ed.doc, &ed.folding.state, ed.top, ed.wrap_start),
+                        at: Wrap::position_folded(
+                            &ed.doc,
+                            &ed.folding.state,
+                            ed.top,
+                            ed.wrap_start,
+                        ),
                         max: end,
                         page: (vis_total as f64 - end).max(0.),
                     },
@@ -159,19 +170,38 @@ impl Scrollbars {
                 let ty = ed.typography(s.prefs.ty);
                 let revision = ed.doc.stamp().0;
                 let fold_rev = ed.folding.state.fold_rev();
+                let (band, sample_height) = if ed.doc.line_count() > FULL_SCAN_LINE_LIMIT {
+                    (ed.top / SAMPLE_BAND_LINES, height)
+                } else {
+                    (0, 0)
+                };
                 let columns = match self.measure.get() {
                     Some(Measure::Width {
                         revision: r,
                         fold_rev: f,
                         tab,
+                        band: b,
+                        height: h,
                         columns,
-                    }) if (r, f, tab) == (revision, fold_rev, ty.tab_width) => columns,
+                    }) if (r, f, tab, b, h)
+                        == (revision, fold_rev, ty.tab_width, band, sample_height) =>
+                    {
+                        columns
+                    }
                     _ => {
-                        let columns = max_columns(&ed.doc, &ed.folding.state, ty.tab_width);
+                        let columns = max_columns_sampled(
+                            &ed.doc,
+                            &ed.folding.state,
+                            ty.tab_width,
+                            ed.top,
+                            height,
+                        );
                         self.measure.set(Some(Measure::Width {
                             revision,
                             fold_rev,
                             tab: ty.tab_width,
+                            band,
+                            height: sample_height,
                             columns,
                         }));
                         columns
@@ -180,10 +210,11 @@ impl Scrollbars {
                 let room = usize::from(grid.0)
                     .saturating_sub(crate::input::gutter(ty.numbers, grid.0))
                     .max(1);
+                let extent = columns.max(ed.left.saturating_add(room));
                 let (top_vis, vis_total) = ed.top_visual();
                 (
                     Span::rows(top_vis, vis_total.saturating_sub(height), height),
-                    (columns > room).then(|| Span::rows(ed.left, columns - room, room)),
+                    (extent > room).then(|| Span::rows(ed.left, extent - room, room)),
                 )
             }
             Content::Shell(sh) => {
@@ -195,19 +226,62 @@ impl Scrollbars {
     }
 }
 
-fn max_columns(doc: &Document, folds: &forge_editor::folding::FoldState, tab: usize) -> usize {
+fn line_columns(
+    doc: &Document,
+    folds: &forge_editor::folding::FoldState,
+    line: usize,
+    tab: usize,
+) -> usize {
+    if !folds.is_empty() && folds.is_hidden(line) {
+        return 0;
+    }
+    let mut column = 0;
+    for c in doc.line_chars(line) {
+        column += crate::input::edit_width(c, column, tab);
+    }
+    column
+}
+
+fn max_columns_sampled(
+    doc: &Document,
+    folds: &forge_editor::folding::FoldState,
+    tab: usize,
+    top: usize,
+    height: usize,
+) -> usize {
+    let total = doc.line_count();
     let mut widest = 0;
-    for line in 0..doc.line_count() {
-        if !folds.is_empty() && folds.is_hidden(line) {
-            continue;
+    if total <= FULL_SCAN_LINE_LIMIT {
+        for line in 0..total {
+            widest = widest.max(line_columns(doc, folds, line, tab));
         }
-        let mut column = 0;
-        for c in doc.line_chars(line) {
-            column += crate::input::edit_width(c, column, tab);
+        return widest;
+    }
+    // Large files: sample head/tail edges and a window around the visible
+    // viewport so horizontal scrollbar measurement stays O(1) on the UI thread.
+    let anchor = top.min(total);
+    let head_end = EDGE_SAMPLE_LINES.min(total);
+    let mid_start = anchor
+        .saturating_sub(VIEWPORT_MARGIN_LINES)
+        .clamp(head_end, total);
+    let mid_end = anchor
+        .saturating_add(height)
+        .saturating_add(VIEWPORT_MARGIN_LINES)
+        .clamp(mid_start, total);
+    let tail_start = total
+        .saturating_sub(EDGE_SAMPLE_LINES)
+        .clamp(mid_end, total);
+    for range in [0..head_end, mid_start..mid_end, tail_start..total] {
+        for line in range {
+            widest = widest.max(line_columns(doc, folds, line, tab));
         }
-        widest = widest.max(column);
     }
     widest
+}
+
+#[cfg(test)]
+fn max_columns(doc: &Document, folds: &forge_editor::folding::FoldState, tab: usize) -> usize {
+    max_columns_sampled(doc, folds, tab, 0, 0)
 }
 
 #[derive(Clone, Copy)]
@@ -489,7 +563,13 @@ impl Workspace {
         cx.notify();
     }
 
-    fn overlay_bars(&self, owner: Owner, grid: (u16, u16), cx: &mut Context<Self>) -> AnyElement {
+    fn overlay_bars(
+        &self,
+        owner: Owner,
+        grid: (u16, u16),
+        minimap_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let skin = self.theme.palette();
         let hot = self
             .paint
@@ -500,7 +580,8 @@ impl Workspace {
         let (span, horizontal) = match &owner {
             Owner::Grid(index, _) => {
                 let (vertical, horizontal) = self.paint.bars.grid_spans(self, *index, grid);
-                (Some(vertical), horizontal)
+                let vertical = (minimap_width <= 0.).then_some(vertical);
+                (vertical, horizontal)
             }
             Owner::Git(_) => (None, None),
         };
@@ -518,8 +599,16 @@ impl Workspace {
                     horizontal.or_else(|| handle.as_ref().map(|h| Span::list(h, Axis::Horizontal)));
                 let y = span.or_else(|| handle.as_ref().map(|h| Span::list(h, Axis::Vertical)));
                 let corner = x.is_some_and(|s| s.max > 0.) && y.is_some_and(|s| s.max > 0.);
+                let track_bounds = if minimap_width > 0. {
+                    let mut clipped = bounds;
+                    clipped.size.width =
+                        (clipped.size.width - px(minimap_width + INSET_X)).max(px(0.));
+                    clipped
+                } else {
+                    bounds
+                };
                 [(Axis::Vertical, y), (Axis::Horizontal, x)].map(|(axis, span)| {
-                    let t = Track::new(bounds, axis, span?, corner)?;
+                    let t = Track::new(track_bounds, axis, span?, corner)?;
                     let hit =
                         window.insert_hitbox(t.bounds, HitboxBehavior::BlockMouseExceptScroll);
                     Some((t, hit))
@@ -582,11 +671,12 @@ impl Workspace {
         &self,
         index: usize,
         grid: (u16, u16),
+        minimap_width: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let owner = self.paint.bars.owner.as_ref()?;
         matches!(owner, Owner::Grid(i, _) if *i == index)
-            .then(|| self.overlay_bars(owner.clone(), grid, cx))
+            .then(|| self.overlay_bars(owner.clone(), grid, minimap_width, cx))
     }
 
     pub(super) fn git_list(
@@ -600,7 +690,7 @@ impl Workspace {
             .paint
             .bars
             .showing(&owner)
-            .then(|| self.overlay_bars(owner.clone(), (0, 0), cx));
+            .then(|| self.overlay_bars(owner.clone(), (0, 0), 0., cx));
         div()
             .relative()
             .flex()

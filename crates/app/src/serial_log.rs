@@ -6,6 +6,7 @@ mod rows;
 pub(crate) use config::{Config, Preferences};
 
 use super::*;
+use crate::view::{R_MD, R_SM, R_XL};
 use forge_terminal::SerialLog;
 use std::cell::RefCell;
 
@@ -147,7 +148,7 @@ impl Workspace {
             .items_center()
             .gap_1()
             .px_2()
-            .rounded(px(4.))
+            .rounded(px(forge_ui::R_XS))
             .cursor_pointer()
             .hover(move |d| d.bg(rgb(p.hover)))
             .child(
@@ -371,7 +372,7 @@ impl Workspace {
                 .h(px(28.))
                 .text_size(px(12.))
                 .text_color(rgb(color))
-                .rounded(px(5.))
+                .rounded(px(R_SM))
                 .when(selected, |d| d.bg(rgba(skin.soft)))
                 .when(!selected, |d| d.bg(rgb(skin.surface)))
                 .when(enabled, |d| {
@@ -391,7 +392,7 @@ impl Workspace {
             .overflow_hidden()
             .w(px(width))
             .max_h(px((height - 4.).max(0.)))
-            .rounded(px(10.))
+            .rounded(px(R_XL))
             .border_1()
             .border_color(rgba(skin.edge))
             .bg(rgb(skin.elevated))
@@ -438,7 +439,7 @@ impl Workspace {
             .flex_col()
             .flex_none()
             .overflow_hidden()
-            .rounded(px(5.))
+            .rounded(px(R_MD))
             .bg(rgb(skin.canvas))
             .h(px(capacity as f32 * 22.))
             .font_family(fonts::mono())

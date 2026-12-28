@@ -29,8 +29,8 @@ impl Render for Tip {
 }
 
 fn seg_width(label: &str) -> f32 {
-    let chars = label.chars().count() as f32;
-    chars * 7.2 + 18.
+    let cols = unicode_width::UnicodeWidthStr::width(label) as f32;
+    cols * 7.2 + 18.
 }
 
 /// Split ancestors into `(hidden_prefix, visible_tail)` so the breadcrumb bar
@@ -69,6 +69,9 @@ fn fold_crumbs(
     (hidden, visible)
 }
 
+const TOOLBAR_BTN: f32 = 22.;
+const ROW_ACTION_BTN: f32 = 20.;
+
 fn icon_btn(
     id: &'static str,
     glyph: &'static str,
@@ -82,8 +85,8 @@ fn icon_btn(
         .flex_none()
         .items_center()
         .justify_center()
-        .w(px(26.))
-        .h(px(26.))
+        .w(px(TOOLBAR_BTN))
+        .h(px(TOOLBAR_BTN))
         .rounded(px(R_SM))
         .cursor_pointer()
         .hover(move |d| d.bg(rgb(p.hover)))
@@ -140,54 +143,208 @@ fn tree_guides(row: &TreeRow, p: Palette) -> Div {
 }
 
 impl Workspace {
+    #[allow(clippy::too_many_arguments)]
+    fn compact_remote_action(
+        &self,
+        id: &'static str,
+        glyph: &'static str,
+        glyph_color: u32,
+        label: &'static str,
+        shortcut: &'static str,
+        action: Action,
+        show_hint: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let command = crate::bindings::CommandId::from_action(&action);
+        let hint = self.keys.hint(shortcut);
+        let tip = if hint == "未设置" {
+            label.to_owned()
+        } else {
+            format!("{label} ({hint})")
+        };
+        let visible_hint = show_hint
+            .then(|| {
+                self.keys
+                    .visible_hint(shortcut, self.key_context())
+                    .unwrap_or_default()
+                    .replace("Shift+", "⇧ ")
+                    .replace('+', " ")
+            })
+            .filter(|text| !text.is_empty());
+        div()
+            .id(id)
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .h(px(28.))
+            .px(px(8.))
+            .gap(px(5.))
+            .items_center()
+            .when(visible_hint.is_none(), |d| d.justify_center())
+            .rounded(px(R_SM))
+            .bg(rgba((p.elevated << 8) | 0xb0))
+            .border_1()
+            .border_color(rgba(p.hairline))
+            .cursor_pointer()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(p.primary))
+            .hover(move |d| d.bg(rgb(p.hover)))
+            .active(move |d| d.bg(rgb(p.active)))
+            .child(icon(glyph, crate::icons::IconSize::Small, glyph_color))
+            .child(
+                div()
+                    .min_w_0()
+                    .when(visible_hint.is_some(), |d| d.flex_1())
+                    .truncate()
+                    .child(label),
+            )
+            .when_some(visible_hint, |d, text| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(rgb(p.secondary))
+                        .child(text),
+                )
+            })
+            .tooltip(move |_, cx| {
+                cx.new(|_| Tip {
+                    text: tip.clone(),
+                    palette: p,
+                })
+                .into()
+            })
+            .map(|button| {
+                self.panel_button(button, false, cx, move |s, _, w, cx| {
+                    s.interaction.crumb_menu = false;
+                    w.focus(&s.focus);
+                    if let Some(id) = command {
+                        s.execute_command(id, cx);
+                    } else {
+                        s.act(action.clone(), cx);
+                    }
+                })
+            })
+    }
+
     pub(super) fn explorer(&self, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
         let Some(d) = self.desk() else { return div() };
         let in_shell = self.desk_index() == Some(self.active);
         let peer = self.peer_index();
-        let mut panel = div().flex().flex_col().min_h_0().flex_1().child(
-            div()
-                .flex_none()
-                .flex()
-                .h(px(43.))
-                .px_4()
-                .gap_2()
-                .items_center()
-                .child(icon("server", crate::icons::IconSize::Control, p.accent))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .font_family(fonts::mono())
-                        .text_size(px(13.))
-                        .child(d.host.clone()),
-                ),
-        );
-        // Group 1: View switching (highest frequency).
-        if peer.is_some() {
-            panel = panel.child(
-                self.button(
-                    94,
-                    if in_shell {
-                        "返回代码"
-                    } else {
-                        "切到终端"
-                    }
-                    .into(),
-                    "Ctrl+Shift+J",
-                    Action::SwitchPeer,
-                    cx,
-                ),
+        let mut host_bar = div()
+            .flex_none()
+            .flex()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .h(px(32.))
+            .px_3()
+            .gap(px(6.))
+            .items_center()
+            .child(icon("server", crate::icons::IconSize::Small, p.accent))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .font_family(fonts::mono())
+                    .text_size(px(12.5))
+                    .child(d.host.clone()),
+            );
+        if let Some(scope) = &d.scope {
+            let enabled = scope.enabled;
+            let follow_tip = if enabled {
+                "跟随 cd 已启用 · 点击停止跟随终端目录"
+            } else {
+                "跟随 cd · 终端切换目录时自动同步文件树"
+            };
+            host_bar = host_bar.child(
+                div()
+                    .id("remote-follow-toggle")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.))
+                    .h(px(22.))
+                    .px(px(6.))
+                    .rounded(px(R_SM))
+                    .border_1()
+                    .cursor_pointer()
+                    .text_size(px(11.))
+                    .when(enabled, |d| {
+                        d.bg(rgba(p.soft))
+                            .border_color(rgba((p.accent << 8) | 0x66))
+                            .text_color(rgb(p.accent))
+                            .font_weight(FontWeight::MEDIUM)
+                            .hover(move |d| d.bg(rgba((p.accent << 8) | 0x33)))
+                    })
+                    .when(!enabled, |d| {
+                        d.border_color(rgba(p.hairline))
+                            .text_color(rgb(p.secondary))
+                            .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                    })
+                    .child(icon(
+                        "link",
+                        crate::icons::IconSize::Marker,
+                        if enabled { p.accent } else { p.secondary },
+                    ))
+                    .child("跟随")
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| Tip {
+                            text: follow_tip.into(),
+                            palette: p,
+                        })
+                        .into()
+                    })
+                    .map(|button| {
+                        self.panel_button(button, false, cx, |s, _, w, cx| {
+                            s.interaction.crumb_menu = false;
+                            w.focus(&s.focus);
+                            s.act(Action::Follow, cx);
+                        })
+                    }),
             );
         }
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .min_h_0()
+            .flex_1()
+            .overflow_hidden()
+            .child(host_bar);
         let Some(folder) = d.folder.clone() else {
+            if peer.is_some() {
+                panel = panel.child(
+                    self.button(
+                        94,
+                        if in_shell {
+                            "返回代码"
+                        } else {
+                            "切到终端"
+                        }
+                        .into(),
+                        "Ctrl+Shift+J",
+                        Action::SwitchPeer,
+                        cx,
+                    ),
+                );
+            }
             return panel
                 .child(
                     div()
                         .flex_none()
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
                         .mt_1()
                         .pt_1()
                         .border_t_1()
@@ -209,6 +366,8 @@ impl Workspace {
                 )
                 .child(
                     div()
+                        .min_w_0()
+                        .overflow_hidden()
                         .mx_4()
                         .mt_3()
                         .pt_3()
@@ -223,50 +382,65 @@ impl Workspace {
                         )),
                 );
         };
-        // Group 2: Directory navigation (kept right next to the file list).
-        let mut nav_group = div()
+        // Compact primary actions: keep view switch & directory switch high-discoverability
+        // on one tight row so the file tree keeps maximum vertical space.
+        let mut action_row = div()
             .flex_none()
-            .when(peer.is_some(), |d| {
-                d.mt_1().pt_1().border_t_1().border_color(rgba(p.hairline))
-            })
-            .child(self.button(
-                93,
-                "切换目录".into(),
-                "Ctrl+Shift+E",
-                Action::OpenRemote,
+            .flex()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .items_center()
+            .gap(px(6.))
+            .px_3()
+            .mb(px(4.));
+        if peer.is_some() {
+            action_row = action_row.child(self.compact_remote_action(
+                "remote-switch-peer",
+                if in_shell { "code" } else { "terminal" },
+                p.accent,
+                if in_shell {
+                    "返回代码"
+                } else {
+                    "切到终端"
+                },
+                "Ctrl+Shift+J",
+                Action::SwitchPeer,
+                false,
+                p,
                 cx,
             ));
-        if let Some(scope) = &d.scope {
-            nav_group = nav_group.child(
-                self.button(
-                    99,
-                    if scope.enabled {
-                        "停止跟随 cd"
-                    } else {
-                        "跟随 cd"
-                    }
-                    .into(),
-                    if scope.enabled { "已启用" } else { "" },
-                    Action::Follow,
-                    cx,
-                ),
-            );
         }
-        panel = panel.child(nav_group);
+        action_row = action_row.child(self.compact_remote_action(
+            "remote-switch-dir",
+            "folder",
+            p.secondary,
+            "切换目录",
+            "Ctrl+Shift+E",
+            Action::OpenRemote,
+            peer.is_none() && self.rail_width() >= ICONS + 200.,
+            p,
+            cx,
+        ));
+        panel = panel.child(action_row);
         let path = folder.path.clone();
         let display = path
             .strip_prefix('.')
             .map_or_else(|| path.clone(), |p| format!("~{p}"));
         let count = folder.entries.len();
+        let has_expanded = d.has_expanded();
         let copied = self.interaction.copied_path.as_deref() == Some(display.as_str());
-        let mut controls = div()
+        let controls = div()
             .flex()
             .flex_none()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .items_center()
-            .gap(px(2.))
-            .h(px(34.))
-            .px_3()
-            .mt_2()
+            .gap(px(4.))
+            .h(px(30.))
+            .pl_3()
+            .pr_2()
             .border_t_1()
             .border_color(rgba(p.hairline))
             .child(
@@ -275,9 +449,12 @@ impl Workspace {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(4.))
+                    .overflow_hidden()
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.secondary))
@@ -285,14 +462,43 @@ impl Workspace {
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(11.5))
                             .text_color(rgb(p.muted))
                             .child(format!("{count}")),
                     ),
             );
+        let mut actions = div().flex().flex_none().items_center();
+        // New file and new folder in the current directory.
+        for (id, glyph, tip, is_dir) in [
+            ("remote-new-file", "file-plus", "在当前目录新建文件", false),
+            (
+                "remote-new-folder",
+                "folder-plus",
+                "在当前目录新建文件夹",
+                true,
+            ),
+        ] {
+            let root_dir = path.clone();
+            let listing = folder.clone();
+            actions = actions.child(icon_btn(id, glyph, p.secondary, tip, p).map(|button| {
+                self.panel_button(button, false, cx, move |s, _, w, cx| {
+                    let Some(d) = s.desk() else {
+                        return;
+                    };
+                    if !d.folder.as_ref().is_some_and(|f| Rc::ptr_eq(f, &listing)) {
+                        return;
+                    }
+                    s.interaction.crumb_menu = false;
+                    w.focus(&s.focus);
+                    s.start_new_remote_entry(root_dir.clone(), is_dir, cx);
+                })
+            }));
+        }
         // Copy full remote path with brief check feedback.
         let copy_value = display.clone();
-        controls = controls.child(
+        actions = actions.child(
             icon_btn(
                 "remote-copy-path",
                 if copied { "check" } else { "copy" },
@@ -334,7 +540,7 @@ impl Workspace {
             })
             .is_some();
         if indexable {
-            controls = controls.child(
+            actions = actions.child(
                 icon_btn(
                     "remote-index-dir",
                     "stack",
@@ -353,7 +559,7 @@ impl Workspace {
             );
         }
         // Edit / jump to any directory directly.
-        controls = controls.child(
+        actions = actions.child(
             icon_btn("remote-edit-path", "pencil", p.secondary, "输入路径跳转", p).map(|button| {
                 self.panel_button(button, false, cx, |s, _, w, cx| {
                     s.interaction.crumb_menu = false;
@@ -363,6 +569,53 @@ impl Workspace {
                 })
             }),
         );
+        // Collapse all expanded subdirectories in one click.
+        if has_expanded {
+            let listing = folder.clone();
+            actions = actions.child(
+                icon_btn(
+                    "remote-collapse-all",
+                    "collapse-all",
+                    p.secondary,
+                    "全部折叠",
+                    p,
+                )
+                .map(|button| {
+                    self.panel_button(button, false, cx, move |s, _, w, cx| {
+                        let Some(d) = s.desk() else {
+                            return;
+                        };
+                        if !d.folder.as_ref().is_some_and(|f| Rc::ptr_eq(f, &listing)) {
+                            return;
+                        }
+                        s.interaction.crumb_menu = false;
+                        w.focus(&s.focus);
+                        s.collapse_all(cx);
+                    })
+                }),
+            );
+        } else {
+            actions = actions.child(
+                div()
+                    .id("remote-collapse-all")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .w(px(TOOLBAR_BTN))
+                    .h(px(TOOLBAR_BTN))
+                    .rounded(px(R_SM))
+                    .opacity(0.42)
+                    .child(icon("collapse-all", crate::icons::IconSize::Small, p.muted))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| Tip {
+                            text: "全部折叠（无已展开目录）".into(),
+                            palette: p,
+                        })
+                        .into()
+                    }),
+            );
+        }
         let at_root = d.scope.as_ref().is_some_and(|s| s.root() == path);
         let parent = path
             .rsplit_once('/')
@@ -380,7 +633,7 @@ impl Workspace {
         ] {
             let Some(dir) = dir else { continue };
             let listing = folder.clone();
-            controls = controls.child(icon_btn(id, glyph, p.secondary, tip, p).map(|button| {
+            actions = actions.child(icon_btn(id, glyph, p.secondary, tip, p).map(|button| {
                 self.panel_button(button, false, cx, move |s, _, w, cx| {
                     let Some(d) = s.desk() else {
                         return;
@@ -400,6 +653,7 @@ impl Workspace {
                 })
             }));
         }
+        let controls = controls.child(actions);
         let mut ancestors: Vec<Crumb> = Vec::new();
         let root_label = if path.starts_with('/') { "/" } else { "~" };
         if path.starts_with('/') {
@@ -427,12 +681,11 @@ impl Workspace {
         let tip_path = display.clone();
         let mut crumb_row = div()
             .id("remote-path")
-            .flex_none()
+            .w_full()
+            .min_w_0()
             .flex()
             .items_center()
-            .h(px(28.))
-            .mx_3()
-            .mb_2()
+            .h(px(26.))
             .px(px(6.))
             .gap(px(1.))
             .rounded(px(R_SM))
@@ -469,9 +722,9 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .w(px(22.))
-                            .h(px(20.))
-                            .rounded(px(3.))
+                            .w(px(forge_ui::metrics::HIT_COMPACT))
+                            .h(px(24.))
+                            .rounded(px(forge_ui::R_XS))
                             .cursor_pointer()
                             .when(menu_open, |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
                             .when(!menu_open, |d| {
@@ -512,7 +765,7 @@ impl Workspace {
                             .h(px(20.))
                             .flex()
                             .items_center()
-                            .rounded(px(3.))
+                            .rounded(px(forge_ui::R_XS))
                             .cursor_pointer()
                             .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
                             .child(root_label)
@@ -562,7 +815,7 @@ impl Workspace {
                         .h(px(20.))
                         .flex()
                         .items_center()
-                        .rounded(px(3.))
+                        .rounded(px(forge_ui::R_XS))
                         .when(current, |d| {
                             d.min_w_0()
                                 .flex_shrink()
@@ -600,24 +853,37 @@ impl Workspace {
                 );
             }
         }
-        panel = panel.child(controls).child(crumb_row);
+        let mut crumb_wrap = div()
+            .relative()
+            .flex_none()
+            .min_w_0()
+            .mx_3()
+            .mb(px(4.))
+            .child(crumb_row);
         if menu_open {
             let mut dropdown = div()
                 .id("remote-crumb-menu")
-                .flex_none()
+                .absolute()
+                .top(px(30.))
+                .left_0()
+                .right_0()
+                .occlude()
                 .flex()
                 .flex_col()
-                .mx_3()
-                .mb_2()
                 .py_1()
                 .max_h(px(220.))
                 .overflow_y_scroll()
-                .rounded(px(R_SM))
+                .rounded(px(R_LG))
                 .bg(rgb(p.elevated))
                 .border_1()
                 .border_color(rgba(p.edge))
+                .shadow_md()
                 .font_family(fonts::mono())
-                .text_size(px(12.));
+                .text_size(px(12.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                );
             // Include root entry at the top of the expanded ancestor list.
             let root_target = if path.starts_with('/') { "/" } else { "." };
             let mut entries = vec![(root_label.to_owned(), root_target.to_owned())];
@@ -669,11 +935,32 @@ impl Workspace {
                         }),
                 );
             }
-            panel = panel.child(dropdown);
+            let dismiss_backdrop = anchored()
+                .snap_to_window()
+                .position(point(px(0.), px(0.)))
+                .child(
+                    div()
+                        .id("remote-crumb-backdrop")
+                        .w(px(16384.))
+                        .h(px(16384.))
+                        .occlude()
+                        .on_any_mouse_down(cx.listener(|s, _, _, cx| {
+                            s.interaction.crumb_menu = false;
+                            cx.stop_propagation();
+                            cx.notify();
+                        })),
+                );
+            crumb_wrap = crumb_wrap
+                .child(deferred(dismiss_backdrop).with_priority(1))
+                .child(deferred(dropdown).with_priority(2));
         }
+        panel = panel.child(controls).child(crumb_wrap);
         if count == 0 {
             panel = panel.child(
                 div()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex_1()
                     .px_4()
                     .py_2()
@@ -681,7 +968,9 @@ impl Workspace {
                     .child("没有可见文件"),
             );
         } else {
-            let rows = d.tree_rows().expect("directory already selected");
+            let Some(rows) = d.tree_rows() else {
+                return panel;
+            };
             let visible = rows.len();
             let key = ElementId::NamedInteger(
                 format!("remote-entries:{}", folder.path).into(),
@@ -708,17 +997,28 @@ impl Workspace {
                                 } else {
                                     path.clone()
                                 };
-                                let group =
-                                    row.folder.group_label(row.index).filter(|_| !item.is_dir);
                                 let current =
                                     active.is_some_and(|a| a.host == owner_host && a.path == path);
                                 let snapshot = rows.clone();
                                 let is_dir = item.is_dir;
+                                let dir_hover = is_dir.then(|| {
+                                    (
+                                        SharedString::from(format!("rdir-{idx}")),
+                                        path.clone(),
+                                        item.name.clone(),
+                                    )
+                                });
                                 div()
                                     .id(ElementId::Name(path.into()))
+                                    .when_some(
+                                        dir_hover.as_ref().map(|(g, _, _)| g.clone()),
+                                        |d, g| d.group(g),
+                                    )
                                     .map(|d| s.panel_row(d, idx, cx))
                                     .relative()
                                     .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
                                     .h(px(TREE_ROW))
                                     .pl(px(
                                         TREE_PAD + TREE_INDENT * row.depth.min(GUIDE_LEVELS) as f32
@@ -732,13 +1032,22 @@ impl Workspace {
                                     .when(current, |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
                                     .hover(move |d| d.bg(rgb(p.hover)))
                                     .child(tree_guides(row, p))
-                                    .child(div().w(px(12.)).flex_none().when(is_dir, |d| {
-                                        d.child(icon(
-                                            if row.expanded { "down" } else { "chevron" },
-                                            crate::icons::IconSize::Small,
-                                            p.secondary,
-                                        ))
-                                    }))
+                                    .child(
+                                        div()
+                                            .w(px(12.))
+                                            .h(px(12.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .flex_none()
+                                            .when(is_dir, |d| {
+                                                d.child(icon(
+                                                    if row.expanded { "down" } else { "chevron" },
+                                                    crate::icons::IconSize::Marker,
+                                                    p.secondary,
+                                                ))
+                                            }),
+                                    )
                                     .map(|d| {
                                         if is_dir {
                                             d.child(icon(
@@ -747,7 +1056,7 @@ impl Workspace {
                                                 p.folder(),
                                             ))
                                         } else if let Some(badge) =
-                                            file_icons::badge_for_name(&item.name)
+                                            file_icons::badge_for_palette(&item.name, p)
                                         {
                                             d.child(file_icons::render_badge(badge, 18.))
                                         } else {
@@ -767,24 +1076,89 @@ impl Workspace {
                                     )
                                     .when_some(
                                         if row.loading {
-                                            Some("读取中…".into())
+                                            Some("读取中…")
                                         } else if row.empty {
-                                            Some("空目录".into())
+                                            Some("空目录")
                                         } else {
-                                            group
+                                            None
                                         },
                                         |d, label| {
                                             d.child(
                                                 div()
                                                     .flex_none()
-                                                    .max_w(px(54.))
-                                                    .truncate()
-                                                    .text_size(px(10.))
+                                                    .text_size(px(11.))
                                                     .text_color(rgb(p.secondary))
                                                     .child(label),
                                             )
                                         },
                                     )
+                                    .when_some(dir_hover, |d, (group_name, dir_path, dir_name)| {
+                                        let mut dir_actions = div()
+                                            .flex()
+                                            .flex_none()
+                                            .items_center()
+                                            .gap(px(2.))
+                                            .opacity(0.)
+                                            .group_hover(group_name, |d| d.opacity(1.));
+                                        for (id, glyph, tip, new_dir) in [
+                                            (
+                                                "remote-dir-new-file",
+                                                "file-plus",
+                                                format!("在 {dir_name} 中新建文件"),
+                                                false,
+                                            ),
+                                            (
+                                                "remote-dir-new-folder",
+                                                "folder-plus",
+                                                format!("在 {dir_name} 中新建文件夹"),
+                                                true,
+                                            ),
+                                        ] {
+                                            let target_dir = dir_path.clone();
+                                            dir_actions = dir_actions.child(
+                                                div()
+                                                    .id((id, idx))
+                                                    .flex()
+                                                    .flex_none()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .w(px(ROW_ACTION_BTN))
+                                                    .h(px(ROW_ACTION_BTN))
+                                                    .rounded(px(forge_ui::R_XS))
+                                                    .cursor_pointer()
+                                                    .hover(move |d| d.bg(rgb(p.active)))
+                                                    .child(icon(
+                                                        glyph,
+                                                        crate::icons::IconSize::Marker,
+                                                        p.secondary,
+                                                    ))
+                                                    .tooltip(move |_, cx| {
+                                                        cx.new(|_| Tip {
+                                                            text: tip.clone(),
+                                                            palette: p,
+                                                        })
+                                                        .into()
+                                                    })
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(|_, _, _, cx| {
+                                                            cx.stop_propagation();
+                                                        }),
+                                                    )
+                                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                                        cx.stop_propagation();
+                                                        s.interaction.crumb_menu = false;
+                                                        w.focus(&s.focus);
+                                                        s.start_new_remote_entry(
+                                                            target_dir.clone(),
+                                                            new_dir,
+                                                            cx,
+                                                        );
+                                                    })),
+                                            );
+                                        }
+                                        d.child(dir_actions)
+                                    })
                                     .tooltip(move |_, cx| {
                                         cx.new(|_| Tip {
                                             text: tip.clone(),
@@ -801,6 +1175,7 @@ impl Workspace {
                                         if !is_dir {
                                             w.focus(&s.focus);
                                         }
+                                        s.interaction.crumb_menu = false;
                                         s.prompt = None;
                                         s.open_tree_row(
                                             &snapshot,
@@ -816,6 +1191,7 @@ impl Workspace {
                 )
                 .track_scroll(self.panels.keyboard.remote.clone())
                 .w_full()
+                .min_w_0()
                 .flex_1()
                 .min_h_0(),
             );
@@ -828,19 +1204,22 @@ impl Workspace {
         panel.child(
             div()
                 .flex_none()
-                .py_2()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
+                .py_1()
                 .when(intel, |d| {
                     d.child(self.button(
                         101,
                         "远程定义".into(),
-                        "Ctrl F12",
+                        "Ctrl+F12",
                         Action::RemoteIntel(true),
                         cx,
                     ))
                     .child(self.button(
                         102,
                         "远程补全".into(),
-                        "Ctrl Alt Space",
+                        "Ctrl+Alt+Space",
                         Action::RemoteIntel(false),
                         cx,
                     ))
@@ -921,5 +1300,14 @@ mod tests {
             visible[0].0,
             "very_long_directory_name_exceeding_sidebar_width"
         );
+    }
+
+    #[test]
+    fn cjk_segments_use_display_width_and_fold_before_clipping_current() {
+        assert!(seg_width("中文目录") > seg_width("abcd"));
+        let items = sample(&["项目根目录", "驱动源码", "音频模块", "当前工作目录"]);
+        let (hidden, visible) = fold_crumbs(items, "/", 210.);
+        assert!(!hidden.is_empty());
+        assert_eq!(visible.last().unwrap().0, "当前工作目录");
     }
 }

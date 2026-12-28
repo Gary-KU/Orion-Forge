@@ -46,19 +46,29 @@ impl Workspace {
             )
             .child(
                 // The mark doubles as the application menu (会话/文件/编辑…).
+                // Fill the top-left corner so Fitts's law has zero dead zone at (0, 0).
                 div()
                     .id("app-menu")
+                    .group("app-menu")
                     .flex_none()
-                    .mt(px(4.))
-                    .size(px(36.))
+                    .w(px(ICONS))
+                    .h(px(44.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(R_MD))
                     .cursor_pointer()
-                    .hover(move |d| d.bg(rgb(p.hover)))
-                    .active(move |d| d.bg(rgb(p.active)))
-                    .child(icon("terminal", crate::icons::IconSize::Navigation, ink))
+                    .child(
+                        div()
+                            .id("app-menu-icon")
+                            .size(px(36.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(R_MD))
+                            .group_hover("app-menu", move |d| d.bg(rgb(p.hover)))
+                            .group_active("app-menu", move |d| d.bg(rgb(p.active)))
+                            .child(icon("terminal", crate::icons::IconSize::Navigation, ink)),
+                    )
                     .when(self.prompt.is_none() && self.picker.is_none(), |d| {
                         d.tooltip(move |_, cx| {
                             cx.new(|_| RailHint {
@@ -76,7 +86,7 @@ impl Workspace {
                         })
                     }),
             )
-            .child(div().h(px(ACTIVITY_TOP - 40.)).flex_none());
+            .child(div().h(px(ACTIVITY_TOP - 44.)).flex_none());
         let remote = self.desk().is_some();
         for (slot, &section) in Section::ORDER
             .iter()
@@ -123,7 +133,7 @@ impl Workspace {
                                 .px(px(3.))
                                 .rounded_full()
                                 .bg(rgb(p.accent))
-                                .text_size(px(10.))
+                                .text_size(px(forge_ui::TEXT_CAPTION))
                                 .text_color(rgb(p.canvas))
                                 .child(if count > 99 {
                                     "99+".into()
@@ -172,12 +182,13 @@ impl Workspace {
                 .w_full(),
         )
         .child(
+            // Fill the bottom-left corner so Fitts's law has zero dead zone at the screen edge.
             div()
                 .id("rail-settings")
                 .flex_none()
-                .mb(px(10.))
-                .w(px(ACTIVITY_WIDTH))
-                .h(px(ACTIVITY_HEIGHT))
+                .w(px(ICONS))
+                .h(px(56.))
+                .pb(px(10.))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -237,6 +248,12 @@ impl Workspace {
             return outer;
         }
         let title = self.panels.section.info().1;
+        let sidebar_key = self.keys.hint("Ctrl+Shift+B");
+        let close_tip = if sidebar_key == "未设置" || sidebar_key.is_empty() {
+            "隐藏侧栏".to_owned()
+        } else {
+            format!("隐藏侧栏 ({sidebar_key})")
+        };
         let mut side = div()
             .flex()
             .flex_col()
@@ -249,8 +266,8 @@ impl Workspace {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .pl(px(12.))
-                    .pr(px(6.))
+                    .pl(px(16.))
+                    .pr(px(8.))
                     .h(px(TOP))
                     .child(
                         native_caption("drawer-drag", WindowControlArea::Drag)
@@ -272,11 +289,21 @@ impl Workspace {
                             .rounded(px(R_SM))
                             .cursor_pointer()
                             .hover(move |d| d.bg(rgb(p.hover)))
+                            .active(move |d| d.bg(rgb(p.active)))
                             .child(icon(
                                 "sidebar",
                                 crate::icons::IconSize::Control,
                                 p.secondary,
                             ))
+                            .when(self.prompt.is_none() && self.picker.is_none(), |d| {
+                                d.tooltip(move |_, cx| {
+                                    cx.new(|_| FindHint {
+                                        text: close_tip.clone(),
+                                        palette: p,
+                                    })
+                                    .into()
+                                })
+                            })
                             .map(|button| {
                                 self.panel_button(button, false, cx, |s, _, w, cx| {
                                     w.focus(&s.focus);
@@ -316,7 +343,17 @@ impl Workspace {
                             .rounded(px(R_SM))
                             .cursor_pointer()
                             .hover(move |d| d.bg(rgb(p.hover)))
+                            .active(move |d| d.bg(rgb(p.active)))
                             .child(icon("plus", crate::icons::IconSize::Control, p.secondary))
+                            .when(self.prompt.is_none() && self.picker.is_none(), |d| {
+                                d.tooltip(move |_, cx| {
+                                    cx.new(|_| FindHint {
+                                        text: "新建会话 · SSH".to_owned(),
+                                        palette: p,
+                                    })
+                                    .into()
+                                })
+                            })
                             .map(|button| {
                                 self.panel_button(button, false, cx, |s, _, w, cx| {
                                     w.focus(&s.focus);
@@ -346,13 +383,28 @@ impl Workspace {
                         .relative()
                         .left(px(self.paint.motion.side())),
                 );
+        } else if self.panels.section == Section::Git {
+            let list = div().flex().flex_col().size_full().min_h_0().pb_3();
+            side = side.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        self.git_side(list, cx)
+                            .relative()
+                            .left(px(self.paint.motion.side())),
+                    ),
+            );
         } else {
             let list = div().flex().flex_col().pb_3();
             let rows = match self.panels.section {
                 Section::Sessions | Section::Remote => self.session_rows(list, cx),
                 Section::Project => self.project_rows(list, cx),
                 Section::Tools => self.tool_rows(list, cx),
-                Section::Git => self.git_side(list, cx),
+                Section::Git => list,
             };
             side = side.child(
                 div()

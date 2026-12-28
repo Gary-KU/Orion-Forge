@@ -54,7 +54,9 @@ struct Reply {
 fn sanitize_detail(raw: Option<&str>) -> Option<String> {
     let clean: String = raw?
         .chars()
-        .filter(|&c| !c.is_control() && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+        .filter(|&c| {
+            !c.is_control() && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+        })
         .take(180)
         .collect();
     let trimmed = clean.trim();
@@ -159,10 +161,12 @@ impl<'a> Save<'a> {
                 }
             }
             Err(Failure::Busy) => Err(with_detail("远端目录或文件忙，未保存。请重新核对差异")),
-            Err(Failure::Changed) => Err(with_detail("远端原文或路径已变化，未保存。请重新核对差异")),
-            Err(Failure::Unavailable) => {
-                Err(with_detail("无法安全写入或执行原子交换，请检查文件系统、空间和权限"))
+            Err(Failure::Changed) => {
+                Err(with_detail("远端原文或路径已变化，未保存。请重新核对差异"))
             }
+            Err(Failure::Unavailable) => Err(with_detail(
+                "无法安全写入或执行原子交换，请检查文件系统、空间和权限",
+            )),
             Err(Failure::Uncertain) => Err(with_detail(&format!(
                 "保存结果待核对，请勿直接重试。请检查原路径和 {backup}"
             ))),
@@ -502,22 +506,23 @@ pub fn serve() -> io::Result<()> {
         }
         let request = Save::decode(&raw).map_err(|_| io::Error::other("invalid save frame"))?;
         let emit_detail = std::env::var_os("FORGETERM_SAVE_DETAIL").is_some();
-        let (status, detail) = if std::env::current_dir()
-            .is_ok_and(|actual| actual.as_os_str() == root.as_os_str())
-        {
-            match linux::replace(&request) {
-                Ok(()) => (Ok(()), None),
-                Err(err) => (
-                    Err(err.kind),
-                    emit_detail.then(|| err.detail).and_then(|d| sanitize_detail(Some(&d))),
-                ),
-            }
-        } else {
-            (
-                Err(Failure::Changed),
-                emit_detail.then(|| "cwd changed".to_owned()),
-            )
-        };
+        let (status, detail) =
+            if std::env::current_dir().is_ok_and(|actual| actual.as_os_str() == root.as_os_str()) {
+                match linux::replace(&request) {
+                    Ok(()) => (Ok(()), None),
+                    Err(err) => (
+                        Err(err.kind),
+                        emit_detail
+                            .then(|| err.detail)
+                            .and_then(|d| sanitize_detail(Some(&d))),
+                    ),
+                }
+            } else {
+                (
+                    Err(Failure::Changed),
+                    emit_detail.then(|| "cwd changed".to_owned()),
+                )
+            };
         let reply = Reply {
             nonce: request.nonce,
             status,

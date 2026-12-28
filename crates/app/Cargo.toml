@@ -1,6 +1,6 @@
 [package]
 name = "forgeterm"
-version = "0.14.53"
+version = "0.14.54"
 edition = "2024"
 
 [target.'cfg(windows)'.dependencies]
@@ -45,6 +45,7 @@ forge-project = {path = "../project"}
 unicode-segmentation = "1.12"
 
 forge-tools = {path = "../tools"}
+forge-ui = {path = "../ui"}
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

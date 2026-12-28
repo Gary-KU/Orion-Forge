@@ -221,7 +221,7 @@ impl Workspace {
     pub(super) fn header(&self, label: &'static str) -> Div {
         div()
             .flex_none()
-            .px(px(20.))
+            .px(px(16.))
             .pt(px(19.))
             .pb(px(7.))
             .text_size(px(12.))
@@ -294,7 +294,7 @@ impl Workspace {
             .flex_none()
             .h(px(self.command_height()))
             .mx(px(8.))
-            .px(px(10.))
+            .px(px(8.))
             .gap(px(11.))
             .items_center()
             .rounded(px(R_MD))

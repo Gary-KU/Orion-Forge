@@ -50,6 +50,7 @@ struct Glyph {
     font: FontId,
     id: GlyphId,
     emoji: bool,
+    fg: u32,
     color: Hsla,
 }
 #[cfg(not(windows))]
@@ -68,41 +69,8 @@ fn glyph_selected(offset: Pixels, cell: f32, selected: Option<(usize, usize)>) -
     col >= a as isize && col < b as isize
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_selected_text(
-    runs: &[Run],
-    selected: (usize, usize),
-    left: f32,
-    y: f32,
-    cell: f32,
-    face: Face,
-    foreground: u32,
-    cache: &mut shapes::Cache,
-    w: &mut Window,
-    cx: &mut App,
-) {
-    let mut col = 0usize;
-    for run in runs {
-        let width = columns(&run.text, usize::MAX);
-        let start = col;
-        col += width;
-        if col <= selected.0 || start >= selected.1 {
-            continue;
-        }
-        grid_runs(&run.text, |offset, segment| {
-            let at = start + offset;
-            if at >= selected.0 && at < selected.1 {
-                cache.paint_text(
-                    segment,
-                    foreground,
-                    point(px(left + at as f32 * cell), px(y)),
-                    face,
-                    w,
-                    cx,
-                );
-            }
-        });
-    }
+fn override_selected_fg(fg: u32, sel_bg: u32, explicit_fg: bool) -> bool {
+    explicit_fg || crate::theme::ratio(fg, sel_bg) < 4.5
 }
 
 fn highlight(selection: Selection, i: usize) -> Option<(usize, usize)> {
@@ -136,6 +104,7 @@ impl DisplayList {
                         font,
                         id,
                         emoji: false,
+                        fg,
                         color: ink,
                     });
                 });
@@ -154,6 +123,7 @@ impl DisplayList {
                                 font: run.font_id,
                                 id: g.id,
                                 emoji: g.is_emoji,
+                                fg,
                                 color: ink,
                             }),
                     );
@@ -214,7 +184,7 @@ impl Render for Band {
         let shapes = self.shapes.clone();
         canvas(
             |_, _, _| (),
-            move |bounds, _, w, cx| {
+            move |bounds, _, w, _cx| {
                 let mut cache = shapes.borrow_mut();
                 cache.begin(w.scale_factor());
                 let height = f32::from(key.face.height);
@@ -222,7 +192,10 @@ impl Render for Band {
                 let left = f32::from(bounds.left()) + INSET_X + key.left;
                 let top = f32::from(bounds.top());
                 let cell = key.face.cell();
-                let soft = key.theme.palette().soft;
+                let p = key.theme.palette();
+                let (sel_fg, sel_bg) = p.selection_colors(style);
+                let sel_ink: Hsla = rgb(sel_fg).into();
+                let explicit_fg = style.fg.is_some();
                 let clip = w.content_mask().bounds;
                 if !bounds.intersects(&clip) {
                     return;
@@ -244,13 +217,9 @@ impl Render for Band {
                             let start = a as f32 * cell;
                             let end = (b as f32 * cell).min(list.width);
                             if end > start {
-                                let paint = match style.bg {
-                                    Some(bg) => rgb(bg),
-                                    None => rgba(soft),
-                                };
                                 w.paint_quad(fill(
                                     box_at(left + start, y, end - start, height),
-                                    paint,
+                                    rgb(sel_bg),
                                 ))
                             }
                         }
@@ -258,13 +227,11 @@ impl Render for Band {
                 });
                 w.paint_layer(bounds, |w| {
                     for (i, row) in rows.iter().enumerate() {
+                        let Some(list) = row.paint.get() else {
+                            continue;
+                        };
                         let origin = point(px(left), px(top + i as f32 * height));
-                        for glyph in &row.paint.get().expect("prepared above").glyphs {
-                            if style.fg.is_some()
-                                && glyph_selected(glyph.offset.x, cell, row.selected)
-                            {
-                                continue;
-                            }
+                        for glyph in &list.glyphs {
                             let at = origin + glyph.offset;
                             if at.x >= clip.right() || at.x + size * 2. < clip.left() {
                                 continue;
@@ -272,31 +239,18 @@ impl Render for Band {
                             if glyph.emoji {
                                 let _ = w.paint_emoji(at, glyph.font, glyph.id, size);
                             } else {
-                                let _ = w.paint_glyph(at, glyph.font, glyph.id, size, glyph.color);
+                                let color = if glyph_selected(glyph.offset.x, cell, row.selected)
+                                    && override_selected_fg(glyph.fg, sel_bg, explicit_fg)
+                                {
+                                    sel_ink
+                                } else {
+                                    glyph.color
+                                };
+                                let _ = w.paint_glyph(at, glyph.font, glyph.id, size, color);
                             }
                         }
                     }
                 });
-                if let Some(fg) = style.fg {
-                    w.paint_layer(bounds, |w| {
-                        for (i, row) in rows.iter().enumerate() {
-                            if let Some(selected) = row.selected {
-                                paint_selected_text(
-                                    &row.runs,
-                                    selected,
-                                    left,
-                                    top + i as f32 * height,
-                                    cell,
-                                    key.face,
-                                    fg,
-                                    &mut cache,
-                                    w,
-                                    cx,
-                                );
-                            }
-                        }
-                    });
-                }
             },
         )
         .size_full()
@@ -424,7 +378,10 @@ pub(crate) type Grids = RefCell<Grid>;
 
 #[cfg(test)]
 mod tests {
-    use super::highlight;
+    use super::{highlight, override_selected_fg};
+    use crate::appearance::SelectionColors;
+    use crate::theme::{Theme, ratio};
+
     #[test]
     fn selection_crosses_bands_without_highlighting_the_exclusive_end() {
         const ROWS: usize = 6;
@@ -433,5 +390,32 @@ mod tests {
         assert_eq!(highlight(range, ROWS - 1), Some((3, usize::MAX)));
         assert_eq!(highlight(range, ROWS), Some((0, usize::MAX)));
         assert_eq!(highlight(range, ROWS + 1), None);
+    }
+
+    #[test]
+    fn selection_keeps_high_contrast_ansi_and_inverts_low_contrast_glyphs() {
+        for theme in Theme::ALL {
+            let p = theme.palette();
+            let (sel_fg, sel_bg) = p.selection_colors(SelectionColors::default());
+            assert!(ratio(sel_bg, p.canvas) >= 3.0, "{theme:?} sel_bg");
+            for fg in p.ansi().into_iter().chain([p.primary]) {
+                let effective = if override_selected_fg(fg, sel_bg, false) {
+                    sel_fg
+                } else {
+                    fg
+                };
+                assert!(ratio(effective, sel_bg) >= 4.5, "{theme:?} fg={fg:06x}");
+            }
+        }
+        let dark = Theme::ModernDark.palette();
+        let bright_custom = SelectionColors {
+            bg: Some(0xE8E8E8),
+            fg: None,
+        };
+        let (sel_fg, sel_bg) = dark.selection_colors(bright_custom);
+        assert!(override_selected_fg(dark.primary, sel_bg, false));
+        assert!(ratio(sel_fg, sel_bg) >= 4.5);
+        assert!(!override_selected_fg(0x191817, sel_bg, false));
+        assert!(override_selected_fg(0x191817, sel_bg, true));
     }
 }

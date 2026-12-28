@@ -52,40 +52,201 @@ fn unwrapped(doc: &Document, line: usize, left: usize, room: usize, tab: usize) 
     row
 }
 
+fn line_indent_cols(doc: &Document, line: usize, tab_width: usize) -> Option<usize> {
+    let tab = tab_width.max(1);
+    let mut cols = 0usize;
+    for ch in doc.line_chars(line) {
+        if ch == ' ' {
+            cols += 1;
+        } else if ch == '\t' {
+            cols += tab - (cols % tab);
+        } else {
+            return Some(cols);
+        }
+    }
+    None
+}
+
+fn effective_indent_cols(
+    doc: &Document,
+    folds: &forge_editor::folding::FoldState,
+    line: usize,
+    tab_width: usize,
+) -> usize {
+    if let Some(cols) = line_indent_cols(doc, line, tab_width) {
+        return cols;
+    }
+    const SCAN: usize = 64;
+    let line_count = doc.line_count();
+    let prev = {
+        let mut cur = line;
+        let mut found = None;
+        for _ in 0..SCAN {
+            let Some(p) = (if folds.is_empty() {
+                cur.checked_sub(1)
+            } else {
+                folds.prev_visible(cur)
+            }) else {
+                break;
+            };
+            cur = p;
+            if let Some(cols) = line_indent_cols(doc, cur, tab_width) {
+                found = Some(cols);
+                break;
+            }
+        }
+        found
+    };
+    let next = {
+        let mut cur = line;
+        let mut found = None;
+        for _ in 0..SCAN {
+            let Some(nx) = (if folds.is_empty() {
+                (cur + 1 < line_count).then_some(cur + 1)
+            } else {
+                folds.next_visible(cur, line_count)
+            }) else {
+                break;
+            };
+            cur = nx;
+            if let Some(cols) = line_indent_cols(doc, cur, tab_width) {
+                found = Some(cols);
+                break;
+            }
+        }
+        found
+    };
+    match (prev, next) {
+        (Some(a), Some(b)) => a.min(b),
+        _ => 0,
+    }
+}
+
+fn decimal_digits(mut n: usize) -> usize {
+    let mut digits = 1;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+/// Check whether a single quote `'` begins a character literal (escaped such as
+/// `'\n'`, `'\''`, `'\u{1f600}'`, or a single UTF-8 scalar immediately followed by
+/// a closing `'`). Lifetimes like `'a`, `'static`, and `'_` return `false`.
+fn is_char_literal_start(mut rest: impl Iterator<Item = char>) -> bool {
+    match rest.next() {
+        Some('\\') => {
+            if rest.next().is_none() {
+                return false;
+            }
+            for ch in rest.take(12) {
+                if ch == '\'' {
+                    return true;
+                }
+                if ch.is_whitespace() {
+                    return false;
+                }
+            }
+            false
+        }
+        Some(ch) if ch != '\'' && ch != '\n' && ch != '\r' => matches!(rest.next(), Some('\'')),
+        _ => false,
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct BracketLineState {
+    in_str: Option<char>,
+    line_comment: bool,
+    escape: bool,
+    prev: char,
+}
+
+impl BracketLineState {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn step(
+        &mut self,
+        c: char,
+        in_comment_token: bool,
+        doc: &Document,
+        line: usize,
+        next_col: usize,
+        depth: &mut usize,
+    ) -> Option<usize> {
+        let mut color_depth = None;
+        if !self.line_comment {
+            if in_comment_token {
+                if self.in_str.is_none() && c == '/' && self.prev == '/' {
+                    self.line_comment = true;
+                }
+                self.prev = match c {
+                    '*' => '*',
+                    '/' if self.prev != '*' => '/',
+                    _ => '\0',
+                };
+                return None;
+            }
+            if let Some(q) = self.in_str {
+                if self.escape {
+                    self.escape = false;
+                } else if c == '\\' {
+                    self.escape = true;
+                } else if c == q {
+                    self.in_str = None;
+                }
+            } else if c == '/' && self.prev == '/' {
+                self.line_comment = true;
+            } else if c == '"' {
+                self.in_str = Some('"');
+            } else if c == '\'' {
+                if is_char_literal_start(doc.line_chars_from(line, next_col)) {
+                    self.in_str = Some('\'');
+                }
+            } else {
+                match c {
+                    '{' | '(' | '[' => {
+                        color_depth = Some(*depth);
+                        *depth = depth.saturating_add(1);
+                    }
+                    '}' | ')' | ']' => {
+                        *depth = depth.saturating_sub(1);
+                        color_depth = Some(*depth);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.prev = c;
+        color_depth
+    }
+}
+
+fn scan_line_brackets(
+    doc: &Document,
+    line: usize,
+    limit: usize,
+    depth: &mut usize,
+    state: &mut BracketLineState,
+) {
+    for (i, c) in doc.line_chars(line).take(limit).enumerate() {
+        state.step(c, false, doc, line, i + 1, depth);
+        if state.line_comment {
+            break;
+        }
+    }
+}
+
 /// Bounded lookback computing bracket nesting depth just before `target_line`.
 fn bracket_depth_before(doc: &Document, target_line: usize) -> usize {
     let start = target_line.saturating_sub(240);
     let mut depth = 0usize;
     for line in start..target_line {
-        let mut in_str: Option<char> = None;
-        let mut escape = false;
-        let mut prev = '\0';
-        for c in doc.line_chars(line) {
-            if let Some(q) = in_str {
-                if escape {
-                    escape = false;
-                } else if c == '\\' {
-                    escape = true;
-                } else if c == q {
-                    in_str = None;
-                }
-                prev = c;
-                continue;
-            }
-            if c == '/' && prev == '/' {
-                break;
-            }
-            if c == '"' || c == '\'' {
-                in_str = Some(c);
-            } else {
-                match c {
-                    '{' | '(' | '[' => depth = depth.saturating_add(1),
-                    '}' | ')' | ']' => depth = depth.saturating_sub(1),
-                    _ => {}
-                }
-            }
-            prev = c;
-        }
+        let mut state = BracketLineState::default();
+        scan_line_brackets(doc, line, usize::MAX, &mut depth, &mut state);
     }
     depth
 }
@@ -129,6 +290,7 @@ impl Editor {
             overlay.tab_width = ty.tab_width.max(1);
             overlay.scroll_left = self.left;
             overlay.rows.clear();
+            overlay.pair_cells.clear();
             return Frame::default();
         }
         let mut lines = Vec::with_capacity(grid.1 as usize);
@@ -179,14 +341,13 @@ impl Editor {
         let current_bg = if jump.is_some() {
             mix(skin.canvas, skin.accent, 40)
         } else {
-            mix(skin.canvas, skin.primary, 8)
+            mix(skin.canvas, skin.primary, 15)
         };
         let bracket_palette = skin.brackets();
-        let mut depth = bracket_depth_before(&self.doc, self.top);
-        let mut depth_line = self.top;
-        let mut in_str: Option<char> = None;
-        let mut line_comment = false;
-        let mut escape = false;
+        let mut depth = 0usize;
+        let mut depth_line = usize::MAX;
+        let mut depth_col = 0usize;
+        let mut bracket_state = BracketLineState::default();
         let mut visual =
             wrapped::Wrap::new(grid, ty).visible(self, if wrap { grid.1.into() } else { 0 });
         let mut cursor = None;
@@ -197,6 +358,7 @@ impl Editor {
             self.folding.state.snap_forward(self.top, line_count)
         };
         let mut fold_rows = Vec::with_capacity(grid.1 as usize);
+        let mut pair_cells = Vec::new();
         for y in 0..usize::from(grid.1) {
             let (r, left) = if wrap {
                 let Some(r) = visual.next() else { break };
@@ -215,19 +377,16 @@ impl Editor {
             };
             let n = r.line;
             let first_vis = !wrap || r.start == 0;
-            let last_vis = r.last;
+            let last_vis = !wrap || r.last;
             let foldable = first_vis && self.folding.report.is_foldable(n);
             let collapsed = self.folding.state.is_collapsed(n);
-            let mut leading_cols = 0usize;
-            for ch in self.doc.line_chars(n) {
-                if ch == ' ' {
-                    leading_cols += 1;
-                } else if ch == '\t' {
-                    leading_cols += ty.tab_width.max(1) - (leading_cols % ty.tab_width.max(1));
-                } else {
-                    break;
-                }
-            }
+            let hidden_lines = if collapsed {
+                self.folding.state.hidden_count(n)
+            } else {
+                0
+            };
+            let leading_cols =
+                effective_indent_cols(&self.doc, &self.folding.state, n, ty.tab_width);
             let jump = jump.filter(|_| n == row);
             let background = if n == row { current_bg } else { skin.canvas };
             let right = left.saturating_add(room);
@@ -280,9 +439,13 @@ impl Editor {
                         bg: skin.canvas,
                     });
                 }
-                // Dedicated 2-cell fold chevron slot (cols 7..9).
+                // Dedicated 2-cell fold chevron slot (cols 7..9), or muted continuation mark on wrapped rows.
                 line.push(Run {
-                    text: "  ".into(),
+                    text: if wrap && r.start != 0 {
+                        "↪ ".into()
+                    } else {
+                        "  ".into()
+                    },
                     fg: skin.muted,
                     bg: skin.canvas,
                 });
@@ -306,12 +469,15 @@ impl Editor {
                 // Keep depth aligned across wrapped lines or scrolled jumps.
                 depth = bracket_depth_before(&self.doc, n);
                 depth_line = n;
-                in_str = None;
-                line_comment = false;
-                escape = false;
+                depth_col = 0;
+                bracket_state.reset();
+            }
+            if r.start > depth_col && depth_col == 0 {
+                scan_line_brackets(&self.doc, n, r.start, &mut depth, &mut bracket_state);
             }
             for (text, color) in runs {
                 let normal = skin.ink(color, true);
+                let in_comment = color == forge_editor::COMMENT;
                 for c in text.chars() {
                     let pos = (n, offset);
                     if pos == (row, col) {
@@ -319,37 +485,9 @@ impl Editor {
                     }
                     offset += 1;
                     // Track lightweight rainbow bracket nesting depth (skipping strings & // comments).
-                    let mut bracket_tint = None;
-                    if !line_comment {
-                        if let Some(q) = in_str {
-                            if escape {
-                                escape = false;
-                            } else if c == '\\' {
-                                escape = true;
-                            } else if c == q {
-                                in_str = None;
-                            }
-                        } else if c == '"' || c == '\'' {
-                            in_str = Some(c);
-                        } else if c == '/'
-                            && text[..].contains("//")
-                            && color == forge_editor::COMMENT
-                        {
-                            line_comment = true;
-                        } else if color != forge_editor::COMMENT {
-                            match c {
-                                '{' | '(' | '[' => {
-                                    bracket_tint = Some(bracket_palette[depth % 3]);
-                                    depth = depth.saturating_add(1);
-                                }
-                                '}' | ')' | ']' => {
-                                    depth = depth.saturating_sub(1);
-                                    bracket_tint = Some(bracket_palette[depth % 3]);
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
+                    let bracket_tint = bracket_state
+                        .step(c, in_comment, &self.doc, n, offset, &mut depth)
+                        .map(|d| bracket_palette[d % 3]);
                     let width = edit_width(c, x, ty.tab_width);
                     if width == 0 {
                         // Never separate a mark from its glyph or attach it
@@ -359,13 +497,15 @@ impl Editor {
                         }
                         continue;
                     }
+                    let prev_x = x;
                     let next = x + width;
-                    let cells = next.min(right).saturating_sub(x.max(left));
+                    let cells = next.min(right).saturating_sub(prev_x.max(left));
                     x = next;
                     attach = c != '\t' && cells == width;
                     if cells == 0 {
                         continue;
                     }
+                    let vis_col = numbers + prev_x.max(left) - left;
                     let extra = secondary_at(pos);
                     let (fg, bg) = if let Some(colors) = selected
                         && (selection.is_some_and(|(a, b)| a <= pos && pos < b)
@@ -377,6 +517,7 @@ impl Editor {
                     } else if jump.is_some_and(|m| m.start <= pos.1 && pos.1 < m.end) {
                         (skin.canvas, skin.accent)
                     } else if pair.is_some_and(|(a, b)| a == pos || b == pos) {
+                        pair_cells.push((y, vis_col, cells));
                         (bracket_tint.unwrap_or(skin.primary), pair_bg)
                     } else {
                         (bracket_tint.unwrap_or(normal), background)
@@ -398,6 +539,17 @@ impl Editor {
                         }
                     }
                 }
+            }
+            if r.last {
+                depth_line = n + 1;
+                depth_col = 0;
+                bracket_state.reset();
+            } else if !wrap {
+                depth_line = usize::MAX;
+                depth_col = 0;
+                bracket_state.reset();
+            } else {
+                depth_col = r.end;
             }
             if r.last && (n, r.end) == (row, col) {
                 caret = Some(r.next_column);
@@ -435,12 +587,21 @@ impl Editor {
                     bg: background,
                 });
             }
-            let pill_cells = if collapsed
-                && last_vis
-                && (r.next_column > left || r.end == 0)
-                && used + 5 <= room
-            {
-                Some((numbers + used + 1, numbers + used + 5))
+            let pill_w = if hidden_lines > 0 {
+                5 + decimal_digits(hidden_lines)
+            } else {
+                4
+            };
+            let pill_cells = if collapsed && last_vis && (r.next_column > left || r.end == 0) {
+                if used + 1 + pill_w <= room {
+                    Some((numbers + used + 1, numbers + used + 1 + pill_w))
+                } else if room >= pill_w {
+                    Some((numbers + room - pill_w, numbers + room))
+                } else if room >= 4 {
+                    Some((numbers + room - 4, numbers + room))
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -450,6 +611,7 @@ impl Editor {
                 is_last_visual_row: last_vis,
                 foldable,
                 collapsed,
+                hidden_lines,
                 leading_cols,
                 pill_cells,
             });
@@ -461,6 +623,7 @@ impl Editor {
             overlay.tab_width = ty.tab_width.max(1);
             overlay.scroll_left = if wrap { 0 } else { self.left };
             overlay.rows = fold_rows;
+            overlay.pair_cells = pair_cells;
         }
         Frame {
             lines,
@@ -568,7 +731,7 @@ mod tests {
             .map(|r| r.text.as_str())
             .collect();
         assert_eq!(brackets, "()");
-        assert_eq!(f.lines[0].last().unwrap().bg, mix(p.canvas, p.primary, 8));
+        assert_eq!(f.lines[0].last().unwrap().bg, mix(p.canvas, p.primary, 15));
         assert_eq!(f.lines[1].last().unwrap().bg, p.canvas);
         ed.doc.set_cursor(0, 6);
         ed.doc.select_next_occurrence();
@@ -732,6 +895,155 @@ mod tests {
                     assert!(theme::ratio(r.bg, p.canvas) >= 3., "{}", theme.name());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn blank_lines_inherit_min_indent_wrap_marks_gutter_and_long_fold_pins_pill() {
+        let p = theme::Theme::ModernDark.palette();
+        let src = concat!(
+            "void demo_very_long_function_signature_that_overflows_viewport(int alpha, int beta) {\n",
+            "    int a = 1;\n",
+            "\n",
+            "        int b = 2;\n",
+            "}\n",
+        );
+        let mut ed = editor(src);
+        let ty = Typography {
+            numbers: true,
+            tab_width: 4,
+            auto_indent: false,
+            ..Default::default()
+        };
+        let _ = ed.frame((32, 6), &[], p, ty, false);
+        {
+            let overlay = ed.folding.overlay.borrow();
+            // Blank line 2 sits between indent 4 (line 1) and indent 8 (line 3) -> min = 4.
+            assert_eq!(overlay.rows[2].leading_cols, 4);
+        }
+        // Soft-wrapped continuation row shows muted `↪ ` at the end of the 9-cell gutter.
+        let wrapped = ed.frame((24, 6), &[], p, ty, true);
+        assert_eq!(wrapped.lines[1][1].text, "↪ ");
+        assert_eq!(wrapped.lines[1][1].fg, p.muted);
+        assert_eq!(
+            columns(&wrapped.lines[1][0].text, usize::MAX)
+                + columns(&wrapped.lines[1][1].text, usize::MAX),
+            9
+        );
+        // Collapsed long unwrapped header clamps its pill flush to the viewport right edge and records hidden_lines.
+        assert!(ed.toggle_fold(0));
+        let _ = ed.frame((32, 4), &[], p, ty, false);
+        let overlay = ed.folding.overlay.borrow();
+        assert_eq!(overlay.rows[0].hidden_lines, 3);
+        assert_eq!(overlay.rows[0].pill_cells, Some((26, 32)));
+        drop(overlay);
+        // Matched bracket pair cells are recorded for 1px border drawing.
+        assert!(ed.unfold_all());
+        ed.doc.set_cursor(0, 62);
+        let _ = ed.frame((96, 4), &[], p, ty, false);
+        assert_eq!(ed.folding.overlay.borrow().pair_cells.len(), 2);
+    }
+
+    fn rust_editor(source: &str) -> Box<Editor> {
+        let file = RemoteFile {
+            host: "fixture".into(),
+            path: "./demo.rs".into(),
+        };
+        let tab = Tab::from_remote(file, source.into()).unwrap();
+        let Content::Code(ed) = tab.content else {
+            panic!()
+        };
+        ed
+    }
+
+    fn bracket_colors(line: &[Run]) -> Vec<(char, u32)> {
+        let mut out = Vec::new();
+        for run in line {
+            for ch in run.text.chars() {
+                if matches!(ch, '{' | '}' | '(' | ')' | '[' | ']') {
+                    out.push((ch, run.fg));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn rainbow_brackets_ignore_rust_lifetimes_but_respect_char_literals() {
+        let p = theme::Theme::ModernDark.palette();
+        let palette = p.brackets();
+        let src = concat!(
+            "fn demo<'a>(x: &'a str, y: &'static str) -> (&'a str, [u8; 1]) {\n",
+            "    let a = '(';\n",
+            "    let b = '\\'';\n",
+            "    let c = '\\u{1234}';\n",
+            "    let d = '中';\n",
+            "    (x, [0])\n",
+            "}\n",
+        );
+        let ed = rust_editor(src);
+        // Line 0 opens 1 net `{` despite multiple `'a` / `'static` lifetimes.
+        assert_eq!(bracket_depth_before(&ed.doc, 1), 1);
+        // Char literals `'('`, `'\''`, `'\u{1234}'`, `'中'` never disturb depth.
+        assert_eq!(bracket_depth_before(&ed.doc, 5), 1);
+        assert_eq!(bracket_depth_before(&ed.doc, 6), 1);
+
+        let f = ed.frame((80, 7), &[], p, four(), false);
+        assert_eq!(
+            bracket_colors(&f.lines[0]),
+            vec![
+                ('(', palette[0]),
+                (')', palette[0]),
+                ('(', palette[0]),
+                ('[', palette[1]),
+                (']', palette[1]),
+                (')', palette[0]),
+                ('{', palette[0]),
+            ]
+        );
+        assert_eq!(
+            bracket_colors(&f.lines[5]),
+            vec![
+                ('(', palette[1]),
+                ('[', palette[2]),
+                (']', palette[2]),
+                (')', palette[1]),
+            ]
+        );
+        assert_eq!(bracket_colors(&f.lines[6]), vec![('}', palette[0])]);
+    }
+
+    #[test]
+    fn rainbow_brackets_stay_stable_under_horizontal_scroll() {
+        let p = theme::Theme::ModernDark.palette();
+        let palette = p.brackets();
+        let src = concat!(
+            "fn outer<'a>(x: &'a str) { let v = ((a + [b + {c}])); }\n",
+            "fn next<'b>(y: &'b str)  { let w = ((d + [e + {f}])); }\n",
+        );
+        let mut ed = rust_editor(src);
+        let full = ed.frame((80, 3), &[], p, four(), false);
+        let full_line0 = bracket_colors(&full.lines[0]);
+        let full_line1 = bracket_colors(&full.lines[1]);
+        // Scroll horizontally past `fn outer<'a>(x: &'a str) { let v = (` (36 columns).
+        ed.left = 36;
+        let scrolled = ed.frame((40, 3), &[], p, four(), false);
+        let expected = vec![
+            ('(', palette[2]),
+            ('[', palette[0]),
+            ('{', palette[1]),
+            ('}', palette[1]),
+            (']', palette[0]),
+            (')', palette[2]),
+            (')', palette[1]),
+            ('}', palette[0]),
+        ];
+        for (vis, full_line) in [
+            (bracket_colors(&scrolled.lines[0]), &full_line0),
+            (bracket_colors(&scrolled.lines[1]), &full_line1),
+        ] {
+            assert_eq!(vis, expected);
+            assert_eq!(vis, full_line[full_line.len() - vis.len()..]);
         }
     }
 }

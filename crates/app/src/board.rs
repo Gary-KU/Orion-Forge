@@ -11,14 +11,37 @@ pub(crate) struct Board {
     busy: bool,
     seen: HashSet<String>,
     tip: Option<Weak<()>>,
+    paste_ticket: Option<Rc<()>>,
     pub(crate) scroll: Option<crate::input::Glide>,
 }
 impl Board {
     pub(crate) fn adjust(&mut self, step: i8) {
-        self.ratio = (self.ratio + step).clamp(-20, 20);
+        self.ratio = self.ratio.saturating_add(step).clamp(-30, 30);
     }
     pub(crate) fn percent(&self) -> u8 {
         (50 + self.ratio) as u8
+    }
+    pub(crate) fn begin_paste_lines(&mut self) -> Weak<()> {
+        let token = Rc::new(());
+        let weak = Rc::downgrade(&token);
+        self.paste_ticket = Some(token);
+        weak
+    }
+    #[allow(dead_code)]
+    pub(crate) fn paste_lines_active(&self) -> bool {
+        self.paste_ticket.is_some()
+    }
+    pub(crate) fn cancel_paste_lines(&mut self) -> bool {
+        self.paste_ticket.take().is_some()
+    }
+    pub(crate) fn finish_paste_lines(&mut self, ticket: &Weak<()>) {
+        if self
+            .paste_ticket
+            .as_ref()
+            .is_some_and(|active| ticket.ptr_eq(&Rc::downgrade(active)))
+        {
+            self.paste_ticket = None;
+        }
     }
 }
 use forge_terminal::forbidden_paste_char as unsafe_control;
@@ -198,14 +221,31 @@ impl Workspace {
         match sh.term.paste_for(value, paste.bracketed, paste.generation) {
             Err(error) => self.status = error.into(),
             Ok(()) => {
+                self.board.cancel_paste_lines();
                 self.interaction.selection = None;
                 self.interaction.edit_drag = None;
             }
         }
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn paste_lines_active(&self) -> bool {
+        self.board.paste_lines_active()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn cancel_paste_lines(&mut self) -> bool {
+        if self.board.cancel_paste_lines() {
+            self.status = "已取消逐行发送".into();
+            true
+        } else {
+            false
+        }
+    }
+
     /// Send pasted multi-line commands one line at a time (180 ms spacing),
-    /// aborting immediately if the target session closes, switches or reconnects.
+    /// aborting immediately if cancelled or if the target session closes,
+    /// switches, exits or reconnects.
     pub(crate) fn confirm_paste_lines(
         &mut self,
         paste: Paste,
@@ -244,12 +284,14 @@ impl Workspace {
                 return;
             }
         }
+        self.board.cancel_paste_lines();
         self.interaction.selection = None;
         self.interaction.edit_drag = None;
         let rest: Vec<String> = iter.collect();
         if rest.is_empty() {
             return;
         }
+        let ticket = self.board.begin_paste_lines();
         self.status = format!("逐行发送 1/{total}…");
         let id = paste.id;
         let generation = paste.generation;
@@ -258,20 +300,25 @@ impl Workspace {
                 cx.background_executor()
                     .timer(Duration::from_millis(180))
                     .await;
+                if ticket.upgrade().is_none() {
+                    break;
+                }
                 let keep_going = this.update(cx, |s, cx| {
-                    let Some(Content::Shell(sh)) = s
-                        .tabs
-                        .iter_mut()
-                        .find(|t| {
-                            matches!(&t.content, Content::Shell(sh) if id.ptr_eq(&Rc::downgrade(&sh.id)))
-                        })
-                        .map(|t| &mut t.content)
+                    if ticket.upgrade().is_none() {
+                        return false;
+                    }
+                    let Some(Content::Shell(sh)) = s.tabs.get_mut(s.active).map(|t| &mut t.content)
                     else {
+                        s.board.finish_paste_lines(&ticket);
                         s.status = "目标会话已关闭，已停止逐行发送".into();
                         cx.notify();
                         return false;
                     };
-                    if sh.term.exited() || sh.term.serial_generation() != generation {
+                    if !id.ptr_eq(&Rc::downgrade(&sh.id))
+                        || sh.term.exited()
+                        || sh.term.serial_generation() != generation
+                    {
+                        s.board.finish_paste_lines(&ticket);
                         s.status = "会话已变化，已停止逐行发送".into();
                         cx.notify();
                         return false;
@@ -279,16 +326,18 @@ impl Workspace {
                     let mut payload = line.into_bytes();
                     payload.push(b'\r');
                     if !sh.term.send(&payload) {
+                        s.board.finish_paste_lines(&ticket);
                         s.status = format!("终端忙，已在 {}/{} 处停止", idx + 1, total);
                         cx.notify();
                         return false;
                     }
                     let done = idx + 2;
-                    s.status = if done == total {
-                        format!("已逐行发送 {total} 条命令")
+                    if done == total {
+                        s.board.finish_paste_lines(&ticket);
+                        s.status = format!("已逐行发送 {total} 条命令");
                     } else {
-                        format!("逐行发送 {done}/{total}…")
-                    };
+                        s.status = format!("逐行发送 {done}/{total}…");
+                    }
                     cx.notify();
                     true
                 });
@@ -439,9 +488,9 @@ impl Workspace {
             "ft 未确认"
         };
         let save = if self.fast_save_enabled(i) {
-            "原位保存（自动备份）"
+            "原位备份"
         } else {
-            "原位保存已关闭"
+            "原位关闭"
         };
         if separate_index {
             return Some(format!("SSH · {ft} · {save}"));
@@ -690,7 +739,7 @@ impl Workspace {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Saved, Snapshot, needs_preview, preview};
+    use super::{Board, Saved, Snapshot, needs_preview, preview, split_commands};
     #[test]
     fn paste_shows_whole_lines_and_blocks_hidden_controls() {
         assert!(!needs_preview("中文"));
@@ -698,6 +747,29 @@ mod tests {
         assert!(needs_preview("a\u{202e}b"));
         assert!(preview("a\r\nb\n").contains("3 行"));
         assert!(preview("\x1b[31m").contains("已阻止"));
+    }
+    #[test]
+    fn paste_lines_ticket_cancels_supersedes_and_finishes_cleanly() {
+        let mut board = Board::default();
+        assert!(!board.paste_lines_active());
+        assert!(!board.cancel_paste_lines());
+
+        let first = board.begin_paste_lines();
+        assert!(board.paste_lines_active());
+        assert!(first.upgrade().is_some());
+
+        let second = board.begin_paste_lines();
+        assert!(first.upgrade().is_none());
+        assert!(second.upgrade().is_some());
+
+        // Finishing an outdated ticket never clears the active one.
+        board.finish_paste_lines(&first);
+        assert!(board.paste_lines_active());
+
+        assert!(board.cancel_paste_lines());
+        assert!(!board.paste_lines_active());
+        assert!(second.upgrade().is_none());
+        assert_eq!(split_commands("echo 1\r\necho 2\n\n"), ["echo 1", "echo 2"]);
     }
     #[test]
     fn no_paths_or_commands_in_board_file() {

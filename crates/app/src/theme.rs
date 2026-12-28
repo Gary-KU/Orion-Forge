@@ -95,13 +95,13 @@ impl Theme {
                 edge: 0xebe8e11f,
                 primary: 0xe6e3dc,
                 secondary: 0x9e9a92,
-                muted: 0x66635d,
+                muted: 0x7d7b75,
                 accent: 0xc98e52,
                 soft: 0xc98e5224,
-                ok: 0x739e82,
+                ok: 0x78a287,
                 warn: 0xc99652,
-                error: 0xc8645b,
-                info: 0x7493b0,
+                error: 0xd3847d,
+                info: 0x7f9cb6,
             },
             Self::Pine => Palette {
                 theme: self,
@@ -113,14 +113,14 @@ impl Theme {
                 hairline: 0xe2e7e414,
                 edge: 0xe2e7e41f,
                 primary: 0xe2e7e4,
-                secondary: 0x94a09b,
-                muted: 0x606c68,
-                accent: 0x7ca397,
-                soft: 0x7ca39724,
+                secondary: 0x96a29d,
+                muted: 0x798380,
+                accent: 0x81a79b,
+                soft: 0x81a79b24,
                 ok: 0x7fa887,
                 warn: 0xc29f6d,
-                error: 0xc67065,
-                info: 0x7798af,
+                error: 0xd18f86,
+                info: 0x85a3b7,
             },
             Self::Paper => Palette {
                 theme: self,
@@ -133,13 +133,13 @@ impl Theme {
                 edge: 0x1c1a171f,
                 primary: 0x1e1d1a,
                 secondary: 0x5c5850,
-                muted: 0x817b70,
-                accent: 0xa64b38,
-                soft: 0xa64b3824,
-                ok: 0x416f55,
-                warn: 0x895d27,
-                error: 0xa04840,
-                info: 0x456988,
+                muted: 0x7d776d,
+                accent: 0x984433,
+                soft: 0x98443324,
+                ok: 0x3c664e,
+                warn: 0x7e5524,
+                error: 0x96443d,
+                info: 0x3f617d,
             },
             // Recess the navigation surface below the editor. Raise menus,
             // hover and selection in three steps; tint selection toward the accent.
@@ -154,13 +154,13 @@ impl Theme {
                 edge: 0xa2cadd37,
                 primary: 0xe1ebed,
                 secondary: 0xa5bdc5,
-                muted: 0x738d9b,
+                muted: 0x7f97a3,
                 accent: 0x85c5c5,
                 soft: 0x85c5c524,
-                ok: 0x81b692,
+                ok: 0x90be9f,
                 warn: 0xd9b478,
-                error: 0xde8b7b,
-                info: 0x88addc,
+                error: 0xe3a599,
+                info: 0x95b6e0,
             },
             Self::Walnut => Palette {
                 theme: self,
@@ -173,12 +173,12 @@ impl Theme {
                 edge: 0xf0dbc236,
                 primary: 0xeee5db,
                 secondary: 0xc3b1a2,
-                muted: 0x988170,
+                muted: 0xa08b7b,
                 accent: 0xddaa7d,
                 soft: 0xddaa7d24,
                 ok: 0xa7ba81,
                 warn: 0xd9b673,
-                error: 0xe28c78,
+                error: 0xe59d8c,
                 info: 0x94b1cb,
             },
             Self::Aubergine => Palette {
@@ -192,12 +192,12 @@ impl Theme {
                 edge: 0xe3d0ec37,
                 primary: 0xeee4ef,
                 secondary: 0xc1b0c7,
-                muted: 0x93819e,
+                muted: 0x9a89a4,
                 accent: 0xc5a6d6,
                 soft: 0xc5a6d624,
-                ok: 0x89b699,
+                ok: 0x8db99c,
                 warn: 0xdab682,
-                error: 0xde8791,
+                error: 0xe29da5,
                 info: 0x96b0dc,
             },
             Self::Graphite => Palette {
@@ -211,13 +211,13 @@ impl Theme {
                 edge: 0xc7d6eb38,
                 primary: 0xe5e9f0,
                 secondary: 0xb3becd,
-                muted: 0x8190a2,
+                muted: 0x8695a6,
                 accent: 0x9dbff0,
                 soft: 0x9dbff024,
-                ok: 0x85b99a,
+                ok: 0x8fbfa2,
                 warn: 0xd6b478,
-                error: 0xdc837b,
-                info: 0x82acda,
+                error: 0xe4a59f,
+                info: 0x93b8df,
             },
             Self::Porcelain => Palette {
                 theme: self,
@@ -230,12 +230,12 @@ impl Theme {
                 edge: 0x1b27261f,
                 primary: 0x1b2726,
                 secondary: 0x4d605e,
-                muted: 0x6d817e,
-                accent: 0x326c65,
-                soft: 0x326c6524,
-                ok: 0x346d51,
-                warn: 0x805a26,
-                error: 0x9d4842,
+                muted: 0x697c79,
+                accent: 0x2f6760,
+                soft: 0x2f676024,
+                ok: 0x32684e,
+                warn: 0x7b5725,
+                error: 0x95453f,
                 info: 0x3a6281,
             },
             Self::Linen => Palette {
@@ -248,14 +248,14 @@ impl Theme {
                 hairline: 0x28241917,
                 edge: 0x2824191f,
                 primary: 0x282419,
-                secondary: 0x615946,
-                muted: 0x81765e,
-                accent: 0x77602e,
-                soft: 0x77602e24,
-                ok: 0x496735,
-                warn: 0x89551c,
-                error: 0x9d4335,
-                info: 0x466079,
+                secondary: 0x5f5745,
+                muted: 0x7c715a,
+                accent: 0x6a5629,
+                soft: 0x6a562924,
+                ok: 0x446032,
+                warn: 0x7d4e1a,
+                error: 0x913f32,
+                info: 0x435b73,
             },
             Self::Rose => Palette {
                 theme: self,
@@ -269,12 +269,12 @@ impl Theme {
                 primary: 0x291f22,
                 secondary: 0x655459,
                 muted: 0x826f73,
-                accent: 0x904e61,
-                soft: 0x904e6124,
-                ok: 0x3c6c53,
-                warn: 0x87582b,
-                error: 0x9c403e,
-                info: 0x476480,
+                accent: 0x844759,
+                soft: 0x84475924,
+                ok: 0x37624c,
+                warn: 0x7b5027,
+                error: 0x943d3b,
+                info: 0x425c76,
             },
             Self::Carbon => Palette {
                 theme: self,
@@ -305,8 +305,8 @@ impl Theme {
                 hairline: 0xffffff14,
                 edge: 0xffffff22,
                 primary: 0xd8dde6,
-                secondary: 0x9aa0a6,
-                muted: 0x6e7681,
+                secondary: 0x9ca2a8,
+                muted: 0x7b828c,
                 accent: 0x6ab0f3,
                 soft: 0x6ab0f324,
                 ok: 0x8eb898,
@@ -318,7 +318,7 @@ impl Theme {
                 theme: self,
                 canvas: 0xf8f9fa,
                 surface: 0xf1f3f4,
-                elevated: 0xffffff,
+                elevated: 0xfcfcfd,
                 hover: 0xe8eaed,
                 active: 0xdadce0,
                 hairline: 0x1f1f1f17,
@@ -326,14 +326,14 @@ impl Theme {
                 primary: 0x1f1f1f,
                 // The densest neutral surface is the selected tab. Keep both
                 // its auxiliary label and its blue action at or above 4.5:1.
-                secondary: 0x5d6166,
-                muted: 0x7a8086,
+                secondary: 0x5c6065,
+                muted: 0x757b81,
                 accent: 0x155dc1,
                 soft: 0x155dc124,
-                ok: 0x35734e,
-                warn: 0x865c12,
-                error: 0xbb4942,
-                info: 0x2169b3,
+                ok: 0x326b49,
+                warn: 0x815811,
+                error: 0xa2403b,
+                info: 0x1f62a6,
             },
             // Polar night: slate-blue snow shadow, frost text, aurora teal.
             Self::NordNight => Palette {
@@ -360,7 +360,7 @@ impl Theme {
                 theme: self,
                 canvas: 0xf3f5f8,
                 surface: 0xeaeef2,
-                elevated: 0xffffff,
+                elevated: 0xfcfdfe,
                 hover: 0xe2e7ed,
                 active: 0xd8dfe7,
                 hairline: 0x1b223017,
@@ -491,10 +491,13 @@ impl Palette {
     // ANSI 0–7 followed by 8–15. On paper, "bright" means denser ink.
     pub fn ansi(self) -> [u32; 16] {
         match self.theme {
-            Theme::Obsidian => forge_terminal::Palette::default().ansi,
+            Theme::Obsidian => [
+                0x64615f, self.error, self.ok, self.warn, self.info, 0xab8499, 0x689c9c, 0xe0ddd6,
+                0x85817b, 0xe49c94, 0x92b59a, 0xd9b277, 0x92adc7, 0xc29fb1, 0x8ab6b2, 0xf1ece4,
+            ],
             Theme::Pine => [
                 0x5a6562, self.error, self.ok, self.warn, self.info, 0xa8899d, 0x6c9e9b, 0xdde3df,
-                0x7c8983, 0xd59282, 0x9ebda0, 0xd6b881, 0x94b5c7, 0xc3a5b9, 0x96beb6, 0xeef1ea,
+                0x7c8983, 0xe2a496, 0x9ebda0, 0xd6b881, 0x94b5c7, 0xc3a5b9, 0x96beb6, 0xeef1ea,
             ],
             Theme::Paper => [
                 0x8f8a81, self.error, self.ok, self.warn, self.info, 0x855775, 0x386e70, 0x25241e,
@@ -502,7 +505,7 @@ impl Palette {
             ],
             Theme::Atlantic => [
                 0x596774, self.error, self.ok, self.warn, self.info, 0xb99bc5, 0x76b8c4, 0xe1eaef,
-                0x8296a3, 0xeca698, 0xa2ceaf, 0xe7c997, 0xa7c9ee, 0xd1b8d9, 0x9dd0d4, 0xf1f7f8,
+                0x8296a3, 0xf2b5a8, 0xa2ceaf, 0xe7c997, 0xa7c9ee, 0xd1b8d9, 0x9dd0d4, 0xf1f7f8,
             ],
             Theme::Walnut => [
                 0x70665e, self.error, self.ok, self.warn, self.info, 0xc69db4, 0x7eb4ae, 0xf0e7dc,
@@ -514,7 +517,7 @@ impl Palette {
             ],
             Theme::Graphite => [
                 0x666c75, self.error, self.ok, self.warn, self.info, 0xb99ccd, 0x75b6ba, 0xeceff4,
-                0x8a96a6, 0xeca09a, 0xa4d0af, 0xe9cc94, 0xa3c7ee, 0xd1b6e2, 0x99cfd1, 0xf5f7fa,
+                0x8a96a6, 0xf3b4ae, 0xa4d0af, 0xe9cc94, 0xa3c7ee, 0xd1b6e2, 0x99cfd1, 0xf5f7fa,
             ],
             Theme::Porcelain => [
                 0x818e8b, self.error, self.ok, self.warn, self.info, 0x80556f, 0x306b74, 0x182524,
@@ -584,7 +587,7 @@ impl Palette {
             Theme::Graphite => [0x879e91, 0x89b8e8, 0x79c5b2, 0xe4cf98, 0xdf9f85, 0xb5cb93],
             Theme::Carbon => [0x84978f, 0xc9a1d4, 0x87bddd, 0xdfe6ed, 0xdcb87e, 0x88c8bd],
             Theme::ModernDark => [0x7c8b75, 0xc586c0, 0x4ec9b0, 0xdcdcaa, 0xce9178, 0xb5cea8],
-            Theme::ModernLight => [0x008000, 0x871094, 0x24778f, 0x795e26, 0xa31515, 0x087e53],
+            Theme::ModernLight => [0x2e6f40, 0x871094, 0x24778f, 0x795e26, 0xa31515, 0x087e53],
             // Lichen strings, heather keywords, glacier functions, cabin-lamp numbers.
             Theme::NordNight => [0x8796a7, 0xb9a3e3, 0x7ccac1, 0x9cc2ea, 0xc5d59f, 0xe6b98a],
             Theme::NordFrost => [0x5f6b7a, 0x763c8a, 0x1f6c74, 0x2a5788, 0x4b6524, 0x8f5214],
@@ -602,7 +605,7 @@ impl Palette {
         };
         let [storage, r#macro, field] = match self.theme {
             Theme::ModernDark => [0x569cd6, 0x4fc1ff, 0x9cdcfe],
-            Theme::ModernLight => [0x0000ff, 0x0070c1, 0x001080],
+            Theme::ModernLight => [0x1a56b8, 0x0070c1, 0x001080],
             Theme::NordNight => [0x81a1c1, 0x88c0d0, 0xa3cbe8],
             Theme::NordFrost => [0x3b6696, 0x1d6a87, 0x2c567a],
             Theme::Carbon => [0x6fa8dc, 0x6ec5e9, 0xaad4f5],
@@ -698,7 +701,7 @@ mod tests {
             ),
             (
                 Theme::ModernLight,
-                [0x008000, 0x871094, 0x24778f, 0x795e26, 0xa31515, 0x087e53],
+                [0x2e6f40, 0x871094, 0x24778f, 0x795e26, 0xa31515, 0x087e53],
             ),
         ];
         for (theme, inks) in expected {
@@ -834,6 +837,51 @@ mod tests {
             // Literal custom colors still pass through the editor unchanged.
             assert_eq!(p.ink(0x537f83, true), 0x537f83);
         }
+    }
+
+    #[test]
+    fn active_state_error_secondary_and_muted_meet_contrast() {
+        for theme in Theme::ALL {
+            let p = theme.palette();
+            for surface in [p.canvas, p.surface, p.elevated, p.hover, p.active] {
+                assert!(
+                    ratio(p.primary, surface) >= 7.0,
+                    "{theme:?} primary on {surface:06x}"
+                );
+                assert!(
+                    ratio(p.secondary, surface) >= 4.5,
+                    "{theme:?} secondary on {surface:06x}"
+                );
+                assert!(
+                    ratio(p.error, surface) >= 4.5,
+                    "{theme:?} error on {surface:06x}"
+                );
+                assert!(
+                    ratio(p.accent, surface) >= 4.5,
+                    "{theme:?} accent on {surface:06x}"
+                );
+                assert!(ratio(p.ok, surface) >= 4.5, "{theme:?} ok on {surface:06x}");
+                assert!(
+                    ratio(p.warn, surface) >= 4.5,
+                    "{theme:?} warn on {surface:06x}"
+                );
+                assert!(
+                    ratio(p.info, surface) >= 4.5,
+                    "{theme:?} info on {surface:06x}"
+                );
+                assert!(
+                    ratio(p.muted, surface) >= 3.0,
+                    "{theme:?} muted on {surface:06x}"
+                );
+            }
+        }
+        let light = Theme::ModernLight.palette();
+        assert_eq!(light.elevated, 0xfcfcfd);
+        assert_eq!(Theme::NordFrost.palette().elevated, 0xfcfdfe);
+        assert_eq!(light.ink(forge_editor::token::COMMENT, true), 0x2e6f40);
+        assert_eq!(light.ink(forge_editor::token::STORAGE, true), 0x1a56b8);
+        assert!(ratio(light.ink(forge_editor::token::COMMENT, true), light.canvas) >= 4.5);
+        assert!(ratio(light.ink(forge_editor::token::STORAGE, true), light.canvas) >= 4.5);
     }
 
     #[test]

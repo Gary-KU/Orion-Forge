@@ -300,9 +300,17 @@ impl Workspace {
         .detach();
     }
     pub(crate) fn appearance_key(&mut self, k: &str, cx: &mut Context<Self>) {
-        if matches!(k, "escape" | "enter") {
+        if k == "escape" {
             self.close_settings(cx);
-        } else if self.appearance.page == 0 && matches!(k, "left" | "right" | "up" | "down" | "tab")
+        } else if self.appearance.page == 0
+            && !self.appearance.controls.focused()
+            && self.appearance.opacity_drag.is_none()
+            && self.appearance.color_editor.is_none()
+            && self.appearance.font_editor.is_none()
+            && !self.appearance.search_focused
+            && self.appearance.search.is_empty()
+            && self.appearance.appearance_scroll.offset().y >= px(-120.)
+            && matches!(k, "left" | "right" | "up" | "down")
         {
             let themes: Vec<_> = theme::Theme::ALL
                 .into_iter()
@@ -532,10 +540,15 @@ impl Workspace {
                 self.appearance.log_draft = Default::default();
                 self.appearance.rule_editor = Default::default();
                 self.appearance.log_picker = None;
-                if self.appearance.log_editor
-                    && let Some(prompt) = &mut self.prompt
-                {
+                self.appearance.log_editor = false;
+                self.appearance.search_focused = false;
+                self.appearance.duration_picker = None;
+                self.interaction.marked.clear();
+                if let Some(prompt) = &mut self.prompt {
                     prompt.value.clear();
+                }
+                if was_log && self.appearance.page != 2 {
+                    self.ask(Mode::Appearance);
                 }
                 self.appearance.updates = Default::default();
                 if let Some((_, enabled)) = self.appearance.fast_save.as_mut() {
@@ -782,12 +795,36 @@ pub(crate) struct Options {
     pub selection: SelectionColors,
     pub terminal_numbers: bool,
 }
+#[cfg(windows)]
+fn system_reduce_motion() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    };
+    let mut enabled: i32 = 1;
+    // SAFETY: `enabled` is a valid, aligned `BOOL` (`i32`) buffer matching
+    // `SPI_GETCLIENTAREAANIMATION`'s `BOOL*` out-parameter contract.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut enabled as *mut i32).cast(),
+            0,
+        )
+    };
+    ok != 0 && enabled == 0
+}
+
+#[cfg(not(windows))]
+fn system_reduce_motion() -> bool {
+    false
+}
+
 impl Default for Options {
     fn default() -> Self {
         Self {
             hide_numbers: true,
             hide_status: false,
-            reduce_motion: false,
+            reduce_motion: !cfg!(test) && system_reduce_motion(),
             rich_motion: false,
             glass: false,
             dense: false,
@@ -860,7 +897,7 @@ impl Face {
         family: 1,
         custom: None,
         size: 14,
-        height: 18,
+        height: 20,
     };
     pub(crate) fn for_pane(editor: bool) -> Self {
         if editor {
@@ -910,9 +947,13 @@ impl Face {
     pub(crate) fn zoom(&mut self, delta: i8) {
         if delta != 0 {
             let size = self.size.saturating_add_signed(delta).clamp(10, 30);
-            self.height = size
-                .saturating_add(self.height.saturating_sub(self.size))
-                .clamp(size + 2, 48);
+            if size == self.size {
+                return;
+            }
+            let scaled =
+                ((f32::from(self.height) / f32::from(self.size.max(1))) * f32::from(size)).round();
+            let floor = (f32::from(size) * 1.25).round();
+            self.height = scaled.max(floor).clamp(f32::from(size + 2), 48.) as u8;
             self.size = size;
         }
     }
@@ -1017,7 +1058,28 @@ impl Options {
 }
 #[cfg(test)]
 mod tests {
-    use super::{MotionLevel, Options, Settings, gallery_index, theme::Theme};
+    use super::{
+        Face, MotionLevel, Options, Settings, gallery_index, system_reduce_motion, theme::Theme,
+    };
+
+    #[test]
+    fn terminal_default_leading_and_proportional_zoom() {
+        assert_eq!((Face::TERMINAL.size, Face::TERMINAL.height), (14, 20));
+        let mut face = Face::TERMINAL;
+        face.zoom(10);
+        assert_eq!(face.size, 24);
+        assert!(face.height >= (24.0_f32 * 1.25).round() as u8);
+        assert_eq!(face.height, 34);
+        face.zoom(6);
+        assert_eq!(face.size, 30);
+        assert!(face.height >= (30.0_f32 * 1.25).round() as u8);
+        assert_eq!(face.height, 43);
+        let mut compact = Face::COMPACT;
+        compact.zoom(11);
+        assert_eq!(compact.size, 24);
+        assert_eq!(compact.height, 30);
+        let _ = system_reduce_motion();
+    }
 
     #[test]
     fn motion_levels_are_exclusive_and_do_not_renumber_the_workspace_flags() {

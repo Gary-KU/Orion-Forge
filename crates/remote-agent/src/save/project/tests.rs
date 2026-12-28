@@ -198,5 +198,8 @@ fn project_command_selects_verified_sidecar_or_legacy_agent_with_detail_env() {
         !fallback_cmd.contains("/.local/share/forgeterm/agents/"),
         "{fallback_cmd}"
     );
-    assert_eq!(project_command_for(Some("not-a-valid-sha256")), fallback_cmd);
+    assert_eq!(
+        project_command_for(Some("not-a-valid-sha256")),
+        fallback_cmd
+    );
 }

@@ -75,7 +75,7 @@ impl Guide {
                     .gap(px(if compact { 7. } else { 11. }))
                     .h(px(if compact { 56. } else { 64. }))
                     .px(px(if compact { 9. } else { 13. }))
-                    .rounded(px(6.))
+                    .rounded(px(crate::view::R_SM))
                     .border_1()
                     .border_color(rgba(p.edge))
                     .bg(rgb(p.surface))

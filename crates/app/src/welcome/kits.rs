@@ -126,7 +126,7 @@ impl Choices {
                     .h(px(if compact { 32. } else { 36. }))
                     .px_2()
                     .gap_2()
-                    .rounded(px(6.))
+                    .rounded(px(crate::view::R_SM))
                     .bg(if selected {
                         rgba(p.soft)
                     } else {
@@ -136,12 +136,15 @@ impl Choices {
                     .child(
                         div()
                             .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .size(px(16.))
                             .border_1()
                             .border_color(rgba(p.edge))
-                            .rounded(px(4.))
+                            .rounded(px(forge_ui::R_XS))
                             .when(selected, |d| {
-                                d.child(icon("check", crate::icons::IconSize::Small, p.accent))
+                                d.child(icon("check", crate::icons::IconSize::Marker, p.accent))
                             }),
                     )
                     .child(

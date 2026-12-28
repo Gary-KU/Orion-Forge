@@ -63,15 +63,28 @@ impl Workspace {
             return;
         }
         if route.is_hub() {
+            if bare_escape && !self.interaction.marked.is_empty() {
+                self.interaction.marked.clear();
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
             self.hub_key(event, cx);
             return;
         }
-        // A composition owns Enter, Esc, Tab, arrows and number selection.
-        // Let the platform finish it; only committed text goes to the PTY.
-        if !editor
-            && matches!(route, Route::Workspace | Route::TerminalSearch)
-            && !self.interaction.marked.is_empty()
+        // A composition owns Enter, Tab, arrows, Backspace and number selection.
+        // Let the platform finish it; only committed text reaches the PTY,
+        // editor, or search box.
+        if matches!(
+            route,
+            Route::Workspace | Route::TerminalSearch | Route::Prompt
+        ) && !self.interaction.marked.is_empty()
         {
+            if bare_escape {
+                self.interaction.marked.clear();
+                cx.notify();
+                cx.stop_propagation();
+            }
             return;
         }
         if route == Route::Workspace
@@ -106,6 +119,21 @@ impl Workspace {
         if matches!(self.prompt.as_ref().map(|p| &p.mode), Some(Mode::DevTools))
             && self.settings_navigation(event, cx)
         {
+            return;
+        }
+        if (route.allows_commands()
+            || (route == Route::Settings && self.appearance.recording.is_none()))
+            && m.control
+            && m.alt
+            && !m.shift
+            && !m.platform
+            && k == "m"
+            && self.interaction.marked.is_empty()
+        {
+            if !event.is_held {
+                self.toggle_mute(cx);
+            }
+            cx.stop_propagation();
             return;
         }
         if route == Route::Settings {
@@ -180,7 +208,12 @@ impl Workspace {
                 cx.stop_propagation();
                 return;
             }
-            if !m.control && !m.shift && !m.alt && self.recall_key(k, cx) {
+            if route == Route::Workspace
+                && !m.control
+                && !m.shift
+                && !m.alt
+                && self.recall_key(k, cx)
+            {
                 cx.notify();
                 cx.stop_propagation();
                 return;
@@ -223,7 +256,7 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if self.quick_key(k, m.shift, cx) {
+        if self.interaction.marked.is_empty() && self.quick_key(k, m.shift, cx) {
             cx.stop_propagation();
             return;
         }
@@ -246,9 +279,17 @@ impl Workspace {
                     self.refresh_term_search(true);
                     true
                 }
-                ("u" | "a", true, false, false) => {
+                ("u", true, false, false) => {
                     self.interaction.term_search.query.clear();
                     self.refresh_term_search(false);
+                    true
+                }
+                ("c", false, true, false) => {
+                    if !event.is_held {
+                        self.interaction.term_search.case_sensitive =
+                            !self.interaction.term_search.case_sensitive;
+                        self.refresh_term_search(true);
+                    }
                     true
                 }
                 ("f", true, true, false) => {
@@ -264,6 +305,56 @@ impl Workspace {
                 cx.stop_propagation();
                 return;
             }
+        }
+        if route == Route::Workspace && bare_escape && self.interaction.marked.is_empty() {
+            if self.interaction.crumb_menu {
+                if !event.is_held {
+                    self.interaction.crumb_menu = false;
+                    cx.notify();
+                }
+                cx.stop_propagation();
+                return;
+            }
+            if self.paste_lines_active() {
+                if !event.is_held {
+                    self.cancel_paste_lines();
+                    cx.notify();
+                }
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if route == Route::Workspace
+            && self.audio.break_decision.is_some()
+            && !m.modified()
+            && self.interaction.marked.is_empty()
+            && matches!(k, "escape" | "enter" | "space")
+        {
+            if !event.is_held {
+                match k {
+                    "escape" => {
+                        self.audio.break_decision = None;
+                    }
+                    "enter" => self.choose_focus_break(true, cx),
+                    "space" => self.choose_focus_break(false, cx),
+                    _ => {}
+                }
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if route == Route::Workspace
+            && bare_escape
+            && self.interaction.marked.is_empty()
+            && self.interaction.jump_hint.is_some()
+        {
+            if !event.is_held {
+                self.interaction.jump_hint = None;
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
         }
         if self.prompt.is_none() && self.welcome.is_none() {
             if !m.platform && self.interaction.marked.is_empty() {
@@ -403,6 +494,7 @@ impl Workspace {
             }
         }
         if matches!(self.prompt.as_ref().map(|p| &p.mode), Some(Mode::Switch(_)))
+            && self.interaction.marked.is_empty()
             && matches!(k, "up" | "down" | "tab")
         {
             self.move_switcher(if k == "up" || (k == "tab" && m.shift) {
@@ -455,10 +547,36 @@ impl Workspace {
             self.paste(cx);
         } else if self.prompt.is_some() {
             match k {
+                "enter" | "backspace" if !self.interaction.marked.is_empty() => return,
                 "enter"
                     if self.prompt.as_ref().is_some_and(|p| {
                         p.tool_confirmation() || matches!(p.mode, Mode::DevTools)
                     }) => {}
+                "enter"
+                    if m.shift
+                        && !m.control
+                        && !m.alt
+                        && !m.platform
+                        && self
+                            .prompt
+                            .as_ref()
+                            .is_some_and(|p| matches!(p.mode, Mode::Paste(_))) =>
+                {
+                    let can_paste_lines = !event.is_held
+                        && self.prompt.as_ref().is_some_and(|prompt| {
+                            board::split_commands(&prompt.value).len() >= 2
+                                && !prompt
+                                    .value
+                                    .chars()
+                                    .any(forge_terminal::forbidden_paste_char)
+                        });
+                    if can_paste_lines
+                        && let Some(prompt) = self.prompt.take()
+                        && let Mode::Paste(paste) = prompt.mode
+                    {
+                        self.confirm_paste_lines(paste, &prompt.value, cx);
+                    }
+                }
                 "enter"
                     if self.prompt.as_ref().is_some_and(Prompt::raw_paste)
                         && (!m.control
@@ -470,7 +588,11 @@ impl Workspace {
                     if matches!(
                         self.prompt.as_ref().map(|p| &p.mode),
                         Some(
-                            Mode::DropUpload(_) | Mode::ConfirmFtProject(_) | Mode::ReloadLocal(_)
+                            Mode::DropUpload(_)
+                                | Mode::ConfirmFtProject(_)
+                                | Mode::ReloadLocal(_)
+                                | Mode::Discard(_)
+                                | Mode::DeleteProfile
                         )
                     ) && (!m.control
                         || m.platform
@@ -487,17 +609,11 @@ impl Workspace {
                 "escape" | "enter" => return self.prompt_key(k, cx),
                 "u" if m.control
                     && !m.alt
+                    && !m.platform
+                    && self.interaction.marked.is_empty()
                     && self.prompt.as_ref().is_some_and(Prompt::editable) =>
                 {
-                    if let Some(p) = &mut self.prompt
-                        && matches!(
-                            p.mode,
-                            Mode::RemoteDirectory { .. }
-                                | Mode::DropUpload(_)
-                                | Mode::FilterProfiles
-                                | Mode::Index(_)
-                        )
-                    {
+                    if let Some(p) = &mut self.prompt {
                         p.edit_value().clear();
                     }
                 }
@@ -690,8 +806,7 @@ impl Workspace {
                         c >= e.doc.width(r) && e.folding.state.is_collapsed(r)
                     } {
                         let (r, _) = e.doc.cursor();
-                        if let Some(next_row) =
-                            e.folding.state.next_visible(r, e.doc.line_count())
+                        if let Some(next_row) = e.folding.state.next_visible(r, e.doc.line_count())
                         {
                             if m.shift {
                                 e.doc.extend_cursor(next_row, 0);

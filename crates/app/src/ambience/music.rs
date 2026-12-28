@@ -105,21 +105,56 @@ impl Track {
 }
 
 #[cfg(any(windows, test))]
-const MINECRAFT: [&str; 10] = [
-    "Wet Hands.mp3",
-    "Dry Hands.mp3",
-    "Minecraft.mp3",
-    "Danny.mp3",
-    "Biome Fest.ogg",
-    "Haunt Muskie.ogg",
-    "Aria Math.ogg",
-    "Blind Spots.ogg",
-    "Dreiton.ogg",
-    "Taswell.ogg",
-];
+pub(crate) const LIBRARY: &str = "本地音乐目录";
 
-#[cfg(any(windows, test))]
-pub(crate) const LIBRARY: &str = r"D:\Music";
+#[cfg(windows)]
+const EMPTY_LIBRARY_ERROR: &str =
+    "未找到本地音乐文件（可放入系统音乐目录或设置 FORGETERM_MUSIC_DIR）";
+
+const SUPPORTED_EXTENSIONS: [&str; 4] = ["mp3", "ogg", "wav", "flac"];
+
+fn music_dir() -> Option<std::path::PathBuf> {
+    if let Some(dir) = std::env::var_os("FORGETERM_MUSIC_DIR")
+        && !dir.is_empty()
+    {
+        return Some(std::path::PathBuf::from(dir));
+    }
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE")
+        .filter(|dir| !dir.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(std::env::home_dir);
+    #[cfg(not(windows))]
+    let home = std::env::home_dir();
+    home.map(|dir| dir.join("Music"))
+}
+
+fn is_supported_audio(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            SUPPORTED_EXTENSIONS
+                .iter()
+                .any(|supported| ext.eq_ignore_ascii_case(supported))
+        })
+}
+
+fn scan_tracks(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut tracks: Vec<_> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && is_supported_audio(path))
+        .collect();
+    tracks.sort();
+    tracks
+}
+
+fn discover_tracks() -> Vec<std::path::PathBuf> {
+    music_dir().map_or_else(Vec::new, |dir| scan_tracks(&dir))
+}
 
 #[derive(Default)]
 pub(super) struct Playlist {
@@ -129,9 +164,23 @@ pub(super) struct Playlist {
 
 impl Playlist {
     pub fn candidates(&mut self) -> Vec<usize> {
-        let mut indices: Vec<_> = (0..MINECRAFT.len())
-            .filter(|i| !self.recent.contains(&Some(*i)))
+        self.candidates_for(discover_tracks().len())
+    }
+
+    fn candidates_for(&mut self, count: usize) -> Vec<usize> {
+        if count == 0 {
+            return Vec::new();
+        }
+        if count == 1 {
+            return vec![0];
+        }
+        let skip = if count == 2 { 1 } else { self.recent.len() };
+        let mut indices: Vec<_> = (0..count)
+            .filter(|i| !self.recent[..skip].contains(&Some(*i)))
             .collect();
+        if indices.is_empty() {
+            indices.extend(0..count);
+        }
         let random = self.random.get_or_insert_with(|| {
             let seed = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -140,9 +189,9 @@ impl Playlist {
             Noise::new(seed)
         });
         indices.sort_by_cached_key(|_| random.next());
-        if self.recent[0].is_none() {
-            // A quiet first impression, before switching to shuffle.
-            let starter = indices.iter().position(|&i| i == 0).unwrap();
+        if self.recent[0].is_none()
+            && let Some(starter) = indices.iter().position(|&i| i == 0)
+        {
             indices.swap(0, starter);
         }
         indices
@@ -155,14 +204,23 @@ impl Playlist {
 
 #[cfg(windows)]
 pub(super) fn open_minecraft(candidates: Vec<usize>) -> Result<(usize, Arc<Track>), String> {
-    let root = std::path::Path::new(LIBRARY);
+    let tracks = discover_tracks();
+    if tracks.is_empty() {
+        return Err(EMPTY_LIBRARY_ERROR.into());
+    }
     for index in candidates {
-        let path = root.join(format!("C418 - {}", MINECRAFT[index]));
-        if let Ok(track) = Track::open(&path) {
+        if let Some(path) = tracks.get(index)
+            && let Ok(track) = Track::open(path)
+        {
             return Ok((index, track));
         }
     }
-    Err(format!("没有可继续播放的曲目 · {LIBRARY}"))
+    for (index, path) in tracks.iter().enumerate() {
+        if let Ok(track) = Track::open(path) {
+            return Ok((index, track));
+        }
+    }
+    Err(EMPTY_LIBRARY_ERROR.into())
 }
 
 pub(super) enum Command {
@@ -296,7 +354,7 @@ mod tests {
         };
         let mut played = Vec::new();
         for _ in 0..100 {
-            let candidates = list.candidates();
+            let candidates = list.candidates_for(10);
             assert!(
                 played
                     .iter()
@@ -314,7 +372,32 @@ mod tests {
                 .windows(3)
                 .all(|s| s[0] != s[1] && s[1] != s[2] && s[0] != s[2])
         );
-        assert!((0..MINECRAFT.len()).all(|i| played.contains(&i)));
+        assert!((0..10).all(|i| played.contains(&i)));
+        assert!(list.candidates_for(0).is_empty());
+        assert_eq!(list.candidates_for(1), vec![0]);
+        let _ = list.candidates();
+    }
+
+    #[test]
+    fn scans_supported_audio_extensions_without_hardcoded_paths() {
+        assert!(!LIBRARY.contains("D:\\"));
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "a.mp3",
+            "b.OGG",
+            "c.wav",
+            "d.Flac",
+            "notes.txt",
+            "cover.png",
+        ] {
+            std::fs::write(dir.path().join(name), b"").unwrap();
+        }
+        std::fs::create_dir(dir.path().join("nested.mp3")).unwrap();
+        let names: Vec<_> = scan_tracks(dir.path())
+            .into_iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        assert_eq!(names, vec!["a.mp3", "b.OGG", "c.wav", "d.Flac"]);
     }
 
     #[test]

@@ -27,7 +27,10 @@ impl Workspace {
         if layer.is_some() && !reduced {
             window.request_animation_frame();
         }
-        let backdrop = &self.appearance.backdrop;
+        let backdrop_image = self.appearance.backdrop.image();
+        let has_backdrop = backdrop_image.is_some();
+        let has_layer = layer.is_some();
+        let work_opacity = f32::from(self.appearance.backdrop.work_opacity(self.theme)) / 100.;
         let title = match sky {
             Sky::Aurora => "极光预览",
             Sky::Cloud => "遮云预览",
@@ -40,16 +43,20 @@ impl Workspace {
             .font_family(fonts::ui())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .when_some(backdrop.image(), |d, image| {
+            .when_some(backdrop_image, |d, image| {
                 d.child(
                     div()
                         .absolute()
                         .inset_0()
-                        .opacity(f32::from(backdrop.opacity()) / 100.)
+                        .overflow_hidden()
+                        .opacity(work_opacity)
                         .child(img(image).size_full().object_fit(ObjectFit::Cover)),
                 )
             })
             .children(layer)
+            .when(has_backdrop || has_layer, |d| {
+                d.child(self.wallpaper_scrim())
+            })
             .child(
                 div()
                     .id("weather-preview")

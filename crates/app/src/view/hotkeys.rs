@@ -6,6 +6,19 @@ use crate::{bindings::COMMANDS, icons::icon};
 
 use crate::bindings::GROUPS;
 
+const FIXED_SHORTCUTS: &[(&str, &str)] = &[
+    ("命令面板", "Ctrl+K"),
+    ("快速打开", "Ctrl+P"),
+    ("跳转定义", "F12"),
+    ("专注模式", "Alt+Z"),
+    ("终端输出搜索", "Ctrl+Alt+F"),
+    ("源代码管理", "Ctrl+Shift+G"),
+    ("快捷命令", "Ctrl+Shift+K"),
+    ("远端开发工具", "Ctrl+Shift+I"),
+    ("从磁盘重载", "Ctrl+Shift+R"),
+    ("切换全局静音", "Ctrl+Alt+M"),
+];
+
 fn matches_query(query: &str, name: &str, binding: &str) -> bool {
     let keys = binding.to_ascii_lowercase();
     let name = name.to_ascii_lowercase();
@@ -47,7 +60,7 @@ fn keycap(key: &str, p: Palette, compact: bool) -> Div {
         .min_w(px(if compact { 22. } else { 25. }))
         .h(px(if compact { 21. } else { 24. }))
         .px(px(6.))
-        .rounded(px(4.))
+        .rounded(px(forge_ui::R_XS))
         .bg(rgb(p.canvas))
         .border_1()
         .border_color(rgba(p.edge))
@@ -97,7 +110,7 @@ impl Workspace {
                         .gap_2()
                         .px_3()
                         .h_full()
-                        .rounded(px(6.))
+                        .rounded(px(R_SM))
                         .bg(rgba(p.soft))
                         .child(
                             div()
@@ -110,7 +123,7 @@ impl Workspace {
                             div()
                                 .flex_none()
                                 .text_color(rgb(p.accent))
-                                .child("按下新快捷键"),
+                                .child("按下 Ctrl + 新按键（Esc 取消）"),
                         )
                         .child(
                             div()
@@ -130,7 +143,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .h_full()
-                        .rounded(px(6.))
+                        .rounded(px(R_SM))
                         .px_2()
                         .gap_2()
                         .text_color(rgb(p.secondary))
@@ -212,7 +225,7 @@ impl Workspace {
                         .h_full()
                         .flex()
                         .items_center()
-                        .rounded(px(6.))
+                        .rounded(px(R_SM))
                         .border_1()
                         .border_color(rgba(p.hairline))
                         .text_color(rgb(if custom > 0 { p.primary } else { p.muted }))
@@ -240,20 +253,20 @@ impl Workspace {
         default: &str,
         compact: bool,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Div {
         let p = self.theme.palette();
         let current = self.appearance.recording;
         let name = COMMANDS[i].0;
         let recording = current == Some(i);
 
         let changed = label != default;
-        div()
+        let body = div()
             .id(("shortcut-row", i))
             .flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .items_center()
-            .w_full()
-            .flex_none()
-            .h(px(if compact { 36. } else { 43. }))
             .px_2()
             .gap_2()
             .rounded(px(R_SM))
@@ -299,35 +312,6 @@ impl Workspace {
                 )
             })
             .when(!recording, |d| d.child(shortcut(label, p, compact)))
-            .child(div().flex_none().w(px(46.)).flex().justify_end().when(
-                changed && !recording,
-                |d| {
-                    d.child(
-                        div()
-                            .id(("reset-key", i))
-                            .h(px(32.))
-                            .flex()
-                            .items_center()
-                            .px_2()
-                            .rounded(px(4.))
-                            .text_size(px(12.))
-                            .text_color(rgb(p.secondary))
-                            .child("还原")
-                            .hover(move |h| h.bg(rgb(p.active)).text_color(rgb(p.primary)))
-                            .setting_click(self, cx, move |s, cx| {
-                                if s.appearance_open() {
-                                    s.appearance.recording = None;
-                                    s.appearance.error = s.keys.reset(i).err().unwrap_or_default();
-                                    if s.appearance.error.is_empty() {
-                                        s.save_settings(cx);
-                                    }
-                                    cx.notify();
-                                }
-                                cx.stop_propagation();
-                            }),
-                    )
-                },
-            ))
             .setting_click(self, cx, move |s, cx| {
                 if s.appearance_open() {
                     s.interaction.marked.clear();
@@ -337,7 +321,51 @@ impl Workspace {
                     cx.notify();
                 }
                 cx.stop_propagation();
-            })
+            });
+        let reset = div()
+            .flex_none()
+            .w(px(46.))
+            .flex()
+            .items_center()
+            .justify_end()
+            .when(changed && !recording, |d| {
+                d.child(
+                    div()
+                        .id(("reset-key", i))
+                        .h(px(32.))
+                        .flex()
+                        .items_center()
+                        .px_2()
+                        .rounded(px(forge_ui::R_XS))
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.secondary))
+                        .child("还原")
+                        .hover(move |h| h.bg(rgb(p.active)).text_color(rgb(p.primary)))
+                        .setting_click(self, cx, move |s, cx| {
+                            if s.appearance_open() {
+                                s.appearance.recording = None;
+                                s.appearance.error = s.keys.reset(i).err().unwrap_or_default();
+                                if s.appearance.error.is_empty() {
+                                    s.save_settings(cx);
+                                }
+                                cx.notify();
+                            }
+                            cx.stop_propagation();
+                        }),
+                )
+            });
+        div()
+            .flex()
+            .items_center()
+            .w_full()
+            .flex_none()
+            .h(px(if compact { 36. } else { 43. }))
+            .pr_2()
+            .gap_2()
+            .overflow_hidden()
+            .child(body)
+            .child(reset)
     }
 
     pub(crate) fn hotkeys_panel(&self, compact: bool, cx: &mut Context<Self>) -> Div {
@@ -363,7 +391,13 @@ impl Workspace {
             custom += usize::from(self.keys.label(i) != defaults.label(i));
         }
         let mut count = 0usize;
-        let mut children: Vec<AnyElement> = Vec::with_capacity(COMMANDS.len() + GROUPS.len());
+        let mut children: Vec<AnyElement> = Vec::with_capacity(
+            COMMANDS.len()
+                + GROUPS.len()
+                + crate::bindings::Navigation::FIXED.len()
+                + FIXED_SHORTCUTS.len()
+                + 2,
+        );
         let heading = |title: &'static str, first: bool| {
             div()
                 .flex_none()
@@ -376,40 +410,52 @@ impl Workspace {
                 .child(title)
                 .into_any_element()
         };
-        // Navigation is routed before editable bindings. Show the same keycaps
-        // without registering capture or reset actions for these fixed chords.
-        for &(name, label) in crate::bindings::Navigation::FIXED {
-            if !matches_query(&query, &format!("固定导航 {name}"), label) {
-                continue;
+        let fixed_row = |name: &'static str, label: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .w_full()
+                .flex_none()
+                .h(px(if compact { 36. } else { 43. }))
+                .px_2()
+                .gap_2()
+                .overflow_hidden()
+                .child(div().flex_none().w(px(2.)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(name),
+                )
+                .child(shortcut(label, p, compact))
+                .child(div().flex_none().w(px(46.)))
+                .into_any_element()
+        };
+        // Navigation and core fixed shortcuts are routed outside editable
+        // bindings. Show the same keycaps without capture or reset actions so
+        // this page works as a one-stop key lookup center.
+        for &(title, tag, items) in &[
+            (
+                "固定导航 · 只读",
+                "固定导航 只读",
+                crate::bindings::Navigation::FIXED,
+            ),
+            ("固定快捷键 · 只读", "固定快捷键 只读", FIXED_SHORTCUTS),
+        ] {
+            let mut section_rows = Vec::new();
+            for &(name, label) in items {
+                if matches_query(&query, &format!("{tag} {name}"), label) {
+                    section_rows.push(fixed_row(name, label));
+                }
             }
-            if count == 0 {
-                children.push(heading("固定导航 · 只读", true));
+            if !section_rows.is_empty() {
+                count += section_rows.len();
+                children.push(heading(title, children.is_empty()));
+                children.extend(section_rows);
             }
-            count += 1;
-            children.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .w_full()
-                    .flex_none()
-                    .h(px(if compact { 36. } else { 43. }))
-                    .px_2()
-                    .gap_2()
-                    .overflow_hidden()
-                    .child(div().flex_none().w(px(2.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(name),
-                    )
-                    .child(shortcut(label, p, compact))
-                    .child(div().flex_none().w(px(46.)))
-                    .into_any_element(),
-            );
         }
         for &(group, indices) in GROUPS {
             let mut section_rows = Vec::new();
@@ -466,7 +512,7 @@ impl Workspace {
         }
         panel.child(
             div()
-                .id(("shortcut-list", count))
+                .id("shortcut-list")
                 .track_scroll(&self.appearance.controls.scroll)
                 .flex_1()
                 .min_h_0()
@@ -485,6 +531,14 @@ mod tests {
     #[test]
     fn fixed_navigation_can_be_found_by_name_or_chord() {
         for &(name, chord) in crate::bindings::Navigation::FIXED {
+            assert!(matches_query(&name.to_ascii_lowercase(), name, chord));
+            assert!(matches_query(&chord.to_ascii_lowercase(), name, chord));
+        }
+    }
+
+    #[test]
+    fn fixed_shortcuts_can_be_found_by_name_or_chord() {
+        for &(name, chord) in super::FIXED_SHORTCUTS {
             assert!(matches_query(&name.to_ascii_lowercase(), name, chord));
             assert!(matches_query(&chord.to_ascii_lowercase(), name, chord));
         }

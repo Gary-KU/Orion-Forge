@@ -74,7 +74,7 @@ impl Workspace {
         let (y, x) = self.coordinates(e.position);
         let gutter_cells = gutter(self.prefs.ty.numbers, self.grid.0);
         let grid = self.grid;
-        let prefs = self.prefs.clone();
+        let prefs = self.prefs;
         let Some(Tab {
             content: Content::Code(ed),
             ..
@@ -95,7 +95,8 @@ impl Workspace {
                 ed.toggle_fold(meta.line);
             }
             ed.clamp_top(grid, &prefs);
-            crate::folding_ui::clear_hover(&mut self.interaction);
+            self.interaction.gutter_hover = Some((self.active, Some(y)));
+            self.interaction.pill_hover = None;
             return true;
         }
         if let Some(meta) = row_meta
@@ -106,7 +107,7 @@ impl Workspace {
         {
             ed.unfold_line(meta.line);
             ed.clamp_top(grid, &prefs);
-            crate::folding_ui::clear_hover(&mut self.interaction);
+            self.interaction.pill_hover = None;
             return true;
         }
         false
@@ -118,11 +119,6 @@ impl Workspace {
             return;
         }
         if self.in_minimap(e.position) {
-            if e.click_count == 3 {
-                self.toggle_minimap(cx);
-                cx.stop_propagation();
-                return;
-            }
             let grab = self
                 .minimap
                 .rect
@@ -182,7 +178,8 @@ impl Workspace {
                             ed.toggle_fold(meta.line);
                         }
                         ed.clamp_top(self.grid, &self.prefs);
-                        crate::folding_ui::clear_hover(&mut self.interaction);
+                        self.interaction.gutter_hover = Some((self.active, Some(y)));
+                        self.interaction.pill_hover = None;
                         cx.stop_propagation();
                         cx.notify();
                         return;
@@ -196,7 +193,7 @@ impl Workspace {
                     {
                         ed.unfold_line(meta.line);
                         ed.clamp_top(self.grid, &self.prefs);
-                        crate::folding_ui::clear_hover(&mut self.interaction);
+                        self.interaction.pill_hover = None;
                         cx.stop_propagation();
                         cx.notify();
                         return;
@@ -269,18 +266,25 @@ impl Workspace {
                 let local_x = f32::from(e.position.x - self.origin.x);
                 let local_y = f32::from(e.position.y - self.origin.y);
                 let cell_w = self.face(self.active).cell();
+                let pane_h = f32::from(self.grid.1) * f32::from(self.face(self.active).height);
+                if self.minimap.rect.get().is_none() && local_y >= 0. && local_y < pane_h {
+                    let right_edge = f32::from(self.grid.0) * cell_w + view::INSET_X;
+                    if local_x >= (right_edge - 16.).max(0.) && local_x <= right_edge + cell_w {
+                        self.show_grid_bars(self.active, cx);
+                    }
+                }
                 let in_gutter = gutter_cells >= 9
                     && local_x >= -view::INSET_X
                     && local_x < gutter_cells as f32 * cell_w
                     && local_y >= 0.
-                    && local_y < f32::from(self.grid.1) * f32::from(self.face(self.active).height);
+                    && local_y < pane_h;
                 let next_gutter = in_gutter.then_some((
                     self.active,
                     (e.position.x >= self.origin.x && (7. ..9.).contains(&col)).then_some(row),
                 ));
                 let next_pill = if e.position.x >= self.origin.x
                     && local_y >= 0.
-                    && local_y < f32::from(self.grid.1) * f32::from(self.face(self.active).height)
+                    && local_y < pane_h
                     && let Some(Content::Code(ed)) = self.tabs.get(self.active).map(|t| &t.content)
                     && let Some(meta) = ed.folding.overlay.borrow().rows.get(row)
                     && meta.collapsed
@@ -435,9 +439,10 @@ impl Workspace {
                 }
                 self.board.scroll = Some(Glide::new(index));
             }
-            let g = self.board.scroll.as_mut().unwrap();
-            g.target =
-                (g.target + d / H_SCROLL).clamp(g.applied as f32 - 120., g.applied as f32 + 120.);
+            if let Some(g) = self.board.scroll.as_mut() {
+                g.target = (g.target + d / H_SCROLL)
+                    .clamp(g.applied as f32 - 120., g.applied as f32 + 120.);
+            }
         }
         self.show_grid_bars(index, cx);
         cx.notify();

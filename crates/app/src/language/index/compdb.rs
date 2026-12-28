@@ -29,23 +29,84 @@ pub(crate) struct AospRoot {
     pub compdb_rel: Option<String>,
 }
 
-/// Build a read-only POSIX script that walks upward from `project_root` (up to
-/// 12 ancestor levels, never leaving `$HOME` or reaching `/`) to locate an
-/// enclosing AOSP/MTK workspace root and any existing `compile_commands.json`
-/// at the root or under `out/`, `out_sys/`, `out_vnd/`, or `out_hal/`.
-pub(crate) fn detect_aosp_root_script(project_root: &str) -> Result<String, &'static str> {
-    let q_root = posix_quote(project_root.trim_end_matches('/'))?;
+fn intermediate_subdirs(project_root: &str, file_path: Option<&str>) -> Vec<String> {
+    let root = project_root.trim_end_matches('/');
+    if !safe_abs_posix(root) {
+        return Vec::new();
+    }
+    let Some(file) = file_path.map(|p| p.trim_end_matches('/')) else {
+        return Vec::new();
+    };
+    if !safe_abs_posix(file) {
+        return Vec::new();
+    }
+    let Some(rel) = file
+        .strip_prefix(root)
+        .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return Vec::new();
+    };
+    let parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() <= 1 {
+        return Vec::new();
+    }
+    let mut dirs = Vec::new();
+    let mut cur = root.to_owned();
+    for seg in parts[..parts.len() - 1].iter().take(12) {
+        cur.push('/');
+        cur.push_str(seg);
+        if safe_abs_posix(&cur) {
+            dirs.push(cur.clone());
+        }
+    }
+    dirs
+}
+
+/// Build a read-only POSIX script that locates an AOSP/MTK workspace root and
+/// any existing `compile_commands.json` at the root or under `out*/soong/...`.
+/// When `file_path` lies under `project_root`, intermediate subdirectories
+/// between `project_root` and `file_path` (e.g. `operation` -> `operation/alps`)
+/// are checked first; if none matches, the script walks upward from
+/// `project_root` (up to 12 ancestor levels, never leaving `$HOME` or `/`).
+pub(crate) fn detect_aosp_root_for_file_script(
+    project_root: &str,
+    file_path: Option<&str>,
+) -> Result<String, &'static str> {
+    let root = project_root.trim_end_matches('/');
+    let q_root = posix_quote(root)?;
+    let mut subdir_block = String::new();
+    let subdirs = intermediate_subdirs(root, file_path);
+    if !subdirs.is_empty() {
+        let mut quoted = Vec::with_capacity(subdirs.len());
+        for dir in &subdirs {
+            quoted.push(posix_quote(dir)?);
+        }
+        subdir_block = format!(
+            "for d in {}; do\n\
+  check_aosp_root\n\
+done\n\
+if [ -n \"$fallback\" ]; then\n\
+  echo \"AOSP_ROOT=$fallback\"\n\
+  echo \"HAS_COMPDB=0\"\n\
+  exit 0\n\
+fi\n",
+            quoted.join(" ")
+        );
+    }
     Ok(format!(
-        "d={q_root}\n\
-i=0\n\
-fallback=''\n\
-while [ $i -lt 12 ]; do\n\
-  p=$(dirname \"$d\")\n\
-  if [ -z \"$p\" ] || [ \"$p\" = \"$d\" ] || [ \"$p\" = '/' ]; then break; fi\n\
-  d=\"$p\"\n\
-  if [ -n \"${{HOME:-}}\" ] && [ \"$d\" = \"$HOME\" ]; then break; fi\n\
+        "fallback=''\n\
+check_aosp_root() {{\n\
   for rel in compile_commands.json out/soong/development/ide/compdb/compile_commands.json out_sys/soong/development/ide/compdb/compile_commands.json out_vnd/soong/development/ide/compdb/compile_commands.json out_hal/soong/development/ide/compdb/compile_commands.json; do\n\
     if [ -f \"$d/$rel\" ] && [ ! -L \"$d/$rel\" ]; then\n\
+      echo \"AOSP_ROOT=$d\"\n\
+      echo \"HAS_COMPDB=1\"\n\
+      echo \"COMPDB_REL=$rel\"\n\
+      exit 0\n\
+    fi\n\
+  done\n\
+  for hit in \"$d\"/out*/soong/development/ide/compdb/compile_commands.json; do\n\
+    if [ -f \"$hit\" ] && [ ! -L \"$hit\" ]; then\n\
+      rel=${{hit#\"$d\"/}}\n\
       echo \"AOSP_ROOT=$d\"\n\
       echo \"HAS_COMPDB=1\"\n\
       echo \"COMPDB_REL=$rel\"\n\
@@ -57,6 +118,16 @@ while [ $i -lt 12 ]; do\n\
       fallback=\"$d\"\n\
     fi\n\
   fi\n\
+}}\n\
+{subdir_block}\
+d={q_root}\n\
+i=0\n\
+while [ $i -lt 12 ]; do\n\
+  p=$(dirname \"$d\")\n\
+  if [ -z \"$p\" ] || [ \"$p\" = \"$d\" ] || [ \"$p\" = '/' ]; then break; fi\n\
+  d=\"$p\"\n\
+  if [ -n \"${{HOME:-}}\" ] && [ \"$d\" = \"$HOME\" ]; then break; fi\n\
+  check_aosp_root\n\
   i=$((i+1))\n\
 done\n\
 if [ -n \"$fallback\" ]; then\n\
@@ -66,8 +137,46 @@ fi"
     ))
 }
 
-pub(crate) fn parse_aosp_root(current_root: &str, output: &str) -> Option<AospRoot> {
+/// Build a read-only POSIX script that walks upward from `project_root` (up to
+/// 12 ancestor levels, never leaving `$HOME` or reaching `/`) to locate an
+/// enclosing AOSP/MTK workspace root and any existing `compile_commands.json`
+/// at the root or under `out/`, `out_sys/`, `out_vnd/`, or `out_hal/`.
+#[cfg(test)]
+pub(crate) fn detect_aosp_root_script(project_root: &str) -> Result<String, &'static str> {
+    detect_aosp_root_for_file_script(project_root, None)
+}
+
+fn is_allowed_aosp_root(cur: &str, file_path: Option<&str>, candidate: &str) -> bool {
+    if candidate.is_empty() || candidate == cur {
+        return false;
+    }
+    let is_ancestor = cur
+        .strip_prefix(candidate)
+        .is_some_and(|rest| rest.starts_with('/'));
+    if is_ancestor {
+        return true;
+    }
+    let Some(file) = file_path.map(|p| p.trim_end_matches('/')) else {
+        return false;
+    };
+    safe_abs_posix(file)
+        && candidate
+            .strip_prefix(cur)
+            .is_some_and(|rest| rest.starts_with('/'))
+        && file
+            .strip_prefix(candidate)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+pub(crate) fn parse_aosp_root_for_file(
+    current_root: &str,
+    file_path: Option<&str>,
+    output: &str,
+) -> Option<AospRoot> {
     let cur = current_root.trim_end_matches('/');
+    if !safe_abs_posix(cur) {
+        return None;
+    }
     let mut root = None;
     let mut has_compdb = false;
     let mut compdb_rel = None;
@@ -76,11 +185,7 @@ pub(crate) fn parse_aosp_root(current_root: &str, output: &str) -> Option<AospRo
         if let Some(v) = line.strip_prefix("AOSP_ROOT=") {
             if safe_abs_posix(v) {
                 let trimmed = v.trim_end_matches('/');
-                if trimmed != cur
-                    && cur
-                        .strip_prefix(trimmed)
-                        .is_some_and(|rest| rest.starts_with('/'))
-                {
+                if is_allowed_aosp_root(cur, file_path, trimmed) {
                     root = Some(trimmed.to_owned());
                 }
             }
@@ -100,6 +205,11 @@ pub(crate) fn parse_aosp_root(current_root: &str, output: &str) -> Option<AospRo
         has_compdb,
         compdb_rel,
     })
+}
+
+#[cfg(test)]
+pub(crate) fn parse_aosp_root(current_root: &str, output: &str) -> Option<AospRoot> {
+    parse_aosp_root_for_file(current_root, None, output)
 }
 
 /// Detect the kernel source directory (e.g. `.../alps/kernel-5.10`) from the
@@ -313,11 +423,8 @@ mod tests {
             .is_none()
         );
         assert!(
-            parse_aosp_root(
-                "/mnt/work/alps",
-                "AOSP_ROOT=/mnt/work/alps\nHAS_COMPDB=1\n",
-            )
-            .is_none()
+            parse_aosp_root("/mnt/work/alps", "AOSP_ROOT=/mnt/work/alps\nHAS_COMPDB=1\n",)
+                .is_none()
         );
     }
 
@@ -327,7 +434,8 @@ mod tests {
         assert!(detect_aosp_root_script("/mnt/work/a'b/alps").is_err());
 
         let script =
-            detect_aosp_root_script("/mnt/work/alps/vendor/mediatek/proprietary/hardware/").unwrap();
+            detect_aosp_root_script("/mnt/work/alps/vendor/mediatek/proprietary/hardware/")
+                .unwrap();
         assert!(script.contains("d='/mnt/work/alps/vendor/mediatek/proprietary/hardware'"));
         assert!(script.contains("while [ $i -lt 12 ]; do"));
         assert!(!script.contains("while [ $i -lt 8 ]; do"));
@@ -416,6 +524,101 @@ mod tests {
             parse_aosp_root(
                 "/mnt/work/alps/vendor",
                 "AOSP_ROOT=/mnt/work/../alps\nHAS_COMPDB=0\n",
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn detect_and_parse_aosp_root_for_file_supports_intermediate_subdir_and_ancestor() {
+        let root = "/mnt/vd2_hdd30t_raid5/guhuanfa/Y24T/operation";
+        let file = "/mnt/vd2_hdd30t_raid5/guhuanfa/Y24T/operation/alps/vendor/mediatek/power/service/main/service.cpp";
+        let alps = "/mnt/vd2_hdd30t_raid5/guhuanfa/Y24T/operation/alps";
+
+        let script = detect_aosp_root_for_file_script(root, Some(file)).unwrap();
+        let alps_pos = script
+            .find(&format!("'{alps}'"))
+            .expect("expected alps intermediate subdir in script");
+        let upward_pos = script
+            .find("while [ $i -lt 12 ]; do")
+            .expect("expected upward ancestor walk fallback in script");
+        assert!(
+            alps_pos < upward_pos,
+            "intermediate subdirectories must be probed before upward ancestors"
+        );
+        assert!(script.contains("out*/soong/development/ide/compdb/compile_commands.json"));
+
+        let parsed_subdir = parse_aosp_root_for_file(
+            root,
+            Some(file),
+            &format!(
+                "AOSP_ROOT={alps}\nHAS_COMPDB=1\nCOMPDB_REL=out_sys/soong/development/ide/compdb/compile_commands.json\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            parsed_subdir,
+            AospRoot {
+                root: alps.to_owned(),
+                label: "alps".to_owned(),
+                has_compdb: true,
+                compdb_rel: Some(
+                    "out_sys/soong/development/ide/compdb/compile_commands.json".to_owned()
+                ),
+            }
+        );
+
+        let parsed_subdir_fallback = parse_aosp_root_for_file(
+            root,
+            Some(file),
+            &format!("AOSP_ROOT={alps}\nHAS_COMPDB=0\n"),
+        )
+        .unwrap();
+        assert_eq!(parsed_subdir_fallback.root, alps);
+        assert_eq!(parsed_subdir_fallback.label, "alps");
+        assert!(!parsed_subdir_fallback.has_compdb);
+
+        // Ancestor root remains accepted when bound inside a subdirectory such as alps/vendor.
+        let parsed_ancestor = parse_aosp_root_for_file(
+            &format!("{alps}/vendor"),
+            Some(file),
+            &format!("AOSP_ROOT={alps}\nHAS_COMPDB=0\n"),
+        )
+        .unwrap();
+        assert_eq!(parsed_ancestor.root, alps);
+
+        // Sibling subdirectories not on the path to file_path must be rejected.
+        assert!(
+            parse_aosp_root_for_file(
+                root,
+                Some(file),
+                &format!("AOSP_ROOT={root}/other_alps\nHAS_COMPDB=1\n"),
+            )
+            .is_none()
+        );
+        // Prefix collision on subdir name must be rejected.
+        assert!(
+            parse_aosp_root_for_file(
+                root,
+                Some(&format!("{root}/alps2/vendor/service.cpp")),
+                &format!("AOSP_ROOT={alps}\nHAS_COMPDB=1\n"),
+            )
+            .is_none()
+        );
+        // Pointing at the file itself or current_root must be rejected.
+        assert!(
+            parse_aosp_root_for_file(
+                root,
+                Some(file),
+                &format!("AOSP_ROOT={file}\nHAS_COMPDB=1\n"),
+            )
+            .is_none()
+        );
+        assert!(
+            parse_aosp_root_for_file(
+                root,
+                Some(file),
+                &format!("AOSP_ROOT={root}\nHAS_COMPDB=1\n"),
             )
             .is_none()
         );

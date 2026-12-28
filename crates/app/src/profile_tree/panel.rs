@@ -20,7 +20,7 @@ impl Render for FavoriteDrag {
             .px_3()
             .h(px(30.))
             .max_w(px(210.))
-            .rounded(px(5.))
+            .rounded(px(crate::view::R_SM))
             .bg(rgb(p.active))
             .border_1()
             .border_color(rgba(p.edge))
@@ -108,7 +108,7 @@ impl Workspace {
                                         .px_2()
                                         .gap_2()
                                         .h(px(26.))
-                                        .rounded(px(4.))
+                                        .rounded(px(forge_ui::R_XS))
                                         .cursor_pointer()
                                         .hover(move |d| d.bg(rgb(p.hover)))
                                         .child(icon(
@@ -196,7 +196,7 @@ impl Workspace {
                     .flex_1()
                     .items_center()
                     .gap_1()
-                    .h(px(32.))
+                    .h(px(forge_ui::metrics::HIT_CONTROL))
                     .text_size(px(12.))
                     .text_color(rgb(p.secondary))
                     .when(!filtering, |d| {
@@ -247,9 +247,9 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(32.))
+                    .size(px(forge_ui::metrics::HIT_CONTROL))
                     .flex_none()
-                    .rounded(px(5.))
+                    .rounded(px(crate::view::R_SM))
                     .cursor_pointer()
                     .hover(move |d| d.bg(rgb(p.hover)))
                     .child(icon(glyph, crate::icons::IconSize::Control, p.secondary))
@@ -289,7 +289,7 @@ impl Workspace {
                     .h(px(h))
                     .mx(px(10.))
                     .px_2()
-                    .rounded(px(5.))
+                    .rounded(px(crate::view::R_SM))
                     .cursor_pointer()
                     .bg(rgba(p.soft))
                     .child(icon("search", crate::icons::IconSize::Small, p.accent))
@@ -318,7 +318,6 @@ impl Workspace {
         }
         for i in start..end {
             let row = div()
-                .id(("favorite-row", i))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -326,7 +325,7 @@ impl Workspace {
                 .mx(px(9.))
                 .pr_1()
                 .gap_1()
-                .rounded(px(5.))
+                .rounded(px(crate::view::R_SM))
                 .hover(move |d| d.bg(rgb(p.hover)));
             side = side.child(match &tree.rows[i] {
                 Row::Group {
@@ -345,7 +344,8 @@ impl Workspace {
                     let destination = target.clone();
                     let key = path.clone();
                     let opening = *closed;
-                    row.pl(px(10. + 12. * depth))
+                    row.id(("favorite-group", i))
+                        .pl(px(10. + 12. * depth))
                         .drag_over::<FavoriteDrag>(move |d, drag, _, _| {
                             if drag.profile.group == over {
                                 d
@@ -373,7 +373,7 @@ impl Workspace {
                                 .child(clipped(name.to_owned()))
                                 .child(
                                     div()
-                                        .text_size(px(11.))
+                                        .text_size(px(forge_ui::TEXT_CAPTION))
                                         .text_color(rgb(p.secondary))
                                         .child(count.to_string()),
                                 )
@@ -386,12 +386,12 @@ impl Workspace {
                         .child(
                             div()
                                 .id(("saved-new", i))
-                                .size(px(32.))
+                                .size(px(forge_ui::metrics::HIT_CONTROL))
                                 .flex_none()
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .rounded(px(4.))
+                                .rounded(px(forge_ui::R_XS))
                                 .cursor_pointer()
                                 .hover(move |d| d.bg(rgb(p.active)))
                                 .child(icon("plus", crate::icons::IconSize::Control, p.secondary))
@@ -409,22 +409,20 @@ impl Workspace {
                 Row::Item(index) => {
                     let item = tree.items[*index].clone();
                     let edit = item.clone();
+                    let remove_name = item.name.clone();
                     let depth = item
                         .group
                         .as_deref()
                         .map_or(0, |path| path.matches('/').count());
-                    row.pl(px(8. + 12. * depth as f32))
-                        .pr_2()
-                        .gap_2()
+                    row.id(("favorite-item", i))
+                        .pl(px(8. + 12. * depth as f32))
+                        .pr_1()
+                        .gap_1()
                         .group("favorite-item")
-                        .cursor_pointer()
-                        .when(!edit.sftp && !tree.moving, |d| {
-                            d.on_mouse_down(MouseButton::Right, cx.listener(move |s, _, w, cx| {
-                                cx.stop_propagation();
-                                w.focus(&s.focus);
-                                s.edit_ssh_favorite(edit.clone(),cx);
-                            }))
-                        })
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                        )
                         .when(!tree.moving, |row| {
                             row.on_drag(
                                 FavoriteDrag { profile: item.clone(), colors: p },
@@ -433,10 +431,9 @@ impl Workspace {
                         })
                         .child(
                             div()
-                                .id("favorite-grip")
+                                .id(("favorite-grip", i))
                                 .flex_none()
-                                .flex_none()
-                                .w(px(32.))
+                                .w(px(24.))
                                 .h_full()
                                 .flex()
                                 .items_center()
@@ -447,30 +444,122 @@ impl Workspace {
                                 .on_click(|_, _, cx| cx.stop_propagation())
                                 .child(icon("grip", crate::icons::IconSize::Control, p.muted)),
                         )
-                        .child(icon(
-                            if item.sftp { "transfer" } else { "server" },
-                            crate::icons::IconSize::Control,
-                            p.secondary,
-                        ))
-                        .child(clipped(item.name.clone()))
                         .child(
                             div()
-                                .text_size(px(10.))
-                                .text_color(rgb(p.secondary))
-                                .child(if item.sftp { "SFTP" } else { "SSH" }),
+                                .id(("favorite-row", i))
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .cursor_pointer()
+                                .child(icon(
+                                    if item.sftp { "transfer" } else { "server" },
+                                    crate::icons::IconSize::Control,
+                                    p.secondary,
+                                ))
+                                .child(clipped(item.name.clone()))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(forge_ui::TEXT_CAPTION))
+                                        .text_color(rgb(p.secondary))
+                                        .child(if item.sftp { "SFTP" } else { "SSH" }),
+                                )
+                                .map(|button| {
+                                    self.panel_button(
+                                        button,
+                                        false,
+                                        cx,
+                                        move |s, e: &ClickEvent, w, cx| {
+                                            if s.prompt.is_some()
+                                                || s.picker.is_some()
+                                                || !s.hub.accept_connection_click(
+                                                    e,
+                                                    std::time::Instant::now(),
+                                                )
+                                            {
+                                                return;
+                                            }
+                                            w.focus(&s.focus);
+                                            s.dismiss();
+                                            s.connect_profile(&item, cx);
+                                            cx.notify();
+                                        },
+                                    )
+                                }),
                         )
-                        .map(|button| self.panel_button(button,false,cx,move |s, e: &ClickEvent, w, cx| {
-                            if s.prompt.is_some()
-                                || s.picker.is_some()
-                                || !s.hub.accept_connection_click(e, std::time::Instant::now())
-                            {
-                                return;
-                            }
-                            w.focus(&s.focus);
-                            s.dismiss();
-                            s.connect_profile(&item, cx);
-                            cx.notify();
-                        }))
+                        .when(!edit.sftp && !tree.moving, |d| {
+                            d.child(
+                                div()
+                                    .id(("favorite-edit", i))
+                                    .size(px(forge_ui::metrics::HIT_COMPACT))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(forge_ui::R_XS))
+                                    .cursor_pointer()
+                                    .opacity(0.)
+                                    .group_hover("favorite-item", |s| s.opacity(1.))
+                                    .hover(move |d| d.bg(rgb(p.active)))
+                                    .child(icon("pencil", crate::icons::IconSize::Small, p.secondary))
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| crate::view::FindHint {
+                                            text: "编辑收藏".into(),
+                                            palette: p,
+                                        })
+                                        .into()
+                                    })
+                                    .map(|button| {
+                                        self.panel_button(button, false, cx, move |s, _, w, cx| {
+                                            w.focus(&s.focus);
+                                            s.edit_ssh_favorite(edit.clone(), cx);
+                                            cx.stop_propagation();
+                                        })
+                                    }),
+                            )
+                        })
+                        .when(!tree.moving, |d| {
+                            d.child(
+                                div()
+                                    .id(("favorite-delete", i))
+                                    .size(px(forge_ui::metrics::HIT_COMPACT))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(forge_ui::R_XS))
+                                    .cursor_pointer()
+                                    .opacity(0.)
+                                    .group_hover("favorite-item", |s| s.opacity(1.))
+                                    .hover(move |d| d.bg(rgb(p.active)))
+                                    .child(icon("trash", crate::icons::IconSize::Small, p.error))
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| crate::view::FindHint {
+                                            text: "移除收藏".into(),
+                                            palette: p,
+                                        })
+                                        .into()
+                                    })
+                                    .map(|button| {
+                                        self.panel_button(button, false, cx, move |s, _, w, cx| {
+                                            if s.prompt.is_some() || s.picker.is_some() {
+                                                return;
+                                            }
+                                            w.focus(&s.focus);
+                                            s.dismiss();
+                                            s.prompt = Some(Prompt {
+                                                mode: Mode::DeleteProfile,
+                                                value: remove_name.clone(),
+                                            });
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        })
+                                    }),
+                            )
+                        })
                 }
             });
         }

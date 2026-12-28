@@ -241,7 +241,7 @@ pub(super) struct Audio {
     #[cfg(windows)]
     pub music_title: Option<String>,
     #[cfg(windows)]
-    music_playlist: music::Playlist,
+    music_playlist: Arc<Mutex<music::Playlist>>,
     #[cfg(windows)]
     pub music_playing: Option<u64>,
     #[cfg(windows)]
@@ -346,6 +346,10 @@ impl Audio {
             worker.send(c);
         }
     }
+    pub(crate) fn current_prefs(&self) -> Preferences {
+        self.current
+    }
+
     pub fn update(&mut self, p: Preferences, focus: Option<Focus>, cx: &mut Context<Workspace>) {
         #[cfg(windows)]
         let source_changed = self.current.focus_scene != p.focus_scene;
@@ -458,10 +462,14 @@ impl Audio {
         let id = self.music_serial;
         self.music_playing = Some(id);
         self.music_title = None;
-        let candidates = self.music_playlist.candidates();
-        let load = cx
-            .background_executor()
-            .spawn(async move { music::open_minecraft(candidates) });
+        let playlist = self.music_playlist.clone();
+        let load = cx.background_executor().spawn(async move {
+            let candidates = {
+                let mut guard = playlist.lock().unwrap_or_else(|e| e.into_inner());
+                guard.candidates()
+            };
+            music::open_minecraft(candidates)
+        });
         cx.spawn(async move |this, cx| {
             let loaded = load.await;
             let _ = this.update(cx, |workspace, cx| {
@@ -478,7 +486,11 @@ impl Audio {
                                 .unwrap_or(&track.title)
                                 .to_owned(),
                         );
-                        audio.music_playlist.started(index);
+                        audio
+                            .music_playlist
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .started(index);
                         audio.send(Commands {
                             music: Some(music::Command::Play { id, track }),
                             ..Default::default()
@@ -583,7 +595,10 @@ fn run(
                 device = Some(output::Device::open()?);
             }
             mixer.render(&mut pcm);
-            device.as_mut().unwrap().write(&pcm)
+            match device.as_mut() {
+                Some(dev) => dev.write(&pcm),
+                None => Err("音频设备未就绪".into()),
+            }
         })();
         if let Err(reason) = result {
             device = None;

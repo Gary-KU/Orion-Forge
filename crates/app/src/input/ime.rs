@@ -60,7 +60,11 @@ impl EntityInputHandler for Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.welcome.is_some() || self.weather.preview_sky().is_some() {
+        if text.is_empty() || !self.accepts_text_input() {
+            if !self.interaction.marked.is_empty() {
+                self.interaction.marked.clear();
+                cx.notify();
+            }
             return;
         }
         self.interaction.marked = text.into();
@@ -73,6 +77,9 @@ impl EntityInputHandler for Workspace {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if self.focus_route() == Route::TerminalSearch {
+            return None;
+        }
         let mut bounds = self.interaction.ime;
         if self.prompt.is_none() && !self.drawer_focused() && !self.interaction.marked.is_empty() {
             let cell = self.face(self.active).cell();

@@ -84,6 +84,14 @@ fn visible(total: usize, index: usize, limit: usize) -> Range<usize> {
     first..first + count
 }
 
+fn ordinal_digits(total: usize) -> usize {
+    if total == 0 {
+        2
+    } else {
+        (total.ilog10() as usize + 1).max(2)
+    }
+}
+
 fn shifted(index: usize, delta: isize, count: usize) -> usize {
     if count == 0 {
         return 0;
@@ -203,10 +211,13 @@ impl Workspace {
                     .child("没有匹配的标签"),
             );
         }
+        let digits = ordinal_digits(self.tabs.len());
+        let ordinal_w = (digits as f32 * 7.5).ceil();
         for n in visible(count, index, capacity) {
             let i = matches[n];
             let tab = &self.tabs[i];
             let (glyph, info) = detail(tab);
+            let show_info = !compact && !info.is_empty() && info != tab.name.as_str();
             let selected = n == index;
             let current = i == self.active;
             let ink = if selected {
@@ -231,6 +242,9 @@ impl Workspace {
                 .child(
                     div()
                         .flex_none()
+                        .w(px(ordinal_w))
+                        .flex()
+                        .justify_end()
                         .font_family(fonts::mono())
                         .text_size(px(12.))
                         .text_color(rgb(ink))
@@ -250,13 +264,14 @@ impl Workspace {
                         .child(
                             div()
                                 .min_w_0()
-                                .max_w(px(if compact { width } else { width * 0.42 }))
+                                .when(show_info, |d| d.max_w(px(width * 0.42)))
+                                .when(!show_info, |d| d.flex_1())
                                 .whitespace_nowrap()
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .child(tab.name.clone()),
                         )
-                        .when(!compact && info != tab.name.as_str(), |d| {
+                        .when(show_info, |d| {
                             d.child(
                                 div()
                                     .flex_1()
@@ -337,7 +352,17 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{number, rank, shifted, visible};
+    use super::{number, ordinal_digits, rank, shifted, visible};
+
+    #[test]
+    fn ordinal_digits_scale_for_hundreds_of_tabs() {
+        assert_eq!(ordinal_digits(0), 2);
+        assert_eq!(ordinal_digits(1), 2);
+        assert_eq!(ordinal_digits(99), 2);
+        assert_eq!(ordinal_digits(100), 3);
+        assert_eq!(ordinal_digits(999), 3);
+        assert_eq!(ordinal_digits(1000), 4);
+    }
 
     #[test]
     fn direct_tab_numbers_and_text_priority() {

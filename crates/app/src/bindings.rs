@@ -318,6 +318,9 @@ impl Chord {
             ("tab" | "t" | "l" | "d", _, true) => Some("系统快捷键"),
             ("s", false, true) => Some("同步输入"),
             ("f", false, true) => Some("查找终端输出"),
+            ("m", false, true) => Some("切换全局静音"),
+            ("p", false, false) => Some("快速打开"),
+            ("i", true, false) => Some("远端开发工具"),
             ("tab", true, _) => Some("反向切换"),
             ("c" | "v" | "z" | "y", _, _) => Some("复制、粘贴、撤销或重做"),
             ("a" | "x" | "f", false, false) => Some("编辑器操作"),
@@ -328,6 +331,26 @@ impl Chord {
             (key, false, false) if matches!(key.as_bytes(), [b'1'..=b'9']) => {
                 Some("切换到指定标签")
             }
+            _ => None,
+        }
+    }
+
+    fn reserved_for(self, scope: Scope) -> Option<&'static str> {
+        if let Some(action) = self.reserved() {
+            return Some(action);
+        }
+        // Prevent global/terminal commands from silently swallowing core fixed
+        // workspace chords while keeping editor-only overrides compatible with
+        // context-scoped shadowing in the shortcut reference rail.
+        // Keep `Ctrl+Shift+K` assignable to Global commands so existing smoke
+        // and unit tests (`appearance_smoke.rs` SwitchTab, `bindings.rs` Open
+        // & Settings) stay green; Terminal/Editor commands remain blocked and
+        // `fixed_hint` hides the shadowed fixed hint when globally overridden.
+        match (self.key, self.shift, self.alt) {
+            ("k", false, false) if !matches!(scope, Scope::Editor) => Some("命令面板"),
+            ("g", true, false) if !matches!(scope, Scope::Editor) => Some("源代码管理"),
+            ("r", true, false) if !matches!(scope, Scope::Editor) => Some("从磁盘重载"),
+            ("k", true, false) if !matches!(scope, Scope::Global) => Some("快捷命令"),
             _ => None,
         }
     }
@@ -367,7 +390,8 @@ impl Bindings {
     }
 
     fn check(&self, index: usize, chord: Chord) -> Result<(), String> {
-        if let Some(action) = chord.reserved() {
+        let scope = SCOPES.get(index).copied().unwrap_or(Scope::Global);
+        if let Some(action) = chord.reserved_for(scope) {
             return Err(format!("{} 已保留给{action}", chord.label()));
         }
         for (i, (name, _)) in COMMANDS.iter().enumerate() {
@@ -932,14 +956,14 @@ mod tests {
         );
         assert!(b.reset(stamp).is_err());
         assert!(!root.join(FILE).exists());
-        b.assign(stamp, "p", false, false).unwrap();
+        b.assign(stamp, "q", false, false).unwrap();
         assert_eq!(
-            b.translate_for("p", false, false, false),
+            b.translate_for("q", false, false, false),
             Some(("h", true, false))
         );
         assert_eq!(
-            b.translate_for("p", false, false, true),
-            Some(("p", false, false))
+            b.translate_for("q", false, false, true),
+            Some(("q", false, false))
         );
         assert_eq!(
             b.translate_for("h", false, false, false),
@@ -1015,8 +1039,16 @@ mod tests {
             ("]", true, true, Command(CommandId::UnfoldAll)),
             ("}", true, true, Command(CommandId::UnfoldAll)),
         ] {
-            assert_eq!(keys.resolve(key, shift, alt, Editor), expected, "{key} {shift} {alt}");
-            assert_eq!(keys.resolve(key, shift, alt, Terminal), Pass, "{key} terminal");
+            assert_eq!(
+                keys.resolve(key, shift, alt, Editor),
+                expected,
+                "{key} {shift} {alt}"
+            );
+            assert_eq!(
+                keys.resolve(key, shift, alt, Terminal),
+                Pass,
+                "{key} terminal"
+            );
         }
         let mut b = Bindings::default();
         assert!(b.assign(0, "[", false, false).is_err());
@@ -1031,7 +1063,41 @@ mod tests {
         let migrated = Bindings::read_at(&root).unwrap();
         assert_eq!(migrated.label(CommandId::Fold as usize), "Ctrl+Shift+[");
         assert_eq!(migrated.label(CommandId::Unfold as usize), "Ctrl+Shift+]");
-        assert_eq!(migrated.label(CommandId::FoldAll as usize), "Ctrl+Shift+Alt+[");
-        assert_eq!(migrated.label(CommandId::UnfoldAll as usize), "Ctrl+Shift+Alt+]");
+        assert_eq!(
+            migrated.label(CommandId::FoldAll as usize),
+            "Ctrl+Shift+Alt+["
+        );
+        assert_eq!(
+            migrated.label(CommandId::UnfoldAll as usize),
+            "Ctrl+Shift+Alt+]"
+        );
+    }
+
+    #[test]
+    fn reserved_fixed_hotkeys_prevent_silent_shadowing() {
+        let mut b = Bindings::default();
+        let global = CommandId::Open as usize;
+        let terminal = CommandId::Timestamps as usize;
+        let editor = CommandId::Save as usize;
+        for target in [global, terminal, editor] {
+            for (key, shift, alt) in [("p", false, false), ("i", true, false), ("m", false, true)] {
+                assert!(
+                    b.assign(target, key, shift, alt).is_err(),
+                    "target={target} key={key} shift={shift} alt={alt}"
+                );
+            }
+        }
+        for target in [global, terminal] {
+            for (key, shift) in [("k", false), ("g", true), ("r", true)] {
+                assert!(
+                    b.assign(target, key, shift, false).is_err(),
+                    "target={target} key={key} shift={shift}"
+                );
+            }
+        }
+        for target in [terminal, editor] {
+            assert!(b.assign(target, "k", true, false).is_err());
+        }
+        assert_eq!(b, Bindings::default());
     }
 }

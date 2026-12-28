@@ -94,6 +94,7 @@ impl Workspace {
         let active = self.active == index;
         let upload = self.upload_drop(index, cx);
         let can_zoom = self.project_terminal().is_none();
+        let show_tip = self.prompt.is_none() && self.picker.is_none();
         let saved = &mut self.paint.tab_names.pane_titles[slot];
         let header = match saved {
             Some((i, h)) if *i == index => h,
@@ -112,105 +113,125 @@ impl Workspace {
         };
         bounds.origin.y -= px(TITLE_HEIGHT);
         bounds.size.height = px(TITLE_HEIGHT);
-        let zoom_glyph = if self.layout.maximized {
-            "win-restore"
+        let (zoom_glyph, zoom_tip) = if self.layout.maximized {
+            ("win-restore", "还原分屏")
         } else {
-            "win-max"
+            ("win-max", "最大化窗格")
         };
         let grouped = self.paint.tab_names.groups.group(index).is_some();
+        let narrow = bounds.size.width < px(195.);
         let caption = pane_at(bounds)
             .id(("pane-title", index))
             .on_drop(upload)
             .flex()
             .items_center()
-            .gap(px(8.))
-            .pl(px(11.))
-            .text_size(px(12.))
             .bg(rgb(if active { p.active } else { p.surface }))
-            .border_t_2()
             .border_b_1()
-            .border_color(rgba(if active {
-                (p.accent << 8) | 0xff
-            } else {
-                p.hairline
-            }))
-            .map(|d| {
-                if matches!(self.tabs[index].content, Content::Code(_))
-                    && let Some(badge) = file_icons::badge_for_name(&self.tabs[index].name)
-                {
-                    d.child(file_icons::render_badge(badge, 16.))
-                } else {
-                    d.child(icon(
-                        header.glyph,
-                        crate::icons::IconSize::Control,
-                        if active { p.accent } else { p.secondary },
-                    ))
-                }
-            })
+            .border_color(rgba(p.hairline))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(if active { p.primary } else { p.secondary }))
-                    .child(header.title.clone()),
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(if narrow { 5. } else { 8. }))
+                    .pl(px(if narrow { 8. } else { 11. }))
+                    .text_size(px(12.))
+                    .when(active, |d| d.border_t_2().border_color(rgb(p.accent)))
+                    .when(!active, |d| d.border_t_2().border_color(rgba(p.hairline)))
+                    .map(|d| {
+                        if matches!(self.tabs[index].content, Content::Code(_))
+                            && let Some(badge) =
+                                file_icons::badge_for_palette(&self.tabs[index].name, p)
+                        {
+                            d.child(file_icons::render_badge(badge, 16.))
+                        } else {
+                            d.child(icon(
+                                header.glyph,
+                                crate::icons::IconSize::Control,
+                                if active { p.accent } else { p.secondary },
+                            ))
+                        }
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(if active { p.primary } else { p.secondary }))
+                            .child(header.title.clone()),
+                    )
+                    .when(bounds.size.width >= px(270.), |d| {
+                        d.children(header.detail.clone().map(|detail| {
+                            div().flex_none().text_color(rgb(p.secondary)).child(detail)
+                        }))
+                    })
+                    .when(can_zoom && !narrow, |d| {
+                        d.child(
+                            div()
+                                .id(("pane-zoom", index))
+                                .w(px(32.))
+                                .h_full()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |d| d.bg(rgb(p.hover)))
+                                .child(icon(
+                                    zoom_glyph,
+                                    crate::icons::IconSize::Control,
+                                    p.secondary,
+                                ))
+                                .when(show_tip, |d| {
+                                    d.tooltip(move |_, cx| {
+                                        cx.new(|_| FindHint {
+                                            text: zoom_tip.into(),
+                                            palette: p,
+                                        })
+                                        .into()
+                                    })
+                                })
+                                .on_click(cx.listener(move |s, _: &ClickEvent, w, cx| {
+                                    cx.stop_propagation();
+                                    s.focus_caption(index, true, w, cx);
+                                })),
+                        )
+                    })
+                    .when(grouped, |d| {
+                        d.child(
+                            div()
+                                .id(("close-pane", index))
+                                .w(px(30.))
+                                .h_full()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(p.hover)))
+                                .child(icon("close", crate::icons::IconSize::Small, p.secondary))
+                                .when(show_tip, |d| {
+                                    d.tooltip(move |_, cx| {
+                                        cx.new(|_| FindHint {
+                                            text: "关闭窗格".into(),
+                                            palette: p,
+                                        })
+                                        .into()
+                                    })
+                                })
+                                .on_click(cx.listener(move |s, _: &ClickEvent, w, cx| {
+                                    cx.stop_propagation();
+                                    if s.prompt.is_none()
+                                        && s.picker.is_none()
+                                        && s.visible().contains(&Some(index))
+                                    {
+                                        s.focus_caption(index, false, w, cx);
+                                        s.act(Action::Close, cx);
+                                    }
+                                })),
+                        )
+                    }),
             )
-            .when(bounds.size.width >= px(270.), |d| {
-                d.children(
-                    header
-                        .detail
-                        .clone()
-                        .map(|detail| div().flex_none().text_color(rgb(p.secondary)).child(detail)),
-                )
-            })
-            .when(can_zoom, |d| {
-                d.child(
-                    div()
-                        .id("pane-zoom")
-                        .w(px(32.))
-                        .h_full()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(move |d| d.bg(rgb(p.hover)))
-                        .child(icon(
-                            zoom_glyph,
-                            crate::icons::IconSize::Control,
-                            p.secondary,
-                        ))
-                        .on_click(cx.listener(move |s, _: &ClickEvent, w, cx| {
-                            cx.stop_propagation();
-                            s.focus_caption(index, true, w, cx);
-                        })),
-                )
-            })
-            .when(grouped && bounds.size.width >= px(195.), |d| {
-                d.child(
-                    div()
-                        .id("close-pane")
-                        .w(px(30.))
-                        .h_full()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgb(p.hover)))
-                        .child(icon("close", crate::icons::IconSize::Small, p.secondary))
-                        .on_click(cx.listener(move |s, _: &ClickEvent, w, cx| {
-                            cx.stop_propagation();
-                            if s.prompt.is_none()
-                                && s.picker.is_none()
-                                && s.visible().contains(&Some(index))
-                            {
-                                s.focus_caption(index, false, w, cx);
-                                s.act(Action::Close, cx);
-                            }
-                        })),
-                )
-            })
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                 cx.stop_propagation();
                 s.focus_caption(index, e.click_count() == 2, w, cx);

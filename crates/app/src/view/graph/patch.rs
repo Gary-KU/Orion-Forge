@@ -43,11 +43,13 @@ impl Workspace {
                 range
                     .filter_map(|i| {
                         let line = patch.lines.get(i)?;
-                        let (fg, alpha) = match line.as_bytes().first() {
-                            Some(b'+') => (p.ok, 0x16),
-                            Some(b'-') => (p.error, 0x16),
-                            Some(b'@') => (p.info, 0x20),
-                            _ => (p.primary, 0),
+                        let (tint, alpha, body_fg, marker) = match line.as_bytes().first() {
+                            Some(b'+') => (p.ok, 0x16, p.primary, Some(("+", p.ok, &line[1..]))),
+                            Some(b'-') => {
+                                (p.error, 0x16, p.primary, Some(("-", p.error, &line[1..])))
+                            }
+                            Some(b'@') => (p.info, 0x20, p.info, None),
+                            _ => (p.primary, 0, p.primary, None),
                         };
                         Some(
                             div()
@@ -59,16 +61,25 @@ impl Workspace {
                                 .gap_2()
                                 .px_2()
                                 .font_family(s.prefs.ty.editor.render_family())
-                                .bg(rgba((fg << 8) | alpha))
-                                .text_color(rgb(fg))
+                                .bg(rgba((tint << 8) | alpha))
+                                .text_color(rgb(body_fg))
                                 .whitespace_nowrap()
                                 .child(
-                                    label(format!("{:>5}", i + 1), p.secondary)
+                                    div()
                                         .relative()
                                         .left(-x)
                                         .w(px(54.))
+                                        .h_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .pr_2()
+                                        .border_r_1()
+                                        .border_color(rgba(p.hairline))
                                         .flex_none()
-                                        .text_size(px(11.)),
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.secondary))
+                                        .child(format!("{:>5}", i + 1)),
                                 )
                                 .child(
                                     div()
@@ -78,13 +89,20 @@ impl Workspace {
                                         .flex_1()
                                         .min_w_0()
                                         .overflow_hidden()
-                                        .child(
-                                            div()
+                                        .child(match marker {
+                                            Some((sign, sign_fg, rest)) => div()
+                                                .flex()
+                                                .flex_none()
+                                                .relative()
+                                                .left(x)
+                                                .child(div().text_color(rgb(sign_fg)).child(sign))
+                                                .child(rest.replace('\t', "    ")),
+                                            None => div()
                                                 .flex_none()
                                                 .relative()
                                                 .left(x)
                                                 .child(line.replace('\t', "    ")),
-                                        ),
+                                        }),
                                 ),
                         )
                     })

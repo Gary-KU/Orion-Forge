@@ -37,7 +37,7 @@ fn label(bytes: &[u8]) -> String {
         if !text.is_empty() {
             text.push(' ');
         }
-        write!(text, "{b:02X}").unwrap();
+        let _ = write!(text, "{b:02X}");
     }
     text
 }
@@ -97,11 +97,38 @@ impl Workspace {
         }
         let p = self.theme.palette();
         let entries = sh.hex.0.iter().enumerate().map(|(index, bytes)| {
+            let text = label(bytes);
+            let fill_owner = owner.clone();
+            let fill_bytes = bytes.clone();
+            let fill_text = text.clone();
             let owner = owner.clone();
             let bytes = bytes.clone();
             div().flex().items_center().gap_2()
-                .child(div().id(("hex-scroll", index)).flex_1().min_w_0().overflow_x_scroll()
-                    .whitespace_nowrap().font_family(fonts::mono()).text_color(rgb(p.primary)).child(label(&bytes)))
+                .child(div().id(("hex-scroll", index)).flex_1().min_w_0().h(px(32.)).px_2()
+                    .flex().items_center().rounded(px(R_SM)).cursor_pointer()
+                    .overflow_x_scroll().whitespace_nowrap().font_family(fonts::mono())
+                    .text_color(rgb(p.primary)).hover(move |d| d.bg(rgb(p.hover)))
+                    .child(text)
+                    .on_click(cx.listener(move |s, click: &ClickEvent, w, cx| {
+                        cx.stop_propagation();
+                        if click.click_count() != 1
+                            || !s.serial_session().is_some_and(|sh| sh.hex.0.iter().any(|x| Rc::ptr_eq(x, &fill_bytes))) {
+                            return;
+                        }
+                        w.focus(&s.focus);
+                        if let Some(Prompt {
+                            mode: Mode::Hex { owner: id, generation: current, error },
+                            value,
+                        }) = &mut s.prompt
+                            && id.ptr_eq(&fill_owner)
+                            && *current == generation
+                        {
+                            *value = fill_text.clone();
+                            *error = None;
+                            s.interaction.marked.clear();
+                        }
+                        cx.notify();
+                    })))
                 .child(div().id(("hex-repeat", index)).h(px(32.)).px_3().flex_none()
                     .rounded(px(R_SM)).flex().items_center().cursor_pointer()
                     .bg(rgb(p.surface)).text_color(rgb(p.accent)).hover(move |d| d.bg(rgb(p.hover)))
@@ -135,14 +162,14 @@ impl Workspace {
                 .gap_1()
                 .text_size(px(12.))
                 .text_color(rgb(p.secondary))
-                .child("本次串口会话 · 最近发送")
+                .child("本次串口会话 · 最近发送（点击回填编辑）")
                 .child(
                     div()
                         .id("hex-recent")
                         .max_h(px(if prompt.field_error().is_some() {
-                            32.
-                        } else {
                             64.
+                        } else {
+                            112.
                         }))
                         .overflow_y_scroll()
                         .children(entries),

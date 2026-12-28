@@ -168,10 +168,12 @@ const BOTTOM: f32 = 28.;
 /// Always-visible activity rail. The drawer opens to its right.
 pub(crate) const ICONS: f32 = 52.;
 /// Shape scale for controls, navigation, floating panels and dialogs.
-pub(crate) const R_SM: f32 = 6.; // small chips, inputs
-pub(crate) const R_MD: f32 = 10.; // buttons, list rows, tabs
-pub(crate) const R_LG: f32 = 14.; // cards, drawers
-pub(crate) const R_XL: f32 = 20.; // dialogs and sheets
+#[allow(dead_code)]
+pub(crate) const R_XS: f32 = forge_ui::R_XS; // micro badges, keycaps
+pub(crate) const R_SM: f32 = forge_ui::R_SM; // small chips, inputs
+pub(crate) const R_MD: f32 = forge_ui::R_MD; // buttons, list rows, tabs
+pub(crate) const R_LG: f32 = forge_ui::R_LG; // cards, drawers
+pub(crate) const R_XL: f32 = forge_ui::R_XL; // dialogs and sheets
 /// The entire title row belongs to native caption buttons at the right edge.
 pub(crate) const CAPTION: f32 = TOP;
 
@@ -183,7 +185,7 @@ pub(crate) use caption::native_caption;
 /// only need visuals and hover feedback.
 pub(crate) fn caption_buttons(p: Palette, maxed: bool) -> Div {
     let key = |id: &'static str, glyph: &'static str, area: WindowControlArea, close: bool| {
-        native_caption(id, area)
+        let button = native_caption(id, area)
             .flex_none()
             .w(px(46.))
             .h(px(CAPTION))
@@ -203,12 +205,25 @@ pub(crate) fn caption_buttons(p: Palette, maxed: bool) -> Div {
                 } else {
                     d.bg(rgb(p.active))
                 }
-            })
-            .child(icons::icon(
+            });
+        if close {
+            button.group("caption-close").child(
+                icons::icon(glyph, crate::icons::IconSize::Control, p.secondary)
+                    .id("caption-close-icon")
+                    .group_hover("caption-close", |s| {
+                        s.text_color(rgb(forge_ui::CLOSE_ICON_ON_DANGER))
+                    })
+                    .group_active("caption-close", |s| {
+                        s.text_color(rgb(forge_ui::CLOSE_ICON_ON_DANGER))
+                    }),
+            )
+        } else {
+            button.child(icons::icon(
                 glyph,
                 crate::icons::IconSize::Control,
                 p.secondary,
             ))
+        }
     };
     div()
         .flex()
@@ -312,6 +327,24 @@ mod layout_tests {
         assert_eq!(super::overlay_width(660. - super::BAR), 312.);
         assert_eq!(super::overlay_width(660.), 540.);
         assert_eq!(super::overlay_width(1920. - super::BAR), 540.);
+    }
+    #[test]
+    fn radii_and_close_danger_contrast_match_design_tokens() {
+        assert_eq!(super::R_XS, forge_ui::R_XS);
+        assert_eq!(super::R_SM, forge_ui::R_SM);
+        assert_eq!(super::R_MD, forge_ui::R_MD);
+        assert_eq!(super::R_LG, forge_ui::R_LG);
+        assert_eq!(super::R_XL, forge_ui::R_XL);
+        assert!(
+            forge_ui::contrast_ratio(forge_ui::CLOSE_ICON_ON_DANGER, super::Palette::CLOSE_HOVER)
+                >= 4.5
+        );
+        assert!(
+            forge_ui::contrast_ratio(
+                forge_ui::CLOSE_ICON_ON_DANGER,
+                super::Palette::CLOSE_PRESSED
+            ) >= 4.5
+        );
     }
     #[test]
     fn grid_anchors_after_combining_cjk_emoji() {

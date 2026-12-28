@@ -43,6 +43,24 @@ pub(crate) struct Hub {
     pub(crate) progress: f32,
 }
 
+impl Hub {
+    pub(crate) fn accepts_text_input(&self) -> bool {
+        if self.busy {
+            return false;
+        }
+        !matches!(
+            self.page,
+            Page::Hidden
+                | Page::Guide
+                | Page::Confirm(_)
+                | Page::Menu {
+                    kind: Menu::Surface(_) | Menu::Minimap | Menu::Host(_) | Menu::Device(_, _),
+                    ..
+                }
+        )
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) enum Page {
     #[default]

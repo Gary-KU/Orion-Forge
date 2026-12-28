@@ -151,13 +151,13 @@ pub(crate) struct Strip {
 }
 impl Strip {
     pub fn new(room: f32, count: usize) -> Self {
-        let compact = room < 695. || count >= 5;
         // Fixed control area prevents the strip from jumping with label widths:
         // three icon tools plus the native window buttons share the tab row.
         let controls = 246. + if count > 1 { 40. } else { 0. };
         let width = (room - 60. - controls).max(110.);
         let slots = (width / 96.).floor() as usize;
         let tab = (width / count.clamp(1, slots) as f32).min(178.);
+        let compact = room < 695. || tab < 132.;
         Self {
             width,
             tab,
@@ -869,5 +869,12 @@ mod tests {
         assert_eq!(m.pane(), 0.);
         assert_eq!(m.offset(), g.tab.round());
         assert!(m.previous.is_none());
+    }
+
+    #[test]
+    fn compact_strip_depends_on_tab_width_not_raw_tab_count() {
+        assert!(!Strip::new(1280., 5).compact);
+        assert!(Strip::new(1280., 8).compact);
+        assert!(Strip::new(660., 1).compact);
     }
 }

@@ -22,6 +22,7 @@ const WORKSPACE: Group = &[
     ("关闭标签", CommandId::Close.default_label()),
     ("左侧栏", CommandId::Sidebar.default_label()),
     ("专注模式", "Alt+Z"),
+    ("切换全局静音", "Ctrl+Alt+M"),
     ("切换主题", CommandId::Theme.default_label()),
     ("放大字号", CommandId::ZoomIn.default_label()),
     ("缩小字号", CommandId::ZoomOut.default_label()),
@@ -377,8 +378,10 @@ impl Workspace {
                     .id("hide-right")
                     .cursor_pointer()
                     .rounded(px(view::R_SM))
-                    .px_1()
-                    .py_1()
+                    .h(px(28.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
                     .text_size(px(13.))
                     .text_color(rgb(p.secondary))
                     .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
@@ -588,6 +591,7 @@ mod tests {
         }
         assert!(!PATCH.iter().any(|(_, k)| *k == "↑ / ↓"));
         assert!(WORKSPACE.contains(&("Git Graph", "Ctrl+Shift+G")));
+        assert!(WORKSPACE.contains(&("切换全局静音", "Ctrl+Alt+M")));
         assert!(!Focus::Graph.editor());
     }
 }

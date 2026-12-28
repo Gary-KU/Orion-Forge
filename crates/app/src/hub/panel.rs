@@ -72,10 +72,29 @@ impl Workspace {
         op: Op,
         accent: bool,
         cx: &Context<Self>,
-    ) -> impl IntoElement + use<S> {
+    ) -> Stateful<Div> {
+        self.hub_action_button(id, label, op, accent, false, None, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn hub_action_button<S: Into<SharedString>>(
+        &self,
+        id: usize,
+        label: S,
+        op: Op,
+        accent: bool,
+        danger: bool,
+        tab_index: Option<isize>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let p = self.theme.palette();
-        div()
-            .id(("host-action", id))
+        let on_danger = if p.is_light() {
+            forge_ui::CLOSE_ICON_ON_DANGER
+        } else {
+            p.canvas
+        };
+        let click_op = op.clone();
+        let button = div()
             .h(px(
                 if matches!(self.hub.page, Page::Query { .. } | Page::Goto) {
                     26.
@@ -97,21 +116,84 @@ impl Workspace {
             .rounded(px(crate::view::R_SM))
             .text_size(px(13.))
             .cursor_pointer()
-            .when(accent, |d| {
+            .when(danger, |d| {
+                forge_ui::danger_button_style(d, p.error, on_danger)
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+            .when(!danger && accent, |d| {
                 d.bg(rgb(p.accent))
                     .text_color(rgb(p.canvas))
                     .font_weight(FontWeight::MEDIUM)
-                    .hover(|d| d.opacity(0.87))
             })
-            .when(!accent, |d| {
-                d.text_color(rgb(p.secondary))
-                    .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+            .when(!danger && !accent, |d| d.text_color(rgb(p.secondary)))
+            .id(("host-action", id))
+            .when(danger || accent, |d| d.hover(|d| d.opacity(0.87)))
+            .when(!danger && !accent, |d| {
+                d.hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
             })
             .child(label.into())
             .on_click(cx.listener(move |s, _, w, cx| {
                 w.focus(&s.focus);
-                s.hub_action(op.clone(), cx);
-            }))
+                s.hub_action(click_op.clone(), cx);
+            }));
+        if let Some(index) = tab_index {
+            let key_op = op;
+            button
+                .tab_index(index)
+                .focus(move |s| {
+                    s.border_2()
+                        .border_color(rgb(if danger { p.primary } else { p.accent }))
+                })
+                .on_key_down(cx.listener(move |s, e: &KeyDownEvent, w, cx| {
+                    let k = e.keystroke.key.as_str();
+                    let m = e.keystroke.modifiers;
+                    match k {
+                        "tab" if !m.control && !m.alt && !m.platform => {
+                            if m.shift {
+                                w.focus_prev();
+                            } else {
+                                w.focus_next();
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                        "left" | "right" if !m.modified() => {
+                            if k == "left" {
+                                w.focus_prev();
+                            } else {
+                                w.focus_next();
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                        "space" if !e.is_held && !m.modified() => {
+                            w.focus(&s.focus);
+                            s.hub_action(key_op.clone(), cx);
+                            cx.stop_propagation();
+                        }
+                        "enter" if !e.is_held && !m.modified() => {
+                            if !danger {
+                                w.focus(&s.focus);
+                                s.hub_action(key_op.clone(), cx);
+                            }
+                            cx.stop_propagation();
+                        }
+                        "enter" if !e.is_held && m.control && !m.shift && !m.alt && !m.platform => {
+                            w.focus(&s.focus);
+                            s.hub_action(Op::Submit, cx);
+                            cx.stop_propagation();
+                        }
+                        "escape" => {
+                            w.focus(&s.focus);
+                            s.hub_action(Op::Cancel, cx);
+                            cx.stop_propagation();
+                        }
+                        _ => {}
+                    }
+                }))
+        } else {
+            button
+        }
     }
 
     pub(super) fn directory_rows(&self, hidden: bool) -> impl Iterator<Item = (usize, &HostEntry)> {
@@ -359,46 +441,56 @@ impl Workspace {
                 if h.imported {
                     (
                         "从主机列表移除？",
-                        "保留 SSH 配置，可从已移除恢复",
-                        "移除",
+                        "将从 ForgeTerm 列表移除，保留原 SSH 配置，可随时从「已移除」恢复",
+                        "移除  Ctrl+Enter",
                         485.,
-                        255.,
+                        278.,
                     )
                 } else {
                     (
-                        "删除本地主机？",
-                        "仅删记录，已打开的终端继续运行",
-                        "删除",
+                        "删除本地 SSH 主机？",
+                        "此操作不可撤销：将永久删除该本地主机记录（已打开的终端不受影响）",
+                        "确认删除  Ctrl+Enter",
                         485.,
-                        255.,
+                        278.,
                     )
                 }
             }
             Page::Goto | Page::Query { .. } => unreachable!(),
             Page::Menu { .. } | Page::Guide | Page::Commands | Page::History(_) => unreachable!(),
         };
+        let compact = height < 350.;
+        let confirm = matches!(self.hub.page, Page::Confirm(_));
         let mut card = div()
-            .w(px((width - 36.).min(w)))
-            .h(px((height - 24.).min(h)))
+            .w(px((width - 36.).min(w).max(200.)))
+            .h(px((height - 24.).min(h).max(160.)))
+            .overflow_hidden()
             .flex()
             .flex_col()
-            .p(px(20.))
-            .gap(px(13.))
+            .p(px(if compact { 14. } else { 20. }))
+            .gap(px(if compact { 10. } else { 13. }))
             .rounded(px(crate::view::R_XL))
             .bg(rgb(p.elevated))
             .border_1()
             .border_color(rgba(p.edge))
             .shadow_md()
+            .when(confirm, |d| d.tab_group())
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap_2()
-                    .child(icon("server", crate::icons::IconSize::Control, p.secondary))
+                    .child(icon(
+                        if confirm { "trash" } else { "server" },
+                        crate::icons::IconSize::Control,
+                        if confirm { p.error } else { p.secondary },
+                    ))
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
@@ -407,6 +499,7 @@ impl Workspace {
                         div()
                             .id("close-hosts")
                             .flex()
+                            .flex_none()
                             .items_center()
                             .justify_center()
                             .size(px(32.))
@@ -414,11 +507,22 @@ impl Workspace {
                             .cursor_pointer()
                             .hover(move |d| d.bg(rgb(p.hover)))
                             .child(icon("close", crate::icons::IconSize::Control, p.secondary))
-                            .on_click(cx.listener(|s, _, _, cx| s.hub_action(Op::Cancel, cx))),
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                w.focus(&s.focus);
+                                s.hub_action(Op::Cancel, cx);
+                            })),
                     ),
             );
         match &self.hub.page {
             Page::Edit { address, other, .. } => {
+                let mut fields = div()
+                    .id("host-edit-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.));
                 for (i, (label, hint)) in [
                     ("显示名称", "例如  编译机 02"),
                     ("连接地址", "例如  dev@build-box:2222"),
@@ -426,33 +530,98 @@ impl Workspace {
                 .into_iter()
                 .enumerate()
                 {
-                    let mut field = div().flex().flex_col().gap_1().child(
+                    let mut field = div().flex().flex_none().flex_col().gap_1().child(
                         div()
                             .text_color(rgb(p.secondary))
                             .text_size(px(12.))
                             .child(label),
                     );
                     field = field.child(self.paired_field(i, *address, other, hint, cx));
-                    card = card.child(field)
+                    fields = fields.child(field);
                 }
+                card = card.child(fields);
             }
             Page::Confirm(e) => {
+                let root_focus = self.focus.clone();
+                let focus_confirm = canvas(
+                    |_, _, _| (),
+                    move |_, _, window, cx| {
+                        if root_focus.is_focused(window) {
+                            let root_focus = root_focus.clone();
+                            window.defer(cx, move |window, _| {
+                                if root_focus.is_focused(window) {
+                                    window.focus_next();
+                                }
+                            });
+                        }
+                    },
+                )
+                .size_0();
                 card = card.child(
                     div()
+                        .id("host-confirm-body")
                         .flex_1()
                         .min_h_0()
-                        .child(div().truncate().text_size(px(16.)).child(e.label.clone()))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(focus_confirm)
                         .child(
                             div()
-                                .truncate()
-                                .text_color(rgb(p.secondary))
-                                .child(e.destination.clone()),
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .px_3()
+                                .py_2()
+                                .rounded(px(crate::view::R_MD))
+                                .bg(rgb(p.surface))
+                                .border_1()
+                                .border_color(rgba(p.edge))
+                                .child(icon("server", crate::icons::IconSize::Control, p.secondary))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_size(px(14.))
+                                                .child(e.label.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .font_family(fonts::mono())
+                                                .text_size(px(12.))
+                                                .text_color(rgb(p.secondary))
+                                                .child(e.destination.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .px(px(6.))
+                                        .py(px(2.))
+                                        .rounded(px(forge_ui::R_XS))
+                                        .bg(rgb(p.active))
+                                        .text_size(px(forge_ui::TEXT_CAPTION))
+                                        .text_color(rgb(p.secondary))
+                                        .child(if e.imported {
+                                            "OpenSSH"
+                                        } else {
+                                            "本地主机"
+                                        }),
+                                ),
                         )
                         .child(
                             div()
-                                .pt_2()
+                                .flex_none()
                                 .text_size(px(12.))
-                                .text_color(rgb(p.secondary))
+                                .line_height(px(18.))
+                                .text_color(rgb(if e.imported { p.secondary } else { p.error }))
                                 .child(note),
                         ),
                 );
@@ -466,6 +635,8 @@ impl Workspace {
             "正在处理…"
         } else if ok.is_empty() {
             note
+        } else if confirm {
+            "Tab 切换按钮 · Ctrl+Enter 确认"
         } else if ok == "保存" {
             "Tab 切换输入框"
         } else {
@@ -483,19 +654,30 @@ impl Workspace {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .truncate()
                     .text_size(px(12.))
                     .text_color(rgb(if error { p.error } else { p.secondary }))
                     .child(hint.to_owned()),
             )
-            .child(self.hub_button(
+            .child(self.hub_action_button(
                 6,
                 if ok.is_empty() { "完成" } else { "取消" },
                 Op::Cancel,
                 false,
+                false,
+                confirm.then_some(0),
                 cx,
             ));
         if !ok.is_empty() {
-            footer = footer.child(self.hub_button(7, ok, Op::Submit, true, cx));
+            footer = footer.child(self.hub_action_button(
+                7,
+                ok,
+                Op::Submit,
+                !confirm,
+                confirm,
+                confirm.then_some(1),
+                cx,
+            ));
         }
         let card = card.child(footer);
         root.child(card.opacity(progress))
