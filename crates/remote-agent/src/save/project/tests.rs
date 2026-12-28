@@ -129,7 +129,7 @@ fn project_launcher_checks_both_physical_roots_before_sending_a_document() {
     };
     let login = pwd(&home);
     let root = pwd(&project);
-    let launch = || shell(&bash, &home, project_command());
+    let launch = || shell(&bash, &home, &project_command());
     let capture = bin.join("request.bin");
     let base = "initial\r\n";
     let text = "新版本\n";
@@ -169,4 +169,34 @@ fn project_launcher_checks_both_physical_roots_before_sending_a_document() {
     for dir in [&home, &mounted, &project] {
         assert!(!dir.join("injected").exists());
     }
+}
+
+#[test]
+fn project_command_selects_verified_sidecar_or_legacy_agent_with_detail_env() {
+    let hash = "a".repeat(64);
+    let sidecar_cmd = project_command_for(Some(&hash));
+    assert!(
+        sidecar_cmd.contains(&format!("/.local/share/forgeterm/agents/{hash}")),
+        "{sidecar_cmd}"
+    );
+    assert!(sidecar_cmd.contains("sha256sum"), "{sidecar_cmd}");
+    assert!(
+        sidecar_cmd.contains("FORGETERM_SAVE_DETAIL=1"),
+        "{sidecar_cmd}"
+    );
+
+    let fallback_cmd = project_command_for(None);
+    assert!(
+        fallback_cmd.contains("/.local/bin/forge-remote-agent"),
+        "{fallback_cmd}"
+    );
+    assert!(
+        fallback_cmd.contains("FORGETERM_SAVE_DETAIL=1"),
+        "{fallback_cmd}"
+    );
+    assert!(
+        !fallback_cmd.contains("/.local/share/forgeterm/agents/"),
+        "{fallback_cmd}"
+    );
+    assert_eq!(project_command_for(Some("not-a-valid-sha256")), fallback_cmd);
 }

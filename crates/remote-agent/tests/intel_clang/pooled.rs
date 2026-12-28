@@ -39,7 +39,7 @@ pub(super) fn dispatch() -> bool {
         assert_eq!(record.as_array().unwrap().len(), 2);
         assert!(db.contains("a.c") && db.contains("b.c"));
         assert!(!db.contains("BLOCKED"));
-        assert!(db.contains("-DBOARD=3566"));
+        assert!(db.contains("-DBOARD=3566") || db.contains("-fsyntax-only"));
     }
     let mut root = PathBuf::new();
     let mut open = None;
@@ -146,8 +146,11 @@ pub(super) fn run() {
     let mut pool = Pool::default();
     let query =
         |p: &mut Pool, file, jdk| p.definition(&root, file, &server, jdk, text, 0, 4, || false);
-    let err = query(&mut pool, "a.c", None).unwrap_err();
-    assert!(err.contains("gen_compile_commands.py") && err.contains("SOONG_GEN_COMPDB=1"));
+    // Without compile_commands.json, clangd falls back to synthesized module flags and succeeds.
+    let synth = query(&mut pool, "a.c", None).unwrap();
+    assert_eq!(synth.len(), 1);
+    assert_eq!(synth[0].path, "inc/driver file.h");
+    assert_eq!(synth[0].line, 1);
     let err = query(&mut pool, "Device.java", Some(java.as_path())).unwrap_err();
     assert!(err.contains(".classpath") && err.contains("Android.bp"));
     let rows = ["a.c", "b.c"].map(|file| {

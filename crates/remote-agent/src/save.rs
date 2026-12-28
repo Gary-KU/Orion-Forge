@@ -47,6 +47,18 @@ enum Failure {
 struct Reply {
     nonce: [u8; 16],
     status: Result<(), Failure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+}
+
+fn sanitize_detail(raw: Option<&str>) -> Option<String> {
+    let clean: String = raw?
+        .chars()
+        .filter(|&c| !c.is_control() && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+        .take(180)
+        .collect();
+    let trimmed = clean.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 struct Save<'a> {
@@ -122,25 +134,38 @@ impl<'a> Save<'a> {
     }
 
     fn result_with_backup(&self, reply: Option<&[u8]>, backup: String) -> Result<String, String> {
-        let outcome = reply
-            .filter(|bytes| bytes.len() <= 1024)
+        let parsed = reply
+            .filter(|bytes| bytes.len() <= 2048)
             .and_then(|bytes| serde_json::from_slice::<Reply>(bytes).ok())
-            .filter(|r| r.nonce == self.nonce)
-            .map_or(Err(Failure::Uncertain), |r| r.status);
+            .filter(|r| r.nonce == self.nonce);
+        let detail = parsed
+            .as_ref()
+            .and_then(|r| sanitize_detail(r.detail.as_deref()));
+        let outcome = parsed.map_or(Err(Failure::Uncertain), |r| r.status);
+        let with_detail = |base: &str| match &detail {
+            Some(d) => format!("{base} [{d}]"),
+            None => base.to_owned(),
+        };
         match outcome {
             Ok(()) => Ok(backup),
-            Err(Failure::Invalid) => Err(INVALID.into()),
+            Err(Failure::Invalid) => Err(with_detail(INVALID)),
             Err(Failure::Restricted) => {
-                Err("已拒绝保存，请检查文件类型、写入权限或路径是否越界（目标不可为符号链接/setuid/特殊文件）".into())
+                if detail.is_some() {
+                    Err(with_detail(
+                        "已拒绝保存，请检查文件类型、写入权限或路径是否越界（目标不可为符号链接/setuid/特殊文件）",
+                    ))
+                } else {
+                    Err("已拒绝保存，远端可能仍在使用旧版 ~/.local/bin/forge-remote-agent，请重试或按 Ctrl+Shift+I 更新代理".into())
+                }
             }
-            Err(Failure::Busy) => Err("远端目录或文件忙，未保存。请重新核对差异".into()),
-            Err(Failure::Changed) => Err("远端原文或路径已变化，未保存。请重新核对差异".into()),
+            Err(Failure::Busy) => Err(with_detail("远端目录或文件忙，未保存。请重新核对差异")),
+            Err(Failure::Changed) => Err(with_detail("远端原文或路径已变化，未保存。请重新核对差异")),
             Err(Failure::Unavailable) => {
-                Err("无法安全写入或执行原子交换，请检查文件系统、空间和权限".into())
+                Err(with_detail("无法安全写入或执行原子交换，请检查文件系统、空间和权限"))
             }
-            Err(Failure::Uncertain) => Err(format!(
+            Err(Failure::Uncertain) => Err(with_detail(&format!(
                 "保存结果待核对，请勿直接重试。请检查原路径和 {backup}"
-            )),
+            ))),
         }
     }
 }
@@ -362,7 +387,7 @@ impl SavePool {
         let reply = child.recv(Duration::from_secs(45)).ok();
         let valid_reply = reply
             .as_deref()
-            .filter(|bytes| bytes.len() <= 1024)
+            .filter(|bytes| bytes.len() <= 2048)
             .and_then(|bytes| serde_json::from_slice::<Reply>(bytes).ok())
             .is_some_and(|r| r.nonce == request.nonce);
         if valid_reply {
@@ -476,15 +501,27 @@ pub fn serve() -> io::Result<()> {
             continue;
         }
         let request = Save::decode(&raw).map_err(|_| io::Error::other("invalid save frame"))?;
+        let emit_detail = std::env::var_os("FORGETERM_SAVE_DETAIL").is_some();
+        let (status, detail) = if std::env::current_dir()
+            .is_ok_and(|actual| actual.as_os_str() == root.as_os_str())
+        {
+            match linux::replace(&request) {
+                Ok(()) => (Ok(()), None),
+                Err(err) => (
+                    Err(err.kind),
+                    emit_detail.then(|| err.detail).and_then(|d| sanitize_detail(Some(&d))),
+                ),
+            }
+        } else {
+            (
+                Err(Failure::Changed),
+                emit_detail.then(|| "cwd changed".to_owned()),
+            )
+        };
         let reply = Reply {
             nonce: request.nonce,
-            status: if std::env::current_dir()
-                .is_ok_and(|actual| actual.as_os_str() == root.as_os_str())
-            {
-                linux::replace(&request)
-            } else {
-                Err(Failure::Changed)
-            },
+            status,
+            detail,
         };
         write_frame(&mut out, &serde_json::to_vec(&reply)?)?;
     }

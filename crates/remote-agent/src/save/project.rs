@@ -12,8 +12,13 @@ const ENTER_ERROR: &str =
 /// the script, argv or environment. Keep paths in quoted variables, never eval.
 /// The read loop is fed by our own bounded first frame. Only after the client's
 /// two greetings have matched can there be more input on this pipe.
-pub fn project_command() -> &'static str {
-    concat!(
+pub fn project_command() -> String {
+    project_command_for(forge_remote::bootstrap::digest())
+}
+
+pub fn project_command_for(hash: Option<&str>) -> String {
+    let valid_hash = hash.filter(|h| h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    let base_prefix = concat!(
         "exec /usr/bin/env -i LC_ALL=C PATH=/usr/bin:/bin /bin/sh -c '",
         "set -efu; ",
         "IFS= read -r header; IFS= read -r blank; IFS= read -r version; ",
@@ -25,13 +30,32 @@ pub fn project_command() -> &'static str {
         r#"for p in "$login" "$cwd"; do "#,
         r#"case "$p" in /) continue ;; /*) ;; *) exit 125 ;; esac; "#,
         r#"case "$p/" in *//*|*/./*|*/../*|*[[:cntrl:]]*) exit 125 ;; esac; done; "#,
-        // Keep a sentinel after the newline so command substitution cannot
-        // turn a directory ending in a newline into a successful comparison.
         r#"[ "$(pwd -P && printf x)" = "$login$suffix" ] || exit 125; "#,
+    );
+    let select_agent = if let Some(h) = valid_hash {
+        format!(
+            concat!(
+                r#"agent="${{login%/}}/.local/bin/forge-remote-agent"; "#,
+                r#"sidecar="${{login%/}}/.local/share/forgeterm/agents/{h}"; "#,
+                r#"if [ -e "$sidecar" ] || [ -L "$sidecar" ]; then "#,
+                r#"uid=$(/usr/bin/id -u); [ "$uid" -gt 0 ] && [ "$(/usr/bin/id -ru)" = "$uid" ] || exit 125; "#,
+                r#"[ ! -L "$sidecar" ] && [ -f "$sidecar" ] && [ -x "$sidecar" ] || exit 125; "#,
+                r#"[ "$(/usr/bin/stat -c %u:%a:%h -- "$sidecar")" = "$uid:700:1" ] || exit 125; "#,
+                r#"sum=$(/usr/bin/sha256sum < "$sidecar") || exit 125; "#,
+                r#"[ "${{sum%% *}}" = "{h}" ] || exit 125; "#,
+                r#"agent="$sidecar"; fi; "#,
+            ),
+            h = h
+        )
+    } else {
+        r#"agent="${login%/}/.local/bin/forge-remote-agent"; "#.to_owned()
+    };
+    let tail = concat!(
         r#"cd -P "$cwd"; [ "$(pwd -P && printf x)" = "$cwd$suffix" ] || exit 125; "#,
         r#"printf "Content-Length: %s\r\n\r\nFTP1%s" "$((4+${#login}))" "$login"; "#,
-        r#"exec "${login%/}/.local/bin/forge-remote-agent" --save-stdio'"#,
-    )
+        r#"FORGETERM_SAVE_DETAIL=1 exec "$agent" --save-stdio'"#,
+    );
+    format!("{base_prefix}{select_agent}{tail}")
 }
 
 pub(super) fn enter(

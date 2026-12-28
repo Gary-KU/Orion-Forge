@@ -156,12 +156,24 @@ impl Job {
             } => {
                 // Bridge smoke is a local PTY/SFTP fixture. Never resolve
                 // its synthetic host through the machine's SSH configuration.
+                let smoke_bridge = std::env::args_os().nth(1).as_deref()
+                    == Some(std::ffi::OsStr::new("--smoke-bridge"));
+                let newly_deployed = if !smoke_bridge
+                    && replace.is_some()
+                    && remote::bootstrap::digest().is_some()
+                    && remote::native_ssh::has_live_mux(&host)
+                {
+                    remote::bootstrap::ensure_installed(&host).unwrap_or(false)
+                } else {
+                    false
+                };
                 let mut guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                if newly_deployed {
+                    guard.save.reset();
+                }
                 #[cfg(all(windows, debug_assertions))]
                 let local_probe = guard.probe.clone();
-                if std::env::args_os().nth(1).as_deref()
-                    == Some(std::ffi::OsStr::new("--smoke-bridge"))
-                {
+                if smoke_bridge {
                     #[cfg(all(windows, debug_assertions))]
                     let blocked = local_probe.is_none() || host != "fixture" || replace.is_none();
                     #[cfg(not(all(windows, debug_assertions)))]
@@ -195,7 +207,7 @@ impl Job {
                                 let mut spec =
                                     remote::agent_command(&host, remote::AgentOperation::Save)?;
                                 *spec.args.last_mut().ok_or("缺少保存代理参数")? =
-                                    forge_remote_agent::save::project_command().to_owned();
+                                    forge_remote_agent::save::project_command();
                                 let mut command = std::process::Command::new(spec.program);
                                 command.args(spec.args);
                                 Ok(command)
@@ -278,6 +290,14 @@ impl Transfers {
         queue.sessions.lock().unwrap().sftp = sftp;
         queue.sessions.lock().unwrap().probe = Some(Arc::new(agent));
         queue
+    }
+
+    pub(crate) fn reset_save_pool(&self) {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .save
+            .reset();
     }
 
     pub fn pending(&self) -> usize {

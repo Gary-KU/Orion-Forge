@@ -62,6 +62,7 @@ fn lost_or_mismatched_reply_reports_both_paths_without_retry() {
         serde_json::to_vec(&Reply {
             nonce,
             status: Ok(()),
+            detail: None,
         })
         .unwrap()
     };
@@ -144,6 +145,7 @@ fn save_pool_reuses_fts2_pipe_falls_back_on_legacy_and_evicts_broken() {
                 let reply = Reply {
                     nonce: req.nonce,
                     status: Ok(()),
+                    detail: None,
                 };
                 if write_frame(&mut server_write, &serde_json::to_vec(&reply).unwrap()).is_err() {
                     break;
@@ -214,4 +216,31 @@ fn save_pool_reuses_fts2_pipe_falls_back_on_legacy_and_evicts_broken() {
         .unwrap_err();
     assert!(err.contains("勿直接重试"));
     assert!(pool.entries.is_empty());
+}
+
+#[test]
+fn reply_detail_handles_legacy_json_and_sanitizes_diagnostics() {
+    let req = Save::checked([1; 16], "./src/a", "A", "B").unwrap();
+
+    let legacy = br#"{"nonce":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"status":{"Err":"Restricted"}}"#;
+    let parsed: Reply = serde_json::from_slice(legacy).unwrap();
+    assert_eq!(parsed.status, Err(Failure::Restricted));
+    assert_eq!(parsed.detail, None);
+    let legacy_err = req.result(Some(legacy)).unwrap_err();
+    assert!(legacy_err.contains("旧版"), "{legacy_err}");
+
+    let raw_detail = "\x1bopenat2(dir): EACCES\r\n (errno 13)\0\u{202e}";
+    let with_detail = serde_json::to_vec(&Reply {
+        nonce: [1; 16],
+        status: Err(Failure::Restricted),
+        detail: Some(raw_detail.into()),
+    })
+    .unwrap();
+    let detailed_err = req.result(Some(&with_detail)).unwrap_err();
+    assert!(
+        detailed_err.contains("[openat2(dir): EACCES (errno 13)]"),
+        "{detailed_err}"
+    );
+    assert!(!detailed_err.chars().any(char::is_control), "{detailed_err}");
+    assert!(!detailed_err.contains("旧版"), "{detailed_err}");
 }

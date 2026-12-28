@@ -224,10 +224,6 @@ enum LexMode {
     TripleStr { quote: u8 },
 }
 
-fn is_ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
-
 fn matching_closer(open: u8) -> u8 {
     match open {
         b'{' => b'}',

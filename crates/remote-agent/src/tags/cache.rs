@@ -38,9 +38,20 @@ fn private(m: &Metadata) -> bool {
     !link(m)
 }
 
-fn ensure_dir(path: &Path, create: bool) -> Result<(), String> {
+fn user_prefix(m: &Metadata) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if m.uid() != rustix::process::geteuid().as_raw() || m.mode() & 0o4002 != 0 {
+            return false;
+        }
+    }
+    !link(m)
+}
+
+fn ensure_dir(path: &Path, create: bool, check: fn(&Metadata) -> bool) -> Result<(), String> {
     match path.symlink_metadata() {
-        Ok(m) if m.is_dir() && private(&m) => return Ok(()),
+        Ok(m) if m.is_dir() && check(&m) => return Ok(()),
         Err(e) if e.kind() == ErrorKind::NotFound && create => {
             let builder = fs::DirBuilder::new();
             #[cfg(unix)]
@@ -57,7 +68,7 @@ fn ensure_dir(path: &Path, create: bool) -> Result<(), String> {
             }
             if path
                 .symlink_metadata()
-                .is_ok_and(|m| m.is_dir() && private(&m))
+                .is_ok_and(|m| m.is_dir() && check(&m))
             {
                 return Ok(());
             }
@@ -81,12 +92,16 @@ fn location(home: &Path, root: &Path, create: bool) -> Result<PathBuf, String> {
     {
         return Err(UNSAFE.into());
     }
-    ensure_dir(home, false)?;
+    ensure_dir(home, false, user_prefix)?;
     let key = format!("{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes()));
     let mut path = home.to_owned();
-    for part in [".local", "share", "forgeterm", "index", &key] {
+    for part in [".local", "share"] {
         path.push(part);
-        ensure_dir(&path, create)?;
+        ensure_dir(&path, create, user_prefix)?;
+    }
+    for part in ["forgeterm", "index", &key] {
+        path.push(part);
+        ensure_dir(&path, create, private)?;
     }
     Ok(path)
 }

@@ -27,6 +27,7 @@ use std::{
 const VERSION: u8 = 2;
 const INVALID: &str = "索引请求或响应无效，请检查代理版本、项目路径和输入";
 const OFFLINE: &str = "索引代理不可用，请核对 SSH 公钥、主机密钥与 ~/.local/bin/forge-remote-agent（需 --index-stdio）";
+#[cfg(test)]
 const DATABASE: &str = "缺少 compile_commands.json：请放在项目根或当前文件所属子工程根目录（如 kernel-5.10）；内核运行 scripts/clang-tools/gen_compile_commands.py，AOSP 构建设置 SOONG_GEN_COMPDB=1";
 const JAVA_PROJECT: &str =
     "缺少 pom.xml、build.gradle 或 .classpath，纯 Android.bp 模块请使用 ctags";
@@ -74,12 +75,11 @@ pub fn supports_navigation(file: &str) -> bool {
 
 fn semantic_tools(
     target: Provider,
-    db: bool,
+    _db: bool,
     metadata: bool,
     mut resolve: impl FnMut(Tool) -> Result<PathBuf, String>,
 ) -> Result<(PathBuf, Option<PathBuf>), IndexError> {
     match target {
-        Provider::Clangd if !db => Err(IndexError::new(ErrorCode::DatabaseMissing, DATABASE)),
         Provider::Clangd => Ok((resolve(Tool::Clangd)?, None)),
         Provider::Jdtls if !metadata => Err(JAVA_PROJECT.into()),
         Provider::Jdtls => {
@@ -697,13 +697,7 @@ impl Server {
             return Err("文档不在可信工程内".into());
         }
         let db = crate::intel::pool::has_database(root, file);
-        let (server, java) = semantic_tools(source, db, metadata, |tool| self.tool(s, tool))
-            .map_err(|mut error| {
-                if error.code == ErrorCode::DatabaseMissing {
-                    error.message = crate::intel::pool::diagnose_database(root, file);
-                }
-                error
-            })?;
+        let (server, java) = semantic_tools(source, db, metadata, |tool| self.tool(s, tool))?;
         let outcome = self.pool.navigate(
             root,
             file,
@@ -715,17 +709,34 @@ impl Server {
             operation,
             cancel,
         )?;
-        let hits = match outcome {
-            crate::intel::pool::Outcome::Hits(hits) => hits,
+        let (hits, synthetic) = match outcome {
+            crate::intel::pool::Outcome::Hits(hits, synthetic) => (hits, synthetic),
             crate::intel::pool::Outcome::Rename(plan) => return Ok(ResultSet::Rename(plan)),
         };
         if hits.is_empty() {
+            if source == Provider::Clangd && (synthetic || !db) {
+                return Err(IndexError::new(
+                    ErrorCode::DatabaseMissing,
+                    format!(
+                        "{}（已尝试无编译库推断，跨模块符号仍需完整编译库）",
+                        crate::intel::pool::diagnose_database(root, file)
+                    ),
+                ));
+            }
             return Err(format!(
                 "{} 未找到项目内的{}",
                 source.label(),
                 operation.map_or("定义", Navigation::label)
             )
             .into());
+        }
+        if synthetic {
+            return Ok(ResultSet::Matches(Matches {
+                source: Provider::Clangd,
+                fallback: None,
+                note: "自动推断编译参数（未找到 compile_commands.json）".into(),
+                items: hits,
+            }));
         }
         Ok(ResultSet::Matches(Matches {
             source,
@@ -775,6 +786,11 @@ impl Server {
                 // clangd/jdtls session whose binary and compile database match.
                 self.resolved.clear();
                 let mut report = toolchain::probe(Path::new(&s.login), root, &s.paths);
+                for tool in Tool::ALL {
+                    if let Ok(found) = &report.get(tool).found {
+                        self.resolved.insert(tool.name(), found.clone());
+                    }
+                }
                 if matches!(req.action, Action::Probe) {
                     report.hints.java_project = None;
                 }

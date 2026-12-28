@@ -77,7 +77,7 @@ impl Workspace {
             return_tools: self.dev_tools_open(),
             agent: state
                 .and_then(|s| s.agent.clone())
-                .filter(|_| op.account() || matches!(op, Op::Build)),
+                .filter(|_| op.account() || op.lookup() || matches!(op, Op::Build)),
             authorized: state.is_some_and(|s| s.authorized(&owner)),
             binding: Binding {
                 owner,

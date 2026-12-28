@@ -390,8 +390,10 @@ fn trusted(candidate: &Path, root: Option<&Path>, source: Source, t: Tool) -> Op
         return None;
     }
     // A project executable can only originate in an explicitly set path.
-    // Reject aliases into/out of the project via PATH or environment defaults.
-    if let Some(root) = root
+    // Managed tools live under $HOME/.local/share/forgeterm/tools and are
+    // already receipt-verified, so never reject them even if root == $HOME.
+    if source != Source::Managed
+        && let Some(root) = root
         && (candidate.starts_with(root) || path.starts_with(root) || source == Source::Project)
         && !(source == Source::Project && allowed_project_tool(t, &path, root))
     {
@@ -406,10 +408,11 @@ fn trusted(candidate: &Path, root: Option<&Path>, source: Source, t: Tool) -> Op
         }
         for (i, p) in path.ancestors().enumerate() {
             let m = fs::symlink_metadata(p).ok()?;
+            let world_write = m.mode() & 0o002 != 0 && !(i > 0 && m.uid() == 0 && m.mode() & 0o1000 != 0);
             if m.file_type().is_symlink()
                 || (m.uid() != 0 && (system || m.uid() != uid))
-                || m.mode() & 0o022 != 0
-                || i == 0 && (m.mode() & 0o111 == 0 || m.mode() & 0o6000 != 0)
+                || world_write
+                || i == 0 && (m.mode() & 0o020 != 0 || m.mode() & 0o111 == 0 || m.mode() & 0o6000 != 0)
             {
                 return None;
             }

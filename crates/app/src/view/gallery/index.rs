@@ -151,7 +151,11 @@ impl Workspace {
         let root = desk.bound_project();
         let state = &desk.index;
         let idle = state.busy.is_none() && !self.jobs.tool_change;
-        let catalog = state.catalog.as_ref();
+        let catalog = if root.is_some() {
+            state.for_root(root).and_then(|s| s.catalog.as_ref())
+        } else {
+            state.catalog.as_ref()
+        };
         let check = state.agent.as_ref();
         let granted = root.is_some_and(|r| {
             state

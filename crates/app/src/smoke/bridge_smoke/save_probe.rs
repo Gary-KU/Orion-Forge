@@ -128,7 +128,7 @@ async fn probe(
         s.jobs.transfers = Transfers::probe_fixture(wire, move |project| {
             let mut cmd = wsl(&home);
             if project {
-                cmd.args(["/bin/sh", "-c", forge_remote_agent::save::project_command()]);
+                cmd.args(["/bin/sh", "-c", &forge_remote_agent::save::project_command()]);
             } else {
                 cmd.args(["./.local/bin/forge-remote-agent", "--save-stdio"]);
             }

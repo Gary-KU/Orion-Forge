@@ -28,6 +28,9 @@ absent() {
 # Existing users keep their original agent, including SSH accounts without
 # GNU coreutils. A corrupt installed sidecar never falls through to the old one.
 case $mode in
+    --save-stdio)
+        export FORGETERM_SAVE_DETAIL=1
+        if absent "$target"; then exec ./.local/bin/forge-remote-agent "$mode"; fi ;;
     --index-stdio|--install-stdio|--stdio|--intel-stdio)
         if absent "$target"; then exec ./.local/bin/forge-remote-agent "$mode"; fi ;;
     probe) ;;
@@ -38,7 +41,17 @@ uid=$(/usr/bin/id -u)
 case ${HOME-} in /*) ;; *) fail home ;; esac
 case $HOME in /|*[![:print:]]*) fail home ;; esac
 [ "$(/usr/bin/pwd -P)" = "$HOME" ] && [ . -ef "$HOME" ] || fail home
-# Owned, searchable directories, with no inherited group/other writes.
+# Owned, searchable directories. Pre-existing user prefixes (HOME/.local/share)
+# allow group-write/setgid common on shared build servers (0775/2755), while
+# ForgeTerm-owned subdirectories stay private (0700).
+user_dir() {
+    [ ! -L "$1" ] && [ -d "$1" ] && [ -x "$1" ] || exit 1
+    info=$(/usr/bin/stat -c %u:%a:%d:%i -- "$1") || exit 1
+    case $info in
+        "$uid":[1357][0-7][0145]:*|"$uid":[0123][1357][0-7][0145]:*) printf "%s" "$info" ;;
+        *) exit 1 ;;
+    esac
+}
 directory() {
     [ ! -L "$1" ] && [ -d "$1" ] && [ -x "$1" ] || exit 1
     info=$(/usr/bin/stat -c %u:%a:%d:%i -- "$1") || exit 1
@@ -51,7 +64,7 @@ digest() {
 # Only a positive, framed install request enters the creation path. Check
 # each parent before descending, and pin the observed chain across consent.
 snapshot() {
-    binding=$(directory .) || fail unsafe
+    binding=$(user_dir .) || fail unsafe
     for part in ./.local ./.local/share "$base" "$bin"; do
         if absent "$part"; then
             if [ "$1" = create ]; then
@@ -61,7 +74,10 @@ snapshot() {
                 continue
             fi
         fi
-        current=$(directory "$part") || fail unsafe
+        case $part in
+            ./.local|./.local/share) current=$(user_dir "$part") || fail unsafe ;;
+            *) current=$(directory "$part") || fail unsafe ;;
+        esac
         binding="$binding|$current"
     done
 }

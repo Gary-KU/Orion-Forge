@@ -211,8 +211,10 @@ fn language_matrix_gates_process_launch_and_falls_back() {
     use Provider::*;
     for file in ["a.c", "a.h", "a.cc", "a.cpp", "a.hpp", "a.CXX"] {
         assert_eq!(route(file, true, false, false, true), Clangd);
-        assert_eq!(route(file, false, true, true, true), Ctags);
+        assert_eq!(route(file, false, true, true, true), Clangd);
+        assert_eq!(route(file, false, false, false, true), Clangd);
         assert_eq!(route(file, true, true, true, false), Ctags);
+        assert_eq!(route(file, false, true, true, false), Ctags);
     }
     for file in ["A.java", "B.kt"] {
         for jdk in [false, true] {
@@ -234,11 +236,14 @@ fn language_matrix_gates_process_launch_and_falls_back() {
         assert_eq!(preferred(f), Ctags);
     }
     assert_eq!(
-        semantic_tools(Clangd, false, true, |_| panic!())
-            .unwrap_err()
-            .code,
-        ErrorCode::DatabaseMissing
+        semantic_tools(Clangd, false, false, |tool| {
+            assert_eq!(tool, Tool::Clangd);
+            Ok(PathBuf::from("/usr/bin/clangd"))
+        })
+        .unwrap(),
+        (PathBuf::from("/usr/bin/clangd"), None)
     );
+    assert!(semantic_tools(Clangd, false, false, |_| Err("missing".into())).is_err());
     assert_eq!(
         semantic_tools(Jdtls, true, false, |_| panic!())
             .unwrap_err()

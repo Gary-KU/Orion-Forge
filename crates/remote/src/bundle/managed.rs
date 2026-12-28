@@ -13,6 +13,11 @@ pub fn managed(home: &Path, name: &str) -> Vec<(String, PathBuf)> {
     if uid == 0 || !supported(name) || ordinary_dir(home).is_err() {
         return Vec::new();
     }
+    let user_prefix = |p: &Path| {
+        p.symlink_metadata().is_ok_and(|m| {
+            m.uid() == uid && m.mode() & 0o4002 == 0 && m.is_dir()
+        })
+    };
     let clean = |p: &Path, dir: bool| {
         p.symlink_metadata().is_ok_and(|m| {
             m.uid() == uid
@@ -25,14 +30,19 @@ pub fn managed(home: &Path, name: &str) -> Vec<(String, PathBuf)> {
         })
     };
     let mut folder = home.to_path_buf();
+    if !user_prefix(&folder) {
+        return Vec::new();
+    }
     for segment in MANAGED.split('/').chain([name]) {
-        if !clean(&folder, true) {
+        folder.push(segment);
+        let ok = if matches!(segment, ".local" | "share") {
+            user_prefix(&folder)
+        } else {
+            clean(&folder, true)
+        };
+        if !ok {
             return Vec::new();
         }
-        folder.push(segment);
-    }
-    if !clean(&folder, true) {
-        return Vec::new();
     }
     let Ok(entries) = folder.read_dir() else {
         return Vec::new();

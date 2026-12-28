@@ -18,6 +18,7 @@ use crate::native_ssh;
 use forge_tools::transport::ToolProcess;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     fmt,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
@@ -27,6 +28,39 @@ const SCRIPT: &str = include_str!("bootstrap/linux.sh");
 const CHUNK: usize = 1024 * 1024;
 static BINARY: OnceLock<&'static [u8]> = OnceLock::new();
 static DIGEST: OnceLock<String> = OnceLock::new();
+static PAIRED: OnceLock<Mutex<HashSet<(String, &'static str)>>> = OnceLock::new();
+
+fn mark_paired(host: &str, hash: &'static str) {
+    if let Ok(mut set) = PAIRED.get_or_init(Default::default).lock() {
+        set.insert((host.to_owned(), hash));
+    }
+}
+
+/// Idempotent automatic deployment/upgrade of the embedded Linux x86_64 agent
+/// into `~/.local/share/forgeterm/agents/<sha256>`.
+/// Returns `Ok(true)` when newly deployed (callers should reset warm pools),
+/// `Ok(false)` when already present, or `Err(reason)` when unavailable.
+pub fn ensure_installed(host: &str) -> Result<bool, String> {
+    let hash = digest().ok_or("此版本未内置 Linux 代理")?;
+    if PAIRED
+        .get_or_init(Default::default)
+        .lock()
+        .is_ok_and(|set| set.contains(&(host.to_owned(), hash)))
+    {
+        return Ok(false);
+    }
+    let check = probe(host)?;
+    if check.installed.as_deref() == Some(hash) {
+        mark_paired(host, hash);
+        return Ok(false);
+    }
+    if check.can_install() {
+        check.install()?;
+        mark_paired(host, hash);
+        return Ok(true);
+    }
+    Err("远端主机暂不支持自动部署配套代理".into())
+}
 
 /// Only the application entry point registers a build-time asset. No
 /// destination, account, mutable package or server reply enters an argv.
@@ -45,7 +79,12 @@ fn command(hash: &str, operation: &str) -> String {
     debug_assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
     debug_assert!(matches!(
         operation,
-        "probe" | "--index-stdio" | "--install-stdio" | "--stdio" | "--intel-stdio"
+        "probe"
+            | "--index-stdio"
+            | "--install-stdio"
+            | "--stdio"
+            | "--intel-stdio"
+            | "--save-stdio"
     ));
     format!("/bin/sh -c '{SCRIPT}' ft {hash} {operation}")
 }
@@ -56,8 +95,7 @@ pub(crate) fn launch(operation: crate::AgentOperation) -> Option<String> {
         crate::AgentOperation::Install => "--install-stdio",
         crate::AgentOperation::Search => "--stdio",
         crate::AgentOperation::Language => "--intel-stdio",
-        // The separately authorized save path has its own cwd handshake.
-        crate::AgentOperation::Save => return None,
+        crate::AgentOperation::Save => "--save-stdio",
     };
     Some(command(digest()?, operation))
 }
@@ -209,9 +247,14 @@ impl Check {
         self.host == host
     }
 
-    /// Only after explicit user confirmation. No runtime binary/path parameter.
+    /// Deploy the embedded Linux x86_64 agent into the build-addressed sidecar.
     pub fn install(&self) -> Result<(), String> {
-        self.transfer(BINARY.get().ok_or(INVALID)?)
+        let embedded = BINARY.get().ok_or(INVALID)?;
+        self.transfer(embedded)?;
+        if let Some(hash) = digest() {
+            mark_paired(&self.host, hash);
+        }
+        Ok(())
     }
 
     fn transfer(&self, embedded: &[u8]) -> Result<(), String> {

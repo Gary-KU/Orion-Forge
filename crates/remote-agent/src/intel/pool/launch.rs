@@ -1,4 +1,4 @@
-use super::{INVALID, Key, Session, clang};
+use super::{INVALID, Key, ProjectMeta, Session, clang};
 use forge_tools::lsp::LspClient;
 use serde_json::{Value, json};
 #[cfg(target_os = "linux")]
@@ -85,29 +85,54 @@ pub(super) fn start(
         let settings = java(&mut cmd, home, tmp)?;
         (settings, Duration::from_secs(24), None)
     } else {
-        // Stream the project database through the strict allowlist into a
-        // private temp file (module-scoped automatically for huge Soong DBs)
-        // so `clangd --background-index` resolves real cross-file `.c`/`.cpp`
-        // definitions and references safely without loading a gigabyte file.
         let active_args = args.ok_or(INVALID)?;
-        let scope = clang::database::auto_scope(&key.metadata.0, &key.root, file);
         let out_db = tmp.join("compile_commands.json");
-        clang::database::write_sanitized_db_scoped(
-            &key.metadata.0,
-            &key.root,
-            file,
-            active_args,
-            scope.as_deref(),
-            &out_db,
-            cancelled,
-        )
-        .map_err(|_| {
-            if cancelled() {
-                super::CANCELLED.to_owned()
-            } else {
-                "无法生成安全清洗的编译索引库".to_owned()
+        let scope = match &key.metadata {
+            ProjectMeta::File(db, ..) => {
+                // Stream the project database through the strict allowlist into a
+                // private temp file (module-scoped automatically for huge Soong DBs)
+                // so `clangd --background-index` resolves real cross-file `.c`/`.cpp`
+                // definitions and references safely without loading a gigabyte file.
+                let scope = clang::database::auto_scope(db, &key.root, file);
+                clang::database::write_sanitized_db_scoped(
+                    db,
+                    &key.root,
+                    file,
+                    active_args,
+                    scope.as_deref(),
+                    &out_db,
+                    cancelled,
+                )
+                .map_err(|_| {
+                    if cancelled() {
+                        super::CANCELLED.to_owned()
+                    } else {
+                        "无法生成安全清洗的编译索引库".to_owned()
+                    }
+                })?;
+                scope
             }
-        })?;
+            ProjectMeta::Synthetic(scope) => {
+                // Synthesize a bounded, module-scoped compile database in the
+                // private scratch dir when no real compile_commands.json exists.
+                clang::database::write_synthetic_db(
+                    &key.root,
+                    file,
+                    active_args,
+                    Some(scope.as_path()),
+                    &out_db,
+                    cancelled,
+                )
+                .map_err(|_| {
+                    if cancelled() {
+                        super::CANCELLED.to_owned()
+                    } else {
+                        "无法生成临时编译索引库".to_owned()
+                    }
+                })?;
+                Some(scope.clone())
+            }
+        };
         cmd.args([
             "--enable-config=false",
             "--background-index",

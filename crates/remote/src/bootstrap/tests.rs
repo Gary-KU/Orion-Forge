@@ -4,11 +4,15 @@ use super::*;
 fn fixed_command_and_build_addressed_path() {
     let script = include_str!("linux.sh");
     assert!(!script.contains(['\'', '\r']));
+    assert!(script.contains("--save-stdio"));
+    assert!(script.contains("FORGETERM_SAVE_DETAIL=1"));
+    assert!(script.contains("user_dir"));
     const { assert!(CHUNK < forge_tools::transport::MAX_FRAME) };
     let hash = "a".repeat(64);
     let view = format!("x86_64 1000 {hash} 0 /home/test user");
     assert!(!parse(&view).unwrap().eligible());
     assert!(command(&hash, "probe").ends_with(&format!("{hash} probe")));
+    assert!(command(&hash, "--save-stdio").ends_with(&format!("{hash} --save-stdio")));
     assert!(parse("x86_64 1 - 0 /home/u").unwrap().eligible());
     assert!(!parse("aarch64 1 - 0 /home/u").unwrap().eligible());
     assert!(!parse("x86_64 1 - 1 /home/u").unwrap().eligible());

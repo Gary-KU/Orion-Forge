@@ -18,11 +18,27 @@ enum Work {
     ),
 }
 enum Output {
-    Changed { note: &'static str, reprobe: bool },
+    Changed {
+        note: &'static str,
+        reprobe: bool,
+        agent_installed: bool,
+    },
     Probed(Option<bootstrap::Check>, Result<(Catalog, String), String>),
     Indexed(String, String),
     Hits(Matches),
     Rename(rpc::RenamePlan),
+}
+
+fn is_aosp_hint_error(code: ErrorCode, message: &str) -> bool {
+    matches!(
+        code,
+        ErrorCode::DatabaseMissing
+            | ErrorCode::DatabaseInvalid
+            | ErrorCode::CompileEntryMissing
+    ) || (code == ErrorCode::Other
+        && (message.contains("compile_commands.json")
+            || message.contains("编译库")
+            || message.contains("语义定义")))
 }
 
 fn local_catalog(report: Box<Report>) -> (Catalog, String) {
@@ -146,6 +162,7 @@ fn execute(
             return Ok(Output::Changed {
                 note: "配套代理已部署，原代理不变。请重新检查",
                 reprobe: true,
+                agent_installed: true,
             });
         }
         Work::Deploy(b, progress) => {
@@ -156,6 +173,7 @@ fn execute(
             return Ok(Output::Changed {
                 note: "部署与版本自检通过，请重新探测",
                 reprobe: true,
+                agent_installed: false,
             });
         }
         Work::Remove(t, v) => {
@@ -164,6 +182,7 @@ fn execute(
             return Ok(Output::Changed {
                 note: "已卸载托管版本，请重新探测",
                 reprobe: true,
+                agent_installed: false,
             });
         }
         Work::Definition(file, symbol, input, operation) => {
@@ -190,6 +209,15 @@ fn execute(
         String::new()
     };
     let root = endpoint.root.ok_or("未确认项目目录，不能查询代码")?;
+    if bootstrap::digest().is_some()
+        && forge_remote::native_ssh::has_live_mux(&endpoint.host)
+        && bootstrap::ensure_installed(&endpoint.host).unwrap_or(false)
+    {
+        client.reset();
+    }
+    if cancel() {
+        return Err("索引已取消".into());
+    }
     let response = client.request_detailed(&root, &paths, query, cancel).map_err(|error| {
         if error.code == ErrorCode::AgentUnavailable
             && endpoint
@@ -351,10 +379,7 @@ impl Workspace {
         };
         if hint.is_kernel
             || hint.aosp_root.is_some()
-            || !matches!(
-                hint.code,
-                ErrorCode::DatabaseMissing | ErrorCode::DatabaseInvalid
-            )
+            || !is_aosp_hint_error(hint.code, &hint.message)
         {
             return;
         }
@@ -416,7 +441,7 @@ impl Workspace {
                         )
                     } else {
                         format!(
-                            "已在上级目录发现 AOSP 根「{}」，可一键关联（左侧文件树保持不变；生成 compdb 请设置 SOONG_GEN_COMPDB=1）。",
+                            "已在上级目录发现 AOSP 根「{}」：点下方按钮一键关联并重试（左侧文件树保持不变；生成 compdb 可设置 SOONG_GEN_COMPDB=1）。",
                             found.label
                         )
                     };
@@ -492,32 +517,29 @@ impl Workspace {
                 };
                 // Rebind scope & index to `alps/` while preserving `d.folder`
                 // and `d.tree` so the sidebar stays cleanly on `vendor/mediatek`.
-                d.rebind_scope(root);
-                if has_compdb {
-                    d.index.grant = Some(owner.clone());
-                    let msg = if save_err.is_some() {
-                        format!(
-                            "已临时关联 AOSP 根「{label}」（侧栏保留 {current_folder_name}），正在重试 F12…"
-                        )
-                    } else {
-                        format!(
-                            "已关联 AOSP 根「{label}」（侧栏保留 {current_folder_name}），正在重试 F12…"
-                        )
-                    };
-                    s.index_status(msg, false);
-                    if matches!(
-                        s.tabs.get(s.active).map(|t| &t.content),
-                        Some(Content::Code(_))
-                    ) {
-                        s.ask_index(Op::Definition, cx);
-                    }
-                } else {
-                    s.index_status(
-                        format!(
-                            "已关联 AOSP 根「{label}」（侧栏保留 {current_folder_name}）；暂未在 out/ 或 out_sys/ 找到 compile_commands.json，请设置 SOONG_GEN_COMPDB=1 生成"
-                        ),
-                        false,
-                    );
+                d.rebind_scope(root.clone());
+                d.index.project = Some(root);
+                d.index.grant = Some(owner.clone());
+                let msg = match (save_err.is_some(), has_compdb) {
+                    (true, true) => format!(
+                        "已临时关联 AOSP 根「{label}」（侧栏保留 {current_folder_name}），正在重新查找定义…"
+                    ),
+                    (false, true) => format!(
+                        "已关联 AOSP 根「{label}」（侧栏保留 {current_folder_name}），正在重新查找定义…"
+                    ),
+                    (true, false) => format!(
+                        "已临时关联 AOSP 根「{label}」（侧栏保留 {current_folder_name}，按 AOSP 头文件路径回退），正在重新查找定义…"
+                    ),
+                    (false, false) => format!(
+                        "已关联 AOSP 根「{label}」（侧栏保留 {current_folder_name}，按 AOSP 头文件路径回退），正在重新查找定义…"
+                    ),
+                };
+                s.index_status(msg, false);
+                if matches!(
+                    s.tabs.get(s.active).map(|t| &t.content),
+                    Some(Content::Code(_))
+                ) {
+                    s.ask_index(Op::Definition, cx);
                 }
             },
             cx,
@@ -718,6 +740,10 @@ impl Workspace {
         }
         let i = key.locate(self).ok_or(STALE)?;
         let definition = matches!(req.op, Op::Definition | Op::Declaration);
+        let semantic_nav = matches!(
+            req.op,
+            Op::Definition | Op::Declaration | Op::References | Op::Preview
+        );
         let build = matches!(req.op, Op::Build);
         let state = &mut self.tabs[i].desk_mut().ok_or(STALE)?.index;
         if state.busy.is_some() {
@@ -912,7 +938,7 @@ impl Workspace {
                     } else {
                         s.jobs.operation = None;
                     }
-                    s.finish_index(key, result, definition, changing, cx);
+                    s.finish_index_with(key, result, definition, semantic_nav, changing, cx);
                     cx.notify();
                 });
         })
@@ -928,6 +954,27 @@ impl Workspace {
         changing: bool,
         cx: &mut Context<Self>,
     ) {
+        self.finish_index_with(key, result, definition, definition, changing, cx);
+    }
+
+    fn finish_index_with(
+        &mut self,
+        key: Binding,
+        result: Result<Output, IndexError>,
+        definition: bool,
+        semantic_nav: bool,
+        changing: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(
+            result,
+            Ok(Output::Changed {
+                agent_installed: true,
+                ..
+            })
+        ) {
+            self.jobs.transfers.reset_save_pool();
+        }
         let visible = key.valid(self);
         if !visible && changing {
             self.index_status(
@@ -971,14 +1018,27 @@ impl Workspace {
             Err(e) => {
                 if visible {
                     self.index_status(e.message.clone(), true);
-                    if definition || (key.retry_definition.is_some() && follow_up) {
-                        self.set_jump_hint(e, self.current_symbol(), true);
+                    let sym = self.current_symbol();
+                    let has_remote_file = self
+                        .tabs
+                        .get(self.active)
+                        .and_then(Tab::remote_file)
+                        .is_some();
+                    let semantic_db_err = semantic_nav
+                        && has_remote_file
+                        && sym.is_some()
+                        && is_aosp_hint_error(e.code, &e.message);
+                    if definition
+                        || (key.retry_definition.is_some() && follow_up)
+                        || semantic_db_err
+                    {
+                        self.set_jump_hint(e, sym, true);
                         self.probe_aosp_root_for_hint(cx);
                     }
                 }
                 return;
             }
-            Ok(Output::Changed { note, reprobe }) => {
+            Ok(Output::Changed { note, reprobe, .. }) => {
                 if follow_up
                     && reprobe
                     && let Ok(Prompt {
@@ -1144,6 +1204,26 @@ impl Workspace {
                             sym,
                             true,
                         );
+                        self.probe_aosp_root_for_hint(cx);
+                    } else if semantic_nav
+                        && self
+                            .tabs
+                            .get(self.active)
+                            .and_then(Tab::remote_file)
+                            .is_some()
+                        && let Some(sym) = self.current_symbol()
+                        && let Some(code) = hits
+                            .fallback
+                            .filter(|&c| is_aosp_hint_error(c, &note))
+                    {
+                        let msg = if !note.is_empty() {
+                            format!("{source} · {note}")
+                        } else {
+                            format!(
+                                "未找到「{sym}」的语义结果（可能缺少 compile_commands.json 或未关联 AOSP 根目录）"
+                            )
+                        };
+                        self.set_jump_hint(IndexError::new(code, msg), Some(sym), true);
                         self.probe_aosp_root_for_hint(cx);
                     }
                     return;

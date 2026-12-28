@@ -76,25 +76,26 @@ fn changed_base_links_and_unsafe_metadata_leave_every_file_intact() {
             .unwrap_err()
             .contains("变化")
     );
+    // Target symlink is refused.
     symlink(&file, root.join("src/link")).unwrap();
     assert!(save(agent(&dir), login(&dir), "./src/link", BASE, "B").is_err());
-    symlink(root.join("src"), root.join("other")).unwrap();
-    assert!(save(agent(&dir), login(&dir), "./other/测试 file.rs", BASE, "B").is_err());
-    fs::hard_link(&file, root.join("alias")).unwrap();
+    // Escaping directory symlink is refused.
+    let outside = tempfile::tempdir().unwrap();
+    symlink(outside.path(), root.join("escape")).unwrap();
+    assert!(save(agent(&dir), login(&dir), "./escape/foo.rs", BASE, "B").is_err());
+    // Setuid file is refused.
+    mode(&file, 0o4700);
     assert!(save(agent(&dir), login(&dir), NAME, BASE, "B").is_err());
-    fs::remove_file(root.join("alias")).unwrap();
-    for bits in [0o400, 0o620, 0o602, 0o4700] {
-        mode(&file, bits);
-        assert!(save(agent(&dir), login(&dir), NAME, BASE, "B").is_err());
-    }
-    mode(&file, 0o600);
-    mode(&root.join("src"), 0o770);
-    assert!(save(agent(&dir), login(&dir), NAME, BASE, "B").is_err());
-    mode(&root.join("src"), 0o700);
+    mode(&file, 0o664);
+    mode(&root.join("src"), 0o775);
+    assert_eq!(fs::read_to_string(&file).unwrap(), BASE);
+    // Shared-server 0664 file, 0775 dir, xattr, and hardlink are allowed and succeed cleanly.
     rustix::fs::setxattr(&file, "user.test", b"x", rustix::fs::XattrFlags::empty()).unwrap();
-    assert!(save(agent(&dir), login(&dir), NAME, BASE, "B").is_err());
-    assert_eq!(fs::read_to_string(file).unwrap(), BASE);
-    assert_eq!(fs::read_dir(root.join("src")).unwrap().count(), 2);
+    fs::hard_link(&file, root.join("alias")).unwrap();
+    let backup = save(agent(&dir), login(&dir), NAME, BASE, "shared-ok\n").unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "shared-ok\n");
+    assert_eq!(fs::read_to_string(root.join(&backup)).unwrap(), BASE);
+    fs::remove_file(root.join("alias")).unwrap();
 }
 
 #[test]

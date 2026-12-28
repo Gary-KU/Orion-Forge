@@ -30,21 +30,21 @@ pub(crate) struct AospRoot {
 }
 
 /// Build a read-only POSIX script that walks upward from `project_root` (up to
-/// 8 ancestor levels, never leaving `$HOME` or reaching `/`) to locate an
-/// enclosing AOSP/MTK workspace root and any existing Soong `compile_commands.json`
-/// under `out/` or `out_sys/`.
+/// 12 ancestor levels, never leaving `$HOME` or reaching `/`) to locate an
+/// enclosing AOSP/MTK workspace root and any existing `compile_commands.json`
+/// at the root or under `out/`, `out_sys/`, `out_vnd/`, or `out_hal/`.
 pub(crate) fn detect_aosp_root_script(project_root: &str) -> Result<String, &'static str> {
     let q_root = posix_quote(project_root.trim_end_matches('/'))?;
     Ok(format!(
         "d={q_root}\n\
 i=0\n\
 fallback=''\n\
-while [ $i -lt 8 ]; do\n\
+while [ $i -lt 12 ]; do\n\
   p=$(dirname \"$d\")\n\
   if [ -z \"$p\" ] || [ \"$p\" = \"$d\" ] || [ \"$p\" = '/' ]; then break; fi\n\
   d=\"$p\"\n\
   if [ -n \"${{HOME:-}}\" ] && [ \"$d\" = \"$HOME\" ]; then break; fi\n\
-  for rel in out/soong/development/ide/compdb/compile_commands.json out_sys/soong/development/ide/compdb/compile_commands.json; do\n\
+  for rel in compile_commands.json out/soong/development/ide/compdb/compile_commands.json out_sys/soong/development/ide/compdb/compile_commands.json out_vnd/soong/development/ide/compdb/compile_commands.json out_hal/soong/development/ide/compdb/compile_commands.json; do\n\
     if [ -f \"$d/$rel\" ] && [ ! -L \"$d/$rel\" ]; then\n\
       echo \"AOSP_ROOT=$d\"\n\
       echo \"HAS_COMPDB=1\"\n\
@@ -52,8 +52,10 @@ while [ $i -lt 8 ]; do\n\
       exit 0\n\
     fi\n\
   done\n\
-  if [ -z \"$fallback\" ] && [ -f \"$d/build/envsetup.sh\" ] && [ -f \"$d/Android.bp\" ]; then\n\
-    fallback=\"$d\"\n\
+  if [ -z \"$fallback\" ]; then\n\
+    if {{ {{ [ -e \"$d/build/envsetup.sh\" ] || [ -L \"$d/build/envsetup.sh\" ]; }} && {{ [ -e \"$d/Android.bp\" ] || [ -L \"$d/Android.bp\" ] || [ -d \"$d/frameworks\" ] || [ -d \"$d/vendor\" ]; }}; }} || [ -d \"$d/.repo\" ] || {{ [ -e \"$d/build/make/envsetup.sh\" ] && [ -d \"$d/vendor\" ]; }}; then\n\
+      fallback=\"$d\"\n\
+    fi\n\
   fi\n\
   i=$((i+1))\n\
 done\n\
@@ -314,6 +316,106 @@ mod tests {
             parse_aosp_root(
                 "/mnt/work/alps",
                 "AOSP_ROOT=/mnt/work/alps\nHAS_COMPDB=1\n",
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn detect_aosp_root_script_includes_depth_12_compdb_paths_and_fallback_markers() {
+        assert!(detect_aosp_root_script("/mnt/work/../alps").is_err());
+        assert!(detect_aosp_root_script("/mnt/work/a'b/alps").is_err());
+
+        let script =
+            detect_aosp_root_script("/mnt/work/alps/vendor/mediatek/proprietary/hardware/").unwrap();
+        assert!(script.contains("d='/mnt/work/alps/vendor/mediatek/proprietary/hardware'"));
+        assert!(script.contains("while [ $i -lt 12 ]; do"));
+        assert!(!script.contains("while [ $i -lt 8 ]; do"));
+
+        for rel in [
+            "compile_commands.json",
+            "out/soong/development/ide/compdb/compile_commands.json",
+            "out_sys/soong/development/ide/compdb/compile_commands.json",
+            "out_vnd/soong/development/ide/compdb/compile_commands.json",
+            "out_hal/soong/development/ide/compdb/compile_commands.json",
+        ] {
+            assert!(
+                script.contains(rel),
+                "expected compdb candidate path `{rel}` in script"
+            );
+        }
+        assert!(script.contains(
+            "for rel in compile_commands.json out/soong/development/ide/compdb/compile_commands.json out_sys/soong/development/ide/compdb/compile_commands.json out_vnd/soong/development/ide/compdb/compile_commands.json out_hal/soong/development/ide/compdb/compile_commands.json; do"
+        ));
+
+        for marker in [
+            "[ -e \"$d/build/envsetup.sh\" ] || [ -L \"$d/build/envsetup.sh\" ]",
+            "[ -e \"$d/Android.bp\" ] || [ -L \"$d/Android.bp\" ] || [ -d \"$d/frameworks\" ] || [ -d \"$d/vendor\" ]",
+            "[ -d \"$d/.repo\" ]",
+            "[ -e \"$d/build/make/envsetup.sh\" ] && [ -d \"$d/vendor\" ]",
+        ] {
+            assert!(
+                script.contains(marker),
+                "expected fallback marker `{marker}` in script"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_aosp_root_handles_compdb_variants_fallback_and_boundaries() {
+        let root_compdb = parse_aosp_root(
+            "/mnt/work/alps/vendor/mediatek/",
+            "AOSP_ROOT=/mnt/work/alps/\nHAS_COMPDB=1\nCOMPDB_REL=compile_commands.json\n",
+        )
+        .unwrap();
+        assert_eq!(
+            root_compdb,
+            AospRoot {
+                root: "/mnt/work/alps".to_owned(),
+                label: "alps".to_owned(),
+                has_compdb: true,
+                compdb_rel: Some("compile_commands.json".to_owned()),
+            }
+        );
+
+        let vnd_compdb = parse_aosp_root(
+            "/mnt/work/alps/vendor/mediatek/hal",
+            "AOSP_ROOT=/mnt/work/alps\nHAS_COMPDB=1\nCOMPDB_REL=out_vnd/soong/development/ide/compdb/compile_commands.json\n",
+        )
+        .unwrap();
+        assert_eq!(
+            vnd_compdb.compdb_rel.as_deref(),
+            Some("out_vnd/soong/development/ide/compdb/compile_commands.json")
+        );
+
+        let fallback = parse_aosp_root(
+            "/mnt/work/alps/vendor/mediatek/hal",
+            "AOSP_ROOT=/mnt/work/alps\nHAS_COMPDB=0\n",
+        )
+        .unwrap();
+        assert_eq!(
+            fallback,
+            AospRoot {
+                root: "/mnt/work/alps".to_owned(),
+                label: "alps".to_owned(),
+                has_compdb: false,
+                compdb_rel: None,
+            }
+        );
+
+        // Prefix collision without path separator boundary must be rejected.
+        assert!(
+            parse_aosp_root(
+                "/mnt/work/alps2/vendor/mediatek",
+                "AOSP_ROOT=/mnt/work/alps\nHAS_COMPDB=0\n",
+            )
+            .is_none()
+        );
+        // Unsafe or relative AOSP_ROOT must be rejected.
+        assert!(
+            parse_aosp_root(
+                "/mnt/work/alps/vendor",
+                "AOSP_ROOT=/mnt/work/../alps\nHAS_COMPDB=0\n",
             )
             .is_none()
         );

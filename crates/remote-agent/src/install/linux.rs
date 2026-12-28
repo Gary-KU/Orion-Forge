@@ -41,8 +41,15 @@ fn owned(file: &File, dir: bool) -> Result<()> {
     }
     Ok(())
 }
-fn open(dir: &File, name: &str, flags: OFlags, mode: Mode) -> Result<File> {
-    let file = File::from(
+fn user_prefix(file: &File) -> Result<()> {
+    let m = file.metadata().map_err(|_| Fault::Restricted)?;
+    if m.uid() != uid() || m.mode() & 0o4002 != 0 || !m.is_dir() {
+        return Err(Fault::Restricted);
+    }
+    Ok(())
+}
+fn open_raw(dir: &File, name: &str, flags: OFlags, mode: Mode) -> Result<File> {
+    Ok(File::from(
         fs::openat2(
             dir,
             name,
@@ -51,7 +58,10 @@ fn open(dir: &File, name: &str, flags: OFlags, mode: Mode) -> Result<File> {
             ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
         )
         .map_err(|_| Fault::Restricted)?,
-    );
+    ))
+}
+fn open(dir: &File, name: &str, flags: OFlags, mode: Mode) -> Result<File> {
+    let file = open_raw(dir, name, flags, mode)?;
     owned(&file, flags.contains(OFlags::DIRECTORY))?;
     Ok(file)
 }
@@ -66,14 +76,35 @@ fn create(dir: &File, path: &str) -> Result<File> {
         FILE,
     )
 }
-fn folder(dir: &File, part: &str, make: bool) -> Result<File> {
-    if make
-        && let Err(e) = fs::mkdirat(dir, part, DIR)
-        && e != rustix::io::Errno::EXIST
-    {
-        return Err(Fault::Disk);
+fn open_dir(dir: &File, part: &str, make: bool, prefix: bool) -> Result<File> {
+    let mut created = false;
+    if make {
+        match fs::mkdirat(dir, part, DIR) {
+            Ok(()) => created = true,
+            Err(rustix::io::Errno::EXIST) => {}
+            Err(_) => return Err(Fault::Disk),
+        }
     }
-    open(dir, part, OFlags::DIRECTORY | OFlags::RDONLY, Mode::empty())
+    let file = open_raw(dir, part, OFlags::DIRECTORY | OFlags::RDONLY, Mode::empty())?;
+    if prefix {
+        user_prefix(&file)?;
+    } else {
+        // A newly created strict directory inside a setgid prefix (e.g.
+        // ~/.local/share) inherits S_ISGID from the kernel; strip it before
+        // enforcing the strict mode check.
+        if created
+            && file
+                .metadata()
+                .is_ok_and(|m| m.uid() == uid() && m.is_dir() && m.mode() & 0o7777 == 0o2700)
+        {
+            fs::fchmod(&file, DIR).map_err(|_| Fault::Disk)?;
+        }
+        owned(&file, true)?;
+    }
+    Ok(file)
+}
+fn folder(dir: &File, part: &str, make: bool) -> Result<File> {
+    open_dir(dir, part, make, false)
 }
 fn anchor(dir: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
@@ -117,7 +148,7 @@ pub(super) fn dispatch() -> Result<Reply> {
     }
     let req = request()?;
     let mut tools = File::open(".").map_err(|_| Fault::Restricted)?;
-    owned(&tools, true)?;
+    user_prefix(&tools)?;
     let (name, make) = match &req {
         Request::ProbeAccount { login } if Some(login.as_str()) == home.to_str() => {
             super::check_login(login).map_err(|_| Fault::Restricted)?;
@@ -141,8 +172,9 @@ pub(super) fn dispatch() -> Result<Reply> {
         }
         _ => return Err(Fault::Restricted),
     };
-    for part in MANAGED.split('/') {
-        tools = folder(&tools, part, make)?;
+    for (i, part) in MANAGED.split('/').enumerate() {
+        let prefix = matches!((i, part), (0, ".local") | (1, "share"));
+        tools = open_dir(&tools, part, make, prefix)?;
     }
     fs::flock(&tools, FlockOperation::NonBlockingLockExclusive).map_err(|_| Fault::Busy)?;
     let parent = folder(&tools, name, make)?;
