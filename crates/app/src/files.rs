@@ -297,14 +297,14 @@ impl Workspace {
         let root = self.project_for(&file);
         let expected = root.clone();
         let target = file.clone();
-        self.file_request(
+        self.file_request_with_context(
             Request::Read,
             "正在读取远程文本…",
             move |session| match root {
                 Some(r) => session.project_read(&r, &target.path),
                 None => session.read_text(&target.host, &target.path),
             },
-            move |s, result| {
+            move |s, result, cx| {
                 if finish_intent
                     .as_ref()
                     .is_some_and(|open| !open.still_current(s))
@@ -328,6 +328,7 @@ impl Workspace {
                         s.show_tree_editor(i, owner.clone(), &open);
                     } else if s.activate_remote(i, owner) {
                         s.reveal_remote_match(location);
+                        s.reveal_active_file_if_enabled(cx);
                     }
                     return;
                 }
@@ -339,6 +340,7 @@ impl Workspace {
                             s.tabs.push(tab);
                             s.activate_remote(s.tabs.len() - 1, owner);
                             s.reveal_remote_match(location);
+                            s.reveal_active_file_if_enabled(cx);
                         }
                     }
                     Err(err) => s.status = err,

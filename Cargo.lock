@@ -2212,7 +2212,7 @@ dependencies = [
 
 [[package]]
 name = "forge-remote-agent"
-version = "0.10.5"
+version = "0.10.6"
 dependencies = [
  "forge-project",
  "forge-remote",
@@ -2267,7 +2267,7 @@ dependencies = [
 
 [[package]]
 name = "forgeterm"
-version = "0.14.56"
+version = "0.14.57"
 dependencies = [
  "async-channel 2.5.0",
  "base64",

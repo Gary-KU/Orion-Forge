@@ -27,7 +27,7 @@ pub(super) struct Folder {
 }
 
 impl Folder {
-    fn new(path: String, mut entries: Vec<Entry>) -> Self {
+    pub(crate) fn new(path: String, mut entries: Vec<Entry>) -> Self {
         Self::sort_entries(&mut entries);
         Self { path, entries }
     }
@@ -249,7 +249,7 @@ impl Workspace {
             }
         }
     }
-    pub(super) fn desk_index(&self) -> Option<usize> {
+    pub(crate) fn desk_index(&self) -> Option<usize> {
         match &self.tabs.get(self.active)?.content {
             Content::Shell(s) => s.desk.as_ref().map(|_| self.active),
             Content::Graph(_) => None,
@@ -934,7 +934,7 @@ impl Workspace {
             .then(|| root.clone())
     }
 
-    pub(super) fn open_directory(&mut self, host: String, value: String, cx: &mut Context<Self>) {
+    pub(crate) fn open_directory(&mut self, host: String, value: String, cx: &mut Context<Self>) {
         let Some(owner) = self.remote_owner(&host) else {
             self.status = "原 SSH 标签已关闭，未发起连接".into();
             return;

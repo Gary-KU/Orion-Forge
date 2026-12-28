@@ -176,6 +176,7 @@ impl Workspace {
         let found = |tool: Tool| catalog.is_some_and(|c| c.report.get(tool).found.is_ok());
         let clang_missing = catalog.is_some_and(|c| c.report.get(Tool::Clangd).found.is_err());
         let clang_bundle = catalog.and_then(|c| c.bundle(Tool::Clangd));
+        let clang_hints = catalog.map_or(&[][..], |c| c.report.hints.for_tool(Tool::Clangd));
         let agent_missing = check.is_some_and(|a| a.installed.is_none());
         let agent_ready = check.is_some_and(|a| a.installed.is_some());
 
@@ -265,6 +266,14 @@ impl Workspace {
                     .into(),
                 Some((7005, "允许查询…".into(), Op::Authorize)),
             )
+        } else if clang_missing && let Some(first) = clang_hints.first() {
+            (
+                "下一步：复用工程自带的 clangd（免部署）",
+                format!(
+                    "检测到工程自带 clangd（与编译工具链同版本，免部署）：{first}。点击确认填入路径后再检查环境即可。"
+                ),
+                Some((7006, "一键复用 clangd…".into(), Op::Suggest(Tool::Clangd, 0))),
+            )
         } else if clang_missing && let Some(b) = clang_bundle {
             (
                 "下一步：部署 C/C++ 语言服务 clangd",
@@ -278,7 +287,7 @@ impl Workspace {
         } else if clang_missing {
             (
                     "C/C++ 尚未找到可用的 clangd",
-                    "可在下方为 clangd 指定远端可信路径，或改用含 Linux 工具包的安装包重新安装后检查环境。".into(),
+                    "未检测到工程 prebuilts/clang；可指定远端路径，或放入离线工具包后重新检查。".into(),
                     Some((7007, "重新检查".into(), Op::Probe)),
                 )
         } else if found(Tool::Clangd) {
@@ -639,6 +648,16 @@ impl Workspace {
                             cx,
                         ));
                     }
+                    None if tool == Tool::Clangd
+                        && !c.report.hints.for_tool(Tool::Clangd).is_empty() =>
+                    {
+                        actions = actions.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(p.accent))
+                                .child("免部署 · 工程自带"),
+                        );
+                    }
                     None => {
                         actions = actions.child(
                             div()
@@ -649,8 +668,43 @@ impl Workspace {
                     }
                     _ => {}
                 }
+                if tool == Tool::Clangd {
+                    actions = actions.child(self.chip(
+                        id + 30,
+                        "导入 zip…",
+                        false,
+                        Choice::Index(Op::ImportClangdZip),
+                        cx,
+                    ));
+                }
             }
             card = card.child(actions);
+            if tool == Tool::Clangd
+                && !deployed
+                && let Some(c) = catalog
+                && root.is_some()
+                && c.report.hints.for_tool(Tool::Clangd).is_empty()
+            {
+                let deploy_hint = match c.bundle(Tool::Clangd) {
+                    Some(b) => format!(
+                        "未检测到工程 prebuilts/clang；可点「部署 {:.1} MiB」安装离线包，或用「指定路径…」接入远端 clangd。",
+                        b.bytes() as f64 / 1048576.
+                    ),
+                    None => {
+                        "未检测到工程 prebuilts/clang；点「导入 zip…」选择官方 clangd-linux-*.zip，或用「指定路径…」复用已有 clangd。"
+                            .to_owned()
+                    }
+                };
+                card = card.child(
+                    div()
+                        .px(px(30.))
+                        .pb_2()
+                        .text_size(px(11.5))
+                        .line_height(px(17.))
+                        .text_color(rgb(p.secondary))
+                        .child(deploy_hint),
+                );
+            }
             if tool == Tool::Ctags {
                 let mut idx_row = row(40.).child(
                     div()
@@ -883,8 +937,120 @@ impl Workspace {
                             ),
                     );
                 }
-                if idle {
-                    for (n, path) in c.report.hints.for_tool(tool).iter().enumerate() {
+                let hints = c.report.hints.for_tool(tool);
+                if tool == Tool::Clangd && !hints.is_empty() {
+                    let mut panel = div()
+                        .mx(px(30.))
+                        .mb_2()
+                        .px_2()
+                        .py(px(6.))
+                        .rounded(px(R_MD))
+                        .bg(rgb(p.elevated))
+                        .border_1()
+                        .border_color(rgba(p.edge))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(div().size(px(6.)).flex_none().rounded_full().bg(rgb(p.accent)))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(p.primary))
+                                        .child("工程自带 clangd（与编译工具链同版本，免部署）"),
+                                )
+                                .when(hints.len() > 1, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(11.))
+                                            .text_color(rgb(p.muted))
+                                            .child(format!("共 {} 个候选", hints.len())),
+                                    )
+                                }),
+                        );
+                    for (n, path) in hints.iter().enumerate() {
+                        let tip = path.clone();
+                        let mut line = div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_h(px(30.))
+                            .child(
+                                div()
+                                    .id(("tool-hint-path", id + 50 + n))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .font_family(fonts::mono())
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(p.secondary))
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| FindHint {
+                                            text: tip.clone(),
+                                            palette: p,
+                                        })
+                                        .into()
+                                    })
+                                    .child(path.clone()),
+                            );
+                        if idle {
+                            if n == 0 && !deployed {
+                                line = line.child(
+                                    div()
+                                        .id(("setting", id + 50 + n))
+                                        .h(px(28.))
+                                        .px(px(10.))
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(R_SM))
+                                        .bg(rgba(p.soft))
+                                        .border_1()
+                                        .border_color(rgba((p.accent << 8) | 0x55))
+                                        .text_color(rgb(p.accent))
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .cursor_pointer()
+                                        .hover(move |d| d.bg(rgb(p.hover)))
+                                        .active(|d| d.opacity(0.78))
+                                        .child("一键复用…")
+                                        .setting_click(self, cx, move |s, cx| {
+                                            s.style_choice(
+                                                Choice::Index(Op::Suggest(tool, n)),
+                                                cx,
+                                            );
+                                        }),
+                                );
+                            } else {
+                                line = line.child(self.chip(
+                                    id + 50 + n,
+                                    if n == 0 {
+                                        "切换复用…"
+                                    } else {
+                                        "复用此版本…"
+                                    },
+                                    false,
+                                    Choice::Index(Op::Suggest(tool, n)),
+                                    cx,
+                                ));
+                            }
+                        }
+                        panel = panel.child(line);
+                    }
+                    card = card.child(panel);
+                } else if idle {
+                    for (n, path) in hints.iter().enumerate() {
                         card = card.child(
                             row(32.)
                                 .child(note(p, format!("AOSP 候选：{path}")))

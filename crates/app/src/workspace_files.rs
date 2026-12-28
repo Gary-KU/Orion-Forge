@@ -163,6 +163,7 @@ impl Workspace {
             self.remember_location();
             self.select(i);
             self.focus_local(position, link);
+            self.reveal_active_file_if_enabled(cx);
             self.recents.file(&path);
             return;
         }
@@ -204,6 +205,7 @@ impl Workspace {
                         s.remember_location();
                         s.select(i);
                         s.focus_local(position, link);
+                        s.reveal_active_file_if_enabled(cx);
                     }
                     Err(e) => s.status = e,
                 }

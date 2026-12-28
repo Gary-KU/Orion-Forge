@@ -329,6 +329,62 @@ impl Workspace {
         .detach();
     }
 
+    pub(crate) fn expand_local_chain(
+        &mut self,
+        root: PathBuf,
+        mut remaining: Vec<PathBuf>,
+        target_file: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cwd != root || !self.project.has_tree {
+            return;
+        }
+        while !remaining.is_empty() {
+            let rel = remaining.remove(0);
+            let Some(idx) = self.project.tree_index(&rel) else {
+                return;
+            };
+            if self.project.rows[idx].expanded {
+                continue;
+            }
+            let cancel = Arc::new(AtomicBool::new(false));
+            self.project.loading = Some(Loading {
+                relative: rel.clone(),
+                cancel: cancel.clone(),
+            });
+            let (base, dir, token) = (root.clone(), rel.clone(), cancel.clone());
+            cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { tree::list(&base, &dir, &token) })
+                    .await;
+                let _ = this.update(cx, |s, cx| {
+                    if !s.project.finish_loading(&cancel) || s.cwd != root {
+                        return;
+                    }
+                    if let Ok(entries) = result
+                        && s.project.insert(&rel, entries).is_ok()
+                    {
+                        s.expand_local_chain(root, remaining, target_file, cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
+        if let Ok(rel) = target_file.strip_prefix(&root)
+            && let Some(idx) = self.project.tree_index(rel)
+        {
+            self.panels
+                .keyboard
+                .tree
+                .scroll_to_item(idx, ScrollStrategy::Center);
+            cx.notify();
+        }
+    }
+
     fn load_tree(&mut self, root: PathBuf, relative: PathBuf, cx: &mut Context<Self>) {
         self.load_tree_and_open(root, relative, None, None, cx);
     }

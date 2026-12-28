@@ -240,6 +240,9 @@ impl Options {
                 self.sidebar_width,
                 self.right_panel,
             ));
+            if self.auto_reveal != 1 {
+                record.push_str(&format!("auto-reveal\t{}\n", self.auto_reveal));
+            }
         }
         record
     }
@@ -349,11 +352,20 @@ impl Options {
             prefs.hide_sidebar = flag(hide_sidebar)?;
             prefs.sidebar_width = number(sidebar_width)?;
             prefs.right_panel = number(right_panel)?;
+            if lines
+                .clone()
+                .next()
+                .is_some_and(|line| line.starts_with("auto-reveal\t"))
+            {
+                let [auto_reveal] = fields(&mut lines, "auto-reveal")?;
+                prefs.auto_reveal = number(auto_reveal)?;
+            }
         }
         if (prefs.rich_motion && prefs.reduce_motion)
             || prefs.shell > 4
             || prefs.cursor > 2
             || prefs.right_panel > 2
+            || prefs.auto_reveal > 2
             || !(252..=532).contains(&prefs.sidebar_width)
             || !matches!(prefs.history, 2_000 | 10_000 | 50_000)
             || !matches!(prefs.ty.tab_width, 2 | 4 | 8)
@@ -599,6 +611,7 @@ mod tests {
                     hide_sidebar: true,
                     sidebar_width: 360,
                     right_panel: 2,
+                    auto_reveal: (shell % 3),
                     ..Options::default()
                 };
                 assert_eq!(

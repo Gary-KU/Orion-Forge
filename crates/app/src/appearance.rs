@@ -107,6 +107,7 @@ pub(crate) enum Choice {
     CodeFolding,
     IndentGuides,
     RainbowBrackets,
+    AutoReveal(u8),
     WeatherFeedback,
     FtTab,
     SidebarVisible,
@@ -545,6 +546,7 @@ impl Workspace {
             Choice::CodeFolding => self.prefs.code_folding = !self.prefs.code_folding,
             Choice::IndentGuides => self.prefs.indent_guides = !self.prefs.indent_guides,
             Choice::RainbowBrackets => self.prefs.rainbow_brackets = !self.prefs.rainbow_brackets,
+            Choice::AutoReveal(mode) => self.prefs.auto_reveal = mode.min(2),
             Choice::WeatherFeedback => self.prefs.weather_feedback = !self.prefs.weather_feedback,
             Choice::FtTab => self.prefs.ft_tab = !self.prefs.ft_tab,
             Choice::SidebarVisible => {
@@ -862,6 +864,8 @@ pub(crate) struct Options {
     pub code_folding: bool,
     pub indent_guides: bool,
     pub rainbow_brackets: bool,
+    /// Explorer auto-reveal policy: 0 = off, 1 = within current root, 2 = switch root across directories.
+    pub auto_reveal: u8,
     pub weather_feedback: bool,
     pub fast_save: bool,
     pub hide_sidebar: bool,
@@ -919,6 +923,7 @@ impl Default for Options {
             code_folding: true,
             indent_guides: true,
             rainbow_brackets: true,
+            auto_reveal: 1,
             weather_feedback: true,
             fast_save: true,
             hide_sidebar: false,

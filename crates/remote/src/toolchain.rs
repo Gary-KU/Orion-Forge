@@ -261,6 +261,139 @@ fn inspect(t: Tool, path: &Path) -> Result<String, String> {
 const CLANG_DIR: &str = "prebuilts/clang/host/linux-x86";
 const JDK_DIR: &str = "prebuilts/jdk";
 const MAX_SUGGESTIONS: usize = 4;
+const MAX_AOSP_ANCESTORS: usize = 4;
+
+fn is_regular_non_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+        && path.canonicalize().is_ok_and(|p| p == path)
+}
+
+/// Sort key for AOSP clang directory names (or full `CLANG_DIR/<ver>/bin/clangd`
+/// relative paths). Numeric `clang-r<digits>` releases sort above non-numeric
+/// names and compare numerically so e.g. `clang-r510928` > `clang-r498229b` >
+/// `clang-r450784d` and `clang-r10` > `clang-r9`.
+fn clang_dir_sort_key(relative: &str) -> (bool, u64, &str) {
+    let dir = relative
+        .strip_prefix(CLANG_DIR)
+        .and_then(|s| s.strip_prefix('/'))
+        .and_then(|s| s.strip_suffix("/bin/clangd"))
+        .unwrap_or(relative);
+    let rev = dir
+        .strip_prefix("clang-r")
+        .map(|tail| {
+            let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+            &tail[..digits]
+        })
+        .filter(|d| !d.is_empty())
+        .and_then(|d| d.parse::<u64>().ok());
+    match rev {
+        Some(n) => (true, n, dir),
+        None => (false, 0, dir),
+    }
+}
+
+fn scan_tool_dir(root: &Path, tool: Tool, parent: &str, suffix: &str) -> Vec<String> {
+    let dir = root.join(parent);
+    let mut paths = Vec::new();
+    if dir.canonicalize().is_ok_and(|p| p == dir)
+        && let Ok(entries) = fs::read_dir(dir)
+    {
+        for entry in entries.take(128).flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let relative = format!("{parent}/{name}/{suffix}");
+            if !standard_path(tool, &relative) {
+                continue;
+            }
+            let path = root.join(&relative);
+            let found = match tool {
+                Tool::Clangd => is_regular_non_symlink(&path),
+                Tool::Java => {
+                    is_regular_non_symlink(&path.join("bin/java"))
+                        && is_regular_non_symlink(&path.join("bin/javac"))
+                }
+                _ => false,
+            };
+            if found {
+                paths.push(relative);
+            }
+        }
+    }
+    match tool {
+        Tool::Clangd => {
+            paths.sort_unstable_by(|a, b| clang_dir_sort_key(b).cmp(&clang_dir_sort_key(a)));
+        }
+        _ => paths.sort_unstable_by(|a, b| b.cmp(a)),
+    }
+    paths.truncate(MAX_SUGGESTIONS);
+    paths
+}
+
+fn allowed_aosp_ancestor(dir: &Path) -> bool {
+    use std::path::Component;
+    if dir.parent().is_none() {
+        return false;
+    }
+    let mut has_root = false;
+    let mut first_normal = None;
+    for component in dir.components() {
+        match component {
+            Component::RootDir => has_root = true,
+            Component::Prefix(_) => {}
+            Component::Normal(seg) => {
+                first_normal = Some(seg);
+                break;
+            }
+            Component::CurDir | Component::ParentDir => return false,
+        }
+    }
+    has_root
+        && !matches!(
+            first_normal.and_then(|s| s.to_str()),
+            Some("proc" | "dev" | "sys")
+        )
+}
+
+/// Checks `root`, then up to `max_up` parent directories for standard AOSP
+/// `prebuilts/clang/host/linux-x86/*/bin/clangd` binaries, returning the
+/// enclosing AOSP root and sorted relative candidate paths. Never walks past
+/// filesystem root `/` or into `/proc`, `/dev`, or `/sys`.
+pub fn discover_aosp_clangd_in_ancestors(
+    root: &Path,
+    max_up: usize,
+) -> Option<(PathBuf, Vec<String>)> {
+    let mut cur = Some(root);
+    for _ in 0..=max_up {
+        let dir = cur?;
+        if !allowed_aosp_ancestor(dir) {
+            return None;
+        }
+        let found = scan_tool_dir(dir, Tool::Clangd, CLANG_DIR, "bin/clangd");
+        if !found.is_empty() {
+            return Some((dir.to_path_buf(), found));
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
+fn allowed_aosp_ancestor_clangd(path: &Path, root: &Path, max_up: usize) -> bool {
+    let mut cur = Some(root);
+    for _ in 0..=max_up {
+        let Some(dir) = cur else {
+            break;
+        };
+        if !allowed_aosp_ancestor(dir) {
+            break;
+        }
+        if allowed_project_tool(Tool::Clangd, path, dir) {
+            return true;
+        }
+        cur = dir.parent();
+    }
+    false
+}
 
 /// Relative paths only. Discovery inspects metadata, never invokes a binary.
 /// The client reconstructs paths using its own verified physical root.
@@ -286,53 +419,21 @@ impl Hints {
             let paths = self.for_tool(t);
             paths.len() <= MAX_SUGGESTIONS
                 && paths.iter().all(|p| standard_path(t, p))
-                && paths.windows(2).all(|w| w[0] > w[1])
+                && paths.windows(2).all(|w| match t {
+                    Tool::Clangd => clang_dir_sort_key(&w[0]) > clang_dir_sort_key(&w[1]),
+                    _ => w[0] > w[1],
+                })
         })
     }
     fn discover(root: &Path) -> Self {
-        let regular = |path: PathBuf| {
-            fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
-                && path.canonicalize().is_ok_and(|p| p == path)
-        };
-        let scan = |tool, parent: &str, suffix: &str| {
-            let dir = root.join(parent);
-            let mut paths = Vec::new();
-            if dir.canonicalize().is_ok_and(|p| p == dir)
-                && let Ok(entries) = fs::read_dir(dir)
-            {
-                for entry in entries.take(128).flatten() {
-                    let Ok(name) = entry.file_name().into_string() else {
-                        continue;
-                    };
-                    let relative = format!("{parent}/{name}/{suffix}");
-                    if !standard_path(tool, &relative) {
-                        continue;
-                    }
-                    let path = root.join(&relative);
-                    let found = match tool {
-                        Tool::Clangd => regular(path),
-                        Tool::Java => {
-                            regular(path.join("bin/java")) && regular(path.join("bin/javac"))
-                        }
-                        _ => false,
-                    };
-                    if found {
-                        paths.push(relative);
-                    }
-                }
-            }
-            paths.sort_unstable_by(|a, b| b.cmp(a));
-            paths.truncate(MAX_SUGGESTIONS);
-            paths
-        };
         Self {
-            clangd: scan(Tool::Clangd, CLANG_DIR, "bin/clangd"),
-            java: scan(Tool::Java, JDK_DIR, "linux-x86"),
-            compile_commands: regular(root.join("compile_commands.json")),
+            clangd: scan_tool_dir(root, Tool::Clangd, CLANG_DIR, "bin/clangd"),
+            java: scan_tool_dir(root, Tool::Java, JDK_DIR, "linux-x86"),
+            compile_commands: is_regular_non_symlink(&root.join("compile_commands.json")),
             java_project: Some(
                 ["pom.xml", "build.gradle", ".classpath"]
                     .iter()
-                    .any(|name| regular(root.join(name))),
+                    .any(|name| is_regular_non_symlink(&root.join(name))),
             ),
         }
     }
@@ -389,13 +490,18 @@ fn trusted(candidate: &Path, root: Option<&Path>, source: Source, t: Tool) -> Op
     if source != Source::Path && candidate != path {
         return None;
     }
-    // A project executable can only originate in an explicitly set path.
-    // Managed tools live under $HOME/.local/share/forgeterm/tools and are
-    // already receipt-verified, so never reject them even if root == $HOME.
+    // A project executable can only originate in a verified standard AOSP path
+    // under `root` (or, for clangd, an enclosing AOSP root up to
+    // MAX_AOSP_ANCESTORS parents above `root`). Managed tools live under
+    // $HOME/.local/share/forgeterm/tools and are already receipt-verified, so
+    // never reject them even if root == $HOME.
     if source != Source::Managed
         && let Some(root) = root
         && (candidate.starts_with(root) || path.starts_with(root) || source == Source::Project)
-        && !(source == Source::Project && allowed_project_tool(t, &path, root))
+        && !(source == Source::Project
+            && (allowed_project_tool(t, &path, root)
+                || (t == Tool::Clangd
+                    && allowed_aosp_ancestor_clangd(&path, root, MAX_AOSP_ANCESTORS))))
     {
         return None;
     }
@@ -436,6 +542,8 @@ fn candidates(
 ) -> (Vec<(Source, PathBuf)>, Vec<String>) {
     let mut list = Vec::new();
     let value = custom.entry(tool);
+    let env_clangd = tool == Tool::Clangd
+        && std::env::var_os("FORGETERM_CLANGD").is_some_and(|v| !v.is_empty());
     if !value.is_empty() {
         let mut p = PathBuf::from(value);
         if tool == Tool::Java {
@@ -447,10 +555,9 @@ fn candidates(
             Source::Custom
         };
         list.push((source, p));
-    } else if tool == Tool::Clangd
+    } else if env_clangd
         && let Ok(s) = std::env::var("FORGETERM_CLANGD")
         && Paths::default().set(tool, &s).is_ok()
-        && !s.is_empty()
     {
         list.push((Source::Custom, PathBuf::from(s)));
     }
@@ -486,6 +593,18 @@ fn candidates(
     for (v, p) in managed.into_iter().take(32) {
         versions.push(v);
         list.push((Source::Managed, p));
+    }
+    // Auto-discover AOSP prebuilt clangd in `root` or up to MAX_AOSP_ANCESTORS
+    // enclosing directories when no explicit override is set, keeping it after
+    // PATH and Managed so already-configured/deployed toolchains win.
+    if tool == Tool::Clangd
+        && value.is_empty()
+        && !env_clangd
+        && let Some((aosp_root, found)) = discover_aosp_clangd_in_ancestors(root, MAX_AOSP_ANCESTORS)
+    {
+        for rel in found {
+            list.push((Source::Project, aosp_root.join(rel)));
+        }
     }
     (list, versions)
 }
@@ -717,12 +836,137 @@ mod tests {
         assert!(after.valid() && after.compile_commands);
         assert_eq!(after.java_project, Some(false));
         assert_eq!(after.java, ["prebuilts/jdk/jdk17/linux-x86"]);
-        for tool in [Tool::Java, Tool::Clangd] {
-            let (list, _) = candidates(tool, &root, &root, &Paths::default());
-            assert!(list.iter().all(|(source, _)| *source != Source::Project));
-        }
+        let (java_list, _) = candidates(Tool::Java, &root, &root, &Paths::default());
+        assert!(java_list.iter().all(|(source, _)| *source != Source::Project));
+        let (clangd_list, _) = candidates(Tool::Clangd, &root, &root, &Paths::default());
+        let project_clangd: Vec<_> = clangd_list
+            .iter()
+            .filter(|(source, _)| *source == Source::Project)
+            .collect();
+        assert_eq!(project_clangd.len(), MAX_SUGGESTIONS);
+        assert!(
+            clangd_list
+                .iter()
+                .position(|(source, _)| *source == Source::Project)
+                .unwrap()
+                >= clangd_list
+                    .iter()
+                    .filter(|(source, _)| matches!(source, Source::Path | Source::Managed))
+                    .count()
+        );
         after.java[0] = "prebuilts/jdk/jdk/../../outside/linux-x86".into();
         assert!(!after.valid());
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn clang_dir_sort_key_orders_numeric_releases_before_non_numeric() {
+        let mut names = vec![
+            format!("{CLANG_DIR}/clang-stable/bin/clangd"),
+            format!("{CLANG_DIR}/clang-r450784d/bin/clangd"),
+            format!("{CLANG_DIR}/clang-r9/bin/clangd"),
+            format!("{CLANG_DIR}/clang-r498229b/bin/clangd"),
+            format!("{CLANG_DIR}/clang-r416183b/bin/clangd"),
+            format!("{CLANG_DIR}/clang-r416183b1/bin/clangd"),
+            format!("{CLANG_DIR}/clang-r10/bin/clangd"),
+            format!("{CLANG_DIR}/clang-r510928/bin/clangd"),
+        ];
+        names.sort_unstable_by(|a, b| clang_dir_sort_key(b).cmp(&clang_dir_sort_key(a)));
+        assert_eq!(
+            names,
+            vec![
+                format!("{CLANG_DIR}/clang-r510928/bin/clangd"),
+                format!("{CLANG_DIR}/clang-r498229b/bin/clangd"),
+                format!("{CLANG_DIR}/clang-r450784d/bin/clangd"),
+                format!("{CLANG_DIR}/clang-r416183b1/bin/clangd"),
+                format!("{CLANG_DIR}/clang-r416183b/bin/clangd"),
+                format!("{CLANG_DIR}/clang-r10/bin/clangd"),
+                format!("{CLANG_DIR}/clang-r9/bin/clangd"),
+                format!("{CLANG_DIR}/clang-stable/bin/clangd"),
+            ]
+        );
+        let valid_hints = Hints {
+            clangd: vec![
+                format!("{CLANG_DIR}/clang-r10/bin/clangd"),
+                format!("{CLANG_DIR}/clang-r9/bin/clangd"),
+                format!("{CLANG_DIR}/clang-stable/bin/clangd"),
+            ],
+            java: vec![],
+            compile_commands: false,
+            java_project: None,
+        };
+        assert!(valid_hints.valid());
+        let bad_order = Hints {
+            clangd: vec![
+                format!("{CLANG_DIR}/clang-r9/bin/clangd"),
+                format!("{CLANG_DIR}/clang-r10/bin/clangd"),
+            ],
+            ..valid_hints
+        };
+        assert!(!bad_order.valid());
+    }
+
+    #[test]
+    fn discover_aosp_clangd_in_ancestors_finds_enclosing_root_and_rejects_bad_paths() {
+        let tmp = std::env::temp_dir().join(format!(
+            "ft-aosp-anc-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let base = tmp.canonicalize().unwrap();
+        let alps = base.join("alps");
+        let sub = alps.join("vendor/mediatek/power");
+        fs::create_dir_all(&sub).unwrap();
+        let newer = format!("{CLANG_DIR}/clang-r487747c/bin/clangd");
+        let older = format!("{CLANG_DIR}/clang-r450784d/bin/clangd");
+        for rel in [&older, &newer] {
+            let p = alps.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, b"fixture").unwrap();
+        }
+        // Non-standard entry under prebuilts/ must be ignored.
+        let bad = alps.join("prebuilts/clang/host/linux-x86/foo/clangd");
+        fs::create_dir_all(bad.parent().unwrap()).unwrap();
+        fs::write(bad, b"fixture").unwrap();
+
+        let (matched_root, found) = discover_aosp_clangd_in_ancestors(&sub, 4).unwrap();
+        assert_eq!(matched_root, alps);
+        assert_eq!(found, vec![newer.clone(), older.clone()]);
+        assert!(discover_aosp_clangd_in_ancestors(&sub, 2).is_none());
+
+        // Forbidden ancestors must never be scanned.
+        for forbidden in ["/", "/proc", "/proc/self", "/dev", "/sys"] {
+            assert!(!allowed_aosp_ancestor(Path::new(forbidden)));
+            assert!(discover_aosp_clangd_in_ancestors(Path::new(forbidden), 4).is_none());
+        }
+
+        // Ancestor trust check accepts only standard prebuilts/clang/host/linux-x86/<ver>/bin/clangd.
+        let sub_posix = Path::new("/ws/alps/vendor/mediatek/power");
+        assert!(allowed_aosp_ancestor_clangd(
+            Path::new("/ws/alps/prebuilts/clang/host/linux-x86/clang-r487747c/bin/clangd"),
+            sub_posix,
+            4
+        ));
+        assert!(!allowed_aosp_ancestor_clangd(
+            Path::new("/ws/alps/prebuilts/clang/host/linux-x86/clang-r487747c/bin/clangd"),
+            sub_posix,
+            2
+        ));
+        for rejected in [
+            "/ws/alps/prebuilts/clang/host/linux-x86/../evil/bin/clangd",
+            "/ws/alps/prebuilts/clang/host/linux-x86/foo/clangd",
+            "/ws/alps/vendor/mediatek/power/clangd",
+            "/ws/other/prebuilts/clang/host/linux-x86/clang-r487747c/bin/clangd",
+            "/prebuilts/clang/host/linux-x86/clang-r487747c/bin/clangd",
+        ] {
+            assert!(
+                !allowed_aosp_ancestor_clangd(Path::new(rejected), sub_posix, 4),
+                "unexpectedly accepted {rejected}"
+            );
+        }
+
         fs::remove_dir_all(tmp).unwrap();
     }
 

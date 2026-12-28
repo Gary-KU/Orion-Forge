@@ -9,6 +9,10 @@ impl Workspace {
             }
             return;
         }
+        if matches!(op, Op::ImportClangdZip) {
+            self.import_clangd_zip_dialog(cx);
+            return;
+        }
         if matches!(op, Op::Revoke) {
             if let Some(i) = self.tool_desk_index()
                 && let Some(d) = self.tabs[i].desk_mut()
@@ -216,12 +220,125 @@ impl Workspace {
                     }
                 }
             }
-            Op::Cancel | Op::Revoke | Op::LocalDefinition | Op::ApplyRename => unreachable!(),
+            Op::Cancel
+            | Op::Revoke
+            | Op::LocalDefinition
+            | Op::ApplyRename
+            | Op::ImportClangdZip => unreachable!(),
         };
         Ok(Prompt {
             mode: Mode::Index(Box::new(request)),
             value,
         })
+    }
+
+    pub(crate) fn import_clangd_zip_dialog(&mut self, cx: &mut Context<Self>) {
+        let dialog = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择官方 clangd-linux-*.zip 离线包".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = dialog.await else {
+                return;
+            };
+            let Some(zip_path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |s, cx| {
+                s.index_status("正在校验并导入 clangd 离线包…".into(), false);
+                cx.notify();
+            });
+            let imported = cx
+                .background_executor()
+                .spawn(async move {
+                    let config_dir = layout::config_directory()?;
+                    let tools_dir = config_dir.join("tools");
+                    std::fs::create_dir_all(&tools_dir)
+                        .map_err(|e| format!("无法创建工具目录：{e}"))?;
+                    let stage_dir = tools_dir.join(format!(
+                        ".clangd-import-{}-{}",
+                        std::process::id(),
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_nanos())
+                            .unwrap_or(0)
+                    ));
+                    let result = crate::language::clangd_zip::import_clangd_zip(
+                        &zip_path,
+                        &stage_dir,
+                        None,
+                    );
+                    let info = match result {
+                        Ok(info) => info,
+                        Err(err) => {
+                            let _ = std::fs::remove_dir_all(&stage_dir);
+                            return Err(err);
+                        }
+                    };
+                    let final_dir = tools_dir.join(format!("clangd-linux-{}", info.arch));
+                    let backup_dir = tools_dir.join(format!(
+                        ".clangd-old-{}-{}",
+                        std::process::id(),
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_nanos())
+                            .unwrap_or(0)
+                    ));
+                    let had_old = final_dir.exists();
+                    if had_old
+                        && let Err(e) = std::fs::rename(&final_dir, &backup_dir)
+                    {
+                        let _ = std::fs::remove_dir_all(&stage_dir);
+                        return Err(format!("无法替换旧离线包：{e}"));
+                    }
+                    if let Err(e) = std::fs::rename(&stage_dir, &final_dir) {
+                        if had_old {
+                            let _ = std::fs::rename(&backup_dir, &final_dir);
+                        }
+                        let _ = std::fs::remove_dir_all(&stage_dir);
+                        return Err(format!("无法发布导入的离线包：{e}"));
+                    }
+                    if had_old {
+                        let _ = std::fs::remove_dir_all(&backup_dir);
+                    }
+                    // Best-effort copy into the local tool cache for fast multi-server reuse.
+                    if let Ok(cache_root) = crate::language::clangd_cache::default_cache_root() {
+                        let _ = crate::language::clangd_cache::store_file(
+                            &cache_root,
+                            "clangd",
+                            &info.arch,
+                            &info.version,
+                            crate::language::clangd_cache::SourceKind::OfficialZip,
+                            &zip_path,
+                        );
+                    }
+                    Ok(info)
+                })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                match imported {
+                    Ok(info) => {
+                        s.refresh_local_catalog();
+                        s.index_status(
+                            format!(
+                                "已导入 clangd {} ({}) · {:.1} MiB，可直接点击「部署」",
+                                info.version,
+                                info.arch,
+                                info.total_bytes as f64 / 1048576.
+                            ),
+                            false,
+                        );
+                    }
+                    Err(err) => {
+                        s.index_status(format!("导入 clangd 离线包失败 · {err}"), true);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn pick_symbol(&mut self, results: Symbols, n: usize, cx: &mut Context<Self>) {
@@ -258,6 +375,7 @@ impl Workspace {
             }
             if self.activate_remote(i, Some(key.owner)) {
                 self.reveal_remote_match(location);
+                self.reveal_active_file_if_enabled(cx);
             }
         } else {
             self.read_remote(file, location, cx);

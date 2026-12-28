@@ -11,6 +11,7 @@ pub(super) struct Header {
     glyph: &'static str,
     title: SharedString,
     detail: Option<SharedString>,
+    tooltip: Option<String>,
 }
 
 fn breadcrumb(path: &str) -> String {
@@ -26,9 +27,20 @@ fn breadcrumb(path: &str) -> String {
 impl Header {
     fn new(tab: &Tab, name: &str, mark: &tab_marks::Mark) -> Self {
         let mut detail = None;
+        let (_, host, path) = labels::identity(tab);
+        let tooltip = match &tab.content {
+            Content::Code(_) if !host.is_empty() && !path.is_empty() => {
+                Some(format!("{host}  ·  {}", labels::safe(path)))
+            }
+            Content::Code(_) if !path.is_empty() => Some(labels::safe(path)),
+            Content::Graph(_) if !path.is_empty() => Some(labels::safe(path)),
+            Content::Shell(_) if !host.is_empty() && host != name => {
+                Some(format!("{}  ·  {}", labels::safe(name), labels::safe(host)))
+            }
+            _ => None,
+        };
         let (glyph, title) = match &tab.content {
             Content::Code(_) => {
-                let path = labels::identity(tab).2;
                 (
                     "file",
                     if path.is_empty() {
@@ -63,6 +75,7 @@ impl Header {
             glyph,
             title: title.into(),
             detail,
+            tooltip,
         }
     }
 }
@@ -154,11 +167,23 @@ impl Workspace {
                     })
                     .child(
                         div()
+                            .id(("pane-title-text", index))
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_color(rgb(if active { p.primary } else { p.secondary }))
-                            .child(header.title.clone()),
+                            .child(header.title.clone())
+                            .when(show_tip, |d| {
+                                d.when_some(header.tooltip.clone(), |d, text| {
+                                    d.tooltip(move |_, cx| {
+                                        cx.new(|_| explorer::Tip {
+                                            text: text.clone(),
+                                            palette: p,
+                                        })
+                                        .into()
+                                    })
+                                })
+                            }),
                     )
                     .when(bounds.size.width >= px(270.), |d| {
                         d.children(header.detail.clone().map(|detail| {

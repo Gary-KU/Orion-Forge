@@ -103,6 +103,32 @@ impl Tree {
         Some(ticket)
     }
 
+    /// Expand a remote branch without ever collapsing an already-expanded one.
+    /// Returns `(changed, load_ticket)`.
+    pub(crate) fn expand_branch(&mut self, path: &str) -> (bool, Option<Arc<()>>) {
+        self.invalidate();
+        let branch = self.branches.entry(path.to_owned()).or_default();
+        if branch.expanded {
+            return (false, None);
+        }
+        branch.expanded = true;
+        if branch.folder.is_some() {
+            return (true, None);
+        }
+        let ticket = Arc::new(());
+        branch.loading = Some(ticket.clone());
+        (true, Some(ticket))
+    }
+
+    pub(crate) fn finish_branch(
+        &mut self,
+        path: &str,
+        ticket: &Arc<()>,
+        result: Result<Folder, String>,
+    ) -> Option<String> {
+        self.finish(path, ticket, result)
+    }
+
     fn finish(
         &mut self,
         path: &str,
@@ -171,6 +197,19 @@ impl Desk {
         } else {
             self.tree.branches.get_mut(path)?.folder.as_mut()
         }
+    }
+
+    pub(crate) fn expand_tree_branch(&mut self, path: &str) -> (bool, Option<Arc<()>>) {
+        self.tree.expand_branch(path)
+    }
+
+    pub(crate) fn finish_tree_branch(
+        &mut self,
+        path: &str,
+        ticket: &Arc<()>,
+        result: Result<Folder, String>,
+    ) -> Option<String> {
+        self.tree.finish_branch(path, ticket, result)
     }
 }
 

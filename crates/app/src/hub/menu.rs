@@ -460,6 +460,29 @@ impl Workspace {
                 )
                 .line(),
             ],
+            Menu::Tab(index) => {
+                let Some(tab) = self.tabs.get(*index) else {
+                    return Vec::new();
+                };
+                let mut rows = Vec::new();
+                let copy_path = match &tab.content {
+                    Content::Code(ed) => match &ed.origin {
+                        Origin::Remote { file, .. } | Origin::Log { file, .. } => {
+                            Some(file.path.clone())
+                        }
+                        Origin::Local(path) => Some(path.to_string_lossy().into_owned()),
+                    },
+                    _ => None,
+                };
+                if copy_path.is_some() {
+                    rows.push(I::new("在文件栏中定位", "folder", Op::RevealTab(*index)));
+                }
+                if let Some(path) = copy_path {
+                    rows.push(I::new("复制路径", "copy", Op::CopyPath(path)));
+                }
+                rows.push(I::new("关闭标签", "close", Op::CloseTab(*index)).line());
+                rows
+            }
             Menu::Host(e) => {
                 let auto = self.ft_hosts.enabled(&e.destination);
                 let mut items = vec![
@@ -714,7 +737,11 @@ impl Workspace {
         let items = self.menu_items(kind);
         let head = matches!(
             kind,
-            Menu::Host(_) | Menu::Device(..) | Menu::RemoteFolder { .. } | Menu::LocalFolder { .. }
+            Menu::Host(_)
+                | Menu::Device(..)
+                | Menu::RemoteFolder { .. }
+                | Menu::LocalFolder { .. }
+                | Menu::Tab(_)
         );
         let bar = match kind {
             Menu::Bar(i) => Some(*i),
@@ -898,6 +925,39 @@ impl Workspace {
                             .text_size(px(12.))
                             .text_ellipsis()
                             .child(relative.to_string_lossy().replace('\\', "/")),
+                    ),
+            );
+        }
+        if let Menu::Tab(index) = kind
+            && let Some(tab) = self.tabs.get(*index)
+        {
+            let (title, host, path) = crate::view::tab_menu_caption(tab);
+            let sub = if !host.is_empty() && !path.is_empty() {
+                format!("{host} · {path}")
+            } else if !path.is_empty() {
+                path
+            } else {
+                host
+            };
+            header = header.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .h(px(52.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_ellipsis()
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(p.secondary))
+                            .text_size(px(12.))
+                            .text_ellipsis()
+                            .child(sub),
                     ),
             );
         }

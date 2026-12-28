@@ -7,6 +7,7 @@ pub mod bundle;
 pub mod diagnostics;
 pub mod index_error;
 pub mod toolchain;
+pub mod toolchain_glibc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandSpec {

@@ -388,6 +388,22 @@ impl Workspace {
                 Choice::RainbowBrackets,
                 cx,
             ))
+            .child({
+                let mut auto_reveal = row(h).child(label("文件栏自动定位"));
+                for (mode, title) in ["关闭", "仅当前目录内", "跨目录切根"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    auto_reveal = auto_reveal.child(self.chip(
+                        480 + mode,
+                        title,
+                        mode as u8 == self.prefs.auto_reveal,
+                        Choice::AutoReveal(mode as u8),
+                        cx,
+                    ));
+                }
+                auto_reveal
+            })
     }
 
     pub(super) fn remote_preferences(

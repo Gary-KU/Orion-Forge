@@ -59,7 +59,8 @@ impl Hub {
                         | Menu::Host(_)
                         | Menu::Device(_, _)
                         | Menu::RemoteFolder { .. }
-                        | Menu::LocalFolder { .. },
+                        | Menu::LocalFolder { .. }
+                        | Menu::Tab(_),
                     ..
                 }
         )
@@ -110,6 +111,7 @@ pub(crate) enum Menu {
         relative: PathBuf,
         name: String,
     },
+    Tab(usize),
 }
 #[derive(Clone)]
 pub(crate) enum Op {
@@ -165,6 +167,8 @@ pub(crate) enum Op {
     SetLocalRoot(PathBuf),
     NewLocalEntry { dir: PathBuf, is_dir: bool },
     CopyPath(String),
+    RevealTab(usize),
+    CloseTab(usize),
 }
 
 impl Workspace {
@@ -744,6 +748,7 @@ impl Workspace {
             Op::Cycle(prev) => {
                 self.close_hub();
                 self.cycle_tab(prev);
+                self.reveal_active_file_if_enabled(cx);
             }
             Op::SetRemoteRoot { host, path } => {
                 self.close_hub();
@@ -771,7 +776,17 @@ impl Workspace {
             Op::CopyPath(path) => {
                 self.close_hub();
                 cx.write_to_clipboard(ClipboardItem::new_string(path));
-                self.status = "已复制目录路径".into();
+                self.status = "已复制路径".into();
+            }
+            Op::RevealTab(index) => {
+                self.close_hub();
+                self.reveal_tab_in_explorer(index, true, true, cx);
+            }
+            Op::CloseTab(index) => {
+                self.close_hub();
+                if index < self.tabs.len() {
+                    self.close_tab(index);
+                }
             }
         }
         cx.notify();

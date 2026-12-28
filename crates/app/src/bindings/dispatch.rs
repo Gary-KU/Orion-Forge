@@ -207,7 +207,10 @@ impl Workspace {
             Close => self.act(Action::Close, cx),
             Save => self.act(Action::Save, cx),
             SaveCopy => self.act(Action::SaveCopy, cx),
-            NextTab => self.cycle_tab(false),
+            NextTab => {
+                self.cycle_tab(false);
+                self.reveal_active_file_if_enabled(cx);
+            }
             Settings => self.open_appearance(cx),
             Goto => self.editor_prompt(None, cx),
             Replace => self.editor_prompt(Some(true), cx),

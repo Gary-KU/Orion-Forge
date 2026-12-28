@@ -22,6 +22,7 @@ mod debug;
 mod devices;
 mod diag;
 mod drafts;
+mod explorer_reveal;
 mod files;
 mod focus;
 mod folding_ui;

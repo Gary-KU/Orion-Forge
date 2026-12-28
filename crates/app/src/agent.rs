@@ -227,6 +227,7 @@ impl Workspace {
         {
             if self.activate_remote(i, self.remote_owner(&file.host)) {
                 self.reveal_remote_match(location);
+                self.reveal_active_file_if_enabled(cx);
             }
         } else {
             self.read_remote(file, location, cx);

@@ -1,6 +1,58 @@
 use super::*;
 
 fn format_hint_card(symbol: Option<&str>, raw: &str) -> (String, Vec<String>) {
+    let lower = raw.to_ascii_lowercase();
+    let has_glibc = raw.contains("GLIBC_") || lower.contains("glibc");
+    let has_prebuilts_clang = lower.contains("prebuilts/clang");
+    let has_missing_clangd = lower.contains("clangd")
+        && (raw.contains("缺")
+            || raw.contains("未安装")
+            || raw.contains("未找到")
+            || raw.contains("未检测")
+            || raw.contains("不可用")
+            || raw.contains("没有")
+            || raw.contains("找不到")
+            || raw.contains("FORGETERM_CLANGD")
+            || lower.contains("not found")
+            || lower.contains("missing"))
+        && !raw.contains("未找到当前文档内的定义")
+        && !raw.contains("compile_commands.json");
+
+    if has_glibc {
+        let title = if lower.contains("ctags") && !lower.contains("clangd") {
+            "服务器 glibc 版本过旧，当前 ctags 无法运行".to_owned()
+        } else if lower.contains("jdtls") && !lower.contains("clangd") {
+            "服务器 glibc 版本过旧，当前 jdtls 无法运行".to_owned()
+        } else {
+            "服务器 glibc 版本过旧，当前 clangd 无法运行".to_owned()
+        };
+        let lines = vec![
+            "优先复用 AOSP 自带 prebuilts/clang/host/linux-x86/... 里的 clangd（远端开发工具 → 指定路径）".to_owned(),
+            "或更换低 glibc / 静态离线包后重新部署".to_owned(),
+            "临时跳转可点「无代理直找定义」或「快速索引此模块」(ctags)".to_owned(),
+        ];
+        return (title, lines);
+    }
+
+    if has_prebuilts_clang || has_missing_clangd {
+        let title = if has_prebuilts_clang && !has_missing_clangd {
+            "可复用 AOSP prebuilts/clang".to_owned()
+        } else {
+            "未检测到可用 clangd".to_owned()
+        };
+        let first_line = if has_prebuilts_clang {
+            "优先复用工程内 prebuilts/clang/host/linux-x86/... 里的 clangd（远端开发工具 → 指定路径）"
+        } else {
+            "若为 AOSP 工程，优先复用 prebuilts/clang/host/linux-x86/... 里的 clangd（远端开发工具 → 指定路径）"
+        };
+        let lines = vec![
+            first_line.to_owned(),
+            "或更换低 glibc / 静态 clangd 离线包，也可在代理环境设置 FORGETERM_CLANGD".to_owned(),
+            "临时跳转可点「无代理直找定义」或「快速索引此模块」(ctags)".to_owned(),
+        ];
+        return (title, lines);
+    }
+
     let title = match symbol.filter(|s| !s.is_empty()) {
         Some(sym) => format!("未找到「{}」", middle_ellipsis(sym, 22)),
         None => "无法跳转定义".to_owned(),
@@ -728,5 +780,47 @@ mod tests {
         assert!(lines[0].contains("compile_commands.json"));
         assert!(lines[1].contains("ctags"));
         assert!(lines[2].contains("SOONG_GEN_COMPDB=1"));
+    }
+
+    #[test]
+    fn format_hint_card_formats_glibc_mismatch() {
+        let raw = "clangd: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found";
+        let (title, lines) = super::format_hint_card(Some("drm_dev_alloc"), raw);
+        assert_eq!(title, "服务器 glibc 版本过旧，当前 clangd 无法运行");
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].contains("prebuilts/clang/host/linux-x86/"));
+        assert!(lines[1].contains("glibc"));
+        assert!(lines[2].contains("ctags"));
+
+        let (ctags_title, ctags_lines) =
+            super::format_hint_card(None, "ctags: version 'GLIBC_2.34' not found");
+        assert_eq!(ctags_title, "服务器 glibc 版本过旧，当前 ctags 无法运行");
+        assert_eq!(ctags_lines.len(), 3);
+    }
+
+    #[test]
+    fn format_hint_card_formats_missing_clangd_and_prebuilts_reuse() {
+        let (title, lines) = super::format_hint_card(
+            Some("foo_bar"),
+            "请在代理环境将 FORGETERM_CLANGD 指向工程外的可信 clangd 绝对路径",
+        );
+        assert_eq!(title, "未检测到可用 clangd");
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].contains("prebuilts/clang/host/linux-x86/"));
+        assert!(lines[1].contains("FORGETERM_CLANGD"));
+        assert!(lines[2].contains("ctags"));
+
+        let (reuse_title, reuse_lines) = super::format_hint_card(
+            Some("foo_bar"),
+            "prebuilts/clang/host/linux-x86/clang-r42/bin/clangd",
+        );
+        assert_eq!(reuse_title, "可复用 AOSP prebuilts/clang");
+        assert_eq!(reuse_lines.len(), 3);
+        assert!(reuse_lines[0].contains("prebuilts/clang/host/linux-x86/"));
+
+        let (not_missing_title, not_missing_lines) =
+            super::format_hint_card(Some("foo_bar"), "clangd 未找到当前文档内的定义");
+        assert!(not_missing_title.contains("未找到「foo_bar」"));
+        assert_eq!(not_missing_lines, vec!["clangd 未找到当前文档内的定义"]);
     }
 }

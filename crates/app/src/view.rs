@@ -38,6 +38,11 @@ mod panes;
 mod rail;
 mod scrollbars;
 pub(crate) use scrollbars::Scrollbars;
+
+pub(crate) fn tab_menu_caption(tab: &Tab) -> (String, String, String) {
+    let (title, host, path) = labels::identity(tab);
+    (labels::safe(title), labels::safe(host), labels::safe(path))
+}
 mod weather_preview;
 pub(crate) use panes::INSET_X;
 use panes::{INSET_Y, Panes, pane_at, text_origin};

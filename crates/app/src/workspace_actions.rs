@@ -153,6 +153,7 @@ impl Workspace {
             Action::Select(i) => {
                 if i < self.tabs.len() {
                     self.select(i);
+                    self.reveal_active_file_if_enabled(cx);
                 }
             }
             Action::Close => self.close_tab(self.active),

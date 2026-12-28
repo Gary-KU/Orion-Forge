@@ -76,6 +76,21 @@ fn local_catalog(report: Box<Report>) -> (Catalog, String) {
     }
     (Catalog { report, bundles }, warnings.join(" · "))
 }
+
+impl Workspace {
+    pub(super) fn refresh_local_catalog(&mut self) {
+        if let Some(i) = self.tool_desk_index()
+            && let Some(d) = self.tabs[i].desk_mut()
+            && let Some(current) = d.index.catalog.take()
+        {
+            let (updated, warnings) = local_catalog(current.report);
+            d.index.catalog = Some(updated);
+            if !warnings.is_empty() {
+                self.index_status(warnings, true);
+            }
+        }
+    }
+}
 // This endpoint can identify a login without manufacturing a project root.
 // Only a verified ProjectRoot ever reaches the source-query pipe.
 struct Endpoint {

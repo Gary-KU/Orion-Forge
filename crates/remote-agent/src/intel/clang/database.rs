@@ -23,6 +23,7 @@ const SOONG_DATABASES: &[&str] = &[
     "out_sys/soong/development/ide/compdb/compile_commands.json",
     "out_vnd/soong/development/ide/compdb/compile_commands.json",
     "out_hal/soong/development/ide/compdb/compile_commands.json",
+    "out_krn/soong/development/ide/compdb/compile_commands.json",
 ];
 const MAX_BUILD_FILE_BYTES: u64 = 128 * 1024;
 const SYNTH_MAX_FILES: usize = 256;
@@ -33,6 +34,7 @@ const AOSP_COMMON_INCLUDES: &[&str] = &[
     "system/core/include",
     "system/core/libutils/include",
     "system/core/libcutils/include",
+    "system/core/libsystem/include",
     "system/logging/liblog/include",
     "system/logging/liblog/include_vndk",
     "system/libbase/include",
@@ -50,6 +52,7 @@ const AOSP_COMMON_INCLUDES: &[&str] = &[
     "frameworks/native/libs/utils/include",
     "frameworks/base/include",
     "hardware/libhardware/include",
+    "hardware/libhardware/modules/include",
     "hardware/libhardware_legacy/include",
     "hardware/interfaces",
     "bionic/libc/include",
@@ -64,7 +67,7 @@ const INCLUDE_SCAN_MAX_DIRS: usize = 160;
 const INCLUDE_SCAN_MAX_ENTRIES_PER_DIR: usize = 128;
 const MAX_DIAG_BYTES: usize = 600;
 const SCAN_MAX_DIRS: usize = 400;
-const SCAN_MAX_DEPTH: usize = 6;
+const SCAN_MAX_DEPTH: usize = 8;
 const SCAN_BUDGET: Duration = Duration::from_millis(200);
 
 #[derive(Deserialize)]
@@ -245,6 +248,13 @@ fn validate_define_or_undef(flag: &str, value: &str) -> Option<String> {
     }
 }
 
+fn validate_target_value(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".-_+".contains(&c))
+}
+
 fn validate_std_or_target(arg: &str, allow_target: bool) -> Option<String> {
     if !is_safe_arg(arg) {
         return None;
@@ -254,15 +264,7 @@ fn validate_std_or_target(arg: &str, allow_target: bool) -> Option<String> {
             .then(|| arg.strip_prefix("--target="))
             .flatten()
     })?;
-    if !value.is_empty()
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b".-_+".contains(&c))
-    {
-        Some(arg.to_owned())
-    } else {
-        None
-    }
+    validate_target_value(value).then(|| arg.to_owned())
 }
 
 fn std_matches_lang(std_flag: &str, lang: &str) -> bool {
@@ -336,6 +338,11 @@ fn flags_cached(
             ) {
                 result.push(flag.into());
                 result.push(path);
+            }
+        } else if arg == "-target" {
+            let Some(next) = args.next() else { break };
+            if is_safe_arg(next) && validate_target_value(next) {
+                result.push(format!("--target={next}"));
             }
         } else if let Some(validated) = validate_std_or_target(arg, true) {
             result.push(validated);
@@ -725,7 +732,7 @@ fn find_out_of_tree_hint(root: &Path, file: &Path) -> Option<OutHint> {
     let mut queue = VecDeque::new();
     let mut cur = file.parent()?;
     while cur.starts_with(root) {
-        for sub in ["out", "build"] {
+        for sub in ["out", "out_krn", "out_vnd", "out_hal", "out_sys", "build"] {
             let candidate = cur.join(sub);
             if candidate
                 .symlink_metadata()
@@ -1473,7 +1480,7 @@ fn resolve_missing_angle_includes(
             let mut dirs = Vec::new();
             let mut scanned_containers = HashSet::new();
             if let Some(mut cur) = file.parent() {
-                while cur.starts_with(aosp_base) && cur != aosp_base {
+                while cur.starts_with(aosp_base) {
                     if let Some(name) = cur.file_name().and_then(|n| n.to_str())
                         && matches!(
                             name,
@@ -1482,6 +1489,9 @@ fn resolve_missing_angle_includes(
                         && scanned_containers.insert(cur.to_path_buf())
                     {
                         collect_child_include_dirs(cur, started, &mut visited_dirs, &mut dirs);
+                    }
+                    if cur == aosp_base {
+                        break;
                     }
                     let Some(next) = cur.parent() else {
                         break;
@@ -1494,6 +1504,10 @@ fn resolve_missing_angle_includes(
                 "vendor/mediatek/proprietary/external",
                 "vendor/mediatek/proprietary/frameworks",
                 "vendor/mediatek/proprietary/system",
+                "proprietary/hardware",
+                "proprietary/external",
+                "proprietary/frameworks",
+                "proprietary/system",
                 "hardware",
                 "system",
                 "frameworks/native/libs",
@@ -1523,7 +1537,7 @@ fn resolve_missing_angle_includes(
         } else {
             &[]
         };
-        for out_name in ["out", "out_vnd", "out_sys", "out_hal"] {
+        for out_name in ["out", "out_vnd", "out_sys", "out_hal", "out_krn"] {
             if started.elapsed() >= INCLUDE_SCAN_BUDGET || visited_dirs >= INCLUDE_SCAN_MAX_DIRS {
                 break;
             }
@@ -2034,6 +2048,7 @@ pub(in crate::intel) fn write_synthetic_db(
                             | "out_sys"
                             | "out_vnd"
                             | "out_hal"
+                            | "out_krn"
                             | "build"
                             | "prebuilts"
                             | "node_modules"
@@ -2488,8 +2503,8 @@ mod tests {
         let vib_scope = module_scope(&root, &vib_cpp).unwrap();
         assert_eq!(vib_scope, root.join("hardware/interfaces/vibrator"));
 
-        // Also discovers MTK split-build `out_sys/soong/...`, `out_vnd/...`, `out_hal/...` compdb.
-        for out_dir_name in ["out_sys", "out_vnd", "out_hal"] {
+        // Also discovers MTK split-build `out_sys`, `out_vnd`, `out_hal`, `out_krn` compdb.
+        for out_dir_name in ["out_sys", "out_vnd", "out_hal", "out_krn"] {
             let soong_out = root.join(out_dir_name).join("soong/development/ide/compdb");
             fs::create_dir_all(&soong_out).unwrap();
             let soong_db = soong_out.join(DATABASE);
@@ -2721,6 +2736,7 @@ mod tests {
             "out_sys",
             "out_vnd",
             "out_hal",
+            "out_krn",
             "build",
             "prebuilts",
             "node_modules",
@@ -2976,5 +2992,124 @@ mod tests {
         fs::create_dir_all(plain_file.parent().unwrap()).unwrap();
         fs::write(&plain_file, "int main() { return 0; }\n").unwrap();
         assert_eq!(detect_aosp_base(&plain_root, &plain_file), plain_root);
+    }
+
+    #[test]
+    fn normalizes_two_token_target_flag_and_rejects_invalid_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path()).unwrap();
+        let file = root.join("service.cpp");
+        fs::write(&file, "int main() { return 0; }\n").unwrap();
+        let entry = Entry {
+            directory: root.clone(),
+            file: file.clone(),
+            arguments: Some(
+                [
+                    "prebuilts/clang/host/linux-x86/clang-r487747c/bin/clang++",
+                    "-target",
+                    "aarch64-linux-android34",
+                    "-target",
+                    "bad;triple",
+                    "-std=gnu++20",
+                    "-c",
+                    "service.cpp",
+                ]
+                .map(String::from)
+                .to_vec(),
+            ),
+            command: None,
+        };
+        let rebuilt = flags(entry, &root, &file, "cpp").unwrap();
+        assert!(
+            rebuilt.contains(&"--target=aarch64-linux-android34".to_owned()),
+            "{rebuilt:?}"
+        );
+        assert!(
+            !rebuilt.iter().any(|a| a.contains("bad;triple")),
+            "{rebuilt:?}"
+        );
+    }
+
+    #[test]
+    fn diagnoses_split_build_out_krn_and_resolves_subdir_aosp_includes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path()).unwrap();
+
+        // Split-build `out_krn/.../KERNEL_OBJ` discovery in `diagnose()`.
+        let krn_root = base.join("mtk_alps");
+        let drv_dir = krn_root.join("kernel-5.15/drivers/misc");
+        let obj_dir = krn_root.join("out_krn/target/product/demo/obj/KERNEL_OBJ/drivers/misc");
+        fs::create_dir_all(&drv_dir).unwrap();
+        fs::create_dir_all(&obj_dir).unwrap();
+        let drv_c = drv_dir.join("demo.c");
+        fs::write(&drv_c, "int x;").unwrap();
+        fs::write(obj_dir.join(".demo.o.cmd"), "cmd_demo").unwrap();
+        let msg = diagnose(&krn_root, &drv_c);
+        assert!(msg.contains("KERNEL_OBJ"), "{msg}");
+        assert!(
+            msg.contains("out_krn/target/product/demo/obj/KERNEL_OBJ"),
+            "{msg}"
+        );
+
+        // Curated AOSP common dirs include libsystem and libhardware/modules.
+        let aosp = base.join("aosp_full");
+        let libsys = aosp.join("system/core/libsystem/include");
+        let hw_mod = aosp.join("hardware/libhardware/modules/include");
+        let ndk_plat = aosp.join("frameworks/native/libs/binder/ndk/include_platform");
+        let src_dir = aosp.join("vendor/demo");
+        for d in [&libsys, &hw_mod, &ndk_plat, &src_dir] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let demo_cpp = src_dir.join("demo.cpp");
+        fs::write(&demo_cpp, "int main() { return 0; }\n").unwrap();
+        let args = synthesize_arguments(&aosp, &demo_cpp, "cpp").unwrap();
+        for inc in [&libsys, &hw_mod, &ndk_plat] {
+            let s = canonical(inc).unwrap().display().to_string();
+            assert!(
+                args.windows(2).any(|p| p[0] == "-I" && p[1] == s),
+                "missing {}: {args:?}",
+                inc.display()
+            );
+        }
+
+        // Subdirectory root `alps/vendor/mediatek` still finds `proprietary/hardware/*/include`.
+        let sub_root = base.join("alps/vendor/mediatek");
+        let mtk_inc = sub_root.join("proprietary/hardware/libmtkfoo/include");
+        let pkg_dir = sub_root.join("packages/app");
+        fs::create_dir_all(mtk_inc.join("mtkfoo")).unwrap();
+        fs::create_dir_all(&pkg_dir).unwrap();
+        fs::write(mtk_inc.join("mtkfoo/foo.h"), "int foo();\n").unwrap();
+        let pkg_cpp = pkg_dir.join("app.cpp");
+        fs::write(&pkg_cpp, "#include <mtkfoo/foo.h>\nint main() { return foo(); }\n").unwrap();
+        let sub_args = synthesize_arguments(&sub_root, &pkg_cpp, "cpp").unwrap();
+        let mtk_inc_s = canonical(&mtk_inc).unwrap().display().to_string();
+        assert!(
+            sub_args
+                .windows(2)
+                .any(|p| p[0] == "-I" && p[1] == mtk_inc_s),
+            "missing sibling MTK include under subdir root: {sub_args:?}"
+        );
+
+        // Subdirectory root named `hardware` scans its own child `include/` directories.
+        let hw_root = base.join("alps/vendor/mediatek/proprietary/hardware");
+        let sibling_inc = hw_root.join("libbar/include");
+        let consumer_dir = hw_root.join("consumer/src");
+        fs::create_dir_all(sibling_inc.join("bar")).unwrap();
+        fs::create_dir_all(&consumer_dir).unwrap();
+        fs::write(sibling_inc.join("bar/bar.h"), "int bar();\n").unwrap();
+        let consumer_cpp = consumer_dir.join("c.cpp");
+        fs::write(
+            &consumer_cpp,
+            "#include <bar/bar.h>\nint main() { return bar(); }\n",
+        )
+        .unwrap();
+        let hw_args = synthesize_arguments(&hw_root, &consumer_cpp, "cpp").unwrap();
+        let sibling_inc_s = canonical(&sibling_inc).unwrap().display().to_string();
+        assert!(
+            hw_args
+                .windows(2)
+                .any(|p| p[0] == "-I" && p[1] == sibling_inc_s),
+            "missing child include when root itself is `hardware`: {hw_args:?}"
+        );
     }
 }

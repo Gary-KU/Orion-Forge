@@ -61,6 +61,7 @@ pub(super) fn options_json(o: &Options) -> Value {
         code_folding,
         indent_guides,
         rainbow_brackets,
+        auto_reveal,
         weather_feedback,
         fast_save,
         hide_sidebar,
@@ -100,6 +101,7 @@ pub(super) fn options_json(o: &Options) -> Value {
         "code_folding": code_folding,
         "indent_guides": indent_guides,
         "rainbow_brackets": rainbow_brackets,
+        "auto_reveal": auto_reveal,
         "weather_feedback": weather_feedback,
         "fast_save": fast_save,
         "hide_sidebar": hide_sidebar,
@@ -153,6 +155,7 @@ fn options_diffs(memory: &Options, disk: &Options) -> Vec<&'static str> {
     cmp_field!(code_folding);
     cmp_field!(indent_guides);
     cmp_field!(rainbow_brackets);
+    cmp_field!(auto_reveal);
     cmp_field!(weather_feedback);
     cmp_field!(fast_save);
     cmp_field!(hide_sidebar);

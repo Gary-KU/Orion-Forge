@@ -677,7 +677,10 @@ impl Workspace {
         } else if let Some(nav) = crate::bindings::Navigation::resolve(k, m) {
             use crate::bindings::Navigation;
             match nav {
-                Navigation::Previous if !self.tabs.is_empty() => self.cycle_tab(true),
+                Navigation::Previous if !self.tabs.is_empty() => {
+                    self.cycle_tab(true);
+                    self.reveal_active_file_if_enabled(cx);
+                }
                 Navigation::Number(index) if index < self.tabs.len() => {
                     self.act(Action::Select(index), cx)
                 }

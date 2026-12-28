@@ -125,6 +125,7 @@ impl Workspace {
             strip = strip.child(div().flex().h_full().items_center().pl_2().child("工作台"));
         }
         let active_slot = self.paint.tab_names.groups.slot(self.tab_strip_active());
+        let show_tip = self.prompt.is_none() && self.picker.is_none();
         for (slot, &i) in entries.iter().enumerate().take(end).skip(start) {
             let group = self.paint.tab_names.groups.group(i);
             let t = &self.tabs[i];
@@ -151,6 +152,7 @@ impl Workspace {
             let title = self.paint.tab_names.names[i].clone();
             let ink = if active { p.primary } else { p.secondary };
             let mark = &self.paint.tab_names.marks.rows[i];
+            let tip_text = show_tip.then(|| tab_tooltip_text(&self.tabs, i, group, mark));
             let detail = mark
                 .serial
                 .as_ref()
@@ -339,6 +341,30 @@ impl Workspace {
                         cx.notify();
                     }),
                 )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        if s.prompt.is_some()
+                            || s.picker.is_some()
+                            || i >= s.tabs.len()
+                            || s.paint.tab_names.groups.group(i).is_some()
+                        {
+                            return;
+                        }
+                        w.focus(&s.focus);
+                        s.open_menu(hub::Menu::Tab(i), e.position, cx);
+                    }),
+                )
+                .when_some(tip_text, |d, text| {
+                    d.tooltip(move |_, cx| {
+                        cx.new(|_| explorer::Tip {
+                            text: text.clone(),
+                            palette: p,
+                        })
+                        .into()
+                    })
+                })
                 .on_click(cx.listener(move |s, _, w, cx| {
                     w.focus(&s.focus);
                     if s.paint.tab_names.groups.group(i).is_some() {
@@ -491,6 +517,57 @@ impl Workspace {
                 d.child(crate::view::caption_buttons(p, maxed))
             })
     }
+}
+
+fn single_tab_tooltip(tab: &Tab, mark: Option<&tab_marks::Mark>) -> String {
+    let (title, host, path) = labels::identity(tab);
+    match &tab.content {
+        Content::Code(_) => {
+            if !host.is_empty() && !path.is_empty() {
+                format!("{host}  ·  {}", labels::safe(path))
+            } else if !path.is_empty() {
+                labels::safe(path)
+            } else {
+                labels::safe(title)
+            }
+        }
+        Content::Graph(_) => {
+            if !path.is_empty() {
+                labels::safe(path)
+            } else {
+                labels::safe(title)
+            }
+        }
+        Content::Shell(_) => {
+            if let Some(port) = mark.and_then(|m| m.serial.as_ref()) {
+                format!("串口 {}  ·  {}  ·  {}", port.name, port.baud, port.protocol)
+            } else if !host.is_empty() && host != title {
+                format!("{}  ·  {}", labels::safe(title), labels::safe(host))
+            } else {
+                labels::safe(title)
+            }
+        }
+    }
+}
+
+fn tab_tooltip_text(
+    tabs: &[Tab],
+    index: usize,
+    group: Option<&tiles::Tree>,
+    mark: &tab_marks::Mark,
+) -> String {
+    if let Some(tree) = group {
+        let mut parts = Vec::new();
+        for j in tree.leaves().into_iter().flatten() {
+            if let Some(leaf) = tabs.get(j) {
+                parts.push(single_tab_tooltip(leaf, None));
+            }
+        }
+        if !parts.is_empty() {
+            return parts.join("   |   ");
+        }
+    }
+    single_tab_tooltip(&tabs[index], Some(mark))
 }
 
 fn tab_overflow_edges(offset: f32, limit: f32) -> (bool, bool) {

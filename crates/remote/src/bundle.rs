@@ -376,6 +376,7 @@ impl Bundle {
     }
 }
 
+pub mod compress;
 mod java;
 pub use java::{JavaLauncher, java_launcher};
 mod managed;

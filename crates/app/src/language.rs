@@ -1,6 +1,12 @@
 //! A lazy worker owns each window's language processes. Project navigation
 //! rechecks the active document and the selected target before moving the caret.
 use super::*;
+#[allow(dead_code)]
+mod clangd_cache;
+#[allow(dead_code)]
+mod clangd_download;
+#[allow(dead_code)]
+mod clangd_zip;
 pub(crate) mod index;
 mod remote_intel;
 mod source;

@@ -179,7 +179,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
         match method {
-            "select_tab" => self.diag_select_tab(params),
+            "select_tab" => self.diag_select_tab(params, cx),
             "open_settings" => self.diag_open_settings(params, cx),
             "close_settings" => {
                 self.close_settings(cx);
@@ -203,7 +203,7 @@ impl Workspace {
         }
     }
 
-    fn diag_select_tab(&mut self, params: &Value) -> Result<Value, String> {
+    fn diag_select_tab(&mut self, params: &Value, cx: &mut Context<Self>) -> Result<Value, String> {
         let raw = params
             .get("index")
             .and_then(Value::as_u64)
@@ -216,6 +216,7 @@ impl Workspace {
             ));
         }
         self.select(index);
+        self.reveal_active_file_if_enabled(cx);
         Ok(serde_json::json!({ "active": self.active }))
     }
 
