@@ -20,6 +20,7 @@ mod config_file;
 mod connect;
 mod debug;
 mod devices;
+mod diag;
 mod drafts;
 mod files;
 mod focus;
@@ -255,6 +256,7 @@ struct Workspace {
     keys: bindings::Bindings,
     prefs: appearance::Options,
     debugger: debug::Debugger,
+    diag: diag::State,
     navigation: language::Navigation,
     welcome: Option<welcome::Guide>,
     powershell: bool,
@@ -411,7 +413,8 @@ fn main() {
         env!("OUT_DIR"),
         "/forge-remote-agent"
     )));
-    let arg = std::env::args_os().nth(1);
+    let cli_diag = std::env::args_os().skip(1).any(|a| a == "--diag");
+    let arg = std::env::args_os().skip(1).find(|a| a != "--diag");
     if matches!(
         arg.as_ref().and_then(|arg| arg.to_str()),
         Some(
@@ -573,6 +576,7 @@ fn main() {
                             board: Default::default(),
                             ft_hosts: ft_hosts::Hosts::load().unwrap_or_default(),
                             debugger: Default::default(),
+                            diag: Default::default(),
                             navigation: Default::default(),
                             theme,
                             config_file: Default::default(),
@@ -612,6 +616,7 @@ fn main() {
                         }
                         if !smoke {
                             s.start_config_file(cx);
+                            s.init_diag(cli_diag, cx);
                             match ambience::Preferences::read() {
                                 Ok(prefs) => {
                                     s.appearance.audio = prefs;
@@ -668,6 +673,9 @@ fn main() {
                         let allow = weak
                             .update(cx, |s, cx| s.allow_window_close(smoke, cx))
                             .unwrap_or(true);
+                        if allow {
+                            let _ = weak.update(cx, |s, _| s.stop_diag_server());
+                        }
                         if allow
                             && !smoke
                             && let Some(saved) = capture_window_bounds(window)

@@ -1,5 +1,43 @@
 use super::*;
 
+fn format_hint_card(symbol: Option<&str>, raw: &str) -> (String, Vec<String>) {
+    let title = match symbol.filter(|s| !s.is_empty()) {
+        Some(sym) => format!("未找到「{}」", middle_ellipsis(sym, 22)),
+        None => "无法跳转定义".to_owned(),
+    };
+    let mut lines = Vec::new();
+    let has_no_compdb = raw.contains("compile_commands.json") && raw.contains("缺少");
+    let tried_fallback = raw.contains("已尝试无编译库推断") || raw.contains("跨模块符号");
+    let no_ctags = raw.contains("没有 ctags 索引");
+
+    if has_no_compdb {
+        lines.push(if tried_fallback {
+            "未找到编译库 compile_commands.json（已尝试免编译库推断）".to_owned()
+        } else {
+            "未找到编译库 compile_commands.json".to_owned()
+        });
+        if no_ctags {
+            lines.push("当前模块暂无 ctags 索引，可点「快速索引此模块」".to_owned());
+        }
+        if raw.contains("AOSP") || raw.contains("SOONG_GEN_COMPDB") {
+            lines.push("AOSP 跨模块符号需 SOONG_GEN_COMPDB=1 生成编译库".to_owned());
+        } else if raw.contains("KERNEL_OBJ") {
+            lines.push("内核 out-of-tree 编译请加 -d <KERNEL_OBJ>".to_owned());
+        }
+    } else {
+        for part in raw.split(['·', '；']) {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() {
+                lines.push(trimmed.to_owned());
+            }
+        }
+    }
+    if lines.is_empty() && !raw.trim().is_empty() {
+        lines.push(raw.trim().to_owned());
+    }
+    (title, lines)
+}
+
 impl Workspace {
     // Cached diagnostics only. Never probe SSH or start a language server as
     // a side effect of displaying the context menu.
@@ -368,6 +406,8 @@ impl Workspace {
                         })),
                 }
             }));
+        let (card_title, card_lines) = format_hint_card(hint.symbol.as_deref(), &hint.message);
+        let raw_tip = hint.message.clone();
         Some(
             div()
                 .id("jump-hint-banner")
@@ -391,12 +431,38 @@ impl Workspace {
                         .gap_2()
                         .child(
                             div()
+                                .id("jump-hint-body")
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(12.))
-                                .line_height(px(17.))
-                                .text_color(rgb(p.primary))
-                                .child(hint.message.clone()),
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| crate::view::FindHint {
+                                        text: raw_tip.clone(),
+                                        palette: p,
+                                    })
+                                    .into()
+                                })
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .line_height(px(17.))
+                                        .text_color(rgb(p.primary))
+                                        .child(card_title),
+                                )
+                                .children(card_lines.into_iter().map(|line| {
+                                    div()
+                                        .flex()
+                                        .items_start()
+                                        .gap(px(5.))
+                                        .text_size(px(11.5))
+                                        .line_height(px(16.))
+                                        .text_color(rgb(p.secondary))
+                                        .child(div().flex_none().child("·"))
+                                        .child(div().flex_1().min_w_0().child(line))
+                                })),
                         )
                         .child(
                             div()
@@ -651,5 +717,16 @@ mod tests {
         assert_eq!(actions.iter().filter(|(_, primary)| *primary).count(), 1);
         assert_eq!(actions[0].0, HintAction::CompileRun);
         assert!(actions.iter().any(|(a, _)| *a == HintAction::CompileCmd));
+    }
+
+    #[test]
+    fn format_hint_card_splits_run_on_aosp_error() {
+        let raw = "缺少 compile_commands.json：请放在项目根或子工程根目录（如 kernel-5.10）；内核若为 out-of-tree 编译请加 -d <KERNEL_OBJ目录>，AOSP 设置 SOONG_GEN_COMPDB=1（已尝试无编译库推断，跨模块符号仍需完整编译库） · 当前项目没有 ctags 索引，请先选择具体模块并确认构建";
+        let (title, lines) = super::format_hint_card(Some("AServiceManager_addService"), raw);
+        assert!(title.contains("未找到"));
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].contains("compile_commands.json"));
+        assert!(lines[1].contains("ctags"));
+        assert!(lines[2].contains("SOONG_GEN_COMPDB=1"));
     }
 }

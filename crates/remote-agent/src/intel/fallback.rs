@@ -41,8 +41,11 @@ const AOSP_INCLUDE_ROOTS: &[&str] = &[
     "frameworks/native/libs/binder/include",
     "frameworks/native/libs/binder/ndk/include_cpp",
     "frameworks/native/libs/binder/ndk/include_ndk",
+    "frameworks/native/libs/binder/ndk/include_platform",
     "frameworks/native/libs/utils/include",
+    "system/core/libsystem/include",
     "hardware/libhardware/include",
+    "hardware/libhardware/modules/include",
     "hardware/interfaces",
     "bionic/libc/include",
 ];
@@ -351,6 +354,17 @@ fn resolve_include(
     None
 }
 
+const AOSP_ALT_IMPLS: &[(&str, &[&str])] = &[
+    ("binder_manager", &["service_manager"]),
+    ("binder_ibinder", &["ibinder"]),
+    ("binder_parcel", &["parcel"]),
+    ("binder_status", &["status"]),
+    ("binder_stability", &["stability"]),
+    ("binder_interface_utils", &["ibinder"]),
+    ("binder_auto_utils", &["ibinder"]),
+    ("logger", &["logger_write", "logger_name"]),
+];
+
 fn sibling_sources(root: &Path, header: &Path) -> Vec<PathBuf> {
     let Some(stem) = header.file_stem().and_then(|s| s.to_str()) else {
         return Vec::new();
@@ -362,10 +376,14 @@ fn sibling_sources(root: &Path, header: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(rel) = header.strip_prefix(root) {
         let comps: Vec<_> = rel.components().collect();
-        if let Some(inc_pos) = comps
-            .iter()
-            .rposition(|c| c.as_os_str() == std::ffi::OsStr::new("include"))
-        {
+        if let Some(inc_pos) = comps.iter().rposition(|c| {
+            matches!(
+                c.as_os_str().to_str(),
+                Some(
+                    "include" | "include_platform" | "include_ndk" | "include_cpp" | "include_vndk"
+                )
+            )
+        }) {
             let mut lib_root = root.to_path_buf();
             for c in comps.iter().take(inc_pos) {
                 lib_root.push(c.as_os_str());
@@ -393,15 +411,22 @@ fn sibling_sources(root: &Path, header: &Path) -> Vec<PathBuf> {
         dirs.push(parent.join("src"));
     }
 
+    let mut stems = vec![stem];
+    if let Some((_, alts)) = AOSP_ALT_IMPLS.iter().find(|(h, _)| *h == stem) {
+        stems.extend_from_slice(alts);
+    }
+
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for dir in dirs {
-        for ext in ["cpp", "cc", "c", "cxx"] {
-            let cand = dir.join(format!("{stem}.{ext}"));
-            if let Some(valid) = safe_file(root, &cand)
-                && seen.insert(valid.clone())
-            {
-                out.push(valid);
+        for cand_stem in &stems {
+            for ext in ["cpp", "cc", "c", "cxx"] {
+                let cand = dir.join(format!("{cand_stem}.{ext}"));
+                if let Some(valid) = safe_file(root, &cand)
+                    && seen.insert(valid.clone())
+                {
+                    out.push(valid);
+                }
             }
         }
     }
@@ -1025,7 +1050,7 @@ fn scan_after_params(
 
         if after_close && had_non_ws {
             post_close_lines += 1;
-            if post_close_lines >= 3 {
+            if post_close_lines >= 5 {
                 break;
             }
         }
@@ -1654,5 +1679,48 @@ mod tests {
 
         let hits = find_definition(&root, &file, text, "secret_fn", &|| false);
         assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn finds_aosp_ndk_platform_binder_api_and_alt_impl_with_macro_attributes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+
+        let ndk_dir = root.join("frameworks/native/libs/binder/ndk");
+        let inc_platform = ndk_dir.join("include_platform/android");
+        let svc_dir = root.join("vendor/mediatek/power/service/main");
+        fs::create_dir_all(&inc_platform).unwrap();
+        fs::create_dir_all(&svc_dir).unwrap();
+
+        fs::write(
+            inc_platform.join("binder_manager.h"),
+            "binder_status_t AServiceManager_addService(AIBinder* binder, const char* instance)\n    __INTRODUCED_IN(29)\n    __attribute__((warn_unused_result));\n",
+        )
+        .unwrap();
+        fs::write(
+            ndk_dir.join("service_manager.cpp"),
+            "binder_status_t AServiceManager_addService(AIBinder* binder, const char* instance) {\n    return STATUS_OK;\n}\n",
+        )
+        .unwrap();
+        // Ensure AOSP root detection triggers via `build/envsetup.sh`.
+        fs::create_dir_all(root.join("build")).unwrap();
+        fs::write(root.join("build/envsetup.sh"), "#!/bin/bash\n").unwrap();
+
+        let text = "#include <android/binder_manager.h>\nint run() { return AServiceManager_addService(nullptr, \"x\"); }\n";
+        let file = svc_dir.join("service.cpp");
+        fs::write(&file, text).unwrap();
+
+        let hits = find_definition(&root, &file, text, "AServiceManager_addService", &|| false);
+        assert!(hits.len() >= 2, "expected impl + decl, got: {hits:?}");
+        assert_eq!(
+            hits[0].path,
+            "frameworks/native/libs/binder/ndk/service_manager.cpp"
+        );
+        assert_eq!(hits[0].line, 1);
+        assert_eq!(
+            hits[1].path,
+            "frameworks/native/libs/binder/ndk/include_platform/android/binder_manager.h"
+        );
+        assert_eq!(hits[1].line, 1);
     }
 }

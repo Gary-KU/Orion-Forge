@@ -7,6 +7,7 @@ use crate::theme::Theme;
 use std::ops::Range;
 use std::sync::LazyLock;
 mod catalog;
+mod diagnostics;
 mod visual;
 pub(crate) use catalog::PAGE_ORDER;
 use catalog::{CATEGORIES, Card};
@@ -764,6 +765,7 @@ impl Workspace {
             Terminal => self.terminal_preferences(compact, cx),
             Editor => self.editor_preferences(compact, cx),
             Shell | Config => self.remote_preferences(card, compact, cx),
+            Diagnostics => self.diagnostics_preferences(compact, cx),
             Index => self.index_preferences(48., cx),
             Updates | Contact => self.support_preferences(card, compact, cx),
             // Each editor has its own keyboard capture and composition field.

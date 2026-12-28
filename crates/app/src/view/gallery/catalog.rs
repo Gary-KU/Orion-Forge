@@ -26,6 +26,7 @@ pub(super) enum Card {
     Shell,
     Index,
     Config,
+    Diagnostics,
     Updates,
     Contact,
 }
@@ -59,7 +60,7 @@ categories! {
     5, "cloud", "连接与远程", [Shell, Index];
     #[cfg(windows)] 7, "play", "声音", [Timer, Master, Beds, Music, Cues];
     2, "bolt", "快捷键", [Shortcuts];
-    6, "logo", "关于", [Updates, Config, Contact];
+    6, "logo", "关于", [Updates, Config, Diagnostics, Contact];
 }
 
 impl Category {
@@ -130,6 +131,9 @@ impl Card {
                 "代码索引 远端开发工具 远端工具 本地代码索引 编译库 compile_commands compdb aosp kernel 代理 授权 权限 语义跳转 大纲 部署 探测 clangd ctags jdtls jdk java forge-remote-agent"
             }
             Config => "配置目录 toml forgeterm.toml 配置文件",
+            Diagnostics => {
+                "开发者诊断与 mcp 诊断 管道 pipe socket 模拟点击 按键 控制 只读 截图 diag cli"
+            }
             Updates => "版本 自动检查更新 发布页 下载 安装 私有发布 github cli forgeterm",
             Contact => {
                 "反馈与支持 支持 提交问题 写邮件 远程诊断 导出脱敏诊断 日志 diagnostics 问题反馈 邮件反馈 邮箱 地址 github issues"

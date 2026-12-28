@@ -46,6 +46,7 @@ const AOSP_COMMON_INCLUDES: &[&str] = &[
     "frameworks/native/libs/binder/include",
     "frameworks/native/libs/binder/ndk/include_cpp",
     "frameworks/native/libs/binder/ndk/include_ndk",
+    "frameworks/native/libs/binder/ndk/include_platform",
     "frameworks/native/libs/utils/include",
     "frameworks/base/include",
     "hardware/libhardware/include",

@@ -2212,7 +2212,7 @@ dependencies = [
 
 [[package]]
 name = "forge-remote-agent"
-version = "0.10.4"
+version = "0.10.5"
 dependencies = [
  "forge-project",
  "forge-remote",
@@ -2304,6 +2304,15 @@ dependencies = [
  "windows 0.61.3",
  "windows-sys 0.61.2",
  "x11rb",
+]
+
+[[package]]
+name = "forgeterm-ctl"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

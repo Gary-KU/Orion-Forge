@@ -837,6 +837,7 @@ impl Workspace {
             root: key.root.clone(),
             agent: req.agent,
         };
+        let req_symbol_for_trace = req.symbol.clone();
         let (label, work) = match req.op {
             Op::Probe => {
                 state.agent = None;
@@ -970,6 +971,9 @@ impl Workspace {
             Some(ticket)
         };
         let guard = ticket.clone();
+        let trace_started = std::time::Instant::now();
+        let trace_op = label;
+        let trace_sym = req_symbol_for_trace.clone();
         let job = cx.background_executor().spawn(async move {
             use forge_remote::diagnostics::{Operation, Timer};
             Timer::start(Operation::IndexQuery).index_result(execute(
@@ -988,8 +992,27 @@ impl Workspace {
             if ticket.is_some_and(|t| t.upgrade().is_none()) {
                 return;
             }
+            let elapsed_ms = trace_started.elapsed().as_millis() as u64;
+            let (trace_mode, trace_hits, trace_note) = match &result {
+                Ok(Output::Hits(m)) => (m.source.label().to_owned(), m.items.len(), m.note.clone()),
+                Ok(Output::Indexed(module, _)) => ("ctags".to_owned(), 0, module.clone()),
+                Ok(Output::Changed { note, .. }) => ("changed".to_owned(), 0, (*note).to_owned()),
+                Ok(Output::Rename(plan)) => {
+                    ("rename".to_owned(), plan.offsets.len(), String::new())
+                }
+                Ok(Output::Probed(..)) => ("probe".to_owned(), 0, String::new()),
+                Err(e) => ("error".to_owned(), 0, e.message.clone()),
+            };
             let _ =
                 this.update(cx, |s, cx| {
+                    s.record_diag_trace(
+                        trace_op,
+                        &trace_sym,
+                        &trace_mode,
+                        elapsed_ms,
+                        trace_hits,
+                        &trace_note,
+                    );
                     if changing {
                         s.jobs.tool_change = false;
                     }
