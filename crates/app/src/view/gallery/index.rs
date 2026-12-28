@@ -921,17 +921,48 @@ impl Workspace {
                                                         d.bg(rgba(p.soft)).text_color(rgb(p.accent))
                                                     })
                                                     .active(|d| d.opacity(0.78))
-                                                    .child("复制命令")
+                                                    .child("复制内核命令")
                                                     .setting_click(self, cx, move |s, cx| {
                                                         let cmd = crate::language::index::KERNEL_COMPDB_CMD;
                                                         cx.write_to_clipboard(
                                                             ClipboardItem::new_string(cmd.into()),
                                                         );
-                                                        s.status = "已复制自动探测命令：若生成为 2 字节 []，会自动查找 ../out/KERNEL_OBJ 重跑".into();
+                                                        s.status = "已复制内核命令：若生成为 2 字节 []，会自动查找 ../out/KERNEL_OBJ 重跑".into();
                                                         cx.notify();
                                                     }),
                                             )
-                                            .child(note(p, "自动探测 kernel-* 与 out/KERNEL_OBJ；CMake 加 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON")),
+                                            .child(
+                                                div()
+                                                    .id("copy-aosp-compdb")
+                                                    .h(px(32.))
+                                                    .px(px(12.))
+                                                    .flex()
+                                                    .flex_none()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .rounded(px(R_SM))
+                                                    .bg(rgb(p.hover))
+                                                    .border_1()
+                                                    .border_color(rgba(p.edge))
+                                                    .text_color(rgb(p.primary))
+                                                    .text_size(px(12.))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .cursor_pointer()
+                                                    .hover(move |d| {
+                                                        d.bg(rgba(p.soft)).text_color(rgb(p.accent))
+                                                    })
+                                                    .active(|d| d.opacity(0.78))
+                                                    .child("复制 AOSP 命令")
+                                                    .setting_click(self, cx, move |s, cx| {
+                                                        let cmd = crate::language::index::AOSP_COMPDB_CMD;
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(cmd.into()),
+                                                        );
+                                                        s.status = "已复制 AOSP 编译库命令（请在 alps/ 根目录粘贴执行，无需全编镜像）".into();
+                                                        cx.notify();
+                                                    }),
+                                            )
+                                            .child(note(p, "内核自动探测 KERNEL_OBJ；AOSP 在 alps/ 执行即可")),
                                     )
                                 },
                             ),

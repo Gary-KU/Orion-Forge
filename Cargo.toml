@@ -13,8 +13,14 @@ gpui = { path = "compat/gpui" }
 
 [profile.dev]
 debug = 0
-incremental = false
+incremental = true
 
 [profile.release]
 lto = "thin"
 strip = true
+
+[profile.fast-release]
+inherits = "release"
+lto = false
+incremental = true
+codegen-units = 16

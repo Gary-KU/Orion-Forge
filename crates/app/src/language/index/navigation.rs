@@ -444,18 +444,38 @@ impl Workspace {
                             s.interaction.jump_hint = None;
                             s.open_dev_tools(cx);
                         })),
-                    HintAction::CompileCmd => action_btn("jump-hint-compile-cmd", primary)
-                        .child("复制命令")
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                KERNEL_COMPDB_CMD.into(),
-                            ));
-                            s.status =
-                                "已复制自动探测命令：若产出 [] 会自动查找 ../out/KERNEL_OBJ 重跑"
-                                    .into();
-                            s.interaction.jump_hint = None;
-                            cx.notify();
-                        })),
+                    HintAction::CompileCmd => {
+                        let login = self
+                            .desk()
+                            .and_then(|d| d.bound_project())
+                            .map_or("", ProjectRoot::login);
+                        let is_kernel = self
+                            .tabs
+                            .get(self.active)
+                            .and_then(Tab::remote_file)
+                            .is_some_and(|f| is_kernel_path(login, &f.path));
+                        let (label, cmd, msg) = if is_kernel {
+                            (
+                                "复制内核命令",
+                                KERNEL_COMPDB_CMD,
+                                "已复制内核命令：若产出 [] 会自动查找 ../out/KERNEL_OBJ 重跑",
+                            )
+                        } else {
+                            (
+                                "复制 AOSP 命令",
+                                AOSP_COMPDB_CMD,
+                                "已复制 AOSP 编译库命令（请在 alps/ 根目录粘贴执行，无需全编镜像）",
+                            )
+                        };
+                        action_btn("jump-hint-compile-cmd", primary)
+                            .child(label)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(cmd.into()));
+                                s.status = msg.into();
+                                s.interaction.jump_hint = None;
+                                cx.notify();
+                            }))
+                    }
                 }
             }));
         let (card_title, card_lines) = format_hint_card(hint.symbol.as_deref(), &hint.message);
