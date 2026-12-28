@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) const INSET_X: f32 = 14.;
+pub(crate) const INSET_X: f32 = 14.;
 pub(super) const INSET_Y: f32 = 12.;
 
 pub(super) struct Panes {

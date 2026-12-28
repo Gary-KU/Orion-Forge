@@ -3,14 +3,15 @@ use core::prelude::v1::test;
 
 #[test]
 fn horizontal_extent_accounts_for_tabs_wide_glyphs_and_combining_marks() {
+    let empty_folds = forge_editor::folding::FoldState::new();
     let doc = Document::from_remote("中文\te\u{301}Z").unwrap();
-    assert_eq!(max_columns(&doc, 4), 10);
-    assert_eq!(max_columns(&doc, 8), 10);
+    assert_eq!(max_columns(&doc, &empty_folds, 4), 10);
+    assert_eq!(max_columns(&doc, &empty_folds, 8), 10);
     let tabbed = Document::from_remote("abc\tZ").unwrap();
-    assert_eq!(max_columns(&tabbed, 4), 5);
-    assert_eq!(max_columns(&tabbed, 8), 9);
+    assert_eq!(max_columns(&tabbed, &empty_folds, 4), 5);
+    assert_eq!(max_columns(&tabbed, &empty_folds, 8), 9);
     let empty = Document::from_remote("").unwrap();
-    assert_eq!(max_columns(&empty, 4), 0);
+    assert_eq!(max_columns(&empty, &empty_folds, 4), 0);
 }
 
 #[test]

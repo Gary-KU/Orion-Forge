@@ -18,27 +18,98 @@ pub(crate) fn edit_columns(doc: &Document, row: usize, col: usize, tab: usize) -
 }
 
 pub(crate) fn gutter(numbers: bool, width: u16) -> usize {
-    if numbers && width > 7 { 7 } else { 0 }
+    if numbers && width > 9 { 9 } else { 0 }
 }
 
 impl Editor {
+    /// Returns `(top_visual_row, total_visible_lines)` using the current fold state.
+    pub(crate) fn top_visual(&self) -> (usize, usize) {
+        let total = self.doc.line_count();
+        if self.folding.state.is_empty() {
+            (self.top.min(total.saturating_sub(1)), total)
+        } else {
+            let cur = self
+                .folding
+                .state
+                .snap_backward(self.top.min(total.saturating_sub(1)));
+            let vis_top = self.folding.state.doc_to_visual(cur).unwrap_or(0);
+            let vis_total = self.folding.state.visible_lines(total);
+            (vis_top, vis_total)
+        }
+    }
+
+    /// Snap `self.top` out of hidden spans and clamp so the viewport stays full at EOF.
+    pub(crate) fn clamp_top(&mut self, grid: (u16, u16), prefs: &appearance::Options) {
+        let height = usize::from(grid.1).max(1);
+        if prefs.wrap {
+            let ty = self.typography(prefs.ty);
+            wrapped::Wrap::new(grid, ty).clamp_eof_folded(self, height);
+            return;
+        }
+        let line_count = self.doc.line_count();
+        let (top_vis, vis_total) = self.top_visual();
+        let max_vis = vis_total.saturating_sub(height);
+        let next_vis = top_vis.min(max_vis);
+        self.top = if self.folding.state.is_empty() {
+            next_vis
+        } else {
+            self.folding
+                .state
+                .visual_to_doc(next_vis, line_count)
+                .unwrap_or(0)
+        };
+        self.wrap_start = 0;
+        self.wrap_column = 0;
+    }
+
     pub fn reveal(&mut self, grid: (u16, u16), prefs: &appearance::Options) {
+        self.sync_folds();
+        let (row, col) = self.doc.cursor();
+        // Auto-unfold any collapsed region hiding the caret or secondary carets (F12 / Find / Goto / Debug / Ctrl+D).
+        self.folding.state.unfold_enclosing(row);
+        if !self.folding.state.is_empty() {
+            for (s, e) in self.doc.secondary_selections() {
+                self.folding.state.unfold_enclosing(s.0);
+                self.folding.state.unfold_enclosing(e.0);
+            }
+        }
         let ty = self.typography(prefs.ty);
         if prefs.wrap {
             return wrapped::Wrap::new(grid, ty).reveal(self, grid.1.into());
         }
         self.wrap_start = 0;
         self.wrap_column = 0;
-        let (row, col) = self.doc.cursor();
         let x = edit_columns(&self.doc, row, col, ty.tab_width);
         let width = usize::from(grid.0)
             .saturating_sub(gutter(ty.numbers, grid.0))
             .max(1);
-        self.top = self
-            .top
-            .min(row)
-            .max((row + 1).saturating_sub(grid.1.into()))
-            .min(self.doc.line_count().saturating_sub(grid.1.into()));
+        let height = usize::from(grid.1);
+        let line_count = self.doc.line_count();
+        if self.folding.state.is_empty() {
+            self.top = self
+                .top
+                .min(row)
+                .max((row + 1).saturating_sub(height))
+                .min(line_count.saturating_sub(height));
+        } else {
+            let cur_top = self.folding.state.snap_backward(self.top);
+            let top_vis = self.folding.state.doc_to_visual(cur_top).unwrap_or(0);
+            let row_vis = self.folding.state.doc_to_visual(row).unwrap_or(0);
+            let max_vis = self
+                .folding
+                .state
+                .visible_lines(line_count)
+                .saturating_sub(height);
+            let next_vis = top_vis
+                .min(row_vis)
+                .max((row_vis + 1).saturating_sub(height))
+                .min(max_vis);
+            self.top = self
+                .folding
+                .state
+                .visual_to_doc(next_vis, line_count)
+                .unwrap_or(0);
+        }
         self.left = self.left.min(x).max((x + 1).saturating_sub(width));
         // The caret is just past a search match. Keeping only that cell in
         // view can leave every selected glyph clipped off the left edge.
@@ -84,7 +155,23 @@ impl Editor {
                 );
             }
         }
-        let row = self.top.saturating_add(y).min(self.doc.line_count() - 1);
+        let line_count = self.doc.line_count();
+        let row = if self.folding.state.is_empty() {
+            self.top.saturating_add(y).min(line_count - 1)
+        } else {
+            let mut cur = self
+                .folding
+                .state
+                .snap_forward(self.top, line_count)
+                .unwrap_or(line_count - 1);
+            for _ in 0..y {
+                let Some(next) = self.folding.state.next_visible(cur, line_count) else {
+                    break;
+                };
+                cur = next;
+            }
+            cur
+        };
         (
             row,
             offset(

@@ -44,6 +44,7 @@ impl Tab {
             content: Content::Code(Box::new(Editor {
                 log: Default::default(),
                 doc,
+                folding: Default::default(),
                 origin: Origin::Local(path),
                 read_id: Rc::new(()),
                 jump_mark: None,

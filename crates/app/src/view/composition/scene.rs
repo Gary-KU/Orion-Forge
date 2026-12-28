@@ -168,14 +168,21 @@ impl Workspace {
                         n
                     );
                 }
+                ed.sync_folds();
                 if minimap_width > 0. {
                     let frac_override = if self.prefs.wrap {
                         let wrap = wrapped::Wrap::new(code_grid, ed.typography(code_ty));
-                        let end = wrap.last_page(&ed.doc, code_grid.1 as usize);
+                        let end =
+                            wrap.last_page_folded(&ed.doc, &ed.folding.state, code_grid.1 as usize);
                         Some(if end <= 0. {
                             0.
                         } else {
-                            (wrapped::Wrap::position(&ed.doc, ed.top, ed.wrap_start) / end) as f32
+                            (wrapped::Wrap::position_folded(
+                                &ed.doc,
+                                &ed.folding.state,
+                                ed.top,
+                                ed.wrap_start,
+                            ) / end) as f32
                         })
                     } else {
                         None
@@ -261,14 +268,17 @@ impl Workspace {
                         }
                         s.frame.clone()
                     }
-                    Content::Code(ed) => Rc::new(ed.frame_with_selection(
-                        peer_grid,
-                        self.debugger.lines(ed),
-                        skin,
-                        self.prefs.ty,
-                        self.prefs.wrap,
-                        self.prefs.selection,
-                    )),
+                    Content::Code(ed) => {
+                        ed.sync_folds();
+                        Rc::new(ed.frame_with_selection(
+                            peer_grid,
+                            self.debugger.lines(ed),
+                            skin,
+                            self.prefs.ty,
+                            self.prefs.wrap,
+                            self.prefs.selection,
+                        ))
+                    }
                 };
                 let mut origin = text_origin(bounds, rail, stamp_width);
                 origin.y += px(self.glide_offset(index));
@@ -295,11 +305,19 @@ impl Workspace {
                                 && s.prompt.is_none()
                                 && s.picker.is_none()
                             {
+                                let prev_reveal = s.layout.reveal_layout;
                                 s.select(index);
                                 // The next render has not yet installed the new active origin.
                                 s.origin = origin;
                                 s.grid = peer_grid;
-                                s.click_grid(e, w, cx);
+                                let toggled_fold = s.click_grid_fold_only(e);
+                                if toggled_fold {
+                                    s.layout.reveal_layout = prev_reveal;
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                } else {
+                                    s.click_grid(e, w, cx);
+                                }
                             }
                         }),
                     )
@@ -329,6 +347,7 @@ impl Workspace {
             })
             .collect();
         let body = pane_at(active_bounds)
+            .id("active-pane")
             .on_drop(self.upload_drop(active, cx))
             .when(!self.tabs.is_empty(), |d| {
                 d.when_else(mark.is_some(), |d| d.cursor_pointer(), |d| d.cursor_text())
@@ -344,6 +363,14 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::click_grid))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::context_grid))
             .on_mouse_move(cx.listener(Self::drag))
+            .on_hover(cx.listener(|s, hovered: &bool, _, cx| {
+                if !*hovered
+                    && (s.interaction.gutter_hover.is_some() || s.interaction.pill_hover.is_some())
+                {
+                    crate::folding_ui::clear_hover(&mut s.interaction);
+                    cx.notify();
+                }
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_edit_drag))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_edit_drag))
             .when(self.picker.is_none() && self.prompt.is_none(), |d| {

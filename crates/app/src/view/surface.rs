@@ -126,12 +126,30 @@ impl Workspace {
             None
         };
         let code = (!terminal).then_some(frame);
+        let (fold_overlay, editor_cursor_row) = match self.tabs.get(index).map(|t| &t.content) {
+            Some(Content::Code(ed)) if !terminal => (
+                Some(ed.folding.overlay.borrow().clone()),
+                Some(ed.doc.cursor().0),
+            ),
+            _ => (None, None),
+        };
+        let gutter_hovered = self
+            .interaction
+            .gutter_hover
+            .filter(|&(t, _)| t == index)
+            .map(|(_, row)| row);
+        let pill_hovered = self
+            .interaction
+            .pill_hover
+            .filter(|&(t, _)| t == index)
+            .map(|(_, row)| row);
         let marked = self.interaction.marked.clone();
+        let fold_overlay_prepaint = fold_overlay.clone();
         let prompt = self.prompt.is_some() || self.picker.is_some() || self.drawer_focused();
         layer.child(
             canvas(
                 move |bounds, w, _| {
-                    has_minimap.then(|| {
+                    let minimap_hit = has_minimap.then(|| {
                         let right = f32::from(bounds.right()) - INSET_X;
                         let m_left = right - minimap_width;
                         let m_top = f32::from(bounds.top()) + INSET_Y;
@@ -142,9 +160,42 @@ impl Workspace {
                             box_at(m_left, m_top, minimap_width, m_h),
                             HitboxBehavior::Normal,
                         )
-                    })
+                    });
+                    let mut fold_hits = Vec::new();
+                    if !prompt
+                        && let Some(overlay) = &fold_overlay_prepaint
+                    {
+                        let left = f32::from(bounds.left()) + INSET_X + shift + stamp_width;
+                        let top = f32::from(bounds.top()) + INSET_Y + glide;
+                        for (i, meta) in overlay.rows.iter().enumerate() {
+                            let y = top + height * i as f32;
+                            if overlay.gutter_cells >= 9
+                                && meta.is_first_visual_row
+                                && meta.foldable
+                            {
+                                fold_hits.push(w.insert_hitbox(
+                                    box_at(left + 7. * cell, y, 2. * cell, height),
+                                    HitboxBehavior::Normal,
+                                ));
+                            }
+                            if meta.collapsed
+                                && let Some((ps, pe)) = meta.pill_cells
+                            {
+                                fold_hits.push(w.insert_hitbox(
+                                    box_at(
+                                        left + ps as f32 * cell,
+                                        y,
+                                        (pe - ps) as f32 * cell,
+                                        height,
+                                    ),
+                                    HitboxBehavior::Normal,
+                                ));
+                            }
+                        }
+                    }
+                    (minimap_hit, fold_hits)
                 },
-                move |bounds, minimap_hit, w, cx| {
+                move |bounds, (minimap_hit, fold_hits), w, cx| {
                     if active && !prompt {
                         w.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
                     }
@@ -232,9 +283,39 @@ impl Workspace {
                     }
                     if let Some(frame) = code {
                         let guide_color = rgba(skin.indent_guide());
-                        let tab_step = 4usize;
+                        let tab_step = fold_overlay
+                            .as_ref()
+                            .map_or(4usize, |o| o.tab_width.max(1));
+                        let scroll_left = fold_overlay.as_ref().map_or(0usize, |o| o.scroll_left);
+                        let fold_bg = rgba(
+                            (skin.info << 8)
+                                | if skin.is_light() { 0x16u32 } else { 0x1cu32 },
+                        );
+                        let chev_sz = (cell * 1.6).clamp(10., 14.);
+                        let pill_h = (height - 4.).max(12.);
+                        let explicit_gutter =
+                            fold_overlay.as_ref().map(|o| o.gutter_cells);
                         for (i, line) in frame.lines.iter().enumerate() {
                             let y = top + height * i as f32;
+                            let row_meta = fold_overlay.as_ref().and_then(|o| o.rows.get(i));
+                            let gutter_cells = explicit_gutter.unwrap_or(0);
+                            if let Some(meta) = row_meta
+                                && meta.collapsed
+                                && editor_cursor_row != Some(meta.line)
+                            {
+                                let code_x = left + gutter_cells as f32 * cell;
+                                let code_w = (f32::from(bounds.right()) - INSET_X - minimap_width - code_x)
+                                    .max(0.);
+                                if code_w > 0. {
+                                    w.paint_quad(fill(box_at(code_x, y, code_w, height), fold_bg));
+                                    if meta.is_last_visual_row {
+                                        w.paint_quad(fill(
+                                            box_at(code_x, y + height - 1., code_w, 1.),
+                                            rgba(skin.hairline),
+                                        ));
+                                    }
+                                }
+                            }
                             if stamp_width > 0.
                                 && let Some(Some(ms)) = frame.serial_timestamps.get(i)
                             {
@@ -248,29 +329,9 @@ impl Workspace {
                                 );
                             }
                             let mut x = left;
-                            let mut leading_spaces = 0usize;
-                            let mut gutter_cells = 0usize;
-                            let mut counting_indent = true;
-                            for (ri, run) in line.iter().enumerate() {
-                                let width = columns(&run.text, usize::MAX) as f32 * cell;
-                                if ri == 0 && !run.text.is_empty() {
-                                    // Skip gutter line-number / breakpoint run.
-                                    gutter_cells = columns(&run.text, usize::MAX);
-                                } else if ri == 1 && run.text == "▎" {
-                                    gutter_cells += 1;
-                                } else if counting_indent {
-                                    for ch in run.text.chars() {
-                                        if ch == ' ' {
-                                            leading_spaces += 1;
-                                        } else if ch == '\t' {
-                                            leading_spaces +=
-                                                tab_step - (leading_spaces % tab_step);
-                                        } else {
-                                            counting_indent = false;
-                                            break;
-                                        }
-                                    }
-                                }
+                            for run in line {
+                                let run_cols = columns(&run.text, usize::MAX);
+                                let width = run_cols as f32 * cell;
                                 if run.bg != skin.canvas {
                                     w.paint_quad(fill(box_at(x, y, width, height), rgb(run.bg)));
                                 }
@@ -309,15 +370,116 @@ impl Workspace {
                                 );
                                 x += width;
                             }
-                            if gutter_cells > 0 && leading_spaces > tab_step {
+                            if let Some(meta) = row_meta
+                                && meta.leading_cols > tab_step
+                            {
+                                let max_x = f32::from(bounds.right()) - INSET_X - minimap_width;
                                 let mut guide = tab_step;
-                                while guide < leading_spaces {
-                                    let gx = left + (gutter_cells + guide) as f32 * cell;
-                                    w.paint_quad(fill(box_at(gx, y, 1., height), guide_color));
+                                while guide < meta.leading_cols {
+                                    if guide >= scroll_left {
+                                        let gx =
+                                            left + (gutter_cells + guide - scroll_left) as f32 * cell;
+                                        if gx < max_x {
+                                            w.paint_quad(fill(box_at(gx, y, 1., height), guide_color));
+                                        }
+                                    }
                                     guide += tab_step;
                                 }
                             }
+                            if let Some(meta) = row_meta
+                                && meta.is_first_visual_row
+                                && meta.foldable
+                                && gutter_cells >= 9
+                            {
+                                let direct = gutter_hovered == Some(Some(i));
+                                let show = meta.collapsed || gutter_hovered.is_some();
+                                if show {
+                                    let cx_left = left + 7. * cell;
+                                    let slot_w = 2. * cell;
+                                    if direct {
+                                        w.paint_quad(
+                                            fill(
+                                                box_at(
+                                                    cx_left,
+                                                    y + (height - chev_sz - 2.).max(0.) * 0.5,
+                                                    slot_w,
+                                                    (chev_sz + 2.).min(height),
+                                                ),
+                                                rgba(skin.soft),
+                                            )
+                                            .corner_radii(px(3.)),
+                                        );
+                                    }
+                                    let glyph = if meta.collapsed {
+                                        "chevron"
+                                    } else {
+                                        "down"
+                                    };
+                                    let tint = if direct {
+                                        rgb(skin.accent)
+                                    } else if meta.collapsed {
+                                        if editor_cursor_row == Some(meta.line) {
+                                            rgb(skin.accent)
+                                        } else {
+                                            rgb(skin.secondary)
+                                        }
+                                    } else {
+                                        rgb(skin.muted)
+                                    };
+                                    let origin = point(
+                                        px(cx_left + (slot_w - chev_sz) * 0.5),
+                                        px(y + (height - chev_sz) * 0.5),
+                                    );
+                                    let _ = w.paint_svg(
+                                        Bounds::new(origin, size(px(chev_sz), px(chev_sz))),
+                                        glyph.into(),
+                                        Default::default(),
+                                        tint.into(),
+                                        cx,
+                                    );
+                                }
+                            }
+                            if let Some(meta) = row_meta
+                                && meta.collapsed
+                                && let Some((ps, pe)) = meta.pill_cells
+                            {
+                                let pill_x = left + ps as f32 * cell;
+                                let pill_w = (pe - ps) as f32 * cell;
+                                let pill_y = y + (height - pill_h) * 0.5;
+                                let hot = pill_hovered == Some(i);
+                                let bg = if hot {
+                                    rgba(skin.soft)
+                                } else {
+                                    rgba(
+                                        (skin.secondary << 8)
+                                            | if skin.is_light() { 0x1eu32 } else { 0x26u32 },
+                                    )
+                                };
+                                let border = if hot { skin.edge } else { skin.hairline };
+                                w.paint_quad(
+                                    fill(box_at(pill_x, pill_y, pill_w, pill_h), bg)
+                                        .corner_radii(px(4.))
+                                        .border_widths(px(1.))
+                                        .border_color(rgba(border)),
+                                );
+                                let ink = if hot || editor_cursor_row == Some(meta.line) {
+                                    skin.accent
+                                } else {
+                                    skin.secondary
+                                };
+                                cache.paint_text(
+                                    "···",
+                                    ink,
+                                    point(px(pill_x + (pill_w - 3. * cell) * 0.5), px(y)),
+                                    face,
+                                    w,
+                                    cx,
+                                );
+                            }
                         }
+                    }
+                    for hit in fold_hits {
+                        w.set_cursor_style(CursorStyle::PointingHand, &hit);
                     }
                     for old in minimap_cache.take_dropped() {
                         let _ = w.drop_image(old);

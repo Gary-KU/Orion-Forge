@@ -46,7 +46,7 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    pub(super) fn compute(
+    pub(crate) fn compute(
         total: usize,
         top: usize,
         visible: usize,
@@ -72,8 +72,9 @@ impl Layout {
         let thumb_y = frac * (pane_height - thumb_h).max(0.0);
 
         let (start, rows_drawn, slider_y, slider_h) = if total <= window_lines {
+            let shown = visible.min(total.max(1));
             let slider_h =
-                (visible as f32 * LINE_STEP).clamp(16.0_f32.min(pane_height), pane_height);
+                (shown as f32 * LINE_STEP).clamp(16.0_f32.min(pane_height), pane_height);
             let slider_y = (top as f32 * LINE_STEP).clamp(0.0, (pane_height - slider_h).max(0.0));
             (0, total, slider_y, slider_h)
         } else {
@@ -139,6 +140,7 @@ pub(super) struct DrawnMinimap {
 struct CacheKey {
     doc_id: Weak<()>,
     revision: u64,
+    fold_rev: u64,
     has_tree: bool,
     start: usize,
     rows: usize,
@@ -168,6 +170,7 @@ impl MinimapCache {
         let (cached, img) = guard.as_ref()?;
         if cached.doc_id.ptr_eq(&key.doc_id)
             && cached.revision == key.revision
+            && cached.fold_rev == key.fold_rev
             && cached.has_tree == key.has_tree
             && cached.start == key.start
             && cached.rows == key.rows
@@ -197,12 +200,17 @@ impl Editor {
         ty: Typography,
         frac_override: Option<f32>,
     ) -> DrawnMinimap {
-        let total = self.doc.line_count();
+        let (top_vis, total) = self.top_visual();
         let visible = grid.1.max(1) as usize;
-        let cursor_line = self.doc.cursor().0;
+        let cursor_line = if self.folding.state.is_empty() {
+            self.doc.cursor().0
+        } else {
+            let safe = self.folding.state.snap_backward(self.doc.cursor().0);
+            self.folding.state.doc_to_visual(safe).unwrap_or(0)
+        };
         let layout = Layout::compute(
             total,
-            self.top,
+            top_vis,
             visible,
             cursor_line,
             pane_height,
@@ -215,12 +223,14 @@ impl Editor {
             };
         }
         let revision = self.doc.stamp().0;
+        let fold_rev = self.folding.state.fold_rev();
         let tree = self.colors.at(revision);
         let has_tree = tree.is_some();
         let tab_width = ty.tab_width.max(1);
         let key = CacheKey {
             doc_id: Rc::downgrade(&self.read_id),
             revision,
+            fold_rev,
             has_tree,
             start: layout.start,
             rows: layout.rows_drawn,
@@ -237,6 +247,7 @@ impl Editor {
         let path = self.origin.language_path();
         let buf = rasterize(
             &self.doc,
+            &self.folding.state,
             tree,
             &path,
             skin,
@@ -273,6 +284,7 @@ fn token_weight(raw: u32, light: bool) -> u8 {
 
 fn rasterize(
     doc: &Document,
+    folds: &forge_editor::folding::FoldState,
     tree: Option<&forge_editor::Syntax>,
     path: &std::path::Path,
     skin: Palette,
@@ -283,10 +295,20 @@ fn rasterize(
     let img_h = (rows * STEP_PX_Y).max(STEP_PX_Y);
     let mut pixels = vec![0u8; IMG_W * img_h * 4];
     let light = is_light(skin.canvas);
-    let end = (start + rows).min(doc.line_count());
+    let line_count = doc.line_count();
+    let mut cur = if folds.is_empty() {
+        (start < line_count).then_some(start)
+    } else {
+        folds.visual_to_doc(start, line_count)
+    };
 
-    for line in start..end {
-        let row_idx = line - start;
+    for row_idx in 0..rows {
+        let Some(line) = cur else { break };
+        cur = if folds.is_empty() {
+            (line + 1 < line_count).then_some(line + 1)
+        } else {
+            folds.next_visible(line, line_count)
+        };
         let chars = doc.line_chars(line).count();
         if chars == 0 {
             continue;
@@ -594,33 +616,35 @@ pub(super) fn paint(
         sheen,
     ));
 
-    // Ultra-clean slim scrollbar on the far right edge.
-    let track_x = bounds_right - SCROLLBAR_W;
-    let thumb_inset = 1.0;
-    let thumb_w = SCROLLBAR_W - thumb_inset * 2.0;
-    let thumb_alpha = if dragging {
-        0xc8
-    } else if hovered {
-        0x90
-    } else {
-        0x48
-    };
-    window.paint_quad(fill(
-        box_at(track_x, top, SCROLLBAR_W, m_h),
-        rgba((slider_base << 8) | 0x0e),
-    ));
-    window.paint_quad(
-        fill(
-            box_at(
-                track_x + thumb_inset,
-                top + layout.thumb_y,
-                thumb_w,
-                layout.thumb_h,
-            ),
-            rgba((slider_base << 8) | thumb_alpha),
-        )
-        .corner_radii(px(thumb_w * 0.5)),
-    );
+    // Ultra-clean slim scrollbar on the far right edge (hidden when all visible lines fit).
+    if layout.total > layout.visible {
+        let track_x = bounds_right - SCROLLBAR_W;
+        let thumb_inset = 1.0;
+        let thumb_w = SCROLLBAR_W - thumb_inset * 2.0;
+        let thumb_alpha = if dragging {
+            0xc8
+        } else if hovered {
+            0x90
+        } else {
+            0x48
+        };
+        window.paint_quad(fill(
+            box_at(track_x, top, SCROLLBAR_W, m_h),
+            rgba((slider_base << 8) | 0x0e),
+        ));
+        window.paint_quad(
+            fill(
+                box_at(
+                    track_x + thumb_inset,
+                    top + layout.thumb_y,
+                    thumb_w,
+                    layout.thumb_h,
+                ),
+                rgba((slider_base << 8) | thumb_alpha),
+            )
+            .corner_radii(px(thumb_w * 0.5)),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -682,8 +706,27 @@ mod tests {
         let ed = editor("CONFIG_TEST_FLAG=y\n\n# comment\n");
         let dark = Theme::ModernDark.palette();
         let light = Theme::ModernLight.palette();
-        let buf_dark = rasterize(&ed.doc, None, &ed.origin.language_path(), dark, 0, 3, 4);
-        let buf_light = rasterize(&ed.doc, None, &ed.origin.language_path(), light, 0, 3, 4);
+        let empty_folds = forge_editor::folding::FoldState::new();
+        let buf_dark = rasterize(
+            &ed.doc,
+            &empty_folds,
+            None,
+            &ed.origin.language_path(),
+            dark,
+            0,
+            3,
+            4,
+        );
+        let buf_light = rasterize(
+            &ed.doc,
+            &empty_folds,
+            None,
+            &ed.origin.language_path(),
+            light,
+            0,
+            3,
+            4,
+        );
         assert_eq!(buf_dark.width(), IMG_W as u32);
         assert_eq!(buf_dark.height(), (3 * STEP_PX_Y) as u32);
         // Blank line stays completely transparent.

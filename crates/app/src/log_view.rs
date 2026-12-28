@@ -231,6 +231,7 @@ impl Workspace {
                                 log: LogView::default(),
                                 colors: Default::default(),
                                 doc,
+                                folding: Default::default(),
                                 read_id: Rc::new(()),
                                 jump_mark: None,
                                 origin: Origin::Log { file, owner, root },
@@ -481,6 +482,7 @@ impl Workspace {
                     doc.set_cursor(usize::MAX, usize::MAX);
                 }
                 e.doc = doc;
+                e.folding.clear();
                 e.top = 0;
                 e.left = 0;
                 e.wrap_column = 0;

@@ -41,16 +41,75 @@ impl Workspace {
         };
         if self.prefs.wrap {
             let wrap = wrapped::Wrap::new(self.grid, ed.typography(self.prefs.ty));
-            let last = wrap.last_page(&ed.doc, self.grid.1 as usize).max(1.);
-            wrap.seek(ed, frac * last);
+            let last = wrap
+                .last_page_folded(&ed.doc, &ed.folding.state, self.grid.1 as usize)
+                .max(0.);
+            wrap.seek_folded(ed, frac * last);
         } else {
-            let max_top = ed.doc.line_count().saturating_sub(self.grid.1 as usize);
-            ed.top = (frac * max_top as f64).round() as usize;
+            let line_count = ed.doc.line_count();
+            let (_, vis_total) = ed.top_visual();
+            let max_vis = vis_total.saturating_sub(self.grid.1 as usize);
+            let target_vis = (frac * max_vis as f64).round() as usize;
+            ed.top = if ed.folding.state.is_empty() {
+                target_vis.min(max_vis)
+            } else {
+                ed.folding
+                    .state
+                    .visual_to_doc(target_vis.min(max_vis), line_count)
+                    .unwrap_or(0)
+            };
         }
         self.interaction.selection = None;
         self.interaction.link_hover = None;
+        crate::folding_ui::clear_hover(&mut self.interaction);
         cx.notify();
         true
+    }
+    pub(crate) fn click_grid_fold_only(&mut self, e: &MouseDownEvent) -> bool {
+        let local_y = f32::from(e.position.y - self.origin.y);
+        let max_y = f32::from(self.grid.1) * f32::from(self.face(self.active).height);
+        if e.position.x < self.origin.x || local_y < 0. || local_y >= max_y {
+            return false;
+        }
+        let (y, x) = self.coordinates(e.position);
+        let gutter_cells = gutter(self.prefs.ty.numbers, self.grid.0);
+        let grid = self.grid;
+        let prefs = self.prefs.clone();
+        let Some(Tab {
+            content: Content::Code(ed),
+            ..
+        }) = self.tabs.get_mut(self.active)
+        else {
+            return false;
+        };
+        let row_meta = ed.folding.overlay.borrow().rows.get(y).copied();
+        if gutter_cells >= 9
+            && (7. ..9.).contains(&x)
+            && let Some(meta) = row_meta
+            && meta.is_first_visual_row
+            && meta.foldable
+        {
+            if e.modifiers.shift {
+                ed.toggle_fold_recursive(meta.line);
+            } else {
+                ed.toggle_fold(meta.line);
+            }
+            ed.clamp_top(grid, &prefs);
+            crate::folding_ui::clear_hover(&mut self.interaction);
+            return true;
+        }
+        if let Some(meta) = row_meta
+            && meta.collapsed
+            && let Some((ps, pe)) = meta.pill_cells
+            && x >= ps as f32
+            && x < pe as f32
+        {
+            ed.unfold_line(meta.line);
+            ed.clamp_top(grid, &prefs);
+            crate::folding_ui::clear_hover(&mut self.interaction);
+            return true;
+        }
+        false
     }
     pub fn click_grid(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         w.focus(&self.focus);
@@ -100,15 +159,49 @@ impl Workspace {
             cx.notify();
             return;
         }
+        let max_y = f32::from(self.grid.1) * f32::from(self.face(self.active).height);
+        let local_y = f32::from(e.position.y - self.origin.y);
+        let in_bounds = e.position.x >= self.origin.x && local_y >= 0. && local_y < max_y;
         if let Some(t) = self.tabs.get_mut(self.active) {
             match &mut t.content {
                 Content::Graph(_) => return,
                 Content::Code(ed) => {
                     self.interaction.selection = None;
-                    let unit = Unit::at(
-                        e.click_count,
-                        x < gutter(self.prefs.ty.numbers, self.grid.0) as f32,
-                    );
+                    let gutter_cells = gutter(self.prefs.ty.numbers, self.grid.0);
+                    let row_meta = ed.folding.overlay.borrow().rows.get(y).copied();
+                    if in_bounds
+                        && gutter_cells >= 9
+                        && (7. ..9.).contains(&x)
+                        && let Some(meta) = row_meta
+                        && meta.is_first_visual_row
+                        && meta.foldable
+                    {
+                        if e.modifiers.shift {
+                            ed.toggle_fold_recursive(meta.line);
+                        } else {
+                            ed.toggle_fold(meta.line);
+                        }
+                        ed.clamp_top(self.grid, &self.prefs);
+                        crate::folding_ui::clear_hover(&mut self.interaction);
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                    if in_bounds
+                        && let Some(meta) = row_meta
+                        && meta.collapsed
+                        && let Some((ps, pe)) = meta.pill_cells
+                        && x >= ps as f32
+                        && x < pe as f32
+                    {
+                        ed.unfold_line(meta.line);
+                        ed.clamp_top(self.grid, &self.prefs);
+                        crate::folding_ui::clear_hover(&mut self.interaction);
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                    let unit = Unit::at(e.click_count, x < gutter_cells as f32);
                     let pos = ed.hit(y, x, &self.prefs, self.grid, unit == Unit::Word);
                     self.interaction.edit_drag =
                         Some(EditDrag::start(&mut ed.doc, pos, unit, e.modifiers.shift));
@@ -165,6 +258,53 @@ impl Workspace {
         if self.picker.is_some() || self.prompt.is_some() || !e.dragging() {
             self.interaction.edit_drag = None;
             let (row, col) = self.coordinates(e.position);
+            if self.picker.is_none()
+                && self.prompt.is_none()
+                && matches!(
+                    self.tabs.get(self.active).map(|t| &t.content),
+                    Some(Content::Code(_))
+                )
+            {
+                let gutter_cells = gutter(self.prefs.ty.numbers, self.grid.0);
+                let local_x = f32::from(e.position.x - self.origin.x);
+                let local_y = f32::from(e.position.y - self.origin.y);
+                let cell_w = self.face(self.active).cell();
+                let in_gutter = gutter_cells >= 9
+                    && local_x >= -view::INSET_X
+                    && local_x < gutter_cells as f32 * cell_w
+                    && local_y >= 0.
+                    && local_y < f32::from(self.grid.1) * f32::from(self.face(self.active).height);
+                let next_gutter = in_gutter.then_some((
+                    self.active,
+                    (e.position.x >= self.origin.x && (7. ..9.).contains(&col)).then_some(row),
+                ));
+                let next_pill = if e.position.x >= self.origin.x
+                    && local_y >= 0.
+                    && local_y < f32::from(self.grid.1) * f32::from(self.face(self.active).height)
+                    && let Some(Content::Code(ed)) = self.tabs.get(self.active).map(|t| &t.content)
+                    && let Some(meta) = ed.folding.overlay.borrow().rows.get(row)
+                    && meta.collapsed
+                    && let Some((ps, pe)) = meta.pill_cells
+                    && col >= ps as f32
+                    && col < pe as f32
+                {
+                    Some((self.active, row))
+                } else {
+                    None
+                };
+                if self.interaction.gutter_hover != next_gutter
+                    || self.interaction.pill_hover != next_pill
+                {
+                    self.interaction.gutter_hover = next_gutter;
+                    self.interaction.pill_hover = next_pill;
+                    cx.notify();
+                }
+            } else if self.interaction.gutter_hover.is_some()
+                || self.interaction.pill_hover.is_some()
+            {
+                crate::folding_ui::clear_hover(&mut self.interaction);
+                cx.notify();
+            }
             let hover = if self.picker.is_none()
                 && self.prompt.is_none()
                 && e.position.x >= self.origin.x
@@ -321,18 +461,42 @@ impl Workspace {
             }
             Some(Content::Code(ed)) if self.prefs.wrap => {
                 let wrap = wrapped::Wrap::new(grid, ed.typography(self.prefs.ty));
-                wrap.scroll_view(ed, grid.1.into(), lines)
+                let state = wrap.scroll_view(ed, grid.1.into(), lines);
+                if state.moved {
+                    crate::folding_ui::clear_hover(&mut self.interaction);
+                }
+                state
             }
             Some(Content::Code(ed)) => {
-                let before = ed.top;
-                let last = ed.doc.line_count().saturating_sub(grid.1.into());
+                let line_count = ed.doc.line_count();
+                let (before_vis, vis_total) = ed.top_visual();
+                let last_vis = vis_total.saturating_sub(grid.1.into());
+                let clamped_before = before_vis.min(last_vis);
+                let next_vis = if lines != 0 {
+                    before_vis
+                        .saturating_add_signed(-(lines as isize))
+                        .min(last_vis)
+                } else {
+                    clamped_before
+                };
                 if lines != 0 {
-                    ed.top = before.saturating_add_signed(-(lines as isize)).min(last);
+                    ed.top = if ed.folding.state.is_empty() {
+                        next_vis
+                    } else {
+                        ed.folding
+                            .state
+                            .visual_to_doc(next_vis, line_count)
+                            .unwrap_or(0)
+                    };
+                }
+                let moved = lines != 0 && next_vis != before_vis;
+                if moved {
+                    crate::folding_ui::clear_hover(&mut self.interaction);
                 }
                 ScrollState {
-                    moved: ed.top != before,
-                    can_up: ed.top > 0,
-                    can_down: ed.top < last,
+                    moved,
+                    can_up: next_vis > 0,
+                    can_down: next_vis < last_vis,
                 }
             }
             _ => ScrollState::default(),

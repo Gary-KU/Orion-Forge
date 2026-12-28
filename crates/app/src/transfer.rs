@@ -413,6 +413,7 @@ impl Tab {
                 log: Default::default(),
                 colors: Default::default(),
                 doc,
+                folding: Default::default(),
                 read_id: Rc::new(()),
                 jump_mark: None,
                 top: 0,

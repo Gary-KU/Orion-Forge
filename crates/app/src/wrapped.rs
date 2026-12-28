@@ -70,6 +70,7 @@ impl Wrap {
         }
         row
     }
+    #[cfg(test)]
     pub fn next(self, doc: &Document, row: Row) -> Option<Row> {
         if row.last {
             (row.line + 1 < doc.line_count()).then(|| self.row(doc, row.line + 1, 0, 0))
@@ -78,20 +79,114 @@ impl Wrap {
         }
     }
     pub fn visible<'a>(self, ed: &'a Editor, count: usize) -> impl Iterator<Item = Row> + 'a {
-        let first = (count > 0 && ed.top < ed.doc.line_count())
-            .then(|| self.row(&ed.doc, ed.top, ed.wrap_start, ed.wrap_column));
-        std::iter::successors(first, move |r| self.next(&ed.doc, *r)).take(count)
+        let line_count = ed.doc.line_count();
+        let start = if ed.folding.state.is_empty() {
+            (ed.top < line_count).then_some(ed.top)
+        } else {
+            ed.folding.state.snap_forward(ed.top, line_count)
+        };
+        let first = (count > 0)
+            .then_some(start)
+            .flatten()
+            .map(|line| {
+                let (s, c) = if line == ed.top {
+                    (ed.wrap_start, ed.wrap_column)
+                } else {
+                    (0, 0)
+                };
+                self.row(&ed.doc, line, s, c)
+            });
+        std::iter::successors(first, move |r| {
+            if r.last {
+                let next_line = if ed.folding.state.is_empty() {
+                    (r.line + 1 < line_count).then_some(r.line + 1)
+                } else {
+                    ed.folding.state.next_visible(r.line, line_count)
+                }?;
+                Some(self.row(&ed.doc, next_line, 0, 0))
+            } else {
+                Some(self.row(&ed.doc, r.line, r.end, r.next_column))
+            }
+        })
+        .take(count)
     }
-    fn before(self, doc: &Document, row: Row) -> Option<Row> {
+    fn next_visible_row(
+        self,
+        doc: &Document,
+        folds: &forge_editor::folding::FoldState,
+        row: Row,
+    ) -> Option<Row> {
+        if row.last {
+            let line_count = doc.line_count();
+            let next_line = if folds.is_empty() {
+                (row.line + 1 < line_count).then_some(row.line + 1)
+            } else {
+                folds.next_visible(row.line, line_count)
+            }?;
+            Some(self.row(doc, next_line, 0, 0))
+        } else {
+            Some(self.row(doc, row.line, row.end, row.next_column))
+        }
+    }
+    fn before_visible_row(
+        self,
+        doc: &Document,
+        folds: &forge_editor::folding::FoldState,
+        row: Row,
+    ) -> Option<Row> {
         if row.start > 0 {
             Some(self.containing(doc, row.line, row.start - 1))
         } else {
-            row.line
-                .checked_sub(1)
-                .map(|line| self.containing(doc, line, usize::MAX))
+            let prev_line = if folds.is_empty() {
+                row.line.checked_sub(1)
+            } else {
+                folds.prev_visible(row.line)
+            }?;
+            Some(self.containing(doc, prev_line, usize::MAX))
         }
     }
-    /// Keep a full viewport at EOF. Usually the physical line count proves
+    fn normalize_top(self, ed: &mut Editor) {
+        let line_count = ed.doc.line_count();
+        if line_count == 0 {
+            (ed.top, ed.wrap_start, ed.wrap_column) = (0, 0, 0);
+            return;
+        }
+        let clamped = ed.top.min(line_count - 1);
+        let safe = if ed.folding.state.is_empty() {
+            clamped
+        } else {
+            ed.folding.state.snap_backward(clamped)
+        };
+        if safe != ed.top {
+            (ed.top, ed.wrap_start, ed.wrap_column) = (safe, 0, 0);
+        } else {
+            let first = self.containing(&ed.doc, ed.top, ed.wrap_start);
+            (ed.wrap_start, ed.wrap_column) = (first.start, first.column);
+        }
+    }
+    /// Keep a full viewport at EOF while respecting collapsed folds.
+    pub fn clamp_eof_folded(self, ed: &mut Editor, height: usize) {
+        let height = height.max(1);
+        self.normalize_top(ed);
+        let line_count = ed.doc.line_count();
+        let top_vis = if ed.folding.state.is_empty() {
+            ed.top
+        } else {
+            ed.folding.state.doc_to_visual(ed.top).unwrap_or(0)
+        };
+        let vis_total = if ed.folding.state.is_empty() {
+            line_count
+        } else {
+            ed.folding.state.visible_lines(line_count)
+        };
+        if (top_vis > 0 || ed.wrap_start > 0) && vis_total.saturating_sub(top_vis) < height {
+            let missing = height.saturating_sub(self.visible(ed, height).count());
+            if missing > 0 {
+                self.scroll(ed, missing as i32);
+            }
+        }
+    }
+    /// Keep a full viewport at EOF. Usually the visible line count proves
     /// there is enough room. Near EOF inspect only this page plus the step.
     pub fn scroll_view(
         self,
@@ -100,9 +195,21 @@ impl Wrap {
         lines: i32,
     ) -> forge_terminal::ScrollState {
         let height = height.max(1);
+        self.normalize_top(ed);
         let down = lines.clamp(-256, 0).unsigned_abs() as usize;
         let probe = height + down + 1;
-        let below = if ed.doc.line_count().saturating_sub(ed.top) >= probe {
+        let line_count = ed.doc.line_count();
+        let cur_vis = if ed.folding.state.is_empty() {
+            ed.top
+        } else {
+            ed.folding.state.doc_to_visual(ed.top).unwrap_or(0)
+        };
+        let vis_total = if ed.folding.state.is_empty() {
+            line_count
+        } else {
+            ed.folding.state.visible_lines(line_count)
+        };
+        let below = if vis_total.saturating_sub(cur_vis) >= probe {
             down + 1
         } else {
             self.visible(ed, probe).count().saturating_sub(height)
@@ -113,9 +220,14 @@ impl Wrap {
             self.scroll(ed, delta);
         }
         let moved = before != (ed.top, ed.wrap_start);
+        let after_vis = if ed.folding.state.is_empty() {
+            ed.top
+        } else {
+            ed.folding.state.doc_to_visual(ed.top).unwrap_or(0)
+        };
         forge_terminal::ScrollState {
             moved,
-            can_up: ed.top != 0 || ed.wrap_start != 0,
+            can_up: after_vis != 0 || ed.wrap_start != 0,
             can_down: below > down || (moved && delta > 0),
         }
     }
@@ -129,40 +241,94 @@ impl Wrap {
         line as f64 + start as f64 / doc.width(line).max(1) as f64
     }
 
+    pub fn position_folded(
+        doc: &Document,
+        folds: &forge_editor::folding::FoldState,
+        line: usize,
+        start: usize,
+    ) -> f64 {
+        if folds.is_empty() {
+            return Self::position(doc, line, start);
+        }
+        let safe = folds.snap_backward(line);
+        let vis = folds.doc_to_visual(safe).unwrap_or(0) as f64;
+        if safe != line || start == 0 {
+            vis
+        } else {
+            vis + start as f64 / doc.width(safe).max(1) as f64
+        }
+    }
+
+    #[cfg(test)]
     pub fn last_page(self, doc: &Document, height: usize) -> f64 {
-        // Every physical line contributes at least one visual row. A rolling
-        // window over the tail also handles one long final line in one pass.
+        self.last_page_folded(doc, &forge_editor::folding::FoldState::new(), height)
+    }
+
+    pub fn last_page_folded(
+        self,
+        doc: &Document,
+        folds: &forge_editor::folding::FoldState,
+        height: usize,
+    ) -> f64 {
         let height = height.max(1);
+        let line_count = doc.line_count();
+        let vis_total = if folds.is_empty() {
+            line_count
+        } else {
+            folds.visible_lines(line_count)
+        };
+        let start_vis = vis_total.saturating_sub(height);
+        let start_line = if folds.is_empty() {
+            start_vis
+        } else {
+            folds.visual_to_doc(start_vis, line_count).unwrap_or(0)
+        };
         let mut tail = std::collections::VecDeque::with_capacity(height);
-        let mut row = self.row(doc, doc.line_count().saturating_sub(height), 0, 0);
+        let mut row = self.row(doc, start_line, 0, 0);
         loop {
             if tail.len() == height {
                 tail.pop_front();
             }
             tail.push_back((row.line, row.start));
-            let Some(next) = self.next(doc, row) else {
+            let Some(next) = self.next_visible_row(doc, folds, row) else {
                 break;
             };
             row = next;
         }
         let (line, start) = tail[0];
-        Self::position(doc, line, start)
+        Self::position_folded(doc, folds, line, start)
     }
 
-    pub fn seek(self, ed: &mut Editor, position: f64) {
-        let line = (position as usize).min(ed.doc.line_count() - 1);
-        let col = (position.fract() * ed.doc.width(line) as f64).round() as usize;
+    pub fn seek_folded(self, ed: &mut Editor, position: f64) {
+        let line_count = ed.doc.line_count();
+        if line_count == 0 {
+            (ed.top, ed.wrap_start, ed.wrap_column) = (0, 0, 0);
+            return;
+        }
+        let vis_total = if ed.folding.state.is_empty() {
+            line_count
+        } else {
+            ed.folding.state.visible_lines(line_count)
+        };
+        let vis = (position.max(0.) as usize).min(vis_total.saturating_sub(1));
+        let line = if ed.folding.state.is_empty() {
+            vis
+        } else {
+            ed.folding.state.visual_to_doc(vis, line_count).unwrap_or(0)
+        };
+        let col = (position.max(0.).fract() * ed.doc.width(line) as f64).round() as usize;
         let row = self.containing(&ed.doc, line, col);
         (ed.top, ed.wrap_start, ed.wrap_column) = (line, row.start, row.column);
     }
 
     pub fn scroll(self, ed: &mut Editor, lines: i32) {
+        self.normalize_top(ed);
         let mut row = self.row(&ed.doc, ed.top, ed.wrap_start, ed.wrap_column);
         for _ in 0..lines.unsigned_abs().min(256) {
             let next = if lines > 0 {
-                self.before(&ed.doc, row)
+                self.before_visible_row(&ed.doc, &ed.folding.state, row)
             } else {
-                self.next(&ed.doc, row)
+                self.next_visible_row(&ed.doc, &ed.folding.state, row)
             };
             let Some(next) = next else { break };
             row = next;
@@ -172,19 +338,12 @@ impl Wrap {
     pub fn reveal(self, ed: &mut Editor, height: usize) {
         let (line, col) = ed.doc.cursor();
         ed.left = 0;
-        ed.top = ed.top.min(line);
-        let first = self.containing(&ed.doc, ed.top, ed.wrap_start);
-        (ed.wrap_start, ed.wrap_column) = (first.start, first.column);
-        // A taller viewport or wider wrapping column can expose space below
-        // EOF without a wheel event. Backfill only when physical lines alone
-        // cannot fill the new height, keeping the cursor in view.
-        if (ed.top > 0 || ed.wrap_start > 0) && ed.doc.line_count().saturating_sub(ed.top) < height
-        {
-            let missing = height.saturating_sub(self.visible(ed, height).count());
-            if missing > 0 {
-                self.scroll(ed, missing as i32);
-            }
+        if ed.top > line {
+            ed.top = line;
+            ed.wrap_start = 0;
+            ed.wrap_column = 0;
         }
+        self.clamp_eof_folded(ed, height);
         if self
             .visible(ed, height)
             .any(|r| r.line == line && r.start <= col && (col < r.end || r.last))
@@ -214,7 +373,8 @@ mod tests {
         assert!(b.last);
         assert_eq!(b.end, 8);
         assert_eq!(w.containing(&doc, 0, 4), b);
-        assert_eq!(w.before(&doc, b), Some(a));
+        let empty_folds = forge_editor::folding::FoldState::new();
+        assert_eq!(w.before_visible_row(&doc, &empty_folds, b), Some(a));
         assert_eq!(w.next(&doc, b).unwrap().end, 3);
         let narrow = Wrap { width: 1, tab: 8 };
         assert_eq!(narrow.row(&doc, 1, 0, 0).end, 1);
@@ -230,7 +390,8 @@ mod tests {
         assert_eq!((b.start, b.end, b.column, b.next_column), (2, 5, 2, 5));
         let c = w.next(&doc, b).unwrap();
         assert_eq!((c.start, c.end, c.column, c.next_column), (5, 7, 5, 9));
-        assert_eq!(w.before(&doc, c), Some(b));
+        let empty_folds = forge_editor::folding::FoldState::new();
+        assert_eq!(w.before_visible_row(&doc, &empty_folds, c), Some(b));
         assert_eq!(w.next(&doc, c).unwrap().column, 0);
         let narrow = Wrap { width: 1, tab: 8 };
         let oversized = narrow.row(&doc, 1, 0, 0);
@@ -255,10 +416,10 @@ mod tests {
         let w = Wrap { width: 4, tab: 4 };
         let last = w.last_page(&ed.doc, 3);
         assert_eq!(last, 2.25);
-        w.seek(&mut ed, last);
+        w.seek_folded(&mut ed, last);
         assert_eq!((ed.top, ed.wrap_start, ed.wrap_column), (2, 2, 4));
         assert_eq!(w.visible(&ed, 4).count(), 3);
-        w.seek(&mut ed, 0.);
+        w.seek_folded(&mut ed, 0.);
         assert_eq!(w.last_page(&ed.doc, 10), 0.);
         let end = w.scroll_view(&mut ed, 3, -99);
         assert!(end.moved && end.can_up && !end.can_down);

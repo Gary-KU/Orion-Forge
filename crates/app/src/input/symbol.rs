@@ -101,8 +101,17 @@ fn symbol(
         let r = wrapped::Wrap::new(grid, ty).visible(ed, row + 1).nth(row)?;
         (r.line, r.start, r.end, r.column, r.column)
     } else {
-        let line = ed.top + row;
-        if line >= ed.doc.line_count() {
+        let line_count = ed.doc.line_count();
+        let line = if ed.folding.state.is_empty() {
+            ed.top + row
+        } else {
+            let mut cur = ed.folding.state.snap_forward(ed.top, line_count)?;
+            for _ in 0..row {
+                cur = ed.folding.state.next_visible(cur, line_count)?;
+            }
+            cur
+        };
+        if line >= line_count {
             return None;
         }
         (line, 0, usize::MAX, 0, ed.left)
@@ -332,26 +341,26 @@ mod tests {
         let hit = |x| symbol(&e, &p, (40, 3), 0, x);
         let first = Mark {
             row: 0,
-            start: 15,
-            end: 18,
+            start: 17,
+            end: 20,
         };
-        assert_eq!(hit(16), Some((first, (0, 1))));
-        assert_eq!(hit(17), Some((first, (0, 2))));
+        assert_eq!(hit(18), Some((first, (0, 1))));
+        assert_eq!(hit(19), Some((first, (0, 2))));
         assert_eq!(
-            hit(26),
+            hit(28),
             Some((
                 Mark {
                     row: 0,
-                    start: 21,
-                    end: 27
+                    start: 23,
+                    end: 29
                 },
                 (0, 11)
             ))
         );
-        for x in [0, 6, 7, 14, 18, 19, 27, 37, 40] {
+        for x in [0, 8, 9, 16, 20, 21, 29, 39, 40] {
             assert_eq!(hit(x), None, "x={x}");
         }
-        assert_eq!(symbol(&e, &p, (40, 3), 1, 17), None);
+        assert_eq!(symbol(&e, &p, (40, 3), 1, 19), None);
     }
 
     #[test]
@@ -391,10 +400,23 @@ mod tests {
         for (file, hit) in [("./board.dtsi", true), ("./driver.c", false)] {
             let e = editor(file, "a-b 123 0xA");
             let before = e.doc.stamp();
-            assert_eq!(symbol(&e, &p, (32, 1), 0, 8).is_some(), hit);
-            assert!(symbol(&e, &p, (32, 1), 0, 12).is_none());
-            assert!(symbol(&e, &p, (32, 1), 0, 17).is_none());
+            assert_eq!(symbol(&e, &p, (32, 1), 0, 10).is_some(), hit);
+            assert!(symbol(&e, &p, (32, 1), 0, 14).is_none());
+            assert!(symbol(&e, &p, (32, 1), 0, 19).is_none());
             assert_eq!(before, e.doc.stamp());
         }
+    }
+
+    #[test]
+    fn unwrapped_symbol_hit_skips_collapsed_fold_lines() {
+        let mut e = editor(
+            "./demo.c",
+            "void a(void) {\n    int hidden1 = 1;\n    int hidden2 = 2;\n}\nint target_fn(void);\n",
+        );
+        assert!(e.toggle_fold(0));
+        let p = appearance::Options::default();
+        // Visual row 0 = header (line 0), row 1 = closing `}` (line 3), row 2 = `int target_fn` (line 4).
+        let hit = symbol(&e, &p, (40, 5), 2, 13);
+        assert_eq!(hit.map(|(_, pos)| pos), Some((4, 4)));
     }
 }

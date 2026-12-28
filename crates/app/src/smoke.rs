@@ -444,6 +444,7 @@ async fn css(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut AsyncAp
                 log: Default::default(),
                 colors: Default::default(),
                 doc,
+                folding: Default::default(),
                 origin: Origin::Local(path),
                 read_id: Rc::new(()),
                 jump_mark: None,

@@ -5,6 +5,7 @@ mod copy;
 pub mod diff;
 mod drafts;
 mod edit;
+pub mod folding;
 mod graphemes;
 
 /// Stable conflict message shared with clients of the string-based save API.

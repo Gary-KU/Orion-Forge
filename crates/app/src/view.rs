@@ -39,7 +39,8 @@ mod rail;
 mod scrollbars;
 pub(crate) use scrollbars::Scrollbars;
 mod weather_preview;
-use panes::{INSET_X, INSET_Y, Panes, pane_at, text_origin};
+pub(crate) use panes::INSET_X;
+use panes::{INSET_Y, Panes, pane_at, text_origin};
 pub(crate) use rail::Rail;
 #[derive(Default)]
 pub(super) struct Captions {

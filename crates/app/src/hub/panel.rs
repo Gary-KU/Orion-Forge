@@ -37,13 +37,28 @@ impl Workspace {
                 .map(|(index, _)| index);
             let first = selected.next()?;
             (first, selected.last().unwrap_or(first))
-        } else {
+        } else if ed.folding.state.is_empty() {
             if end.0 < ed.top || start.0 >= ed.top + rows {
                 return None;
             }
             (
                 start.0.saturating_sub(ed.top),
                 (end.0 - ed.top).min(rows - 1),
+            )
+        } else {
+            let line_count = ed.doc.line_count();
+            let top_doc = ed.folding.state.snap_forward(ed.top, line_count)?;
+            let top_vis = ed.folding.state.doc_to_visual(top_doc)?;
+            let start_doc = ed.folding.state.snap_forward(start.0, line_count)?;
+            let start_vis = ed.folding.state.doc_to_visual(start_doc)?;
+            let end_doc = ed.folding.state.snap_backward(end.0);
+            let end_vis = ed.folding.state.doc_to_visual(end_doc)?;
+            if end_vis < top_vis || start_vis >= top_vis + rows {
+                return None;
+            }
+            (
+                start_vis.saturating_sub(top_vis),
+                (end_vis - top_vis).min(rows - 1),
             )
         };
         let y = f32::from(self.origin.y);

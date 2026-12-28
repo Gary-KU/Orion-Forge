@@ -73,6 +73,7 @@ impl Drop for Profile {
             "shortcuts-v2",
             "shortcuts-v3",
             "shortcuts-v4",
+            "shortcuts-v5",
             "workbench-v2",
             "workbench-v3",
             "workbench-v4",

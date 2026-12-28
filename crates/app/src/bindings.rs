@@ -41,8 +41,11 @@ impl Navigation {
     }
 }
 
-const FILE: &str = "shortcuts-v4";
-const MAGIC: &str = "ForgeTerm/Shortcuts/4\n";
+const FILE: &str = "shortcuts-v5";
+const MAGIC: &str = "ForgeTerm/Shortcuts/5\n";
+const V4_FILE: &str = "shortcuts-v4";
+const V4_MAGIC: &str = "ForgeTerm/Shortcuts/4\n";
+const V4_COUNT: usize = 21;
 const V3_FILE: &str = "shortcuts-v3";
 const V3_MAGIC: &str = "ForgeTerm/Shortcuts/3\n";
 const V3_COUNT: usize = 20;
@@ -86,10 +89,10 @@ enum Scope {
     Terminal,
 }
 
-// Append-only for the on-disk v1–v4 record order. Titles, default labels,
+// Append-only for the on-disk v1–v5 record order. Titles, default labels,
 // command IDs and the binding editor project the same declaration.
 macro_rules! commands {
-    ($(($variant:ident, $scope:ident, $name:literal, $id:literal, $key:literal, $shift:literal, $label:literal)),+ $(,)?) => {
+    ($(($variant:ident, $scope:ident, $name:literal, $id:literal, $key:literal, $shift:literal, $alt:literal, $label:literal)),+ $(,)?) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[repr(u8)]
         pub(crate) enum CommandId { $($variant),+ }
@@ -119,33 +122,37 @@ macro_rules! commands {
         const IDS: [&str; COMMANDS.len()] = [$($id),+];
         const SCOPES: [Scope; COMMANDS.len()] = [$(Scope::$scope),+];
         const DEFAULTS: [Chord; COMMANDS.len()] =
-            [$(Chord { key: $key, shift: $shift, alt: false }),+];
+            [$(Chord { key: $key, shift: $shift, alt: $alt }),+];
     };
 }
 
 #[rustfmt::skip]
 commands![
-    (NewTerminal, Global, "新建终端", "terminal", "t", true, "Ctrl+Shift+T"),
-    (Open, Global, "打开文件", "open", "o", false, "Ctrl+O"),
-    (OpenRemote, Global, "打开远程项目", "remote", "e", true, "Ctrl+Shift+E"),
-    (SwitchPeer, Global, "终端与代码", "peer", "j", true, "Ctrl+Shift+J"),
-    (SwitchTab, Global, "快速切换标签", "switch", "p", true, "Ctrl+Shift+P"),
-    (Sidebar, Global, "显示或隐藏侧栏", "sidebar", "b", true, "Ctrl+Shift+B"),
-    (Theme, Global, "切换主题", "theme", "l", true, "Ctrl+Shift+L"),
-    (Search, Global, "全文搜索", "search", "f", true, "Ctrl+Shift+F"),
-    (Close, Global, "关闭标签", "close", "w", true, "Ctrl+Shift+W"),
-    (Save, Editor, "保存", "save", "s", false, "Ctrl+S"),
-    (SaveCopy, Editor, "另存副本", "save-copy", "s", true, "Ctrl+Shift+S"),
-    (NextTab, Global, "下一个标签", "next", "tab", false, "Ctrl+Tab"),
-    (Settings, Global, "设置", "settings", ",", false, "Ctrl+,"),
-    (Goto, Editor, "跳转到行", "goto", "g", false, "Ctrl+G"),
-    (Replace, Editor, "查找并替换", "replace", "h", false, "Ctrl+H"),
-    (Comment, Editor, "切换行注释", "comment", "/", false, "Ctrl+/"),
-    (ZoomIn, Global, "放大字号", "zoom-in", "=", false, "Ctrl++"),
-    (ZoomOut, Global, "缩小字号", "zoom-out", "-", false, "Ctrl+-"),
-    (ZoomReset, Global, "还原字号", "zoom-reset", "0", false, "Ctrl+0"),
-    (Minimap, Global, "代码缩略图", "minimap", "m", true, "Ctrl+Shift+M"),
-    (Timestamps, Terminal, "显示或隐藏时间戳", "timestamps", "h", true, "Ctrl+Shift+H"),
+    (NewTerminal, Global, "新建终端", "terminal", "t", true, false, "Ctrl+Shift+T"),
+    (Open, Global, "打开文件", "open", "o", false, false, "Ctrl+O"),
+    (OpenRemote, Global, "打开远程项目", "remote", "e", true, false, "Ctrl+Shift+E"),
+    (SwitchPeer, Global, "终端与代码", "peer", "j", true, false, "Ctrl+Shift+J"),
+    (SwitchTab, Global, "快速切换标签", "switch", "p", true, false, "Ctrl+Shift+P"),
+    (Sidebar, Global, "显示或隐藏侧栏", "sidebar", "b", true, false, "Ctrl+Shift+B"),
+    (Theme, Global, "切换主题", "theme", "l", true, false, "Ctrl+Shift+L"),
+    (Search, Global, "全文搜索", "search", "f", true, false, "Ctrl+Shift+F"),
+    (Close, Global, "关闭标签", "close", "w", true, false, "Ctrl+Shift+W"),
+    (Save, Editor, "保存", "save", "s", false, false, "Ctrl+S"),
+    (SaveCopy, Editor, "另存副本", "save-copy", "s", true, false, "Ctrl+Shift+S"),
+    (NextTab, Global, "下一个标签", "next", "tab", false, false, "Ctrl+Tab"),
+    (Settings, Global, "设置", "settings", ",", false, false, "Ctrl+,"),
+    (Goto, Editor, "跳转到行", "goto", "g", false, false, "Ctrl+G"),
+    (Replace, Editor, "查找并替换", "replace", "h", false, false, "Ctrl+H"),
+    (Comment, Editor, "切换行注释", "comment", "/", false, false, "Ctrl+/"),
+    (ZoomIn, Global, "放大字号", "zoom-in", "=", false, false, "Ctrl++"),
+    (ZoomOut, Global, "缩小字号", "zoom-out", "-", false, false, "Ctrl+-"),
+    (ZoomReset, Global, "还原字号", "zoom-reset", "0", false, false, "Ctrl+0"),
+    (Minimap, Global, "代码缩略图", "minimap", "m", true, false, "Ctrl+Shift+M"),
+    (Timestamps, Terminal, "显示或隐藏时间戳", "timestamps", "h", true, false, "Ctrl+Shift+H"),
+    (Fold, Editor, "折叠代码块", "fold", "[", true, false, "Ctrl+Shift+["),
+    (Unfold, Editor, "展开代码块", "unfold", "]", true, false, "Ctrl+Shift+]"),
+    (FoldAll, Editor, "全部折叠", "fold-all", "[", true, true, "Ctrl+Shift+Alt+["),
+    (UnfoldAll, Editor, "全部展开", "unfold-all", "]", true, true, "Ctrl+Shift+Alt+]"),
 ];
 
 pub(crate) const GROUPS: &[(&str, &[usize])] = {
@@ -189,15 +196,19 @@ pub(crate) const GROUPS: &[(&str, &[usize])] = {
                 Goto as usize,
                 Replace as usize,
                 Comment as usize,
+                Fold as usize,
+                Unfold as usize,
+                FoldAll as usize,
+                UnfoldAll as usize,
             ],
         ),
     ]
 };
 
-// 26 letters, 10 digits, five punctuation/Tab keys, four modifier pairs.
+// 26 letters, 10 digits, seven punctuation/Tab keys, four modifier pairs.
 // Compile this table only when preferences change. No string hashing,
 // allocation, scanning the command list or dispatch by synthetic keystroke.
-const SLOT_COUNT: usize = 41 * 4;
+const SLOT_COUNT: usize = 43 * 4;
 type Lookup = [Option<CommandId>; SLOT_COUNT];
 const fn lookup(chords: [Option<Chord>; COMMANDS.len()]) -> Lookup {
     let mut table = [None; SLOT_COUNT];
@@ -230,6 +241,8 @@ impl Chord {
             b"=" => 38,
             b"-" => 39,
             b"tab" => 40,
+            b"[" => 41,
+            b"]" => 42,
             _ => panic!("invalid normalized chord"),
         };
         index * 4 + self.shift as usize * 2 + self.alt as usize
@@ -246,6 +259,21 @@ impl Chord {
                 alt,
             });
         }
+        // Ctrl+Shift+[ / ] may arrive as "{" / "}" on Windows keyboards.
+        if matches!(key, "{" | "braceleft") {
+            return Some(Self {
+                key: "[",
+                shift: true,
+                alt,
+            });
+        }
+        if matches!(key, "}" | "braceright") {
+            return Some(Self {
+                key: "]",
+                shift: true,
+                alt,
+            });
+        }
         let key = if key.eq_ignore_ascii_case("tab") {
             "tab"
         } else if key.eq_ignore_ascii_case("comma") {
@@ -254,6 +282,10 @@ impl Chord {
             "/"
         } else if matches!(key, "-" | "minus" | "subtract") {
             "-"
+        } else if matches!(key, "[" | "bracketleft") {
+            "["
+        } else if matches!(key, "]" | "bracketright") {
+            "]"
         } else if let [b] = key.as_bytes() {
             let index = ASCII.find(b.to_ascii_lowercase() as char)?;
             &ASCII[index..index + 1]
@@ -290,6 +322,8 @@ impl Chord {
             ("c" | "v" | "z" | "y", _, _) => Some("复制、粘贴、撤销或重做"),
             ("a" | "x" | "f", false, false) => Some("编辑器操作"),
             ("d" | "u" | "r", false, false) => Some("终端或输入框操作"),
+            ("[" | "]", false, false) => Some("终端控制键"),
+            ("[" | "]", false, true) => Some("调整分屏宽度"),
             ("n", true, false) => Some("显示或隐藏行号"),
             (key, false, false) if matches!(key.as_bytes(), [b'1'..=b'9']) => {
                 Some("切换到指定标签")
@@ -357,7 +391,7 @@ impl Bindings {
     ) -> Result<(), String> {
         DEFAULTS.get(index).ok_or(UNKNOWN)?;
         let chord = Chord::new(key, shift, alt)
-            .ok_or("请按 Ctrl 加字母、数字、Tab、逗号、斜杠、加号或减号")?;
+            .ok_or("请按 Ctrl 加字母、数字、Tab、逗号、斜杠、加号、减号或方括号")?;
         self.check(index, chord)?;
         self.chords[index] = Some(chord);
         self.by_chord = lookup(self.chords);
@@ -536,6 +570,11 @@ impl Bindings {
         layout::inspect(&path, true, true)?;
         if let Some(bytes) = layout::read_bytes(&path)? {
             return Self::decode(&bytes);
+        }
+        let v4 = dir.join(V4_FILE);
+        layout::inspect(&v4, true, true)?;
+        if let Some(bytes) = layout::read_bytes(&v4)? {
+            return Self::decode_map(&bytes, V4_MAGIC, V4_COUNT, false);
         }
         let v3 = dir.join(V3_FILE);
         layout::inspect(&v3, true, true)?;
@@ -955,5 +994,44 @@ mod tests {
         fs::remove_file(path).unwrap();
         fs::remove_file(dir.join("workspace.lock")).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn fold_bracket_chords_normalize_and_v4_migrates_cleanly() {
+        use KeyContext::*;
+        use Resolution::*;
+        let keys = Bindings::default();
+        for (key, shift, alt, expected) in [
+            ("[", true, false, Command(CommandId::Fold)),
+            ("{", true, false, Command(CommandId::Fold)),
+            ("{", false, false, Command(CommandId::Fold)),
+            ("bracketleft", true, false, Command(CommandId::Fold)),
+            ("braceleft", true, false, Command(CommandId::Fold)),
+            ("]", true, false, Command(CommandId::Unfold)),
+            ("}", true, false, Command(CommandId::Unfold)),
+            ("}", false, false, Command(CommandId::Unfold)),
+            ("[", true, true, Command(CommandId::FoldAll)),
+            ("{", true, true, Command(CommandId::FoldAll)),
+            ("]", true, true, Command(CommandId::UnfoldAll)),
+            ("}", true, true, Command(CommandId::UnfoldAll)),
+        ] {
+            assert_eq!(keys.resolve(key, shift, alt, Editor), expected, "{key} {shift} {alt}");
+            assert_eq!(keys.resolve(key, shift, alt, Terminal), Pass, "{key} terminal");
+        }
+        let mut b = Bindings::default();
+        assert!(b.assign(0, "[", false, false).is_err());
+        assert!(b.assign(0, "[", false, true).is_err());
+        assert!(b.assign(0, "]", false, true).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        #[cfg(target_os = "macos")]
+        let root = root.canonicalize().unwrap();
+        let v4 = root.join(V4_FILE);
+        fs::write(&v4, b.encode_map(V4_MAGIC, V4_COUNT)).unwrap();
+        let migrated = Bindings::read_at(&root).unwrap();
+        assert_eq!(migrated.label(CommandId::Fold as usize), "Ctrl+Shift+[");
+        assert_eq!(migrated.label(CommandId::Unfold as usize), "Ctrl+Shift+]");
+        assert_eq!(migrated.label(CommandId::FoldAll as usize), "Ctrl+Shift+Alt+[");
+        assert_eq!(migrated.label(CommandId::UnfoldAll as usize), "Ctrl+Shift+Alt+]");
     }
 }

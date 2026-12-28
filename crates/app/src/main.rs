@@ -15,6 +15,7 @@ mod devices;
 mod drafts;
 mod files;
 mod focus;
+mod folding_ui;
 mod fonts;
 mod ft_bootstrap;
 mod ft_hosts;
@@ -90,6 +91,7 @@ struct Editor {
     log: log_view::LogView,
     colors: syntax::Coloring,
     doc: Document,
+    folding: folding_ui::EditorFold,
     read_id: Rc<()>,
     jump_mark: Option<jump_mark::Mark>,
     origin: Origin,

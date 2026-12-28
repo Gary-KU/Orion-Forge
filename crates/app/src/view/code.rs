@@ -124,6 +124,11 @@ impl Editor {
         let numbers = gutter(ty.numbers, grid.0);
         let room = usize::from(grid.0) - numbers;
         if room == 0 {
+            let mut overlay = self.folding.overlay.borrow_mut();
+            overlay.gutter_cells = 0;
+            overlay.tab_width = ty.tab_width.max(1);
+            overlay.scroll_left = self.left;
+            overlay.rows.clear();
             return Frame::default();
         }
         let mut lines = Vec::with_capacity(grid.1 as usize);
@@ -169,7 +174,7 @@ impl Editor {
         let path = self.origin.language_path();
         let pair = self.colors.pair(&self.doc, &path);
         let marks = self.colors.gutter(&self.doc);
-        let pair_bg = mix(skin.canvas, skin.accent, 96);
+        let pair_bg = mix(skin.canvas, skin.accent, 48);
         let jump = self.visible_mark();
         let current_bg = if jump.is_some() {
             mix(skin.canvas, skin.accent, 40)
@@ -185,21 +190,44 @@ impl Editor {
         let mut visual =
             wrapped::Wrap::new(grid, ty).visible(self, if wrap { grid.1.into() } else { 0 });
         let mut cursor = None;
+        let line_count = self.doc.line_count();
+        let mut next_doc_line = if self.folding.state.is_empty() {
+            (self.top < line_count).then_some(self.top)
+        } else {
+            self.folding.state.snap_forward(self.top, line_count)
+        };
+        let mut fold_rows = Vec::with_capacity(grid.1 as usize);
         for y in 0..usize::from(grid.1) {
             let (r, left) = if wrap {
                 let Some(r) = visual.next() else { break };
                 (r, r.column)
             } else {
-                let line = self.top + y;
-                if line >= self.doc.line_count() {
-                    break;
-                }
+                let Some(line) = next_doc_line else { break };
+                next_doc_line = if self.folding.state.is_empty() {
+                    (line + 1 < line_count).then_some(line + 1)
+                } else {
+                    self.folding.state.next_visible(line, line_count)
+                };
                 (
                     unwrapped(&self.doc, line, self.left, room, ty.tab_width),
                     self.left,
                 )
             };
             let n = r.line;
+            let first_vis = !wrap || r.start == 0;
+            let last_vis = r.last;
+            let foldable = first_vis && self.folding.report.is_foldable(n);
+            let collapsed = self.folding.state.is_collapsed(n);
+            let mut leading_cols = 0usize;
+            for ch in self.doc.line_chars(n) {
+                if ch == ' ' {
+                    leading_cols += 1;
+                } else if ch == '\t' {
+                    leading_cols += ty.tab_width.max(1) - (leading_cols % ty.tab_width.max(1));
+                } else {
+                    break;
+                }
+            }
             let jump = jump.filter(|_| n == row);
             let background = if n == row { current_bg } else { skin.canvas };
             let right = left.saturating_add(room);
@@ -252,6 +280,12 @@ impl Editor {
                         bg: skin.canvas,
                     });
                 }
+                // Dedicated 2-cell fold chevron slot (cols 7..9).
+                line.push(Run {
+                    text: "  ".into(),
+                    fg: skin.muted,
+                    bg: skin.canvas,
+                });
             }
             let prefixes = line.len();
             let runs = if let Some(tree) = self.colors.at(self.doc.stamp().0) {
@@ -401,7 +435,32 @@ impl Editor {
                     bg: background,
                 });
             }
+            let pill_cells = if collapsed
+                && last_vis
+                && (r.next_column > left || r.end == 0)
+                && used + 5 <= room
+            {
+                Some((numbers + used + 1, numbers + used + 5))
+            } else {
+                None
+            };
+            fold_rows.push(crate::folding_ui::RowFoldMeta {
+                line: n,
+                is_first_visual_row: first_vis,
+                is_last_visual_row: last_vis,
+                foldable,
+                collapsed,
+                leading_cols,
+                pill_cells,
+            });
             lines.push(line);
+        }
+        {
+            let mut overlay = self.folding.overlay.borrow_mut();
+            overlay.gutter_cells = numbers;
+            overlay.tab_width = ty.tab_width.max(1);
+            overlay.scroll_left = if wrap { 0 } else { self.left };
+            overlay.rows = fold_rows;
         }
         Frame {
             lines,
@@ -487,11 +546,12 @@ mod tests {
             assert_eq!(f.lines[line][1].fg, color);
             assert_eq!(
                 columns(&f.lines[line][0].text, usize::MAX)
-                    + columns(&f.lines[line][1].text, usize::MAX),
-                7
+                    + columns(&f.lines[line][1].text, usize::MAX)
+                    + columns(&f.lines[line][2].text, usize::MAX),
+                9
             );
         }
-        assert_eq!(f.cursor, Some((10, 3)));
+        assert_eq!(f.cursor, Some((12, 3)));
         ed.doc.insert("!");
         assert!(ed.colors.gutter(&ed.doc).is_none());
     }
@@ -504,7 +564,7 @@ mod tests {
         let f = ed.frame((20, 2), &[], p, four(), false);
         let brackets: String = f.lines[0]
             .iter()
-            .filter(|r| r.bg == mix(p.canvas, p.accent, 96))
+            .filter(|r| r.bg == mix(p.canvas, p.accent, 48))
             .map(|r| r.text.as_str())
             .collect();
         assert_eq!(brackets, "()");
@@ -584,12 +644,12 @@ mod tests {
         assert_eq!(f.cursor, Some((0, 2)));
         ed.doc.set_cursor(0, 2);
         ed.doc.extend_cursor(0, 3);
-        let f = ed.frame((16, 1), &[], p, Typography::default(), false);
+        let f = ed.frame((18, 1), &[], p, Typography::default(), false);
         assert_eq!(selected(&f.lines[0], p), " ");
         let f = ed.frame((24, 1), &[], p, Typography::default(), false);
         assert_eq!(selected(&f.lines[0], p), "中\u{301}");
         assert_eq!(ed.doc.selected_text().as_deref(), Some("\u{301}"));
-        assert_eq!(f.cursor, Some((17, 0)));
+        assert_eq!(f.cursor, Some((19, 0)));
     }
 
     #[test]

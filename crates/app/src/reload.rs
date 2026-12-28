@@ -63,6 +63,7 @@ impl Target {
         // syntax, language, log and draft replies before exposing revision 0.
         e.read_id = Rc::new(());
         e.doc = doc;
+        e.folding.clear();
         e.log = Default::default();
         e.colors = Default::default();
         e.wrap_start = 0;

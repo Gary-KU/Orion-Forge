@@ -60,6 +60,8 @@ pub(super) struct Interaction {
     pub(super) link_hover: Option<links::Link>,
     pub(super) terminal_drag: bool,
     pub(super) edit_drag: Option<input::EditDrag>,
+    pub(super) gutter_hover: Option<(usize, Option<usize>)>,
+    pub(super) pill_hover: Option<(usize, usize)>,
     pub(super) jump_hint: Option<JumpHint>,
     pub(super) crumb_menu: bool,
     pub(super) copied_path: Option<String>,

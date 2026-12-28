@@ -84,6 +84,30 @@ impl Workspace {
                     e.reveal(self.grid, &self.prefs);
                 }
             }
+            Fold => {
+                if let Content::Code(e) = &mut self.tabs[self.active].content {
+                    e.fold_at_cursor();
+                    e.reveal(self.grid, &self.prefs);
+                }
+            }
+            Unfold => {
+                if let Content::Code(e) = &mut self.tabs[self.active].content {
+                    e.unfold_at_cursor();
+                    e.reveal(self.grid, &self.prefs);
+                }
+            }
+            FoldAll => {
+                if let Content::Code(e) = &mut self.tabs[self.active].content {
+                    e.fold_all();
+                    e.reveal(self.grid, &self.prefs);
+                }
+            }
+            UnfoldAll => {
+                if let Content::Code(e) = &mut self.tabs[self.active].content {
+                    e.unfold_all();
+                    e.reveal(self.grid, &self.prefs);
+                }
+            }
             ZoomIn => self.zoom_pane(self.active, 1, false),
             ZoomOut => self.zoom_pane(self.active, -1, false),
             ZoomReset => self.zoom_pane(self.active, 0, true),

@@ -159,7 +159,8 @@ impl Workspace {
             Cmd::Search | Cmd::Replace => "search",
             Cmd::Close => "close",
             Cmd::Save => "upload",
-            Cmd::NextTab => "down",
+            Cmd::NextTab | Cmd::Unfold | Cmd::UnfoldAll => "down",
+            Cmd::Fold | Cmd::FoldAll => "chevron",
             Cmd::Goto => "arrow",
             Cmd::Minimap => "panel",
             Cmd::Timestamps => "clock",
@@ -309,6 +310,10 @@ impl Workspace {
                 }
                 rows.extend([
                     minimap().line(),
+                    command(Cmd::Fold),
+                    command(Cmd::Unfold),
+                    command(Cmd::FoldAll),
+                    command(Cmd::UnfoldAll).line(),
                     item("打开 Git Graph", "git", Action::GitGraph).key(fixed("Ctrl+Shift+G")),
                     item("查看当前文件提交历史", "git", Action::GitHistory).when(code),
                     command(Cmd::SwitchPeer)
@@ -466,6 +471,10 @@ impl Workspace {
                 command(Cmd::Search),
                 command(Cmd::Goto),
                 command(Cmd::Comment),
+                command(Cmd::Fold),
+                command(Cmd::Unfold),
+                command(Cmd::FoldAll),
+                command(Cmd::UnfoldAll),
                 item("代码补全", "code", Action::Complete)
                     .key(fixed("Ctrl+Space"))
                     .when(code)

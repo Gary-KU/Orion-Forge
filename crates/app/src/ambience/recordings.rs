@@ -1,19 +1,99 @@
-//! Embedded, stereo field recordings. The mixer reads directly from the mapped
-//! executable and keeps only cursors and fade state on the audio thread.
+//! Embedded, stereo field recordings (OGG Vorbis). Each track decodes lazily
+//! on first playback into a cached PCM buffer so the executable stays compact
+//! while the audio thread performs only cursor reads and fade math.
 use super::{
     RATE,
     scenes::{Noise, smooth},
 };
+use std::sync::OnceLock;
 
 const BANK: [(&[u8], usize); 5] = [
-    (include_bytes!("../../assets/ambience/wind.pcm"), 4),
-    (include_bytes!("../../assets/ambience/rain.pcm"), 7),
-    (include_bytes!("../../assets/ambience/creek.pcm"), 4),
-    (include_bytes!("../../assets/ambience/fire.pcm"), 6),
-    (include_bytes!("../../assets/ambience/fjord.pcm"), 5),
+    (include_bytes!("../../assets/ambience/wind.ogg"), 4),
+    (include_bytes!("../../assets/ambience/rain.ogg"), 7),
+    (include_bytes!("../../assets/ambience/creek.ogg"), 4),
+    (include_bytes!("../../assets/ambience/fire.ogg"), 6),
+    (include_bytes!("../../assets/ambience/fjord.ogg"), 5),
 ];
 const BIRD: &[u8] = include_bytes!("../../assets/ambience/bird.pcm");
 const FADE: usize = RATE * 4;
+
+static DECODED: [OnceLock<Box<[[i16; 2]]>>; 5] = [
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+];
+
+#[cfg(windows)]
+fn decode_ogg(bytes: &'static [u8]) -> Box<[[i16; 2]]> {
+    use std::io::{Cursor, ErrorKind};
+    use symphonia::core::{
+        audio::SampleBuffer, codecs::DecoderOptions, errors::Error, formats::FormatOptions,
+        io::MediaSourceStream, meta::MetadataOptions, probe::Hint,
+    };
+
+    let mut hint = Hint::new();
+    hint.with_extension("ogg");
+    let stream = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
+    let mut reader = symphonia::default::get_probe()
+        .format(
+            &hint,
+            stream,
+            &FormatOptions {
+                enable_gapless: true,
+                ..Default::default()
+            },
+            &MetadataOptions::default(),
+        )
+        .expect("embedded ambience ogg must parse")
+        .format;
+    let track = reader.default_track().expect("embedded ambience track");
+    let id = track.id;
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .expect("embedded vorbis decoder");
+    let mut frames = Vec::new();
+    loop {
+        let packet = match reader.next_packet() {
+            Ok(packet) => packet,
+            Err(Error::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => break,
+            Err(e) => panic!("embedded ambience decode failed: {e}"),
+        };
+        if packet.track_id() != id {
+            continue;
+        }
+        let decoded = decoder
+            .decode(&packet)
+            .expect("embedded ambience packet decode");
+        let spec = *decoded.spec();
+        let channels = spec.channels.count();
+        debug_assert!(channels >= 2);
+        let mut buffer = SampleBuffer::<i16>::new(decoded.capacity() as u64, spec);
+        buffer.copy_interleaved_ref(decoded);
+        frames.extend(
+            buffer
+                .samples()
+                .chunks_exact(channels)
+                .map(|pair| [pair[0], pair[1]]),
+        );
+    }
+    frames.into_boxed_slice()
+}
+
+#[cfg(not(windows))]
+fn decode_ogg(_bytes: &'static [u8]) -> Box<[[i16; 2]]> {
+    Box::new([])
+}
+
+fn decoded_bed(index: usize) -> &'static [[i16; 2]] {
+    let (ogg, _) = BANK[index];
+    DECODED[index].get_or_init(|| decode_ogg(ogg))
+}
+
+fn frame_to_f32(frame: [i16; 2]) -> [f32; 2] {
+    [frame[0] as f32 / 32768., frame[1] as f32 / 32768.]
+}
 
 fn stereo_at(pcm: &[u8], offset: usize) -> [f32; 2] {
     let data = &pcm[offset..offset + 4];
@@ -30,7 +110,7 @@ struct Section {
 }
 
 pub(super) struct RecordingBed {
-    pcm: &'static [u8],
+    pcm: &'static [[i16; 2]],
     sections: usize,
     section_frames: usize,
     random: Noise,
@@ -40,9 +120,10 @@ pub(super) struct RecordingBed {
 
 impl RecordingBed {
     pub(super) fn new(index: usize, seed: u64) -> Self {
-        let (pcm, sections) = BANK[index];
-        // Source PCM is 24 kHz stereo. Leave a frame for interpolation.
-        let section_frames = ((pcm.len() / 4 - 1) * 2 / sections) & !1;
+        let (_, sections) = BANK[index];
+        let pcm = decoded_bed(index);
+        // Source OGG is 24 kHz stereo. Leave a frame for interpolation.
+        let section_frames = ((pcm.len() - 1) * 2 / sections) & !1;
         debug_assert!(section_frames > 3 * FADE);
         let mut random = Noise::new(seed);
         let first = random.next() as usize % sections;
@@ -72,12 +153,12 @@ impl RecordingBed {
     }
 
     fn interpolated(&self, frame: usize) -> [f32; 2] {
-        let offset = (frame / 2) * 4;
-        let [left, right] = stereo_at(self.pcm, offset);
-        if frame % 2 == 0 {
+        let idx = frame / 2;
+        let [left, right] = frame_to_f32(self.pcm[idx]);
+        if frame.is_multiple_of(2) {
             [left, right]
         } else {
-            let [next_l, next_r] = stereo_at(self.pcm, offset + 4);
+            let [next_l, next_r] = frame_to_f32(self.pcm[idx + 1]);
             [(left + next_l) * 0.5, (right + next_r) * 0.5]
         }
     }

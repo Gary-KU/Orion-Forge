@@ -655,7 +655,63 @@ impl Workspace {
                 Content::Code(e) => {
                     let ty = e.typography(self.prefs.ty);
                     let top = (e.top, e.wrap_start);
-                    if !edit_key(
+                    if !e.folding.state.is_empty()
+                        && matches!(k, "up" | "down" | "pageup" | "pagedown")
+                    {
+                        let page = usize::from(self.grid.1).max(1);
+                        let steps = if matches!(k, "pageup" | "pagedown") {
+                            page
+                        } else {
+                            1
+                        };
+                        let down = matches!(k, "down" | "pagedown");
+                        let start_row = e.doc.cursor().0;
+                        let line_count = e.doc.line_count();
+                        let mut target = start_row;
+                        for _ in 0..steps {
+                            let next = if down {
+                                e.folding.state.next_visible(target, line_count)
+                            } else {
+                                e.folding.state.prev_visible(target)
+                            };
+                            let Some(row) = next else { break };
+                            target = row;
+                        }
+                        let delta = target as i32 - start_row as i32;
+                        if delta != 0 {
+                            if m.shift {
+                                e.doc.extend_by(0, delta);
+                            } else {
+                                e.doc.move_by(0, delta);
+                            }
+                        }
+                    } else if !e.folding.state.is_empty() && k == "right" && {
+                        let (r, c) = e.doc.cursor();
+                        c >= e.doc.width(r) && e.folding.state.is_collapsed(r)
+                    } {
+                        let (r, _) = e.doc.cursor();
+                        if let Some(next_row) =
+                            e.folding.state.next_visible(r, e.doc.line_count())
+                        {
+                            if m.shift {
+                                e.doc.extend_cursor(next_row, 0);
+                            } else {
+                                e.doc.set_cursor(next_row, 0);
+                            }
+                        }
+                    } else if !e.folding.state.is_empty() && k == "left" && {
+                        let (r, c) = e.doc.cursor();
+                        c == 0 && r > 0 && e.folding.state.is_hidden(r - 1)
+                    } {
+                        let (r, _) = e.doc.cursor();
+                        let prev_row = e.folding.state.snap_backward(r - 1);
+                        let end_col = e.doc.width(prev_row);
+                        if m.shift {
+                            e.doc.extend_cursor(prev_row, end_col);
+                        } else {
+                            e.doc.set_cursor(prev_row, end_col);
+                        }
+                    } else if !edit_key(
                         &mut e.doc,
                         k,
                         m.shift,

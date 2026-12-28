@@ -50,6 +50,7 @@ impl Workspace {
             sh.term.take_open_target();
         }
         self.interaction.link_hover = None;
+        crate::folding_ui::clear_hover(&mut self.interaction);
         self.interaction.terminal_drag = false;
         self.interaction.edit_drag = None;
         self.minimap.drag = false;

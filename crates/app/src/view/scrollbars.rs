@@ -67,12 +67,14 @@ impl Owner {
 enum Measure {
     Wrap {
         revision: u64,
+        fold_rev: u64,
         wrap: Wrap,
         height: usize,
         end: f64,
     },
     Width {
         revision: u64,
+        fold_rev: u64,
         tab: usize,
         columns: usize,
     },
@@ -121,18 +123,21 @@ impl Scrollbars {
         match &s.tabs[index].content {
             Content::Code(ed) if s.prefs.wrap => {
                 let revision = ed.doc.stamp().0;
+                let fold_rev = ed.folding.state.fold_rev();
                 let wrap = Wrap::new(grid, ed.typography(s.prefs.ty));
                 let end = match self.measure.get() {
                     Some(Measure::Wrap {
                         revision: r,
+                        fold_rev: f,
                         wrap: w,
                         height: h,
                         end,
-                    }) if (r, w, h) == (revision, wrap, height) => end,
+                    }) if (r, f, w, h) == (revision, fold_rev, wrap, height) => end,
                     _ => {
-                        let end = wrap.last_page(&ed.doc, height);
+                        let end = wrap.last_page_folded(&ed.doc, &ed.folding.state, height);
                         self.measure.set(Some(Measure::Wrap {
                             revision,
+                            fold_rev,
                             wrap,
                             height,
                             end,
@@ -140,11 +145,12 @@ impl Scrollbars {
                         end
                     }
                 };
+                let vis_total = ed.folding.state.visible_lines(ed.doc.line_count());
                 (
                     Span {
-                        at: Wrap::position(&ed.doc, ed.top, ed.wrap_start),
+                        at: Wrap::position_folded(&ed.doc, &ed.folding.state, ed.top, ed.wrap_start),
                         max: end,
-                        page: ed.doc.line_count() as f64 - end,
+                        page: (vis_total as f64 - end).max(0.),
                     },
                     None,
                 )
@@ -152,16 +158,19 @@ impl Scrollbars {
             Content::Code(ed) => {
                 let ty = ed.typography(s.prefs.ty);
                 let revision = ed.doc.stamp().0;
+                let fold_rev = ed.folding.state.fold_rev();
                 let columns = match self.measure.get() {
                     Some(Measure::Width {
                         revision: r,
+                        fold_rev: f,
                         tab,
                         columns,
-                    }) if (r, tab) == (revision, ty.tab_width) => columns,
+                    }) if (r, f, tab) == (revision, fold_rev, ty.tab_width) => columns,
                     _ => {
-                        let columns = max_columns(&ed.doc, ty.tab_width);
+                        let columns = max_columns(&ed.doc, &ed.folding.state, ty.tab_width);
                         self.measure.set(Some(Measure::Width {
                             revision,
+                            fold_rev,
                             tab: ty.tab_width,
                             columns,
                         }));
@@ -171,8 +180,9 @@ impl Scrollbars {
                 let room = usize::from(grid.0)
                     .saturating_sub(crate::input::gutter(ty.numbers, grid.0))
                     .max(1);
+                let (top_vis, vis_total) = ed.top_visual();
                 (
-                    Span::rows(ed.top, ed.doc.line_count().saturating_sub(height), height),
+                    Span::rows(top_vis, vis_total.saturating_sub(height), height),
                     (columns > room).then(|| Span::rows(ed.left, columns - room, room)),
                 )
             }
@@ -185,9 +195,12 @@ impl Scrollbars {
     }
 }
 
-fn max_columns(doc: &Document, tab: usize) -> usize {
+fn max_columns(doc: &Document, folds: &forge_editor::folding::FoldState, tab: usize) -> usize {
     let mut widest = 0;
     for line in 0..doc.line_count() {
+        if !folds.is_empty() && folds.is_hidden(line) {
+            continue;
+        }
         let mut column = 0;
         for c in doc.line_chars(line) {
             column += crate::input::edit_width(c, column, tab);
@@ -401,14 +414,24 @@ impl Workspace {
                 match &mut self.tabs[*index].content {
                     Content::Code(ed) if self.prefs.wrap => {
                         let wrap = Wrap::new(grid, ed.typography(self.prefs.ty));
-                        wrap.seek(ed, value);
+                        wrap.seek_folded(ed, value);
                     }
                     Content::Code(ed) if grip.track.axis == Axis::Horizontal => {
                         ed.left = value.round() as usize;
                     }
                     Content::Code(ed) => {
-                        ed.top = (value.round() as usize)
-                            .min(ed.doc.line_count().saturating_sub(grid.1.into()))
+                        let line_count = ed.doc.line_count();
+                        let (_, vis_total) = ed.top_visual();
+                        let max_vis = vis_total.saturating_sub(grid.1.into());
+                        let target_vis = (value.round() as usize).min(max_vis);
+                        ed.top = if ed.folding.state.is_empty() {
+                            target_vis
+                        } else {
+                            ed.folding
+                                .state
+                                .visual_to_doc(target_vis, line_count)
+                                .unwrap_or(0)
+                        };
                     }
                     Content::Shell(sh) => {
                         // History can reach 50,000 rows plus locally cleared
