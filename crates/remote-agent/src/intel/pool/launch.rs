@@ -81,20 +81,23 @@ pub(super) fn start(
             }
         }
     }
-    let (settings, timeout) = if let Some(home) = key.java_home.as_deref() {
+    let (settings, timeout, scope) = if let Some(home) = key.java_home.as_deref() {
         let settings = java(&mut cmd, home, tmp)?;
-        (settings, Duration::from_secs(24))
+        (settings, Duration::from_secs(24), None)
     } else {
-        // Stream the entire project database through the strict allowlist into
-        // a private temp file so `clangd --background-index` resolves real
-        // cross-file `.c`/`.cpp` definitions and references safely.
+        // Stream the project database through the strict allowlist into a
+        // private temp file (module-scoped automatically for huge Soong DBs)
+        // so `clangd --background-index` resolves real cross-file `.c`/`.cpp`
+        // definitions and references safely without loading a gigabyte file.
         let active_args = args.ok_or(INVALID)?;
+        let scope = clang::database::auto_scope(&key.metadata.0, &key.root, file);
         let out_db = tmp.join("compile_commands.json");
-        clang::database::write_sanitized_db(
+        clang::database::write_sanitized_db_scoped(
             &key.metadata.0,
             &key.root,
             file,
             active_args,
+            scope.as_deref(),
             &out_db,
             cancelled,
         )
@@ -119,7 +122,7 @@ pub(super) fn start(
             "--compile-commands-dir={}",
             tmp.to_str().ok_or(INVALID)?
         ));
-        (Value::Null, Duration::from_secs(12))
+        (Value::Null, Duration::from_secs(12), scope)
     };
     let uri = Url::from_file_path(&key.root).map_err(|_| INVALID)?;
     let client = LspClient::start_isolated(&mut cmd, uri.as_str(), timeout, settings, cancelled)
@@ -128,6 +131,7 @@ pub(super) fn start(
         client,
         _scratch: dir,
         key,
+        scope,
         commands: Default::default(),
         last: Instant::now(),
     })

@@ -10,11 +10,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_DB: u64 = 256 * 1024 * 1024;
+const MAX_DB: u64 = 2 * 1024 * 1024 * 1024;
+const SCOPED_DB_THRESHOLD: u64 = 64 * 1024 * 1024;
 const MAX_ENTRY: usize = 256 * 1024;
 const MAX_INDEX_ENTRIES: usize = 60_000;
+const MAX_SCOPED_ENTRIES: usize = 2_500;
 const INDEX_BUILD_BUDGET: Duration = Duration::from_secs(8);
+const SCOPED_BUILD_BUDGET: Duration = Duration::from_secs(12);
 const DATABASE: &str = "compile_commands.json";
+const SOONG_DATABASE: &str = "out/soong/development/ide/compdb/compile_commands.json";
 const MAX_DIAG_BYTES: usize = 600;
 const SCAN_MAX_DIRS: usize = 400;
 const SCAN_MAX_DEPTH: usize = 6;
@@ -276,15 +280,84 @@ fn flags(entry: Entry, root: &Path, file: &Path, lang: &str) -> Result<Vec<Strin
     flags_cached(entry, root, file, lang, &mut dir_cache, &mut inc_cache)
 }
 
+/// Pick the tightest useful module/subsystem folder below `root` so huge
+/// AOSP/Soong compilation databases stay small and fast while preserving
+/// cross-file `.c`/`.cpp` definitions inside the active module.
+pub(in crate::intel) fn module_scope(root: &Path, active_file: &Path) -> Option<PathBuf> {
+    let parent = active_file.parent()?;
+    let rel = parent.strip_prefix(root).ok()?;
+    let parts: Vec<_> = rel.components().collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let mut cur = parent;
+    let mut depth = parts.len();
+    while cur != root && cur.starts_with(root) {
+        if cur.join("Android.bp").is_file() || cur.join("Android.mk").is_file() {
+            return Some(cur.to_path_buf());
+        }
+        if depth <= 2 {
+            break;
+        }
+        let Some(next) = cur.parent() else {
+            break;
+        };
+        cur = next;
+        depth -= 1;
+    }
+    let keep = parts.len().min(3);
+    let mut scope = root.to_path_buf();
+    for c in &parts[..keep] {
+        scope.push(c.as_os_str());
+    }
+    Some(scope)
+}
+
+/// Enable module-scoped streaming pruning automatically for huge databases
+/// (such as full AOSP Soong `compile_commands.json` files > 64 MiB).
+pub(in crate::intel) fn auto_scope(
+    db_path: &Path,
+    root: &Path,
+    active_file: &Path,
+) -> Option<PathBuf> {
+    let len = db_path.metadata().ok()?.len();
+    (len > SCOPED_DB_THRESHOLD)
+        .then(|| module_scope(root, active_file))
+        .flatten()
+}
+
 /// Stream the project's `compile_commands.json` through the strict argument
 /// allowlist into a private temporary database so `clangd --background-index`
-/// can resolve cross-file `.c`/`.cpp` definitions and references across the
-/// entire kernel without ever seeing untrusted driver/plugin/response flags.
+/// can resolve cross-file `.c`/`.cpp` definitions and references without ever
+/// seeing untrusted driver/plugin/response flags. When `scope` is provided,
+/// only translation units inside that module/subsystem directory are kept.
+#[cfg(test)]
 pub(in crate::intel) fn write_sanitized_db(
     db_path: &Path,
     root: &Path,
     active_file: &Path,
     active_args: &[String],
+    output_path: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<usize, Failure> {
+    let scope = auto_scope(db_path, root, active_file);
+    write_sanitized_db_scoped(
+        db_path,
+        root,
+        active_file,
+        active_args,
+        scope.as_deref(),
+        output_path,
+        cancelled,
+    )
+}
+
+pub(in crate::intel) fn write_sanitized_db_scoped(
+    db_path: &Path,
+    root: &Path,
+    active_file: &Path,
+    active_args: &[String],
+    scope: Option<&Path>,
     output_path: &Path,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<usize, Failure> {
@@ -303,6 +376,16 @@ pub(in crate::intel) fn write_sanitized_db(
     let mut first = true;
     write_record(&mut first, active_file, active_args)?;
     let mut count = 1usize;
+    let max_entries = if scope.is_some() {
+        MAX_SCOPED_ENTRIES
+    } else {
+        MAX_INDEX_ENTRIES
+    };
+    let budget = if scope.is_some() {
+        SCOPED_BUILD_BUDGET
+    } else {
+        INDEX_BUILD_BUDGET
+    };
 
     let mut seen = HashSet::new();
     seen.insert(active_file.to_path_buf());
@@ -317,7 +400,7 @@ pub(in crate::intel) fn write_sanitized_db(
         let mut at_start = true;
         let mut eof = false;
         loop {
-            if count >= MAX_INDEX_ENTRIES || started.elapsed() >= INDEX_BUILD_BUDGET {
+            if count >= max_entries || started.elapsed() >= budget {
                 break;
             }
             if cancelled() {
@@ -369,6 +452,7 @@ pub(in crate::intel) fn write_sanitized_db(
                 || !source.starts_with(root)
                 || !no_parent_dir(&source)
                 || !is_source_unit(&source)
+                || scope.is_some_and(|dir| !source.starts_with(dir))
                 || seen.contains(&source)
             {
                 continue;
@@ -401,14 +485,18 @@ pub(in crate::intel) fn path(root: &Path, file: &Path) -> Option<PathBuf> {
     if !file.starts_with(root) || !dir.starts_with(root) {
         return None;
     }
+    let valid = |candidate: &Path| {
+        candidate
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_DB)
+            && canonical(candidate).as_deref() == Some(candidate)
+    };
     loop {
-        let path = dir.join(DATABASE);
-        if let Ok(meta) = path.symlink_metadata()
-            && meta.is_file()
-            && meta.len() <= MAX_DB
-            && canonical(&path).as_ref() == Some(&path)
-        {
-            return Some(path);
+        for rel in [DATABASE, SOONG_DATABASE] {
+            let candidate = dir.join(rel);
+            if valid(&candidate) {
+                return Some(candidate);
+            }
         }
         if dir == root {
             return None;
@@ -590,7 +678,7 @@ pub(in crate::intel) fn diagnose(root: &Path, file: &Path) -> String {
                 if meta.len() > MAX_DB {
                     let mb = meta.len() / (1024 * 1024);
                     return format!(
-                        "{rel} 体积 {mb} MiB 超过 256 MiB 上限，请在子工程目录单独生成或裁剪 compile_commands.json"
+                        "{rel} 体积 {mb} MiB 超过 2 GiB 上限，请在子工程目录单独生成或裁剪 compile_commands.json"
                     );
                 }
                 if canonical(&candidate).as_ref() != Some(&candidate) {
@@ -981,5 +1069,81 @@ mod tests {
         assert!(!text.contains("outside"), "{text}");
         assert!(!text.contains("escape.c"), "{text}");
         assert!(text.contains("-DFOO=1"), "{text}");
+    }
+
+    #[test]
+    fn finds_soong_compdb_and_prunes_huge_db_to_active_hal_module() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path()).unwrap();
+        let soong_dir = root.join("out/soong/development/ide/compdb");
+        let power = root.join("hardware/interfaces/power/aidl/default");
+        let vibrator = root.join("hardware/interfaces/vibrator/aidl/default");
+        let fw = root.join("frameworks/base/libs");
+        fs::create_dir_all(&soong_dir).unwrap();
+        fs::create_dir_all(&power).unwrap();
+        fs::create_dir_all(&vibrator).unwrap();
+        fs::create_dir_all(&fw).unwrap();
+        fs::write(power.join("Android.bp"), "cc_binary { name: \"power\" }").unwrap();
+        let power_cpp = power.join("Power.cpp");
+        let power_util = power.join("PowerUtil.cpp");
+        let vib_cpp = vibrator.join("Vibrator.cpp");
+        let fw_cpp = fw.join("Helper.cpp");
+        for f in [&power_cpp, &power_util, &vib_cpp, &fw_cpp] {
+            fs::write(f, "int main() { return 0; }").unwrap();
+        }
+        let db = soong_dir.join(DATABASE);
+        let rows = json!([
+            {
+                "directory": root,
+                "file": "hardware/interfaces/power/aidl/default/Power.cpp",
+                "arguments": ["clang++", "-DPOWER=1", "-c", "Power.cpp"]
+            },
+            {
+                "directory": root,
+                "file": "hardware/interfaces/power/aidl/default/PowerUtil.cpp",
+                "arguments": ["clang++", "-DPOWER_UTIL=1", "-c", "PowerUtil.cpp"]
+            },
+            {
+                "directory": root,
+                "file": "hardware/interfaces/vibrator/aidl/default/Vibrator.cpp",
+                "arguments": ["clang++", "-DVIB=1", "-c", "Vibrator.cpp"]
+            },
+            {
+                "directory": root,
+                "file": "frameworks/base/libs/Helper.cpp",
+                "arguments": ["clang++", "-DFW=1", "-c", "Helper.cpp"]
+            }
+        ]);
+        fs::write(&db, serde_json::to_vec(&rows).unwrap()).unwrap();
+
+        // Auto-discovers standard Soong compdb path without copying.
+        assert_eq!(path(&root, &power_cpp).as_deref(), Some(db.as_path()));
+        // Picks the tightest Android.bp module boundary for HAL/Native.
+        let scope = module_scope(&root, &power_cpp).unwrap();
+        assert_eq!(scope, power);
+
+        // Keeps active module siblings while pruning unrelated HAL/framework TUs.
+        let active_args = arguments(&root, &power_cpp, "cpp", &|| false).unwrap();
+        let out_dir = tempfile::tempdir().unwrap();
+        let out_db = out_dir.path().join(DATABASE);
+        let count = write_sanitized_db_scoped(
+            &db,
+            &root,
+            &power_cpp,
+            &active_args,
+            Some(&scope),
+            &out_db,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(count, 2);
+        let text = fs::read_to_string(&out_db).unwrap();
+        assert!(text.contains("PowerUtil.cpp"), "{text}");
+        assert!(!text.contains("Vibrator.cpp"), "{text}");
+        assert!(!text.contains("Helper.cpp"), "{text}");
+
+        // Without Android.bp, falls back to a 3-level subsystem scope.
+        let vib_scope = module_scope(&root, &vib_cpp).unwrap();
+        assert_eq!(vib_scope, root.join("hardware/interfaces/vibrator"));
     }
 }

@@ -157,6 +157,7 @@ struct Session {
     client: LspClient,
     _scratch: tempfile::TempDir,
     key: Key,
+    scope: Option<PathBuf>,
     commands: HashSet<PathBuf>,
     last: Instant,
 }
@@ -260,7 +261,9 @@ impl Pool {
             .inspect_err(|_| *slot = None)?;
         let uri = Url::from_file_path(&file).map_err(|_| INVALID)?;
         if slot.as_ref().is_some_and(|s| {
-            s.key != key || (s.commands.len() >= MAX_COMMANDS && !s.commands.contains(&file))
+            s.key != key
+                || s.scope.as_deref().is_some_and(|dir| !file.starts_with(dir))
+                || (s.commands.len() >= MAX_COMMANDS && !s.commands.contains(&file))
         }) {
             *slot = None;
         }
