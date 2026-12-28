@@ -131,7 +131,7 @@ impl<'a> Save<'a> {
             Ok(()) => Ok(backup),
             Err(Failure::Invalid) => Err(INVALID.into()),
             Err(Failure::Restricted) => {
-                Err("已拒绝保存，请检查文件类型、属主、权限、链接、挂载点和扩展属性".into())
+                Err("已拒绝保存，请检查文件类型、写入权限或路径是否越界（目标不可为符号链接/setuid/特殊文件）".into())
             }
             Err(Failure::Busy) => Err("远端目录或文件忙，未保存。请重新核对差异".into()),
             Err(Failure::Changed) => Err("远端原文或路径已变化，未保存。请重新核对差异".into()),
