@@ -76,10 +76,6 @@ fn unfold_all_preserving_anchor(
     e.reveal(grid, prefs);
 }
 
-const AUDIO_FILE: &str = "ambience-v1";
-const AUDIO_HEADER: &[u8] = b"ForgeTerm/Ambience/1\n";
-const BAD_AUDIO: &str = "声音设置无效，已保留原文件并关闭声音";
-
 fn flip_mute(mut prefs: crate::ambience::Preferences) -> crate::ambience::Preferences {
     prefs.muted = !prefs.muted;
     if !prefs.muted && prefs.master == 0 {
@@ -88,58 +84,57 @@ fn flip_mute(mut prefs: crate::ambience::Preferences) -> crate::ambience::Prefer
     prefs
 }
 
-fn save_audio_prefs_at(
-    dir: &std::path::Path,
-    next: crate::ambience::Preferences,
-    expected: crate::ambience::Preferences,
-) -> Result<(), String> {
-    if !next.valid() {
-        return Err(BAD_AUDIO.into());
-    }
-    let _guard = crate::layout::lock(dir, true)?;
-    let path = dir.join(AUDIO_FILE);
-    crate::layout::inspect(&path, true, true)?;
-    let bytes = crate::layout::read_bytes(&path)?;
-    let current = match &bytes {
-        None => crate::ambience::Preferences::default(),
-        Some(raw) => {
-            if raw.len() > 1024 {
-                return Err(BAD_AUDIO.into());
-            }
-            let parsed: crate::ambience::Preferences =
-                serde_json::from_slice(raw.strip_prefix(AUDIO_HEADER).ok_or(BAD_AUDIO)?)
-                    .map_err(|_| BAD_AUDIO)?;
-            if !parsed.valid() {
-                return Err(BAD_AUDIO.into());
-            }
-            parsed
-        }
-    };
-    if current == next {
-        return Ok(());
-    }
-    if current != expected {
-        return Err("其他窗口已更新声音设置，未覆盖".into());
-    }
-    let mut encoded = AUDIO_HEADER.to_vec();
-    serde_json::to_writer(&mut encoded, &next).map_err(|_| BAD_AUDIO)?;
-    crate::layout::commit(dir, AUDIO_FILE, bytes.as_deref(), &encoded)
-}
-
-fn save_audio_prefs(
-    next: crate::ambience::Preferences,
-    expected: crate::ambience::Preferences,
-) -> Result<(), String> {
-    save_audio_prefs_at(&crate::layout::config_directory()?, next, expected)
-}
-
 impl Workspace {
+    pub(crate) fn persist_audio_toggle(&mut self, cx: &mut Context<Self>) {
+        if self.jobs.saving_audio || self.appearance.saving {
+            self.jobs.queued_audio = true;
+            return;
+        }
+        let next = self.appearance.audio;
+        let expected = self.audio.saved;
+        if next == expected {
+            return;
+        }
+        self.jobs.saving_audio = true;
+        let save = cx
+            .background_executor()
+            .spawn(async move { next.save(expected) });
+        cx.spawn(async move |this, cx| {
+            let result = save.await;
+            let _ = this.update(cx, |s, cx| {
+                s.jobs.saving_audio = false;
+                match result {
+                    Ok(()) => {
+                        s.audio.saved = next;
+                    }
+                    Err(error) => {
+                        if !s.appearance_open() && !s.jobs.queued_audio {
+                            s.appearance.audio = s.audio.saved;
+                            s.audio.update(s.audio.saved, None, cx);
+                        }
+                        s.status = format!("声音偏好未保存 · {error}");
+                    }
+                }
+                if std::mem::take(&mut s.jobs.queued_audio) {
+                    if s.appearance_open() {
+                        s.save_settings(cx);
+                    } else {
+                        s.persist_audio_toggle(cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn toggle_mute(&mut self, cx: &mut Context<Self>) {
         if self.appearance_open() {
             let next = flip_mute(self.appearance.audio);
             self.appearance.audio = next;
             self.audio.update(next, None, cx);
-            self.status = if next.muted {
+            self.appearance.error.clear();
+            self.appearance.notice = if next.muted {
                 "已全局静音 · Ctrl+Alt+M 取消"
             } else {
                 "已取消全局静音"
@@ -149,9 +144,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let expected = self.audio.saved;
-        let next = flip_mute(expected);
-        self.audio.saved = next;
+        let next = flip_mute(self.audio.current_prefs());
         self.appearance.audio = next;
         self.audio.update(next, None, cx);
         self.status = if next.muted {
@@ -160,22 +153,7 @@ impl Workspace {
             "已取消全局静音"
         }
         .into();
-        let save = cx
-            .background_executor()
-            .spawn(async move { save_audio_prefs(next, expected) });
-        cx.spawn(async move |this, cx| {
-            let result = save.await;
-            let _ = this.update(cx, |s, cx| {
-                if let Err(error) = result
-                    && !s.appearance_open()
-                    && s.audio.saved == next
-                {
-                    s.status = format!("声音偏好未保存 · {error}");
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        self.persist_audio_toggle(cx);
         cx.notify();
     }
     pub(crate) fn key_context(&self) -> KeyContext {
@@ -238,6 +216,9 @@ impl Workspace {
                     e.doc.toggle_comment_for_path(e.origin.syntax_path());
                     e.reveal(self.grid, &self.prefs);
                 }
+            }
+            Fold | Unfold | FoldAll | UnfoldAll if !self.prefs.code_folding => {
+                self.status = "已在设置中关闭代码折叠".into();
             }
             Fold => {
                 if let Content::Code(e) = &mut self.tabs[self.active].content {
@@ -347,36 +328,30 @@ mod tests {
 
     #[test]
     #[allow(clippy::field_reassign_with_default)]
-    fn toggle_mute_preserves_audio_preferences_and_persists_atomically() {
-        use super::{AUDIO_FILE, AUDIO_HEADER, flip_mute, save_audio_prefs_at};
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+    fn flip_mute_preserves_audio_preferences_and_raises_zero_master() {
+        use super::flip_mute;
         let mut initial = crate::ambience::Preferences::default();
         initial.enabled = [true, false, true, false, false];
         initial.volume = [70, 55, 65, 55, 55];
         initial.master = 0;
         initial.muted = true;
-        let mut raw = AUDIO_HEADER.to_vec();
-        serde_json::to_writer(&mut raw, &initial).unwrap();
-        std::fs::write(root.join(AUDIO_FILE), &raw).unwrap();
 
         let unmuted = flip_mute(initial);
         assert!(!unmuted.muted);
         assert_eq!(unmuted.master, 30);
         assert_eq!(unmuted.enabled, initial.enabled);
         assert_eq!(unmuted.volume, initial.volume);
-        save_audio_prefs_at(root, unmuted, initial).unwrap();
-
-        let persisted = std::fs::read(root.join(AUDIO_FILE)).unwrap();
-        let decoded: crate::ambience::Preferences =
-            serde_json::from_slice(persisted.strip_prefix(AUDIO_HEADER).unwrap()).unwrap();
-        assert_eq!(decoded, unmuted);
 
         let muted_again = flip_mute(unmuted);
         assert!(muted_again.muted);
         assert_eq!(muted_again.master, 30);
-        // Stale expected snapshot must not overwrite concurrent disk changes.
-        assert!(save_audio_prefs_at(root, muted_again, initial).is_err());
-        save_audio_prefs_at(root, muted_again, unmuted).unwrap();
+        assert_eq!(muted_again.enabled, initial.enabled);
+        assert_eq!(muted_again.volume, initial.volume);
+
+        let mut custom = muted_again;
+        custom.master = 75;
+        let restored = flip_mute(custom);
+        assert!(!restored.muted);
+        assert_eq!(restored.master, 75);
     }
 }

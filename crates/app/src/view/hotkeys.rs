@@ -10,6 +10,14 @@ const FIXED_SHORTCUTS: &[(&str, &str)] = &[
     ("命令面板", "Ctrl+K"),
     ("快速打开", "Ctrl+P"),
     ("跳转定义", "F12"),
+    ("查找引用", "Shift+F12"),
+    ("预览定义", "Alt+F12"),
+    ("重命名符号", "F2"),
+    ("符号大纲", "Ctrl+Shift+O"),
+    ("搜索符号", "Ctrl+T"),
+    ("显示或隐藏行号", "Ctrl+Shift+N"),
+    ("同步输入（分屏终端）", "Ctrl+Alt+S"),
+    ("会话日志", "Ctrl+Alt+L"),
     ("专注模式", "Alt+Z"),
     ("终端输出搜索", "Ctrl+Alt+F"),
     ("源代码管理", "Ctrl+Shift+G"),
@@ -19,12 +27,21 @@ const FIXED_SHORTCUTS: &[(&str, &str)] = &[
     ("切换全局静音", "Ctrl+Alt+M"),
 ];
 
+fn command_aliases(name: &str) -> &'static str {
+    if name.contains("字号") {
+        "缩放 zoom"
+    } else {
+        ""
+    }
+}
+
 fn matches_query(query: &str, name: &str, binding: &str) -> bool {
     let keys = binding.to_ascii_lowercase();
     let name = name.to_ascii_lowercase();
+    let aliases = command_aliases(&name);
     // A trailing second '+' denotes the zoom key; a single interior '+'
     // continues to separate modifiers in queries like Ctrl+Shift+T.
-    let query = query.trim().replace('＋', "+");
+    let query = query.trim().replace('＋', "+").to_ascii_lowercase();
     if (query == "+" || query.ends_with("++")) && !binding.ends_with('+') {
         return false;
     }
@@ -42,6 +59,13 @@ fn matches_query(query: &str, name: &str, binding: &str) -> bool {
         // A single 's' in Ctrl+S must not match 'Shift'. Function keys
         // also need exact matches, otherwise F1 includes F10 through F12.
         name.contains(token)
+            || aliases.split_whitespace().any(|alias| {
+                alias == token
+                    || (!token.is_ascii() && alias.contains(token))
+                    || (token.len() > 1
+                        && token.chars().all(|c| c.is_ascii_alphabetic())
+                        && alias.starts_with(token))
+            })
             || keys.split(split).any(|key| {
                 key == token
                     || (token.len() > 1
@@ -555,6 +579,11 @@ mod tests {
         assert!(!matches_query("ctrl++", "缩小字号", "Ctrl+-"));
         assert!(!matches_query("+", "打开终端", "Ctrl+Shift+T"));
         assert!(matches_query("ctrl+slash", "切换行注释", "Ctrl+/"));
+        assert!(matches_query("缩放", "放大字号", "Ctrl++"));
+        assert!(matches_query("zoom", "缩小字号", "Ctrl+-"));
+        assert!(matches_query("ZOOM", "还原字号", "Ctrl+0"));
+        assert!(!matches_query("zoom", "打开文件", "Ctrl+O"));
+        assert!(!matches_query("ctrl+o", "放大字号", "Ctrl++"));
     }
 
     #[test]

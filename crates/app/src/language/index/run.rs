@@ -936,7 +936,38 @@ impl Workspace {
             // Probe/build/deploy confirmations never imply a lookup grant.
             let state = &mut self.tabs[i].desk_mut().ok_or(STALE)?.index;
             state.grant = Some(key.owner.clone());
-            Some(self.ticket(&format!("{label}…   Esc 取消")))
+            let ticket = self.ticket(&format!("{label}…   Esc 取消"));
+            let tick_guard = ticket.clone();
+            let started = std::time::Instant::now();
+            cx.spawn(async move |this, cx| {
+                loop {
+                    Timer::after(std::time::Duration::from_millis(250)).await;
+                    if tick_guard.upgrade().is_none() {
+                        break;
+                    }
+                    let elapsed = started.elapsed().as_secs_f32();
+                    let next = if elapsed >= 6.0 {
+                        format!("{label} · {elapsed:.1}s · 耗时较长，可按 Esc 取消")
+                    } else if elapsed >= 2.0 {
+                        format!("{label} · {elapsed:.1}s · 正在扫描头文件/索引…   Esc 取消")
+                    } else {
+                        format!("{label} · {elapsed:.1}s…   Esc 取消")
+                    };
+                    if this
+                        .update(cx, |s, cx| {
+                            if s.jobs.operation.is_some() {
+                                s.status = next;
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            Some(ticket)
         };
         let guard = ticket.clone();
         let job = cx.background_executor().spawn(async move {
@@ -976,6 +1007,7 @@ impl Workspace {
                         }
                     } else {
                         s.jobs.operation = None;
+                        s.jobs.operation_started = None;
                     }
                     s.finish_index_with(key, result, definition, semantic_nav, changing, cx);
                     cx.notify();

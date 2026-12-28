@@ -168,6 +168,14 @@ const FIXED_SHORTCUTS: &[(&str, &str)] = &[
     ("命令面板", "Ctrl+K"),
     ("快速打开", "Ctrl+P"),
     ("跳转定义", "F12"),
+    ("查找引用", "Shift+F12"),
+    ("预览定义", "Alt+F12"),
+    ("重命名符号", "F2"),
+    ("符号大纲", "Ctrl+Shift+O"),
+    ("搜索符号", "Ctrl+T"),
+    ("显示或隐藏行号", "Ctrl+Shift+N"),
+    ("同步输入（分屏终端）", "Ctrl+Alt+S"),
+    ("会话日志", "Ctrl+Alt+L"),
     ("专注模式", "Alt+Z"),
     ("终端输出搜索", "Ctrl+Alt+F"),
     ("源代码管理", "Ctrl+Shift+G"),
@@ -307,7 +315,16 @@ impl Workspace {
 
     fn weather_options(&self, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
-        let mut area = group(p).child(preferences::heading("长命令完成时的天气反馈"));
+        let mut area = group(p)
+            .child(preferences::heading("长命令完成时的天气反馈"))
+            .child(self.setting_toggle(
+                44.,
+                "启用长命令天气反馈",
+                "命令运行超过 10 秒完成时显示极光或遮云",
+                self.prefs.weather_feedback,
+                Choice::WeatherFeedback,
+                cx,
+            ));
         for (id, outcome, title, sky) in [
             (32, "命令成功", "预览极光", crate::weather::Sky::Aurora),
             (33, "命令失败", "预览遮云", crate::weather::Sky::Cloud),
@@ -330,7 +347,7 @@ impl Workspace {
             let enabled = flags[i] ^ matches!(i, 0 | 1 | 4);
             self.setting_toggle(h, name, hint, enabled, Choice::Option(i), cx)
         };
-        let bars = group(p)
+        let mut bars = group(p)
             .child(preferences::heading("标签与面板"))
             .child(
                 preferences::row(h)
@@ -339,7 +356,51 @@ impl Workspace {
                     .child(self.chip(36, "极简线条", simple, Choice::Minimal(true), cx)),
             )
             .child(toggle(0, "显示标签编号", "适用于标签栏和已打开列表"))
+            .child(self.setting_toggle(
+                h,
+                "默认显示左侧栏",
+                "侧栏显示与宽度调整均自动记住 · Ctrl+Shift+B",
+                !self.prefs.hide_sidebar,
+                Choice::SidebarVisible,
+                cx,
+            ));
+        if self.prefs.sidebar_width != crate::view::BAR as u16 {
+            bars = bars.child(
+                preferences::row(36.)
+                    .child(preferences::note(
+                        p,
+                        format!("左侧栏宽度 · {} px", self.prefs.sidebar_width),
+                    ))
+                    .child(self.chip(43, "重置宽度", false, Choice::ResetSidebarWidth, cx)),
+            );
+        }
+        bars = bars
             .child(toggle(3, "紧凑侧栏", "减小侧栏列表的行距"))
+            .child(
+                preferences::row(h)
+                    .child(preferences::label("右侧面板"))
+                    .child(self.chip(
+                        45,
+                        "收起",
+                        self.prefs.right_panel == 0,
+                        Choice::RightPanel(0),
+                        cx,
+                    ))
+                    .child(self.chip(
+                        46,
+                        "快捷键",
+                        self.prefs.right_panel == 1,
+                        Choice::RightPanel(1),
+                        cx,
+                    ))
+                    .child(self.chip(
+                        47,
+                        "会话",
+                        self.prefs.right_panel == 2,
+                        Choice::RightPanel(2),
+                        cx,
+                    )),
+            )
             .child(toggle(1, "显示状态栏", "隐藏后仍显示重要消息和传输进度"));
         let startup = group(p)
             .child(preferences::heading("启动与恢复"))
@@ -351,11 +412,16 @@ impl Workspace {
             .child(self.setting_toggle(
                 h,
                 "恢复上次工作区",
-                "恢复本地文件、位置、分屏和项目目录",
+                "恢复本地文件、位置、分屏与项目目录（窗口尺寸自动记住）",
                 self.prefs.restore,
                 Choice::Restore,
                 cx,
-            ));
+            ))
+            .child(
+                preferences::row(h)
+                    .child(preferences::label("启动引导"))
+                    .child(self.chip(44, "重新打开引导…", false, Choice::OpenWelcome, cx)),
+            );
         div()
             .flex()
             .flex_none()
@@ -879,6 +945,8 @@ impl Workspace {
                     .when(
                         !searching
                             && page == 0
+                            && !self.appearance.saving
+                            && !self.appearance.busy()
                             && self.appearance.error.is_empty()
                             && self.appearance.notice.is_empty(),
                         |d| d.child(div().child("自动保存，Ctrl+Z 撤销")),

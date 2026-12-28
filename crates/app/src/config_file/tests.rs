@@ -89,6 +89,78 @@ fn custom_font_and_selection_colors_parse_merge_and_restore() {
 }
 
 #[test]
+fn new_display_keys_trimmed_values_conflicts_and_restore() {
+    let layer = Layer::parse(
+        br#"
+version = 1
+[appearance]
+glass = true
+weather_feedback = false
+selection = { background = " auto ", foreground = " AUTO " }
+
+[terminal]
+timestamps = true
+line_numbers = true
+font = { family = " Cascadia Mono ", size = 14, line_height = 20 }
+
+[editor]
+terminal_numbers = true
+minimap = false
+code_folding = false
+indent_guides = false
+rainbow_brackets = false
+font = { family = " Custom Sans Mono ", size = 15, line_height = 22 }
+"#,
+    )
+    .unwrap();
+    let mut prefs = Options {
+        selection: crate::appearance::SelectionColors {
+            bg: Some(0x112233),
+            fg: Some(0x445566),
+        },
+        ..Options::default()
+    };
+    let baseline = prefs;
+    layer.merge(&mut prefs, None);
+    assert!(prefs.glass);
+    assert!(!prefs.weather_feedback);
+    assert!(prefs.terminal_timestamps);
+    assert!(prefs.terminal_numbers);
+    assert!(!prefs.minimap);
+    assert!(!prefs.code_folding);
+    assert!(!prefs.indent_guides);
+    assert!(!prefs.rainbow_brackets);
+    assert_eq!(prefs.selection.bg, None);
+    assert_eq!(prefs.selection.fg, None);
+    assert_eq!(prefs.ty.terminal.name(), "Cascadia Mono");
+    assert_eq!(prefs.ty.terminal.custom, None);
+    assert_eq!(prefs.ty.editor.name(), "Custom Sans Mono");
+    assert_eq!(
+        prefs.ty.editor.family,
+        crate::appearance::Face::for_pane(true).family
+    );
+    for choice in [
+        Choice::Glass,
+        Choice::WeatherFeedback,
+        Choice::TerminalTimestamps,
+        Choice::Minimap,
+        Choice::CodeFolding,
+        Choice::IndentGuides,
+        Choice::RainbowBrackets,
+    ] {
+        assert!(layer.manages(choice));
+    }
+    layer.merge(&mut prefs, Some(baseline));
+    assert_eq!(prefs, baseline);
+    assert!(
+        Layer::parse(
+            b"version=1\n[terminal]\nline_numbers=true\n[editor]\nterminal_numbers=false\n"
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn hot_swap_removes_only_owned_keys_and_gui_saves_never_copy_the_overlay() {
     let mut state = State::default();
     let base = Options::default();

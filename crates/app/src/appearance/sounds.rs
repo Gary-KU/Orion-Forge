@@ -83,7 +83,12 @@ impl Workspace {
                 self.audio.start_focus_music(_cx);
                 return;
             }
-            Sound::Mute => p.muted = !p.muted,
+            Sound::Mute => {
+                p.muted = !p.muted;
+                if !p.muted && p.master == 0 {
+                    p.master = 30;
+                }
+            }
             Sound::Style(style) => {
                 p.cue_style = style;
                 return self.audio.level(*p);
@@ -125,7 +130,7 @@ impl Workspace {
                 a.duration_picker = None;
                 p.minutes = n;
                 p.break_minutes = n / 5;
-                return;
+                return self.audio.level(*p);
             }
             Sound::Adjust(rest, delta) => {
                 a.duration_picker = None;
@@ -135,7 +140,7 @@ impl Workspace {
                     (&mut p.minutes, Sound::FOCUS_MIN_RANGE)
                 };
                 *value = value.saturating_add_signed(delta).clamp(min, max);
-                return;
+                return self.audio.level(*p);
             }
             Sound::Pause => return self.audio.toggle_pause(_cx),
             Sound::PickDuration(rest) => {
@@ -151,15 +156,12 @@ impl Workspace {
                     p.minutes = n.clamp(min, max);
                 }
                 a.duration_picker = None;
-                return;
+                return self.audio.level(*p);
             }
             Sound::Stop | Sound::Focus => {
                 a.duration_picker = None;
                 let start =
                     matches!(op, Sound::Focus) && (!running || self.audio.focus == Focus::Break);
-                if start {
-                    p.enabled.fill(false);
-                }
                 a.focus_change = Some(start);
                 return;
             }

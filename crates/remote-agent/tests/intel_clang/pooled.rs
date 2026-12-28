@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 pub(super) fn dispatch() -> bool {
     let args = env::args().skip(1).collect::<Vec<_>>();
     let java = args.iter().any(|s| s == "-data");
-    if !java && !args.iter().any(|s| s == "--background-index") {
+    if !java && !args.iter().any(|s| s == "--limit-results=50") {
         return false;
     }
     let tmp = PathBuf::from(env::var_os("HOME").unwrap());

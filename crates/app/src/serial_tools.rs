@@ -315,30 +315,29 @@ impl Workspace {
     }
 
     pub(crate) fn toggle_timestamps(&mut self, cx: &mut Context<Self>) {
-        if let Some(Tab {
-            content: Content::Shell(sh),
-            ..
-        }) = self.tabs.get(self.active)
+        if self
+            .config_file
+            .manages(appearance::Choice::TerminalTimestamps)
         {
-            let enabled = !sh.term.serial_timestamps();
-            sh.term.set_serial_timestamps(enabled);
-            self.interaction.selection = None;
-            self.interaction.terminal_drag = false;
-            self.status = if enabled {
-                "行首显示本地接收时间"
-            } else {
-                "已隐藏时间戳"
-            }
-            .into();
-        } else {
-            self.status = "请先选择终端会话".into();
+            self.status = crate::config_file::MANAGED.into();
+            cx.notify();
+            return;
         }
+        self.prefs.terminal_timestamps = !self.prefs.terminal_timestamps;
+        self.apply_terminal_timestamps(self.prefs.terminal_timestamps);
+        self.persist_options_toggle(cx);
+        self.status = if self.prefs.terminal_timestamps {
+            "已开启终端时间戳 · 已记住"
+        } else {
+            "已关闭终端时间戳 · 已记住"
+        }
+        .into();
         cx.notify();
     }
 
     pub(super) fn serial_grid(&self, index: usize, full: (u16, u16)) -> ((u16, u16), f32, f32) {
         let (timestamps, line_numbers, digits) = match self.tabs.get(index).map(|t| &t.content) {
-            Some(Content::Shell(sh)) => (
+            Some(Content::Shell(sh)) if !sh.term.alternate_screen() => (
                 sh.term.serial_timestamps(),
                 self.prefs.terminal_numbers,
                 sh.term.line_number_digits(),
@@ -430,18 +429,9 @@ impl Workspace {
                 }
                 self.status = sh.term.serial_control(control).err().unwrap_or_default();
             }
-            Tool::Time(enabled) => {
-                sh.term.set_serial_timestamps(enabled);
-                self.interaction.selection = None;
-                self.interaction.terminal_drag = false;
-                self.status = if enabled {
-                    "行首显示本地接收时间".into()
-                } else {
-                    String::new()
-                };
-            }
+            Tool::Time(_) => self.toggle_timestamps(cx),
             Tool::Record => {
-                let timestamps = self.logging.prefs.timestamps || sh.term.serial_timestamps();
+                let timestamps = self.logging.prefs.timestamps;
                 self.start_log(self.active, timestamps, String::new(), cx);
             }
             Tool::Stop => {

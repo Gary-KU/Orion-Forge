@@ -186,13 +186,11 @@ impl Workspace {
                 } else {
                     self.minimap.cache.clear();
                 }
-                Rc::new(ed.frame_with_selection(
+                Rc::new(ed.frame_with_options(
                     self.grid,
                     self.debugger.lines(ed),
                     skin,
-                    self.prefs.ty,
-                    self.prefs.wrap,
-                    self.prefs.selection,
+                    &self.prefs,
                 ))
             }
             Some(Content::Graph(repo)) => {
@@ -265,13 +263,11 @@ impl Workspace {
                     }
                     Content::Code(ed) => {
                         ed.sync_folds();
-                        Rc::new(ed.frame_with_selection(
+                        Rc::new(ed.frame_with_options(
                             peer_grid,
                             self.debugger.lines(ed),
                             skin,
-                            self.prefs.ty,
-                            self.prefs.wrap,
-                            self.prefs.selection,
+                            &self.prefs,
                         ))
                     }
                 };

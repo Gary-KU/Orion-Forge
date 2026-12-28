@@ -102,6 +102,17 @@ pub(crate) enum Choice {
     Spaces,
     Numbers,
     TerminalNumbers,
+    TerminalTimestamps,
+    Minimap,
+    CodeFolding,
+    IndentGuides,
+    RainbowBrackets,
+    WeatherFeedback,
+    FtTab,
+    SidebarVisible,
+    RightPanel(u8),
+    ResetSidebarWidth,
+    OpenWelcome,
     CopyIntegration,
     OpenConfig,
     Defaults,
@@ -111,6 +122,13 @@ impl Settings {
         Self {
             disk_options,
             ..Self::default()
+        }
+    }
+    pub(crate) fn saved_face(&self, editor: bool) -> Face {
+        if editor {
+            self.disk_options.ty.editor
+        } else {
+            self.disk_options.ty.terminal
         }
     }
     pub(crate) fn gallery_columns(&self) -> usize {
@@ -180,7 +198,12 @@ impl Workspace {
         if self.appearance_open() {
             return;
         }
-        if self.appearance.saving || self.jobs.saving_theme || self.appearance.busy() {
+        if self.appearance.saving
+            || self.jobs.saving_theme
+            || self.jobs.saving_options
+            || self.jobs.saving_audio
+            || self.appearance.busy()
+        {
             self.status = "正在加载或写入外观设置，请稍候".into();
         } else {
             self.dismiss();
@@ -367,7 +390,7 @@ impl Workspace {
         {
             self.close_nested_editor();
         }
-        if !matches!(choice, Choice::Sky(_) | Choice::SelectionSet(_, _)) {
+        if !matches!(choice, Choice::Sky(_)) {
             self.appearance.error.clear();
             self.appearance.notice.clear();
         }
@@ -498,8 +521,9 @@ impl Workspace {
             Choice::RightPaste => self.prefs.right_paste = !self.prefs.right_paste,
             Choice::Crlf => self.prefs.crlf = !self.prefs.crlf,
             Choice::FastSave => {
+                self.prefs.fast_save = !self.prefs.fast_save;
                 if let Some((_, enabled)) = self.appearance.fast_save.as_mut() {
-                    *enabled = !*enabled;
+                    *enabled = self.prefs.fast_save;
                 }
             }
             Choice::AutoIndent => self.prefs.ty.auto_indent = !self.prefs.ty.auto_indent,
@@ -510,6 +534,43 @@ impl Workspace {
             }
             Choice::Numbers => self.prefs.ty.numbers = !self.prefs.ty.numbers,
             Choice::TerminalNumbers => self.prefs.terminal_numbers = !self.prefs.terminal_numbers,
+            Choice::TerminalTimestamps => {
+                self.prefs.terminal_timestamps = !self.prefs.terminal_timestamps;
+                self.apply_terminal_timestamps(self.prefs.terminal_timestamps);
+            }
+            Choice::Minimap => {
+                self.prefs.minimap = !self.prefs.minimap;
+                self.sync_minimap_from_prefs();
+            }
+            Choice::CodeFolding => self.prefs.code_folding = !self.prefs.code_folding,
+            Choice::IndentGuides => self.prefs.indent_guides = !self.prefs.indent_guides,
+            Choice::RainbowBrackets => self.prefs.rainbow_brackets = !self.prefs.rainbow_brackets,
+            Choice::WeatherFeedback => self.prefs.weather_feedback = !self.prefs.weather_feedback,
+            Choice::FtTab => self.prefs.ft_tab = !self.prefs.ft_tab,
+            Choice::SidebarVisible => {
+                self.prefs.hide_sidebar = !self.prefs.hide_sidebar;
+                self.panels.sidebar_hidden = self.prefs.hide_sidebar;
+                if !self.panels.sidebar_hidden {
+                    self.reveal_left();
+                }
+            }
+            Choice::RightPanel(panel @ 0..=2) => {
+                self.prefs.right_panel = panel;
+                self.apply_right_panel_pref(panel);
+            }
+            Choice::RightPanel(_) => {
+                self.appearance.error = "选项不可用，请选择其他值".into();
+            }
+            Choice::ResetSidebarWidth => {
+                self.prefs.sidebar_width = crate::view::BAR as u16;
+                self.panels.rail.preferred = crate::view::BAR;
+                self.appearance.notice = "已重置左侧栏默认宽度".into();
+            }
+            Choice::OpenWelcome => {
+                self.close_settings(cx);
+                self.act(Action::Welcome, cx);
+                return;
+            }
             Choice::Cursor(value @ 0..=2) => self.prefs.cursor = value,
             Choice::History(value @ (2_000 | 10_000 | 50_000)) => self.prefs.history = value,
             Choice::TabWidth(value @ (2 | 4 | 8)) => {
@@ -552,7 +613,7 @@ impl Workspace {
                 }
                 self.appearance.updates = Default::default();
                 if let Some((_, enabled)) = self.appearance.fast_save.as_mut() {
-                    *enabled = false;
+                    *enabled = true;
                 }
                 self.appearance.preview.cancel();
                 self.appearance.preview_strength = None;
@@ -561,6 +622,7 @@ impl Workspace {
                 self.keys = bindings::Bindings::default();
                 let (theme, prefs) = self.config_file.defaults();
                 self.prefs = prefs;
+                self.apply_options_side_effects();
                 self.paint_theme(theme);
                 if let Some((_, original)) = &self.appearance.original {
                     discard(&self.appearance.backdrop, original, cx);
@@ -610,10 +672,11 @@ impl Workspace {
         if let Some(start) = self.appearance.focus_change.take() {
             self.set_pomodoro(start, cx);
         }
-        if matches!(choice, Choice::FastSave | Choice::Defaults)
-            && let Some((owner, enabled)) = self.appearance.fast_save.clone()
-        {
-            self.apply_fast_save(&owner, enabled);
+        if matches!(choice, Choice::FastSave | Choice::Defaults) {
+            self.apply_fast_save_all(self.prefs.fast_save);
+            if let Some((owner, enabled)) = self.appearance.fast_save.clone() {
+                self.apply_fast_save(&owner, enabled);
+            }
         }
         if self.appearance.error.is_empty()
             && !matches!(
@@ -794,6 +857,16 @@ pub(crate) struct Options {
     pub crlf: bool,
     pub selection: SelectionColors,
     pub terminal_numbers: bool,
+    pub terminal_timestamps: bool,
+    pub minimap: bool,
+    pub code_folding: bool,
+    pub indent_guides: bool,
+    pub rainbow_brackets: bool,
+    pub weather_feedback: bool,
+    pub fast_save: bool,
+    pub hide_sidebar: bool,
+    pub sidebar_width: u16,
+    pub right_panel: u8,
 }
 #[cfg(windows)]
 fn system_reduce_motion() -> bool {
@@ -841,6 +914,16 @@ impl Default for Options {
             crlf: false,
             selection: SelectionColors::default(),
             terminal_numbers: false,
+            terminal_timestamps: false,
+            minimap: true,
+            code_folding: true,
+            indent_guides: true,
+            rainbow_brackets: true,
+            weather_feedback: true,
+            fast_save: true,
+            hide_sidebar: false,
+            sidebar_width: crate::view::BAR as u16,
+            right_panel: 1,
         }
     }
 }
@@ -937,6 +1020,7 @@ impl Face {
             height: self.height.clamp(size + 2, 48),
         }
     }
+    #[cfg(test)]
     pub(crate) fn reset_zoom(&mut self, editor: bool) {
         *self = Self {
             family: self.family,

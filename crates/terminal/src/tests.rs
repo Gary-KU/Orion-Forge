@@ -677,3 +677,25 @@ fn frame_keeps_warm_storage_and_refreshes_only_changed_row_hashes() {
         );
     }
 }
+
+#[test]
+fn install_control_replays_resize_that_happened_before_ssh_connected() {
+    struct Spy(Arc<Mutex<Vec<(u16, u16)>>>);
+    impl crate::RemoteControl for Spy {
+        fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
+            self.0.lock().push((cols, rows));
+            Ok(())
+        }
+        fn close(&self) {}
+    }
+
+    let (mut term, output, _input) =
+        Terminal::open_remote((80, 24), Terminal::DEFAULT_TERM, true).unwrap();
+    // Simulate first GPUI render resizing the viewport before SSH handshake finishes.
+    term.resize(138, 42);
+    assert_eq!(output.current_grid(), (138, 42));
+
+    let resizes = Arc::new(Mutex::new(Vec::new()));
+    output.install_control(Box::new(Spy(resizes.clone())));
+    assert_eq!(*resizes.lock(), vec![(138, 42)]);
+}

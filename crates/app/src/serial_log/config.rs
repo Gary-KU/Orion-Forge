@@ -183,20 +183,26 @@ impl Preferences {
         Ok((config, data))
     }
 
-    pub fn save(&self, old: &Self) -> Result<Config, String> {
-        if let Some(path) = &self.folder {
+    fn save_at(&self, dir: &Path, old: &Self) -> Result<Config, String> {
+        if self.folder != old.folder
+            && let Some(path) = &self.folder
+        {
             output::check_folder(path)?;
         }
         let data = serde_json::to_vec(self).map_err(|_| INVALID)?;
         let next = Self::decode(&data)?;
-        let dir = layout::config_directory()?;
-        let _guard = layout::lock(&dir, true)?;
-        let (stored, before) = Self::load_at(&dir)?;
+        let _guard = layout::lock(dir, true)?;
+        let (stored, before) = Self::load_at(dir)?;
         if &stored.prefs != old {
             return Err("其他窗口已修改日志设置，请重新加载".into());
         }
-        layout::commit_limited(&dir, FILE, before.as_deref(), &data, LIMIT)?;
+        layout::commit_limited(dir, FILE, before.as_deref(), &data, LIMIT)?;
         Ok(next)
+    }
+
+    pub fn save(&self, old: &Self) -> Result<Config, String> {
+        let dir = layout::config_directory()?;
+        self.save_at(&dir, old)
     }
 }
 
@@ -324,5 +330,35 @@ mod tests {
         p.folder = None;
         p.terms[0].text = "x".repeat(65);
         assert!(Preferences::decode(&serde_json::to_vec(&p).unwrap()).is_err());
+    }
+
+    #[test]
+    fn unchanged_missing_folder_allows_toggle_save_but_new_missing_folder_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let root =
+            PathBuf::from(layout::ordinary(&std::fs::canonicalize(dir.path()).unwrap()).unwrap());
+        let folder = root.join("removed-logs");
+        std::fs::create_dir(&folder).unwrap();
+
+        let initial = Preferences::default();
+        let mut with_folder = initial.clone();
+        with_folder.folder = Some(folder.clone());
+        let saved = with_folder.save_at(&root, &initial).unwrap();
+        assert_eq!(saved.prefs.folder, Some(folder.clone()));
+
+        std::fs::remove_dir(&folder).unwrap();
+        assert!(!folder.exists());
+
+        let mut toggled = saved.prefs.clone();
+        toggled.levels = !toggled.levels;
+        let updated = toggled.save_at(&root, &saved.prefs).unwrap();
+        assert_eq!(updated.prefs.levels, toggled.levels);
+        assert_eq!(updated.prefs.folder, Some(folder));
+        assert_eq!(Preferences::load_at(&root).unwrap().0.prefs, updated.prefs);
+
+        let mut new_missing = updated.prefs.clone();
+        new_missing.folder = Some(root.join("never-created"));
+        assert!(new_missing.save_at(&root, &updated.prefs).is_err());
+        assert_eq!(Preferences::load_at(&root).unwrap().0.prefs, updated.prefs);
     }
 }

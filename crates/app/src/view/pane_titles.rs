@@ -136,8 +136,8 @@ impl Workspace {
                     .gap(px(if narrow { 5. } else { 8. }))
                     .pl(px(if narrow { 8. } else { 11. }))
                     .text_size(px(12.))
-                    .when(active, |d| d.border_t_2().border_color(rgb(p.accent)))
-                    .when(!active, |d| d.border_t_2().border_color(rgba(p.hairline)))
+                    .border_t_1()
+                    .border_color(rgba(p.hairline))
                     .map(|d| {
                         if matches!(self.tabs[index].content, Content::Code(_))
                             && let Some(badge) =

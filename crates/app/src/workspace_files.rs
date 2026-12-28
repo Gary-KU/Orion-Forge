@@ -400,6 +400,18 @@ impl Workspace {
             self.tabs.get(index).map(|t| &t.content),
             Some(Content::Code(_))
         );
+        let current = if editor {
+            self.prefs.ty.editor
+        } else {
+            self.prefs.ty.terminal
+        };
+        if self
+            .config_file
+            .manages(appearance::Choice::Face(editor, current))
+        {
+            self.status = crate::config_file::MANAGED.into();
+            return;
+        }
         let role = usize::from(editor);
         let base = if reset {
             None
@@ -412,7 +424,7 @@ impl Workspace {
             &mut self.prefs.ty.terminal
         };
         if reset {
-            target.reset_zoom(editor);
+            *target = self.appearance.saved_face(editor);
         } else {
             if let Some(fitted) = base {
                 *target = fitted;
@@ -436,18 +448,19 @@ impl Workspace {
     }
 
     pub(crate) fn toggle_minimap(&mut self, cx: &mut Context<Self>) {
-        self.minimap.hidden = !self.minimap.hidden;
-        if self.minimap.hidden {
-            self.minimap.drag = false;
-            self.minimap.hover = false;
-            self.minimap.grab = None;
-            self.minimap.rect.set(None);
-            self.minimap.layout.set(None);
-            self.minimap.cache.clear();
-            self.status = "已隐藏代码缩略图 · 按 Ctrl+Shift+M 或点右侧按钮恢复".into();
-        } else {
-            self.status = "已显示代码缩略图".into();
+        if self.config_file.manages(appearance::Choice::Minimap) {
+            self.status = crate::config_file::MANAGED.into();
+            cx.notify();
+            return;
         }
+        self.prefs.minimap = !self.prefs.minimap;
+        self.sync_minimap_from_prefs();
+        self.persist_options_toggle(cx);
+        self.status = if self.minimap.hidden {
+            "已隐藏代码缩略图 · Ctrl+Shift+M 恢复".into()
+        } else {
+            "已显示代码缩略图".into()
+        };
         cx.notify();
     }
 }

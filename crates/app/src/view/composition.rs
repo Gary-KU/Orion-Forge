@@ -245,7 +245,21 @@ impl Render for Workspace {
         let footer = if serial_active {
             self.serial_footer(room, cx)
         } else {
+            let op_progress = self.jobs.operation.as_ref().and_then(|_| {
+                let started = self.jobs.operation_started?;
+                let reduced = self.prefs.motion_level() == appearance::MotionLevel::Reduced;
+                if !reduced {
+                    window.request_animation_frame();
+                }
+                let t = if reduced {
+                    0.35
+                } else {
+                    (started.elapsed().as_secs_f32() * 0.75) % 1.0
+                };
+                Some(t)
+            });
             div()
+                .relative()
                 .h(px(BOTTOM))
                 .flex_none()
                 .flex()
@@ -256,6 +270,19 @@ impl Render for Workspace {
                 .bg(rgb(skin.surface))
                 .text_size(px(12.))
                 .px_4()
+                .when_some(op_progress, |d, t| {
+                    let bar_w = 120.0_f32;
+                    let travel = (room + bar_w).max(bar_w);
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(px(t * travel - bar_w))
+                            .w(px(bar_w))
+                            .h(px(2.))
+                            .bg(rgba((skin.accent << 8) | 0xc8)),
+                    )
+                })
                 .when_some(self.audio.timer_text(false), |d, text| {
                     d.child(
                         div()

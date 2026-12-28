@@ -62,7 +62,8 @@ fn blocks_global_undo(ctx: KeyContext) -> bool {
         || ctx.font_editor
         || ctx.color_editor
         || ctx.search_focused
-        || (ctx.log_editor && (ctx.log_palette || ctx.log_editing || !ctx.controls_focused))
+        || (ctx.log_editor
+            && (ctx.log_palette || ctx.log_editing || (!ctx.controls_focused && ctx.has_prompt)))
         || (ctx.page == 2 && !ctx.controls_focused && ctx.has_prompt)
 }
 
@@ -337,8 +338,24 @@ mod tests {
             search_focused: true,
             ..base
         }));
+        assert!(!blocks_global_undo(KeyContext {
+            log_editor: true,
+            ..base
+        }));
         assert!(blocks_global_undo(KeyContext {
             log_editor: true,
+            has_prompt: true,
+            ..base
+        }));
+        assert!(!blocks_global_undo(KeyContext {
+            log_editor: true,
+            controls_focused: true,
+            has_prompt: true,
+            ..base
+        }));
+        assert!(blocks_global_undo(KeyContext {
+            log_editor: true,
+            log_palette: true,
             ..base
         }));
         assert!(blocks_global_undo(KeyContext {

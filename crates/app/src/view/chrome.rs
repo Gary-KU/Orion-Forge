@@ -133,6 +133,8 @@ impl Workspace {
         if !self.panels.sidebar_hidden {
             self.reveal_left();
         }
+        self.prefs.hide_sidebar = self.panels.sidebar_hidden;
+        self.persist_options_toggle(cx);
         self.layout.reveal_layout = true;
         cx.notify();
     }

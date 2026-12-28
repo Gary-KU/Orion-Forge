@@ -19,6 +19,7 @@ fn read_at(dir: &Path) -> Result<Option<bool>, String> {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn right_default() -> bool {
     layout::config_directory()
         .and_then(|dir| read_at(&dir))

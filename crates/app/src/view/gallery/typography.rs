@@ -55,6 +55,7 @@ fn sample(
     face: Face,
     editor: bool,
     numbers: bool,
+    timestamps: bool,
     cursor: u8,
     shapes: crate::view::Shapes,
 ) -> Div {
@@ -101,12 +102,24 @@ fn sample(
                             }
                         }
                     } else {
+                        const TIMESTAMP: &str = "[12:05:33.189] ";
                         let a = p.ansi();
-                        cache.paint_text("i2c:", a[12], at(0, 0), face, w, cx);
-                        cache.paint_text(GLYPHS, p.primary, at(0, 5), face, w, cx);
-                        cache.paint_text("$", a[10], at(1, 0), face, w, cx);
-                        cache.paint_text(COMMAND, p.primary, at(1, 2), face, w, cx);
-                        let pos = at(1, COMMAND.len() + 2);
+                        let mut col = 0;
+                        if numbers {
+                            cache.paint_text("1 ", p.secondary, at(0, col), face, w, cx);
+                            cache.paint_text("2 ", p.secondary, at(1, col), face, w, cx);
+                            col += 2;
+                        }
+                        if timestamps {
+                            cache.paint_text(TIMESTAMP, p.secondary, at(0, col), face, w, cx);
+                            cache.paint_text(TIMESTAMP, p.secondary, at(1, col), face, w, cx);
+                            col += TIMESTAMP.len();
+                        }
+                        cache.paint_text("i2c:", a[12], at(0, col), face, w, cx);
+                        cache.paint_text(GLYPHS, p.primary, at(0, col + 5), face, w, cx);
+                        cache.paint_text("$", a[10], at(1, col), face, w, cx);
+                        cache.paint_text(COMMAND, p.primary, at(1, col + 2), face, w, cx);
+                        let pos = at(1, col + COMMAND.len() + 2);
                         let (x, y) = (f32::from(pos.x), f32::from(pos.y));
                         let caret = match cursor {
                             1 => fill(
@@ -196,7 +209,12 @@ impl Workspace {
                 p,
                 face,
                 editor,
-                ty.numbers,
+                if editor {
+                    ty.numbers
+                } else {
+                    self.prefs.terminal_numbers
+                },
+                !editor && self.prefs.terminal_timestamps,
                 self.prefs.cursor,
                 self.paint.shapes.clone(),
             ))

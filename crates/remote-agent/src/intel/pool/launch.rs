@@ -133,17 +133,22 @@ pub(super) fn start(
                 Some(scope.clone())
             }
         };
+        let is_synthetic = matches!(key.metadata, ProjectMeta::Synthetic(_));
         cmd.args([
             "--enable-config=false",
-            "--background-index",
             "--clang-tidy=false",
             "--header-insertion=never",
             "--limit-results=50",
             "--pch-storage=disk",
             "--log=error",
             "-j=2",
-        ])
-        .arg(format!(
+        ]);
+        if is_synthetic {
+            cmd.arg("--background-index=false");
+        } else {
+            cmd.arg("--background-index");
+        }
+        cmd.arg(format!(
             "--compile-commands-dir={}",
             tmp.to_str().ok_or(INVALID)?
         ));

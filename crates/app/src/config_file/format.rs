@@ -24,6 +24,8 @@ struct Appearance {
     theme: Option<String>,
     motion: Option<MotionLevel>,
     dense: Option<bool>,
+    glass: Option<bool>,
+    weather_feedback: Option<bool>,
     show_status_bar: Option<bool>,
     selection: Option<SelectionConfig>,
 }
@@ -44,11 +46,12 @@ struct Font {
 }
 impl Font {
     fn face(self, editor: bool) -> Result<Face, String> {
-        let (family, custom) = match Face::FAMILIES.iter().position(|&name| name == self.family) {
+        let family_name = self.family.trim();
+        let (family, custom) = match Face::FAMILIES.iter().position(|&name| name == family_name) {
             Some(index) => (index as u8, None),
             None => (
-                usize::from(editor) as u8,
-                Some(Face::custom_font(&self.family)?),
+                Face::for_pane(editor).family,
+                Some(Face::custom_font(family_name)?),
             ),
         };
         let face = Face {
@@ -78,6 +81,7 @@ struct Terminal {
     cursor: Option<Cursor>,
     font: Option<Font>,
     line_numbers: Option<bool>,
+    timestamps: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -88,6 +92,10 @@ struct Editor {
     word_wrap: Option<bool>,
     indent: Option<Indent>,
     terminal_numbers: Option<bool>,
+    minimap: Option<bool>,
+    code_folding: Option<bool>,
+    indent_guides: Option<bool>,
+    rainbow_brackets: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -104,6 +112,8 @@ pub(super) struct Layer {
     pub(super) theme: Option<Theme>,
     motion: Option<MotionLevel>,
     dense: Option<bool>,
+    glass: Option<bool>,
+    weather_feedback: Option<bool>,
     show_status_bar: Option<bool>,
     cursor: Option<u8>,
     terminal_font: Option<Face>,
@@ -114,9 +124,15 @@ pub(super) struct Layer {
     word_wrap: Option<bool>,
     indent: Option<Indent>,
     terminal_numbers: Option<bool>,
+    terminal_timestamps: Option<bool>,
+    minimap: Option<bool>,
+    code_folding: Option<bool>,
+    indent_guides: Option<bool>,
+    rainbow_brackets: Option<bool>,
 }
 
 fn selection_color(raw: &str) -> Result<Option<u32>, String> {
+    let raw = raw.trim();
     if raw.eq_ignore_ascii_case("auto") {
         return Ok(None);
     }
@@ -157,10 +173,17 @@ impl Layer {
         {
             return Err("editor.indent.tab_width 须为 2、4 或 8".into());
         }
+        if let (Some(term), Some(ed)) = (doc.terminal.line_numbers, doc.editor.terminal_numbers)
+            && term != ed
+        {
+            return Err("terminal.line_numbers 与 editor.terminal_numbers 取值冲突".into());
+        }
         Ok(Self {
             theme,
             motion: a.motion,
             dense: a.dense,
+            glass: a.glass,
+            weather_feedback: a.weather_feedback,
             show_status_bar: a.show_status_bar,
             cursor: doc.terminal.cursor.map(|c| match c {
                 Cursor::Bar => 0,
@@ -185,6 +208,11 @@ impl Layer {
             word_wrap: doc.editor.word_wrap,
             indent: doc.editor.indent,
             terminal_numbers: doc.terminal.line_numbers.or(doc.editor.terminal_numbers),
+            terminal_timestamps: doc.terminal.timestamps,
+            minimap: doc.editor.minimap,
+            code_folding: doc.editor.code_folding,
+            indent_guides: doc.editor.indent_guides,
+            rainbow_brackets: doc.editor.rainbow_brackets,
         })
     }
 
@@ -194,6 +222,8 @@ impl Layer {
             Choice::Motion(_) | Choice::Option(2) => self.motion.is_some(),
             Choice::Option(1) => self.show_status_bar.is_some(),
             Choice::Option(3) => self.dense.is_some(),
+            Choice::Glass => self.glass.is_some(),
+            Choice::WeatherFeedback => self.weather_feedback.is_some(),
             Choice::Cursor(_) => self.cursor.is_some(),
             Choice::Face(false, _)
             | Choice::FontEdit(false)
@@ -216,6 +246,11 @@ impl Layer {
             Choice::Wrap => self.word_wrap.is_some(),
             Choice::Numbers => self.line_numbers.is_some(),
             Choice::TerminalNumbers => self.terminal_numbers.is_some(),
+            Choice::TerminalTimestamps => self.terminal_timestamps.is_some(),
+            Choice::Minimap => self.minimap.is_some(),
+            Choice::CodeFolding => self.code_folding.is_some(),
+            Choice::IndentGuides => self.indent_guides.is_some(),
+            Choice::RainbowBrackets => self.rainbow_brackets.is_some(),
             Choice::AutoIndent | Choice::Spaces | Choice::TabWidth(_) => self.indent.is_some(),
             _ => false,
         }
@@ -229,6 +264,12 @@ impl Layer {
         }
         if let Some(v) = self.dense {
             p.dense = base.map_or(v, |b| b.dense);
+        }
+        if let Some(v) = self.glass {
+            p.glass = base.map_or(v, |b| b.glass);
+        }
+        if let Some(v) = self.weather_feedback {
+            p.weather_feedback = base.map_or(v, |b| b.weather_feedback);
         }
         if let Some(v) = self.show_status_bar {
             p.hide_status = base.map_or(!v, |b| b.hide_status);
@@ -254,8 +295,23 @@ impl Layer {
         if let Some(v) = self.terminal_numbers {
             p.terminal_numbers = base.map_or(v, |b| b.terminal_numbers);
         }
+        if let Some(v) = self.terminal_timestamps {
+            p.terminal_timestamps = base.map_or(v, |b| b.terminal_timestamps);
+        }
         if let Some(v) = self.word_wrap {
             p.wrap = base.map_or(v, |b| b.wrap);
+        }
+        if let Some(v) = self.minimap {
+            p.minimap = base.map_or(v, |b| b.minimap);
+        }
+        if let Some(v) = self.code_folding {
+            p.code_folding = base.map_or(v, |b| b.code_folding);
+        }
+        if let Some(v) = self.indent_guides {
+            p.indent_guides = base.map_or(v, |b| b.indent_guides);
+        }
+        if let Some(v) = self.rainbow_brackets {
+            p.rainbow_brackets = base.map_or(v, |b| b.rainbow_brackets);
         }
         if let Some(v) = self.indent {
             p.ty.auto_indent = base.is_some_and(|b| b.ty.auto_indent);

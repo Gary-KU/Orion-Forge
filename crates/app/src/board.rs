@@ -665,10 +665,12 @@ impl Workspace {
                 _ => Section::Sessions,
             };
         }
-        self.prefs.ty.auto_indent = snapshot.tab == 0;
-        if snapshot.tab != 0 {
-            self.prefs.ty.tab_width = (snapshot.tab % 10) as usize;
-            self.prefs.ty.spaces = snapshot.tab > 10;
+        if !self.config_file.manages(appearance::Choice::AutoIndent) {
+            self.prefs.ty.auto_indent = snapshot.tab == 0;
+            if snapshot.tab != 0 {
+                self.prefs.ty.tab_width = (snapshot.tab % 10) as usize;
+                self.prefs.ty.spaces = snapshot.tab > 10;
+            }
         }
         self.layout.reveal_layout = true;
         Ok(())

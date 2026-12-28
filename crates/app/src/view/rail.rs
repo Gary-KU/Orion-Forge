@@ -10,7 +10,7 @@ const MIN_WORK: f32 = 376.;
 const TAB: f32 = 32.;
 
 pub(crate) struct Rail {
-    preferred: f32,
+    pub(crate) preferred: f32,
     width: f32,
     limit: f32,
     grab: Option<f32>,
@@ -160,7 +160,7 @@ impl Workspace {
         !self.panels.sidebar_hidden && !self.panels.rail.folded_left && self.panels.rail.limit > MIN
     }
 
-    pub(super) fn reveal_left(&mut self) {
+    pub(crate) fn reveal_left(&mut self) {
         if self.panels.rail.width == ICONS {
             self.panels.rail.explicit = false;
         }
@@ -170,11 +170,20 @@ impl Workspace {
         self.panels.rail.width
     }
 
+    fn persist_sidebar_width(&mut self, cx: &mut Context<Self>) {
+        let width = (self.panels.rail.preferred.round() as u16).clamp(252, 532);
+        if self.prefs.sidebar_width != width {
+            self.prefs.sidebar_width = width;
+            self.persist_options_toggle(cx);
+        }
+    }
+
     pub(super) fn rail_grip(&self, cx: &mut Context<Self>) -> Div {
         let color = self.theme.palette().secondary;
         let active = self.panels.rail.grab.is_some();
         let end = |s: &mut Self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
             if s.panels.rail.finish(e.position.x.into()) {
+                s.persist_sidebar_width(cx);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -195,7 +204,12 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|s, e: &MouseDownEvent, _, cx| {
-                    s.panels.rail.press(e.position.x.into(), e.click_count == 2);
+                    let double = e.click_count == 2;
+                    let can_reset = double && s.panels.rail.limit > MIN;
+                    s.panels.rail.press(e.position.x.into(), double);
+                    if can_reset {
+                        s.persist_sidebar_width(cx);
+                    }
                     cx.stop_propagation();
                     cx.notify();
                 }),
@@ -204,6 +218,7 @@ impl Workspace {
                 if s.panels.rail.grab.is_some() {
                     if !e.dragging() {
                         s.panels.rail.release();
+                        s.persist_sidebar_width(cx);
                     } else if !s.panels.rail.update(e.position.x.into()) {
                         return;
                     }

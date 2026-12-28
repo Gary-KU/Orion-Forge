@@ -54,7 +54,12 @@ impl Hub {
                 | Page::Guide
                 | Page::Confirm(_)
                 | Page::Menu {
-                    kind: Menu::Surface(_) | Menu::Minimap | Menu::Host(_) | Menu::Device(_, _),
+                    kind: Menu::Surface(_)
+                        | Menu::Minimap
+                        | Menu::Host(_)
+                        | Menu::Device(_, _)
+                        | Menu::RemoteFolder { .. }
+                        | Menu::LocalFolder { .. },
                     ..
                 }
         )
@@ -96,6 +101,15 @@ pub(crate) enum Menu {
     Bar(usize),
     Host(HostEntry),
     Device(devices::Device, bool),
+    RemoteFolder {
+        host: String,
+        path: String,
+        name: String,
+    },
+    LocalFolder {
+        relative: PathBuf,
+        name: String,
+    },
 }
 #[derive(Clone)]
 pub(crate) enum Op {
@@ -146,6 +160,11 @@ pub(crate) enum Op {
     Cycle(bool),
     Files(String),
     Move(String, bool),
+    SetRemoteRoot { host: String, path: String },
+    NewRemoteEntry { dir: String, is_dir: bool },
+    SetLocalRoot(PathBuf),
+    NewLocalEntry { dir: PathBuf, is_dir: bool },
+    CopyPath(String),
 }
 
 impl Workspace {
@@ -725,6 +744,34 @@ impl Workspace {
             Op::Cycle(prev) => {
                 self.close_hub();
                 self.cycle_tab(prev);
+            }
+            Op::SetRemoteRoot { host, path } => {
+                self.close_hub();
+                if let Some(d) = self.desk_index().and_then(|i| self.tabs[i].desk_mut())
+                    && d.host == host
+                    && let Some(scope) = d.scope.as_mut()
+                {
+                    scope.enabled = false;
+                }
+                self.open_directory(host, path, cx);
+            }
+            Op::NewRemoteEntry { dir, is_dir } => {
+                self.close_hub();
+                self.start_new_remote_entry(dir, is_dir, cx);
+            }
+            Op::SetLocalRoot(relative) => {
+                self.close_hub();
+                let target = self.cwd.join(relative);
+                self.open_project(target, cx);
+            }
+            Op::NewLocalEntry { dir, is_dir } => {
+                self.close_hub();
+                self.start_new_local_entry(dir, is_dir, cx);
+            }
+            Op::CopyPath(path) => {
+                self.close_hub();
+                cx.write_to_clipboard(ClipboardItem::new_string(path));
+                self.status = "已复制目录路径".into();
             }
         }
         cx.notify();

@@ -11,6 +11,9 @@ use std::{
 
 const NAME: &str = "workspace.layout";
 const SHELL: &str = "startup-v1";
+const WINDOW: &str = "window-v1";
+const WINDOW_MAGIC: &str = "ForgeTerm/Window/1";
+const WINDOW_LIMIT: usize = 128;
 const LOCK: &str = "workspace.lock";
 use crate::tiles::Tree;
 const MAGIC: &str = "ForgeTerm/Layout/2";
@@ -193,10 +196,16 @@ pub(super) fn lock(dir: &Path, create: bool) -> Result<File, String> {
         return Err(UNSAFE.into());
     }
     let guard = open_private(&path, false).map_err(|e| e.to_string())?;
-    guard
-        .try_lock()
-        .map_err(|_| "其他进程正在读写布局，请稍后重试")?;
-    Ok(guard)
+    for attempt in 0..=12 {
+        match guard.try_lock() {
+            Ok(()) => return Ok(guard),
+            Err(fs::TryLockError::WouldBlock) if attempt < 12 => {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(_) => return Err("其他进程正在读写布局，请稍后重试".into()),
+        }
+    }
+    Err("其他进程正在读写布局，请稍后重试".into())
 }
 
 pub(super) fn open_private(path: &Path, exclusive: bool) -> io::Result<File> {
@@ -419,6 +428,28 @@ pub(super) fn commit_limited(
         if read_limited(&path, limit)?.as_deref() != before {
             return Err("配置已被其他程序更改，请重试".into());
         }
+        #[cfg(windows)]
+        {
+            let mut last = None;
+            for attempt in 0..5 {
+                match fs::rename(&temp, &path) {
+                    Ok(()) => return Ok(()),
+                    Err(e)
+                        if attempt < 4
+                            && (e.kind() == io::ErrorKind::PermissionDenied
+                                || matches!(e.raw_os_error(), Some(5 | 32))) =>
+                    {
+                        last = Some(e);
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                    }
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            Err(last
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "写入配置失败".into()))
+        }
+        #[cfg(not(windows))]
         fs::rename(&temp, &path).map_err(|e| e.to_string())
     })();
     if result.is_err() {
@@ -507,6 +538,111 @@ pub fn save_shell(powershell: bool) -> Result<(), String> {
     save_shell_at(&config_directory()?, powershell)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SavedWindow {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+impl SavedWindow {
+    fn valid(self) -> bool {
+        (660..=16384).contains(&self.width)
+            && (420..=16384).contains(&self.height)
+            && (-32768..=32768).contains(&self.x)
+            && (-32768..=32768).contains(&self.y)
+    }
+
+    fn encode(self) -> Result<Vec<u8>, String> {
+        if !self.valid() {
+            return Err("窗口位置或尺寸超出范围".into());
+        }
+        let bytes = format!(
+            "{WINDOW_MAGIC}\n{}\t{}\t{}\t{}\t{}\n",
+            self.x,
+            self.y,
+            self.width,
+            self.height,
+            u8::from(self.maximized),
+        )
+        .into_bytes();
+        if bytes.len() > WINDOW_LIMIT {
+            return Err(INVALID.into());
+        }
+        Ok(bytes)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() > WINDOW_LIMIT {
+            return Err(INVALID.into());
+        }
+        let text = std::str::from_utf8(bytes).map_err(|_| INVALID)?;
+        let (header, body) = text.split_once('\n').ok_or(INVALID)?;
+        if header != WINDOW_MAGIC {
+            return Err(INVALID.into());
+        }
+        let line = body.strip_suffix('\n').ok_or(INVALID)?;
+        if line.contains('\n') {
+            return Err(INVALID.into());
+        }
+        let mut parts = line.split('\t');
+        let x: i32 = parts.next().ok_or(INVALID)?.parse().map_err(|_| INVALID)?;
+        let y: i32 = parts.next().ok_or(INVALID)?.parse().map_err(|_| INVALID)?;
+        let width: u32 = parts.next().ok_or(INVALID)?.parse().map_err(|_| INVALID)?;
+        let height: u32 = parts.next().ok_or(INVALID)?.parse().map_err(|_| INVALID)?;
+        let maximized = match parts.next().ok_or(INVALID)? {
+            "0" => false,
+            "1" => true,
+            _ => return Err(INVALID.into()),
+        };
+        if parts.next().is_some() {
+            return Err(INVALID.into());
+        }
+        let saved = Self {
+            x,
+            y,
+            width,
+            height,
+            maximized,
+        };
+        if !saved.valid() || saved.encode()?.as_slice() != bytes {
+            return Err(INVALID.into());
+        }
+        Ok(saved)
+    }
+}
+
+fn read_window_bounds_at(dir: &Path) -> Result<Option<SavedWindow>, String> {
+    let path = dir.join(WINDOW);
+    inspect(&path, true, true)?;
+    read_limited(&path, WINDOW_LIMIT)?
+        .as_deref()
+        .map(SavedWindow::decode)
+        .transpose()
+}
+
+pub(crate) fn read_window_bounds() -> Option<SavedWindow> {
+    read_window_bounds_at(&config_directory().ok()?)
+        .ok()
+        .flatten()
+}
+
+fn save_window_bounds_at(dir: &Path, w: SavedWindow) -> Result<(), String> {
+    let bytes = w.encode()?;
+    let _guard = lock(dir, true)?;
+    let before = read_limited(&dir.join(WINDOW), WINDOW_LIMIT)?;
+    if before.as_deref() == Some(bytes.as_slice()) {
+        return Ok(());
+    }
+    commit_limited(dir, WINDOW, before.as_deref(), &bytes, WINDOW_LIMIT)
+}
+
+pub(crate) fn save_window_bounds(w: SavedWindow) -> Result<(), String> {
+    save_window_bounds_at(&config_directory()?, w)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -550,10 +686,106 @@ mod tests {
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
-            for name in [NAME, LOCK, SHELL, "测试 A.txt", "style.css"] {
+            for name in [NAME, LOCK, SHELL, WINDOW, "测试 A.txt", "style.css"] {
                 let _ = fs::remove_file(self.dir.join(name));
             }
             fs::remove_dir(&self.dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn window_bounds_round_trip_and_validate_limits() {
+        let f = Fixture::new();
+        assert_eq!(read_window_bounds_at(&f.dir).unwrap(), None);
+        for saved in [
+            SavedWindow {
+                x: -1920,
+                y: 48,
+                width: 1440,
+                height: 900,
+                maximized: false,
+            },
+            SavedWindow {
+                x: 0,
+                y: 0,
+                width: 660,
+                height: 420,
+                maximized: true,
+            },
+            SavedWindow {
+                x: 32768,
+                y: -32768,
+                width: 16384,
+                height: 16384,
+                maximized: false,
+            },
+        ] {
+            save_window_bounds_at(&f.dir, saved).unwrap();
+            assert_eq!(read_window_bounds_at(&f.dir).unwrap(), Some(saved));
+        }
+        for invalid in [
+            SavedWindow {
+                x: 0,
+                y: 0,
+                width: 659,
+                height: 420,
+                maximized: false,
+            },
+            SavedWindow {
+                x: 0,
+                y: 0,
+                width: 16385,
+                height: 420,
+                maximized: false,
+            },
+            SavedWindow {
+                x: 0,
+                y: 0,
+                width: 660,
+                height: 419,
+                maximized: false,
+            },
+            SavedWindow {
+                x: 0,
+                y: 0,
+                width: 660,
+                height: 16385,
+                maximized: false,
+            },
+            SavedWindow {
+                x: 32769,
+                y: 0,
+                width: 800,
+                height: 600,
+                maximized: false,
+            },
+            SavedWindow {
+                x: 0,
+                y: -32769,
+                width: 800,
+                height: 600,
+                maximized: false,
+            },
+            SavedWindow {
+                x: i32::MIN,
+                y: 0,
+                width: 800,
+                height: 600,
+                maximized: false,
+            },
+        ] {
+            assert!(save_window_bounds_at(&f.dir, invalid).is_err());
+        }
+        let path = f.dir.join(WINDOW);
+        for bad in [
+            b"ForgeTerm/Window/2\n0\t0\t800\t600\t0\n".as_slice(),
+            b"ForgeTerm/Window/1\n0\t0\t800\t600\t2\n",
+            b"ForgeTerm/Window/1\n0\t0\t659\t600\t0\n",
+            b"ForgeTerm/Window/1\n+0\t0\t800\t600\t0\n",
+            &[b' '; WINDOW_LIMIT + 1],
+        ] {
+            fs::write(&path, bad).unwrap();
+            assert!(read_window_bounds_at(&f.dir).is_err());
         }
     }
 

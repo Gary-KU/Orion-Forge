@@ -819,7 +819,41 @@ impl Server {
                 return self.semantic(s, file, Some(doc), Some(operation), &cancel);
             }
             Action::Definition { file, symbol, doc } => {
-                if preferred(file) != Provider::Ctags {
+                let provider = preferred(file);
+                if provider == Provider::Clangd
+                    && !crate::intel::pool::has_database(root, file)
+                    && let Some(doc) = doc.as_ref()
+                {
+                    if let Ok(items) = tags::query(root, Mode::Definition, symbol, &cancel)
+                        && !items.is_empty()
+                    {
+                        return Ok(ResultSet::Matches(Matches {
+                            source: Provider::Ctags,
+                            fallback: Some(ErrorCode::DatabaseMissing),
+                            note: "未找到 compile_commands.json，已优先使用 ctags 索引".into(),
+                            items,
+                        }));
+                    }
+                    if !cancel() {
+                        let items = crate::intel::fallback::find_definition(
+                            root,
+                            &root.join(file),
+                            &doc.text,
+                            symbol,
+                            &cancel,
+                        );
+                        if !items.is_empty() {
+                            return Ok(ResultSet::Matches(Matches {
+                                source: Provider::Clangd,
+                                fallback: None,
+                                note: "已按头文件与模块源码快速定位（免 compile_commands.json）"
+                                    .into(),
+                                items,
+                            }));
+                        }
+                    }
+                }
+                if provider != Provider::Ctags {
                     match self.semantic(s, file, doc.as_ref(), None, &cancel) {
                         Ok(result) => return Ok(result),
                         Err(e) => fallback = Some(e),

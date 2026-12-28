@@ -1,8 +1,9 @@
 //! Project the visible slice only. Both lexers return the original characters,
 //! so document coordinates are stable across highlighting and tab expansion.
 use super::*;
+#[cfg(test)]
+use crate::appearance::{SelectionColors, Typography};
 use crate::{
-    appearance::{SelectionColors, Typography},
     input::{edit_width, gutter},
     wrapped::Row,
 };
@@ -52,6 +53,66 @@ fn unwrapped(doc: &Document, line: usize, left: usize, room: usize, tab: usize) 
     row
 }
 
+fn wrap_row(
+    doc: &Document,
+    line: usize,
+    start: usize,
+    column: usize,
+    width: usize,
+    tab: usize,
+) -> Row {
+    let mut x = column;
+    let mut end = start;
+    let mut split = None;
+    for c in doc.line_chars_from(line, start) {
+        let w = edit_width(c, x, tab);
+        if w > 0 && x > column && x + w > column + width {
+            let (end, next_column) = split.unwrap_or((end, x));
+            return Row {
+                line,
+                start,
+                end,
+                column,
+                next_column,
+                last: false,
+            };
+        }
+        x += w;
+        end += 1;
+        if c.is_whitespace() || (w == 0 && split == Some((end - 1, x))) {
+            split = Some((end, x));
+        }
+    }
+    Row {
+        line,
+        start,
+        end,
+        column,
+        next_column: x,
+        last: true,
+    }
+}
+
+fn wrap_visible_unfolded(
+    ed: &Editor,
+    width: usize,
+    tab: usize,
+    count: usize,
+) -> impl Iterator<Item = Row> + '_ {
+    let line_count = ed.doc.line_count();
+    let first = (count > 0 && ed.top < line_count)
+        .then(|| wrap_row(&ed.doc, ed.top, ed.wrap_start, ed.wrap_column, width, tab));
+    std::iter::successors(first, move |r| {
+        if r.last {
+            let next_line = (r.line + 1 < line_count).then_some(r.line + 1)?;
+            Some(wrap_row(&ed.doc, next_line, 0, 0, width, tab))
+        } else {
+            Some(wrap_row(&ed.doc, r.line, r.end, r.next_column, width, tab))
+        }
+    })
+    .take(count)
+}
+
 fn line_indent_cols(doc: &Document, line: usize, tab_width: usize) -> Option<usize> {
     let tab = tab_width.max(1);
     let mut cols = 0usize;
@@ -69,7 +130,7 @@ fn line_indent_cols(doc: &Document, line: usize, tab_width: usize) -> Option<usi
 
 fn effective_indent_cols(
     doc: &Document,
-    folds: &forge_editor::folding::FoldState,
+    folds: Option<&forge_editor::folding::FoldState>,
     line: usize,
     tab_width: usize,
 ) -> usize {
@@ -78,14 +139,14 @@ fn effective_indent_cols(
     }
     const SCAN: usize = 64;
     let line_count = doc.line_count();
+    let active = folds.filter(|f| !f.is_empty());
     let prev = {
         let mut cur = line;
         let mut found = None;
         for _ in 0..SCAN {
-            let Some(p) = (if folds.is_empty() {
-                cur.checked_sub(1)
-            } else {
-                folds.prev_visible(cur)
+            let Some(p) = (match active {
+                Some(f) => f.prev_visible(cur),
+                None => cur.checked_sub(1),
             }) else {
                 break;
             };
@@ -101,10 +162,9 @@ fn effective_indent_cols(
         let mut cur = line;
         let mut found = None;
         for _ in 0..SCAN {
-            let Some(nx) = (if folds.is_empty() {
-                (cur + 1 < line_count).then_some(cur + 1)
-            } else {
-                folds.next_visible(cur, line_count)
+            let Some(nx) = (match active {
+                Some(f) => f.next_visible(cur, line_count),
+                None => (cur + 1 < line_count).then_some(cur + 1),
             }) else {
                 break;
             };
@@ -271,6 +331,7 @@ impl Editor {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn frame_with_selection(
         &self,
         grid: (u16, u16),
@@ -280,7 +341,28 @@ impl Editor {
         wrap: bool,
         selection_style: SelectionColors,
     ) -> Frame {
-        let ty = self.typography(ty);
+        let prefs = appearance::Options {
+            ty,
+            wrap,
+            selection: selection_style,
+            ..Default::default()
+        };
+        self.frame_with_options(grid, breakpoints, skin, &prefs)
+    }
+
+    pub(super) fn frame_with_options(
+        &self,
+        grid: (u16, u16),
+        breakpoints: &[u32],
+        skin: Palette,
+        prefs: &appearance::Options,
+    ) -> Frame {
+        let ty = self.typography(prefs.ty);
+        let wrap = prefs.wrap;
+        let selection_style = prefs.selection;
+        let code_folding = prefs.code_folding;
+        let rainbow_brackets = prefs.rainbow_brackets;
+        let active_folds = self.folding.active_state(code_folding);
         let (row, col) = self.doc.cursor();
         let numbers = gutter(ty.numbers, grid.0);
         let room = usize::from(grid.0) - numbers;
@@ -343,32 +425,51 @@ impl Editor {
         } else {
             mix(skin.canvas, skin.primary, 15)
         };
-        let bracket_palette = skin.brackets();
+        let bracket_palette = rainbow_brackets.then(|| skin.brackets());
         let mut depth = 0usize;
         let mut depth_line = usize::MAX;
         let mut depth_col = 0usize;
         let mut bracket_state = BracketLineState::default();
-        let mut visual =
-            wrapped::Wrap::new(grid, ty).visible(self, if wrap { grid.1.into() } else { 0 });
+        let mut visual_folded = wrapped::Wrap::new(grid, ty).visible(
+            self,
+            if wrap && active_folds.is_some() {
+                grid.1.into()
+            } else {
+                0
+            },
+        );
+        let mut visual_unfolded = wrap_visible_unfolded(
+            self,
+            room,
+            ty.tab_width,
+            if wrap && active_folds.is_none() {
+                grid.1.into()
+            } else {
+                0
+            },
+        );
         let mut cursor = None;
         let line_count = self.doc.line_count();
-        let mut next_doc_line = if self.folding.state.is_empty() {
-            (self.top < line_count).then_some(self.top)
-        } else {
-            self.folding.state.snap_forward(self.top, line_count)
+        let mut next_doc_line = match active_folds {
+            Some(folds) => folds.snap_forward(self.top, line_count),
+            None => (self.top < line_count).then_some(self.top),
         };
         let mut fold_rows = Vec::with_capacity(grid.1 as usize);
         let mut pair_cells = Vec::new();
         for y in 0..usize::from(grid.1) {
             let (r, left) = if wrap {
-                let Some(r) = visual.next() else { break };
+                let next = if active_folds.is_some() {
+                    visual_folded.next()
+                } else {
+                    visual_unfolded.next()
+                };
+                let Some(r) = next else { break };
                 (r, r.column)
             } else {
                 let Some(line) = next_doc_line else { break };
-                next_doc_line = if self.folding.state.is_empty() {
-                    (line + 1 < line_count).then_some(line + 1)
-                } else {
-                    self.folding.state.next_visible(line, line_count)
+                next_doc_line = match active_folds {
+                    Some(folds) => folds.next_visible(line, line_count),
+                    None => (line + 1 < line_count).then_some(line + 1),
                 };
                 (
                     unwrapped(&self.doc, line, self.left, room, ty.tab_width),
@@ -378,15 +479,14 @@ impl Editor {
             let n = r.line;
             let first_vis = !wrap || r.start == 0;
             let last_vis = !wrap || r.last;
-            let foldable = first_vis && self.folding.report.is_foldable(n);
-            let collapsed = self.folding.state.is_collapsed(n);
+            let foldable = code_folding && first_vis && self.folding.report.is_foldable(n);
+            let collapsed = active_folds.is_some_and(|folds| folds.is_collapsed(n));
             let hidden_lines = if collapsed {
-                self.folding.state.hidden_count(n)
+                active_folds.map_or(0, |folds| folds.hidden_count(n))
             } else {
                 0
             };
-            let leading_cols =
-                effective_indent_cols(&self.doc, &self.folding.state, n, ty.tab_width);
+            let leading_cols = effective_indent_cols(&self.doc, active_folds, n, ty.tab_width);
             let jump = jump.filter(|_| n == row);
             let background = if n == row { current_bg } else { skin.canvas };
             let right = left.saturating_add(room);
@@ -465,15 +565,17 @@ impl Editor {
             let mut offset = r.start;
             let mut attach = false;
             let mut caret = None;
-            if n != depth_line {
-                // Keep depth aligned across wrapped lines or scrolled jumps.
-                depth = bracket_depth_before(&self.doc, n);
-                depth_line = n;
-                depth_col = 0;
-                bracket_state.reset();
-            }
-            if r.start > depth_col && depth_col == 0 {
-                scan_line_brackets(&self.doc, n, r.start, &mut depth, &mut bracket_state);
+            if rainbow_brackets {
+                if n != depth_line {
+                    // Keep depth aligned across wrapped lines or scrolled jumps.
+                    depth = bracket_depth_before(&self.doc, n);
+                    depth_line = n;
+                    depth_col = 0;
+                    bracket_state.reset();
+                }
+                if r.start > depth_col && depth_col == 0 {
+                    scan_line_brackets(&self.doc, n, r.start, &mut depth, &mut bracket_state);
+                }
             }
             for (text, color) in runs {
                 let normal = skin.ink(color, true);
@@ -485,9 +587,11 @@ impl Editor {
                     }
                     offset += 1;
                     // Track lightweight rainbow bracket nesting depth (skipping strings & // comments).
-                    let bracket_tint = bracket_state
-                        .step(c, in_comment, &self.doc, n, offset, &mut depth)
-                        .map(|d| bracket_palette[d % 3]);
+                    let bracket_tint = bracket_palette.and_then(|palette| {
+                        bracket_state
+                            .step(c, in_comment, &self.doc, n, offset, &mut depth)
+                            .map(|d| palette[d % 3])
+                    });
                     let width = edit_width(c, x, ty.tab_width);
                     if width == 0 {
                         // Never separate a mark from its glyph or attach it
@@ -540,16 +644,18 @@ impl Editor {
                     }
                 }
             }
-            if r.last {
-                depth_line = n + 1;
-                depth_col = 0;
-                bracket_state.reset();
-            } else if !wrap {
-                depth_line = usize::MAX;
-                depth_col = 0;
-                bracket_state.reset();
-            } else {
-                depth_col = r.end;
+            if rainbow_brackets {
+                if r.last {
+                    depth_line = n + 1;
+                    depth_col = 0;
+                    bracket_state.reset();
+                } else if !wrap {
+                    depth_line = usize::MAX;
+                    depth_col = 0;
+                    bracket_state.reset();
+                } else {
+                    depth_col = r.end;
+                }
             }
             if r.last && (n, r.end) == (row, col) {
                 caret = Some(r.next_column);
@@ -1044,6 +1150,52 @@ mod tests {
         ] {
             assert_eq!(vis, expected);
             assert_eq!(vis, full_line[full_line.len() - vis.len()..]);
+        }
+    }
+
+    #[test]
+    fn rainbow_brackets_preference_gates_nesting_tint() {
+        let p = theme::Theme::ModernDark.palette();
+        let palette = p.brackets();
+        let ed = rust_editor("fn f() { let v = ((a + [b])); }\n");
+        let prefs = appearance::Options {
+            ty: four(),
+            wrap: false,
+            rainbow_brackets: false,
+            ..Default::default()
+        };
+        let frame = ed.frame_with_options((80, 2), &[], p, &prefs);
+        let colors = bracket_colors(&frame.lines[0]);
+        assert!(!colors.is_empty());
+        assert!(colors.iter().all(|&(_, fg)| !palette.contains(&fg)));
+    }
+
+    #[test]
+    fn code_folding_preference_unfolds_display_and_clears_markers() {
+        let p = theme::Theme::ModernDark.palette();
+        let src = "void demo(void) {\n    int a = 1;\n    int b = 2;\n}\n";
+        let mut ed = editor(src);
+        assert!(ed.toggle_fold(0));
+        for wrap in [false, true] {
+            let prefs = appearance::Options {
+                ty: Typography {
+                    numbers: true,
+                    tab_width: 4,
+                    auto_indent: false,
+                    ..Default::default()
+                },
+                wrap,
+                code_folding: false,
+                ..Default::default()
+            };
+            let frame = ed.frame_with_options((40, 6), &[], p, &prefs);
+            assert_eq!(frame.lines.len(), 5);
+            let overlay = ed.folding.overlay.borrow();
+            assert_eq!(overlay.rows.len(), 5);
+            assert!(overlay.rows.iter().all(|r| !r.foldable
+                && !r.collapsed
+                && r.hidden_lines == 0
+                && r.pill_cells.is_none()));
         }
     }
 }

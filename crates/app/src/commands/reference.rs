@@ -289,6 +289,17 @@ impl Workspace {
             self.panels.zen_restore = None;
             self.panels.shortcut_rail = !(self.panels.shortcut_rail && self.right_expanded());
             self.request_right(self.panels.shortcut_rail || self.panels.right_tools);
+            let pref = if self.panels.right_tools {
+                2
+            } else if self.panels.shortcut_rail {
+                1
+            } else {
+                0
+            };
+            if self.prefs.right_panel != pref {
+                self.prefs.right_panel = pref;
+                self.persist_options_toggle(cx);
+            }
             cx.notify();
         }
     }
@@ -301,6 +312,17 @@ impl Workspace {
         self.panels.right_tools = panel == Some(RightPanel::Sessions);
         self.panels.shortcut_rail = panel == Some(RightPanel::Shortcuts);
         self.request_right(panel.is_some());
+        let pref = if self.panels.right_tools {
+            2
+        } else if self.panels.shortcut_rail {
+            1
+        } else {
+            0
+        };
+        if self.prefs.right_panel != pref {
+            self.prefs.right_panel = pref;
+            self.persist_options_toggle(cx);
+        }
         cx.notify();
     }
 

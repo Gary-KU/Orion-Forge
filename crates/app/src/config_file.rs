@@ -107,6 +107,7 @@ impl Workspace {
                 self.apply_pending_config(cx);
             }
             Err(reason) => {
+                self.config_file.pending = None;
                 let error = format!("{FILE} · {reason} · 保留原设置");
                 self.status.clone_from(&error);
                 if self.appearance_open() {
@@ -119,7 +120,11 @@ impl Workspace {
     }
 
     pub(crate) fn apply_pending_config(&mut self, cx: &mut Context<Self>) {
-        if self.config_file.pending.is_none() || self.appearance_open() || self.appearance.saving {
+        if self.config_file.pending.is_none()
+            || self.appearance_open()
+            || self.appearance.saving
+            || self.jobs.saving_options
+        {
             return;
         }
         if self.jobs.saving_theme {
@@ -141,6 +146,7 @@ impl Workspace {
         }
         if prefs != self.prefs {
             self.prefs = prefs;
+            self.apply_options_side_effects();
             self.layout.reveal_layout = true;
         }
         if self.config_file.error.is_none() && self.status.starts_with(FILE) {

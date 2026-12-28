@@ -273,8 +273,16 @@ impl Workspace {
             s.status = "正在更新会话配置，请稍候".into();
             cx.notify();
             false
-        } else if s.appearance.saving || s.jobs.saving_theme {
-            s.status = "正在保存外观设置，请稍候".into();
+        } else if s.appearance.saving
+            || s.jobs.saving_theme
+            || s.jobs.saving_options
+            || s.jobs.saving_audio
+        {
+            let msg = "正在保存外观设置，请稍候";
+            s.status = msg.into();
+            if s.appearance_open() {
+                s.appearance.notice = msg.into();
+            }
             cx.notify();
             false
         } else if s.jobs.tool_change {
@@ -321,7 +329,6 @@ impl Workspace {
             }
             if !smoke
                 && s.prefs.restore
-                && !s.appearance_open()
                 && !s.layout.restoring
                 && let Err(err) = s.save_resume()
             {

@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 
 mod columns;
 pub(crate) mod kits;
-pub(crate) use columns::{right_default, save_right};
+pub(crate) use columns::save_right;
 
 pub struct Launch {
     pub show: bool,
@@ -15,8 +15,11 @@ pub struct Launch {
 impl Launch {
     pub fn from_args(arg: Option<&OsStr>, load: impl FnOnce() -> Option<bool>) -> Self {
         let explicit = arg == Some(OsStr::new("--welcome"));
-        // A file, benchmark or smoke test follows the original deterministic path.
-        if arg.is_some() && !explicit {
+        let automation = arg.and_then(OsStr::to_str).is_some_and(|s| {
+            s.starts_with("--smoke-") || s == "--measure" || s == "--measure-serial"
+        });
+        // Benchmarks and smoke tests follow the original deterministic path.
+        if automation {
             return Self {
                 show: false,
                 powershell: false,
@@ -24,7 +27,7 @@ impl Launch {
         }
         let saved = load();
         Self {
-            show: explicit || saved.is_none(),
+            show: explicit || (arg.is_none() && saved.is_none()),
             powershell: saved.unwrap_or_default(),
         }
     }
@@ -169,6 +172,9 @@ impl Workspace {
             }
             self.panels.right_tools = right;
             self.panels.shortcut_rail = !right;
+            self.prefs.shell = 0;
+            self.prefs.right_panel = if right { 2 } else { 1 };
+            self.persist_options_toggle(cx);
         }
         self.welcome = None;
         self.interaction.marked.clear();
@@ -593,7 +599,7 @@ impl Guide {
 mod tests {
     use super::{Draft, Finish, Intent, Launch, Page};
     #[test]
-    fn bypasses_settings_for_paths_and_automation() {
+    fn bypasses_settings_for_automation_but_reads_shell_for_paths() {
         for arg in [
             "--smoke-test",
             "--smoke-workspace",
@@ -605,11 +611,15 @@ mod tests {
             "--smoke-sftp",
             "--measure",
             "--measure-serial",
-            "file.rs",
         ] {
             let launch =
                 Launch::from_args(Some(arg.as_ref()), || panic!("unexpected profile read"));
             assert!(!launch.show && !launch.powershell);
+        }
+        for (saved, expected_ps) in [(None, false), (Some(false), false), (Some(true), true)] {
+            let launch = Launch::from_args(Some("file.rs".as_ref()), || saved);
+            assert!(!launch.show);
+            assert_eq!(launch.powershell, expected_ps);
         }
     }
 

@@ -131,7 +131,11 @@ impl Workspace {
     pub(crate) fn set_pomodoro(&mut self, start: bool, cx: &mut Context<Self>) {
         self.audio.timer_task = None;
         self.audio.break_decision = None;
-        let prefs = self.appearance.audio;
+        let prefs = if self.appearance_open() {
+            self.appearance.audio
+        } else {
+            self.audio.current_prefs()
+        };
         self.audio.cycle = start.then(|| Cycle::new(Instant::now(), prefs));
         self.audio.update(
             prefs,

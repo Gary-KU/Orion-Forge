@@ -685,12 +685,23 @@ async fn run_session(
 
     let mut early_out = Vec::new();
     let mut early_err = Vec::new();
+    let pty_grid = output.current_grid();
+    let pty_cols = if pty_grid.0 >= 2 {
+        pty_grid.0
+    } else {
+        initial_grid.0
+    };
+    let pty_rows = if pty_grid.1 >= 2 {
+        pty_grid.1
+    } else {
+        initial_grid.1
+    };
     channel
         .request_pty(
             true,
             &cfg.term,
-            u32::from(initial_grid.0),
-            u32::from(initial_grid.1),
+            u32::from(pty_cols),
+            u32::from(pty_rows),
             0,
             0,
             &[],

@@ -59,7 +59,11 @@ pub(super) fn read(path: &Path) -> Sample {
         use std::os::windows::fs::OpenOptionsExt;
         options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let file = options.open(path).map_err(|_| UNREADABLE)?;
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(UNREADABLE),
+    };
     let actual = file.metadata().map_err(|_| UNREADABLE)?;
     #[cfg(windows)]
     {

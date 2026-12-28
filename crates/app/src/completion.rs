@@ -85,11 +85,13 @@ impl Workspace {
         }
         // Tell the result through the sky behind the terminal: an aurora
         // for success, a passing cloud for failure. The code alone decides.
-        self.weather.trigger(if c.code == 0 {
-            crate::weather::Sky::Aurora
-        } else {
-            crate::weather::Sky::Cloud
-        });
+        if self.prefs.weather_feedback {
+            self.weather.trigger(if c.code == 0 {
+                crate::weather::Sky::Aurora
+            } else {
+                crate::weather::Sky::Cloud
+            });
+        }
         self.audio.completed(c.code == 0);
         sh.timing.notified = None;
         let info = format!("终端 {}  ·  {}", index + 1, summary(c));

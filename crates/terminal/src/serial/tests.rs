@@ -556,8 +556,7 @@ fn receive_timestamps_follow_scroll_and_soft_wrap_without_changing_vt_or_selecti
     let line = "X".repeat(95);
     feed(line.as_bytes(), 303);
     feed(b"\r\nready", 404);
-    assert!(t.serial_timestamps());
-    t.set_serial_timestamps(false);
+    assert!(!t.serial_timestamps());
     let plain = t.snapshot();
     assert!(plain.serial_timestamps.is_empty());
     t.set_serial_timestamps(true);

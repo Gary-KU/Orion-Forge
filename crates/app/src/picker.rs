@@ -130,6 +130,7 @@ impl Workspace {
         self.jobs.language_worker.cancel();
         self.picker = None;
         self.jobs.operation = None;
+        self.jobs.operation_started = None;
     }
     pub fn ticket(&mut self, status: &str) -> std::sync::Weak<()> {
         self.dismiss();
@@ -137,6 +138,7 @@ impl Workspace {
         let key = std::sync::Arc::new(());
         let ticket = std::sync::Arc::downgrade(&key);
         self.jobs.operation = Some(key);
+        self.jobs.operation_started = Some(std::time::Instant::now());
         ticket
     }
     pub fn profile_list(&mut self, result: Result<Vec<Profile>, String>) {

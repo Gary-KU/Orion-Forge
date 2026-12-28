@@ -222,9 +222,10 @@ impl Workspace {
                 self.hub.expand_for_host(name, &conn.destination);
                 self.recents
                     .host(&self.hub.entries, name, &conn.destination);
-                session.desk = Some(Box::new(bridge::Desk::new(conn.destination.clone())));
+                let mut desk = bridge::Desk::new(conn.destination.clone());
+                desk.set_fast_save(self.prefs.fast_save);
+                session.desk = Some(Box::new(desk));
                 let _ = session.term.enable_session_log();
-                session.term.set_serial_timestamps(true);
                 self.logging.apply(session);
             }
             session.reconnect = reconnect;
@@ -254,6 +255,10 @@ impl Workspace {
             Ok(term) => {
                 term.set_history(self.prefs.history);
                 term.set_palette(self.theme.palette().terminal());
+                if self.prefs.terminal_timestamps {
+                    let _ = term.enable_session_log();
+                }
+                term.set_serial_timestamps(self.prefs.terminal_timestamps);
                 let wakeups = term.wakeups();
                 let results = term.subscribe_results();
                 let id = Rc::new(());

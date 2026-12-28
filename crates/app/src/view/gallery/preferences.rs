@@ -233,6 +233,14 @@ impl Workspace {
             ))
             .child(self.setting_toggle(
                 h,
+                "显示终端时间戳",
+                "行首显示本地接收时间 · Ctrl+Shift+H",
+                prefs.terminal_timestamps,
+                Choice::TerminalTimestamps,
+                cx,
+            ))
+            .child(self.setting_toggle(
+                h,
                 "选中后自动复制",
                 "松开鼠标时复制",
                 prefs.auto_copy,
@@ -335,7 +343,7 @@ impl Workspace {
             .child(self.setting_toggle(
                 h,
                 "显示行号",
-                "显示在代码左侧",
+                "显示在代码左侧 · Ctrl+Shift+N",
                 ty.numbers,
                 Choice::Numbers,
                 cx,
@@ -346,6 +354,38 @@ impl Workspace {
                 "仅改变显示，不插入换行",
                 self.prefs.wrap,
                 Choice::Wrap,
+                cx,
+            ))
+            .child(self.setting_toggle(
+                h,
+                "显示代码缩略图",
+                "显示在代码右侧 · Ctrl+Shift+M",
+                self.prefs.minimap,
+                Choice::Minimap,
+                cx,
+            ))
+            .child(self.setting_toggle(
+                h,
+                "代码折叠",
+                "按括号与缩进折叠代码块 · Ctrl+Shift+[",
+                self.prefs.code_folding,
+                Choice::CodeFolding,
+                cx,
+            ))
+            .child(self.setting_toggle(
+                h,
+                "缩进参考线",
+                "显示纵向缩进对齐参考线",
+                self.prefs.indent_guides,
+                Choice::IndentGuides,
+                cx,
+            ))
+            .child(self.setting_toggle(
+                h,
+                "彩色括号高亮",
+                "按嵌套层级为成对括号着色",
+                self.prefs.rainbow_brackets,
+                Choice::RainbowBrackets,
                 cx,
             ))
     }
@@ -409,26 +449,22 @@ impl Workspace {
                     p,
                     format!("{} 在代码与终端间切换焦点", self.keys.hint("Ctrl+Shift+J")),
                 )))
-                .child(
-                    if let Some((_, enabled)) = &self.appearance.fast_save
-                        && let Some(d) = self.desk()
-                    {
-                        self.setting_toggle(
-                            h,
-                            "快速原位保存",
-                            format!("{} · 本次连接 · 核对并备份，冲突时停止", d.host),
-                            *enabled,
-                            Choice::FastSave,
-                            cx,
-                        )
-                        .into_any_element()
-                    } else {
-                        row(h)
-                            .child(label("快速原位保存"))
-                            .child(note(p, "需先连接 SSH"))
-                            .into_any_element()
-                    },
-                );
+                .child(self.setting_toggle(
+                    h,
+                    "快速原位保存",
+                    "默认对所有 SSH 会话生效，保存前自动备份 .ft-backup",
+                    self.prefs.fast_save,
+                    Choice::FastSave,
+                    cx,
+                ))
+                .child(self.setting_toggle(
+                    h,
+                    "ft 以独立标签打开",
+                    "关闭时默认与终端左右分屏查看代码",
+                    self.prefs.ft_tab,
+                    Choice::FtTab,
+                    cx,
+                ));
         }
         group(p).child(
             row(h)

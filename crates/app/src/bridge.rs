@@ -184,6 +184,9 @@ impl Desk {
     pub fn owner(&self) -> Weak<()> {
         Rc::downgrade(&self.id)
     }
+    pub(crate) fn set_fast_save(&mut self, enabled: bool) {
+        self.fast_save = enabled;
+    }
     pub(crate) fn has_expanded(&self) -> bool {
         self.tree_rows()
             .is_some_and(|rows| rows.iter().any(|row| row.expanded))

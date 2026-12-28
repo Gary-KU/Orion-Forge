@@ -13,7 +13,8 @@ const V3: &str = "workbench-v3";
 const V4: &str = "workbench-v4";
 const V5: &str = "workbench-v5";
 const V6: &str = "workbench-v6";
-const FILE: &str = "workbench-v7";
+const V7: &str = "workbench-v7";
+const FILE: &str = "workbench-v8";
 const INVALID: &str = "工作区偏好无效或版本不兼容，已保留原文件";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,6 +25,7 @@ enum Version {
     V5,
     V6,
     V7,
+    V8,
 }
 
 impl Version {
@@ -33,8 +35,9 @@ impl Version {
             Self::V3 => "ForgeTerm/Workbench/3",
             Self::V4 => "ForgeTerm/Workbench/4",
             Self::V5 => "ForgeTerm/Workbench/5",
-            Self::V7 => "ForgeTerm/Workbench/7",
             Self::V6 => "ForgeTerm/Workbench/6",
+            Self::V7 => "ForgeTerm/Workbench/7",
+            Self::V8 => "ForgeTerm/Workbench/8",
         }
     }
 }
@@ -78,7 +81,7 @@ impl ambience::Preferences {
     pub(crate) fn read() -> Result<Self, String> {
         Self::load_at(&layout::config_directory()?).map(|(p, _)| p)
     }
-    pub(super) fn save(self, expected: Self) -> Result<(), String> {
+    pub(crate) fn save(self, expected: Self) -> Result<(), String> {
         self.save_at(&layout::config_directory()?, expected)
     }
     fn save_at(self, dir: &Path, expected: Self) -> Result<(), String> {
@@ -138,7 +141,7 @@ fn face([family, size, height]: [&str; 3]) -> Result<Face, String> {
 
 impl Options {
     fn encode(self) -> String {
-        self.encode_version(Version::V7)
+        self.encode_version(Version::V8)
     }
     fn encode_version(self, version: Version) -> String {
         let flags: String = self
@@ -187,7 +190,7 @@ impl Options {
         }
         if matches!(
             version,
-            Version::V4 | Version::V5 | Version::V6 | Version::V7
+            Version::V4 | Version::V5 | Version::V6 | Version::V7 | Version::V8
         ) {
             record.push_str(if self.rich_motion {
                 "rich-motion\t1\n"
@@ -195,7 +198,10 @@ impl Options {
                 "rich-motion\t0\n"
             });
         }
-        if matches!(version, Version::V5 | Version::V6 | Version::V7) {
+        if matches!(
+            version,
+            Version::V5 | Version::V6 | Version::V7 | Version::V8
+        ) {
             let hex = |v: Option<u32>| v.map_or_else(|| "-".to_owned(), |c| format!("{c:06X}"));
             record.push_str(&format!(
                 "terminal-custom\t{}\neditor-custom\t{}\nselection-bg\t{}\nselection-fg\t{}\n",
@@ -204,21 +210,42 @@ impl Options {
                 hex(self.selection.bg),
                 hex(self.selection.fg),
             ));
-            if matches!(version, Version::V6 | Version::V7) {
+            if matches!(version, Version::V6 | Version::V7 | Version::V8) {
                 record.push_str(&format!(
                     "terminal-numbers\t{}\n",
                     u8::from(self.terminal_numbers),
                 ));
             }
         }
-        if version == Version::V7 {
+        if matches!(version, Version::V7 | Version::V8) {
             record.push_str(&format!("glass\t{}\n", u8::from(self.glass)));
+        }
+        if version == Version::V8 {
+            record.push_str(&format!(
+                concat!(
+                    "terminal-timestamps\t{}\n",
+                    "editor-extras\t{}\t{}\t{}\t{}\n",
+                    "weather-feedback\t{}\n",
+                    "fast-save\t{}\n",
+                    "panels\t{}\t{}\t{}\n",
+                ),
+                u8::from(self.terminal_timestamps),
+                u8::from(self.minimap),
+                u8::from(self.code_folding),
+                u8::from(self.indent_guides),
+                u8::from(self.rainbow_brackets),
+                u8::from(self.weather_feedback),
+                u8::from(self.fast_save),
+                u8::from(self.hide_sidebar),
+                self.sidebar_width,
+                self.right_panel,
+            ));
         }
         record
     }
 
     fn decode_record(bytes: &[u8], version: Version) -> Result<Self, String> {
-        if bytes.len() > 1024 {
+        if bytes.len() > 2048 {
             return Err(INVALID.into());
         }
         let data = std::str::from_utf8(bytes).map_err(|_| INVALID)?;
@@ -260,12 +287,15 @@ impl Options {
         };
         if matches!(
             version,
-            Version::V4 | Version::V5 | Version::V6 | Version::V7
+            Version::V4 | Version::V5 | Version::V6 | Version::V7 | Version::V8
         ) {
             let [rich] = fields(&mut lines, "rich-motion")?;
             prefs.rich_motion = flag(rich)?;
         }
-        if matches!(version, Version::V5 | Version::V6 | Version::V7) {
+        if matches!(
+            version,
+            Version::V5 | Version::V6 | Version::V7 | Version::V8
+        ) {
             let name = |raw: &str| -> Result<Option<&'static str>, String> {
                 if raw == "-" {
                     Ok(None)
@@ -294,18 +324,37 @@ impl Options {
                 bg: color(bg)?,
                 fg: color(fg)?,
             };
-            if matches!(version, Version::V6 | Version::V7) {
+            if matches!(version, Version::V6 | Version::V7 | Version::V8) {
                 let [terminal_numbers] = fields(&mut lines, "terminal-numbers")?;
                 prefs.terminal_numbers = flag(terminal_numbers)?;
             }
         }
-        if version == Version::V7 {
+        if matches!(version, Version::V7 | Version::V8) {
             let [glass] = fields(&mut lines, "glass")?;
             prefs.glass = flag(glass)?;
+        }
+        if version == Version::V8 {
+            let [terminal_timestamps] = fields(&mut lines, "terminal-timestamps")?;
+            let [minimap, folding, guides, brackets] = fields(&mut lines, "editor-extras")?;
+            let [weather_feedback] = fields(&mut lines, "weather-feedback")?;
+            let [fast_save] = fields(&mut lines, "fast-save")?;
+            let [hide_sidebar, sidebar_width, right_panel] = fields(&mut lines, "panels")?;
+            prefs.terminal_timestamps = flag(terminal_timestamps)?;
+            prefs.minimap = flag(minimap)?;
+            prefs.code_folding = flag(folding)?;
+            prefs.indent_guides = flag(guides)?;
+            prefs.rainbow_brackets = flag(brackets)?;
+            prefs.weather_feedback = flag(weather_feedback)?;
+            prefs.fast_save = flag(fast_save)?;
+            prefs.hide_sidebar = flag(hide_sidebar)?;
+            prefs.sidebar_width = number(sidebar_width)?;
+            prefs.right_panel = number(right_panel)?;
         }
         if (prefs.rich_motion && prefs.reduce_motion)
             || prefs.shell > 4
             || prefs.cursor > 2
+            || prefs.right_panel > 2
+            || !(252..=532).contains(&prefs.sidebar_width)
             || !matches!(prefs.history, 2_000 | 10_000 | 50_000)
             || !matches!(prefs.ty.tab_width, 2 | 4 | 8)
             || prefs.encode_version(version) != data
@@ -315,12 +364,23 @@ impl Options {
         Ok(prefs)
     }
 
+    fn apply_legacy_right_panel(dir: &Path, value: &mut Self) {
+        if let Ok(Some(raw)) = read(dir, "workspace-columns-v1") {
+            if raw == b"ForgeTerm/Columns/1\nthree\n" {
+                value.right_panel = 2;
+            } else if raw == b"ForgeTerm/Columns/1\ntwo\n" {
+                value.right_panel = 1;
+            }
+        }
+    }
+
     fn load_at(dir: &Path) -> Result<(Self, Option<Vec<u8>>), String> {
         if let Some(bytes) = read(dir, FILE)? {
-            let value = Self::decode_record(&bytes, Version::V7)?;
+            let value = Self::decode_record(&bytes, Version::V8)?;
             return Ok((value, Some(bytes)));
         }
         for (name, version) in [
+            (V7, Version::V7),
             (V6, Version::V6),
             (V5, Version::V5),
             (V4, Version::V4),
@@ -328,14 +388,17 @@ impl Options {
             (V2, Version::V2),
         ] {
             if let Some(bytes) = read(dir, name)? {
-                return Ok((Self::decode_record(&bytes, version)?, None));
+                let mut value = Self::decode_record(&bytes, version)?;
+                Self::apply_legacy_right_panel(dir, &mut value);
+                return Ok((value, None));
             }
         }
-        let value = read(dir, OLD)?
+        let mut value = read(dir, OLD)?
             .as_deref()
             .map(Self::decode)
             .transpose()?
             .unwrap_or_default();
+        Self::apply_legacy_right_panel(dir, &mut value);
         Ok((value, None))
     }
 
@@ -371,7 +434,7 @@ impl Options {
             return Err("其他窗口已更改工作区偏好，已保留磁盘设置，请重新打开程序".into());
         }
         let bytes = self.encode();
-        Self::decode_record(bytes.as_bytes(), Version::V7)?;
+        Self::decode_record(bytes.as_bytes(), Version::V8)?;
         layout::commit(dir, FILE, before.as_deref(), bytes.as_bytes())?;
         Ok(self)
     }
@@ -402,8 +465,26 @@ mod tests {
             ..migrated
         };
         assert_eq!(
-            Options::decode_record(enabled.encode().as_bytes(), Version::V7).unwrap(),
+            Options::decode_record(enabled.encode_version(Version::V7).as_bytes(), Version::V7)
+                .unwrap(),
             enabled
+        );
+        let v8 = Options {
+            terminal_timestamps: true,
+            minimap: false,
+            code_folding: false,
+            indent_guides: false,
+            rainbow_brackets: false,
+            weather_feedback: false,
+            fast_save: false,
+            hide_sidebar: true,
+            sidebar_width: 340,
+            right_panel: 0,
+            ..enabled
+        };
+        assert_eq!(
+            Options::decode_record(v8.encode().as_bytes(), Version::V8).unwrap(),
+            v8
         );
     }
 
@@ -508,10 +589,20 @@ mod tests {
                         },
                     },
                     glass: true,
+                    terminal_timestamps: true,
+                    minimap: false,
+                    code_folding: false,
+                    indent_guides: false,
+                    rainbow_brackets: false,
+                    weather_feedback: false,
+                    fast_save: false,
+                    hide_sidebar: true,
+                    sidebar_width: 360,
+                    right_panel: 2,
                     ..Options::default()
                 };
                 assert_eq!(
-                    Options::decode_record(prefs.encode().as_bytes(), Version::V7).unwrap(),
+                    Options::decode_record(prefs.encode().as_bytes(), Version::V8).unwrap(),
                     prefs
                 );
             }
@@ -619,7 +710,7 @@ mod tests {
                 options.ty.editor = editor;
                 let stored = options.encode();
                 assert_eq!(
-                    Options::decode_record(stored.as_bytes(), Version::V7).unwrap(),
+                    Options::decode_record(stored.as_bytes(), Version::V8).unwrap(),
                     options
                 );
             }
@@ -639,10 +730,10 @@ mod tests {
         };
         options.terminal_numbers = true;
         let stored = options.encode();
-        assert!(stored.starts_with("ForgeTerm/Workbench/7\n"));
+        assert!(stored.starts_with("ForgeTerm/Workbench/8\n"));
         assert!(stored.contains("terminal-numbers\t1\n"));
         assert_eq!(
-            Options::decode_record(stored.as_bytes(), Version::V7).unwrap(),
+            Options::decode_record(stored.as_bytes(), Version::V8).unwrap(),
             options
         );
 
@@ -673,7 +764,12 @@ mod tests {
                 hide_figure,
                 ..Options::default()
             };
-            for (file, version) in [(V2, Version::V2), (V3, Version::V3), (FILE, Version::V7)] {
+            for (file, version) in [
+                (V2, Version::V2),
+                (V3, Version::V3),
+                (V7, Version::V7),
+                (FILE, Version::V8),
+            ] {
                 let path = dir.join(file);
                 let raw = prefs.encode_version(version);
                 fs::write(&path, &raw).unwrap();

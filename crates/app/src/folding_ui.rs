@@ -44,9 +44,16 @@ impl EditorFold {
         overlay.rows.clear();
         overlay.pair_cells.clear();
     }
+
+    pub(crate) fn active_state(&self, enabled: bool) -> Option<&FoldState> {
+        (enabled && !self.state.is_empty()).then_some(&self.state)
+    }
 }
 
 fn first_non_blank_col(doc: &forge_editor::Document, line: usize) -> usize {
+    if line >= doc.line_count() {
+        return 0;
+    }
     let mut col = 0usize;
     for ch in doc.line_chars(line) {
         if ch == ' ' || ch == '\t' {
@@ -284,5 +291,18 @@ mod tests {
         // Second Ctrl+Shift+[ on the collapsed inner header climbs to outer block.
         assert!(ed.fold_at_cursor());
         assert!(ed.folding.state.is_collapsed(0));
+    }
+
+    #[test]
+    fn active_state_respects_disabled_flag_and_clear_resets_safely() {
+        let src = "void f(void) {\n    int x = 1;\n    int y = 2;\n}\n";
+        let mut ed = c_editor(src);
+        assert!(ed.folding.active_state(true).is_none());
+        assert!(ed.fold_all());
+        assert!(ed.folding.active_state(true).is_some());
+        assert!(ed.folding.active_state(false).is_none());
+        ed.folding.clear();
+        assert!(ed.folding.active_state(true).is_none());
+        assert!(!ed.unfold_all());
     }
 }

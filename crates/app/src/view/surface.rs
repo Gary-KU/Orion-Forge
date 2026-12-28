@@ -203,12 +203,16 @@ impl Workspace {
         let number_rows = frame.lines.len();
         let number_range = if terminal && self.prefs.terminal_numbers && prefix_width > 0. {
             match self.tabs.get(index).map(|tab| &tab.content) {
-                Some(Content::Shell(sh)) => Some(sh.term.line_number_range()),
+                Some(Content::Shell(sh)) if !sh.term.alternate_screen() => {
+                    Some(sh.term.line_number_range())
+                }
                 _ => None,
             }
         } else {
             None
         };
+        let code_folding = self.prefs.code_folding;
+        let indent_guides = self.prefs.indent_guides;
         let code = (!terminal).then_some(frame);
         let (fold_overlay, editor_cursor_row, peer_minimap_layout) =
             match self.tabs.get(index).map(|t| &t.content) {
@@ -313,7 +317,10 @@ impl Workspace {
                         None
                     };
                     let mut fold_hits = Vec::new();
-                    if !prompt && let Some(overlay) = &fold_overlay_prepaint {
+                    if !prompt
+                        && code_folding
+                        && let Some(overlay) = &fold_overlay_prepaint
+                    {
                         let left = f32::from(bounds.left()) + INSET_X + shift + stamp_width;
                         let top = f32::from(bounds.top()) + INSET_Y + glide;
                         for (i, meta) in overlay.rows.iter().enumerate() {
@@ -359,9 +366,9 @@ impl Workspace {
                                         f32::from(bounds.left()),
                                         f32::from(bounds.top()),
                                         f32::from(bounds.size.width),
-                                        2.,
+                                        1.,
                                     ),
-                                    rgb(skin.accent),
+                                    rgba(skin.hairline),
                                 ));
                             }
                         } else {
@@ -510,7 +517,7 @@ impl Workspace {
                             for (i, line) in frame.lines.iter().enumerate() {
                                 let y = top + height * i as f32;
                                 let row_meta = fold_overlay.as_ref().and_then(|o| o.rows.get(i));
-                                if let Some(meta) = row_meta {
+                                if code_folding && let Some(meta) = row_meta {
                                     if meta.collapsed && meta.pill_cells.is_some() {
                                         has_pills = true;
                                     }
@@ -564,7 +571,8 @@ impl Workspace {
                                     }
                                     x += width;
                                 }
-                                if let Some(meta) = row_meta
+                                if indent_guides
+                                    && let Some(meta) = row_meta
                                     && meta.is_first_visual_row
                                     && meta.leading_cols >= tab_step
                                 {
@@ -584,7 +592,8 @@ impl Workspace {
                                         guide += tab_step;
                                     }
                                 }
-                                if let Some(meta) = row_meta
+                                if code_folding
+                                    && let Some(meta) = row_meta
                                     && meta.is_first_visual_row
                                     && meta.foldable
                                     && gutter_cells >= 9
@@ -623,19 +632,6 @@ impl Workspace {
                         w.paint_layer(bounds, |w| {
                             for (i, line) in frame.lines.iter().enumerate() {
                                 let y = top + height * i as f32;
-                                if stamp_width > 0.
-                                    && let Some(Some(ms)) = frame.serial_timestamps.get(i)
-                                {
-                                    paint_text_batched(
-                                        &mut cache,
-                                        &forge_terminal::local_serial_timestamp(*ms),
-                                        skin.secondary,
-                                        point(px(left - stamp_width), px(y)),
-                                        face,
-                                        clip,
-                                        w,
-                                    );
-                                }
                                 let mut x = left;
                                 for run in line {
                                     let run_cols = columns(&run.text, usize::MAX);
@@ -660,7 +656,7 @@ impl Workspace {
                         });
                         // Pass 3: fold chevrons and collapsed fold capsules (painted on top of
                         // text so right-edge-clamped capsules cleanly mask long truncated lines).
-                        if let Some(overlay) = &fold_overlay {
+                        if code_folding && let Some(overlay) = &fold_overlay {
                             if gutter_cells >= 9 {
                                 for (i, meta) in overlay.rows.iter().enumerate() {
                                     if !meta.is_first_visual_row || !meta.foldable {

@@ -37,9 +37,14 @@ pub(super) struct Jobs {
     pub(super) copying: bool,
     pub(super) transfers: Transfers,
     pub(super) operation: Option<std::sync::Arc<()>>,
+    pub(super) operation_started: Option<std::time::Instant>,
     pub(super) tool_change: bool,
     pub(super) device_deleting: bool,
     pub(super) saving_theme: bool,
+    pub(super) saving_options: bool,
+    pub(super) queued_options: bool,
+    pub(super) saving_audio: bool,
+    pub(super) queued_audio: bool,
 }
 
 #[derive(Default)]

@@ -292,7 +292,8 @@ impl Workspace {
                         // Never carry forward the language server's project grant.
                         s.jobs.language_worker = Default::default();
                         s.navigation = Default::default();
-                        s.cwd = loaded.layout.cwd.clone();
+                        let cwd = loaded.layout.cwd.clone();
+                        s.cwd = cwd.clone();
                         s.project = project::Project::default();
                         let total = loaded.layout.files.len();
                         let (active, split, count) = merge(&mut s.tabs, loaded);
@@ -301,6 +302,9 @@ impl Workspace {
                             s.select(i);
                             s.split = split;
                             s.layout.reveal_layout = true;
+                        }
+                        if cwd.is_dir() {
+                            s.open_project(cwd, cx);
                         }
                         s.status = format!(
                             "已恢复目录和 {count} 个文件  ·  跳过 {} 个  ·  已保留原有标签",

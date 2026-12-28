@@ -1008,12 +1008,33 @@ impl Workspace {
                                         item.name.clone(),
                                     )
                                 });
+                                let dir_ctx = is_dir
+                                    .then(|| (owner_host.clone(), path.clone(), item.name.clone()));
                                 div()
                                     .id(ElementId::Name(path.into()))
                                     .when_some(
                                         dir_hover.as_ref().map(|(g, _, _)| g.clone()),
                                         |d, g| d.group(g),
                                     )
+                                    .when_some(dir_ctx, |d, (host, path, name)| {
+                                        d.on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                                                cx.stop_propagation();
+                                                s.interaction.crumb_menu = false;
+                                                w.focus(&s.focus);
+                                                s.open_menu(
+                                                    hub::Menu::RemoteFolder {
+                                                        host: host.clone(),
+                                                        path: path.clone(),
+                                                        name: name.clone(),
+                                                    },
+                                                    e.position,
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                    })
                                     .map(|d| s.panel_row(d, idx, cx))
                                     .relative()
                                     .w_full()

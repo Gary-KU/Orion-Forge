@@ -291,7 +291,14 @@ impl Workspace {
                 let timestamps = panel.timestamps;
                 panel.choosing = true;
                 panel.note.clear();
-                let chosen = cx.prompt_for_new_path(&self.cwd, Some("session.log"));
+                let dir = self
+                    .logging
+                    .prefs
+                    .folder
+                    .as_deref()
+                    .filter(|p| p.is_dir())
+                    .unwrap_or(&self.cwd);
+                let chosen = cx.prompt_for_new_path(dir, Some("session.log"));
                 cx.spawn(async move |this, cx| {
                     let choice = chosen.await;
                     // A closed/replaced prompt must not start a recording.

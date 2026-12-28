@@ -237,6 +237,19 @@ impl Workspace {
                 .fixed_hint(label, self.key_context())
                 .unwrap_or_default()
         };
+        let broadcast = || {
+            I::new(
+                if self.interaction.broadcast_input {
+                    "关闭同步输入"
+                } else {
+                    "同步输入（分屏终端）"
+                },
+                "terminal",
+                Op::Broadcast,
+            )
+            .key(fixed("Ctrl+Alt+S"))
+            .when(self.interaction.broadcast_input || self.broadcast_shell_count() >= 2)
+        };
         match kind {
             Menu::Minimap => vec![minimap(), sidebar().line()],
             Menu::Surface(_) if code => {
@@ -361,17 +374,7 @@ impl Workspace {
                         .when(self.can_session_log()),
                     I::new("左右分屏", "split", Op::Split(false)).line(),
                     I::new("上下分屏", "stack", Op::Split(true)),
-                    I::new(
-                        if self.interaction.broadcast_input {
-                            "关闭同步输入"
-                        } else {
-                            "同步输入（分屏终端）"
-                        },
-                        "terminal",
-                        Op::Broadcast,
-                    )
-                    .key(fixed("Ctrl+Alt+S"))
-                    .when(self.interaction.broadcast_input || self.broadcast_shell_count() >= 2),
+                    broadcast(),
                     command(Cmd::OpenRemote)
                         .named("打开远程目录")
                         .line()
@@ -398,6 +401,64 @@ impl Workspace {
                 I::new("确认删除配置", "trash", Op::RemoveDevice(d.clone()))
                     .when(self.can_edit_device())
                     .destructive(),
+            ],
+            Menu::RemoteFolder { host, path, .. } => vec![
+                I::new(
+                    "以此目录作为根目录",
+                    "folder",
+                    Op::SetRemoteRoot {
+                        host: host.clone(),
+                        path: path.clone(),
+                    },
+                ),
+                I::new(
+                    "新建文件…",
+                    "file-plus",
+                    Op::NewRemoteEntry {
+                        dir: path.clone(),
+                        is_dir: false,
+                    },
+                )
+                .line(),
+                I::new(
+                    "新建文件夹…",
+                    "folder-plus",
+                    Op::NewRemoteEntry {
+                        dir: path.clone(),
+                        is_dir: true,
+                    },
+                ),
+                I::new("复制路径", "copy", Op::CopyPath(path.clone())).line(),
+            ],
+            Menu::LocalFolder { relative, .. } => vec![
+                I::new(
+                    "以此目录作为根目录",
+                    "folder",
+                    Op::SetLocalRoot(relative.clone()),
+                ),
+                I::new(
+                    "新建文件…",
+                    "file-plus",
+                    Op::NewLocalEntry {
+                        dir: relative.clone(),
+                        is_dir: false,
+                    },
+                )
+                .line(),
+                I::new(
+                    "新建文件夹…",
+                    "folder-plus",
+                    Op::NewLocalEntry {
+                        dir: relative.clone(),
+                        is_dir: true,
+                    },
+                ),
+                I::new(
+                    "复制路径",
+                    "copy",
+                    Op::CopyPath(self.cwd.join(relative).to_string_lossy().into_owned()),
+                )
+                .line(),
             ],
             Menu::Host(e) => {
                 let auto = self.ft_hosts.enabled(&e.destination);
@@ -559,6 +620,7 @@ impl Workspace {
                 )
                 .when(split)
                 .key(fixed("Ctrl+Alt+Enter")),
+                broadcast(),
                 I::new("收起当前窗格", "close", Op::Detach).when(split),
                 I::new("单栏", "merge", Op::Single).line().when(split),
                 I::new("终端与代码", "split", Op::Preset(false)),
@@ -650,7 +712,10 @@ impl Workspace {
     ) -> Div {
         let p = self.theme.palette();
         let items = self.menu_items(kind);
-        let head = matches!(kind, Menu::Host(_) | Menu::Device(..));
+        let head = matches!(
+            kind,
+            Menu::Host(_) | Menu::Device(..) | Menu::RemoteFolder { .. } | Menu::LocalFolder { .. }
+        );
         let bar = match kind {
             Menu::Bar(i) => Some(*i),
             _ => None,
@@ -790,6 +855,52 @@ impl Workspace {
                     ),
             );
         }
+        if let Menu::RemoteFolder { path, name, .. } = kind {
+            header = header.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .h(px(52.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_ellipsis()
+                            .child(name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(p.secondary))
+                            .text_size(px(12.))
+                            .text_ellipsis()
+                            .child(path.clone()),
+                    ),
+            );
+        }
+        if let Menu::LocalFolder { relative, name } = kind {
+            header = header.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .h(px(52.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_ellipsis()
+                            .child(name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(p.secondary))
+                            .text_size(px(12.))
+                            .text_ellipsis()
+                            .child(relative.to_string_lossy().replace('\\', "/")),
+                    ),
+            );
+        }
         for (i, item) in items.into_iter().enumerate() {
             if item.separator {
                 list = list.child(div().mx_2().my(px(3.)).h(px(1.)).bg(rgba(p.hairline)));
@@ -910,6 +1021,14 @@ mod tests {
         let hits = filter_commands(rows, "侧栏");
         assert_eq!(hits.len(), 1);
         assert!(!hits[0].enabled && !hits[0].separator);
+
+        let broadcast_row = || {
+            [Item::new("同步输入（分屏终端）", "terminal", Op::Broadcast)
+                .key("Ctrl+Alt+S")
+                .when(true)]
+        };
+        assert_eq!(filter_commands(broadcast_row(), "同步输入").len(), 1);
+        assert_eq!(filter_commands(broadcast_row(), "ctrl+alt+s").len(), 1);
     }
 
     #[test]
@@ -919,5 +1038,34 @@ mod tests {
         assert_eq!(scroll_row(&rows, 0), 0);
         assert_eq!(scroll_row(&rows, 2), 3);
         assert_eq!(scroll_row(&rows, 3), 5);
+    }
+
+    #[test]
+    fn folder_context_menu_disables_hub_text_input() {
+        use super::{Hub, Menu, Page};
+        use gpui::Point;
+        use std::path::PathBuf;
+
+        let mut hub = Hub {
+            page: Page::Menu {
+                kind: Menu::RemoteFolder {
+                    host: "box".into(),
+                    path: "/repo/sub".into(),
+                    name: "sub".into(),
+                },
+                at: Point::default(),
+            },
+            ..Hub::default()
+        };
+        assert!(!hub.accepts_text_input());
+
+        hub.page = Page::Menu {
+            kind: Menu::LocalFolder {
+                relative: PathBuf::from("src/view"),
+                name: "view".into(),
+            },
+            at: Point::default(),
+        };
+        assert!(!hub.accepts_text_input());
     }
 }

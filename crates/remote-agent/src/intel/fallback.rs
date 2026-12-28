@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TIME_BUDGET: Duration = Duration::from_millis(350);
+const TIME_BUDGET: Duration = Duration::from_millis(1500);
 const MAX_FILE_BYTES: u64 = 512 * 1024;
 const MAX_HEADERS: usize = 96;
 const MAX_MODULE_FILES: usize = 128;

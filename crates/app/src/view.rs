@@ -162,7 +162,7 @@ mod home;
 mod hotkeys;
 mod review_panel;
 pub(crate) mod switcher;
-const BAR: f32 = 300.;
+pub(crate) const BAR: f32 = 300.;
 const TOP: f32 = 40.;
 const BOTTOM: f32 = 28.;
 /// Always-visible activity rail. The drawer opens to its right.

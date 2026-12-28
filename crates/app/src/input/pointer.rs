@@ -66,6 +66,9 @@ impl Workspace {
         true
     }
     pub(crate) fn click_grid_fold_only(&mut self, e: &MouseDownEvent) -> bool {
+        if !self.prefs.code_folding {
+            return false;
+        }
         let local_y = f32::from(e.position.y - self.origin.y);
         let max_y = f32::from(self.grid.1) * f32::from(self.face(self.active).height);
         if e.position.x < self.origin.x || local_y < 0. || local_y >= max_y {
@@ -165,7 +168,8 @@ impl Workspace {
                     self.interaction.selection = None;
                     let gutter_cells = gutter(self.prefs.ty.numbers, self.grid.0);
                     let row_meta = ed.folding.overlay.borrow().rows.get(y).copied();
-                    if in_bounds
+                    if self.prefs.code_folding
+                        && in_bounds
                         && gutter_cells >= 9
                         && (7. ..9.).contains(&x)
                         && let Some(meta) = row_meta
@@ -184,7 +188,8 @@ impl Workspace {
                         cx.notify();
                         return;
                     }
-                    if in_bounds
+                    if self.prefs.code_folding
+                        && in_bounds
                         && let Some(meta) = row_meta
                         && meta.collapsed
                         && let Some((ps, pe)) = meta.pill_cells
@@ -273,7 +278,8 @@ impl Workspace {
                         self.show_grid_bars(self.active, cx);
                     }
                 }
-                let in_gutter = gutter_cells >= 9
+                let in_gutter = self.prefs.code_folding
+                    && gutter_cells >= 9
                     && local_x >= -view::INSET_X
                     && local_x < gutter_cells as f32 * cell_w
                     && local_y >= 0.
@@ -282,7 +288,8 @@ impl Workspace {
                     self.active,
                     (e.position.x >= self.origin.x && (7. ..9.).contains(&col)).then_some(row),
                 ));
-                let next_pill = if e.position.x >= self.origin.x
+                let next_pill = if self.prefs.code_folding
+                    && e.position.x >= self.origin.x
                     && local_y >= 0.
                     && local_y < pane_h
                     && let Some(Content::Code(ed)) = self.tabs.get(self.active).map(|t| &t.content)
@@ -359,6 +366,11 @@ impl Workspace {
     pub(super) fn toggle_line_numbers(&mut self, cx: &mut Context<Self>) {
         let message = match self.tabs.get(self.active).map(|t| &t.content) {
             Some(Content::Code(_)) => {
+                if self.config_file.manages(appearance::Choice::Numbers) {
+                    self.status = crate::config_file::MANAGED.into();
+                    cx.notify();
+                    return;
+                }
                 self.prefs.ty.numbers = !self.prefs.ty.numbers;
                 if self.prefs.ty.numbers {
                     "已显示编辑器行号"
@@ -367,6 +379,14 @@ impl Workspace {
                 }
             }
             Some(Content::Shell(_)) => {
+                if self
+                    .config_file
+                    .manages(appearance::Choice::TerminalNumbers)
+                {
+                    self.status = crate::config_file::MANAGED.into();
+                    cx.notify();
+                    return;
+                }
                 self.prefs.terminal_numbers = !self.prefs.terminal_numbers;
                 if self.prefs.terminal_numbers {
                     "已显示终端行号"

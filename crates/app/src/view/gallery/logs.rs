@@ -261,8 +261,8 @@ impl Workspace {
             ))
             .child(self.setting_toggle(
                 h,
-                "行时间戳",
-                "日志文件使用 UTC，界面显示本地时间",
+                "日志文件时间戳",
+                "写入日志文件的 UTC 时间戳（终端行首时间请在「字体与行为」设置）",
                 prefs.timestamps,
                 Choice::Log(Log::Time),
                 cx,

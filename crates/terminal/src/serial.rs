@@ -133,7 +133,6 @@ impl Link {
         )
     }
     fn with_config(screen: &Arc<Screen>, config: SerialConfig) -> Self {
-        screen.timestamps.store(true, Ordering::Release);
         Self {
             log: SerialLog::new(Arc::downgrade(screen)),
             state: Mutex::new(State {

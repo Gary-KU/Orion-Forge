@@ -414,11 +414,21 @@ impl RemoteOutput {
         self.screen.exited.load(Ordering::Acquire)
     }
 
+    pub fn current_grid(&self) -> (u16, u16) {
+        use alacritty_terminal::grid::Dimensions;
+        let term = self.screen.term.lock();
+        let size = Size::bounded(term.columns() as u16, term.screen_lines() as u16);
+        (size.0, size.1)
+    }
+
     pub fn install_control(&self, control: Box<dyn RemoteControl>) {
         if self.exited() {
             control.close();
         } else {
-            *self.remote.lock() = Some(control);
+            let mut slot = self.remote.lock();
+            let (cols, rows) = self.current_grid();
+            let _ = control.resize(cols, rows);
+            *slot = Some(control);
         }
     }
 

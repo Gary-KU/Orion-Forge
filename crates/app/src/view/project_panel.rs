@@ -206,6 +206,7 @@ impl Workspace {
                                 full_rel
                             };
                             let dir_group = is_dir.then(|| SharedString::from(format!("ldir-{i}")));
+                            let dir_ctx = is_dir.then(|| (relative.clone(), title.clone()));
                             let dir_hover = dir_group.clone().map(|group_name| {
                                 div()
                                     .flex()
@@ -240,6 +241,23 @@ impl Workspace {
                                     .id(("project-row", i))
                                     .map(|d| s.panel_row(d, i, cx))
                                     .when_some(dir_group, |d, group_name| d.group(group_name))
+                                    .when_some(dir_ctx, |d, (rel, name)| {
+                                        d.on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                                                cx.stop_propagation();
+                                                w.focus(&s.focus);
+                                                s.open_menu(
+                                                    hub::Menu::LocalFolder {
+                                                        relative: rel.clone(),
+                                                        name: name.clone(),
+                                                    },
+                                                    e.position,
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                    })
                                     .w_full()
                                     .flex()
                                     .items_center()

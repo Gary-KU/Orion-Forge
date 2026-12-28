@@ -337,6 +337,74 @@ enum Action {
 mod workspace_actions;
 mod workspace_files;
 
+fn restored_window_bounds(smoke: bool, cx: &App) -> WindowBounds {
+    let default = WindowBounds::Windowed(Bounds::centered(None, size(px(1190.), px(760.)), cx));
+    if smoke {
+        return default;
+    }
+    let Some(saved) = layout::read_window_bounds() else {
+        return default;
+    };
+    let mut bounds = Bounds::new(
+        point(px(saved.x as f32), px(saved.y as f32)),
+        size(px(saved.width as f32), px(saved.height as f32)),
+    );
+    let displays = cx.displays();
+    if !displays.is_empty() {
+        let on_screen = displays.iter().any(|display| {
+            let db = display.bounds();
+            let overlap_x = (f32::from(bounds.right()).min(f32::from(db.right()))
+                - f32::from(bounds.left()).max(f32::from(db.left())))
+            .max(0.);
+            let overlap_y = (f32::from(bounds.bottom()).min(f32::from(db.bottom()))
+                - f32::from(bounds.top()).max(f32::from(db.top())))
+            .max(0.);
+            overlap_x >= 120. && overlap_y >= 60. && bounds.top() >= db.top() - px(16.)
+        });
+        if !on_screen {
+            let Some(primary) = cx.primary_display().or_else(|| displays.into_iter().next()) else {
+                return default;
+            };
+            let db = primary.bounds();
+            let width =
+                f32::from(bounds.size.width).clamp(660., f32::from(db.size.width).max(660.));
+            let height =
+                f32::from(bounds.size.height).clamp(420., f32::from(db.size.height).max(420.));
+            let max_x = f32::from(db.origin.x) + (f32::from(db.size.width) - width).max(0.);
+            let max_y = f32::from(db.origin.y) + (f32::from(db.size.height) - height).max(0.);
+            let x = f32::from(bounds.origin.x).clamp(f32::from(db.origin.x), max_x);
+            let y = f32::from(bounds.origin.y).clamp(f32::from(db.origin.y), max_y);
+            bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+        }
+    }
+    if saved.maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    }
+}
+
+fn capture_window_bounds(window: &Window) -> Option<layout::SavedWindow> {
+    let wb = window.window_bounds();
+    let maximized = matches!(wb, WindowBounds::Maximized(_)) || window.is_maximized();
+    let b = wb.get_bounds();
+    let x = f32::from(b.origin.x).round();
+    let y = f32::from(b.origin.y).round();
+    let w = f32::from(b.size.width).round();
+    let h = f32::from(b.size.height).round();
+    if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() || w < 660. || h < 420.
+    {
+        return None;
+    }
+    Some(layout::SavedWindow {
+        x: x as i32,
+        y: y as i32,
+        width: w as u32,
+        height: h as u32,
+        maximized,
+    })
+}
+
 fn main() {
     let started = std::time::Instant::now();
     remote::bootstrap::register(include_bytes!(concat!(
@@ -404,7 +472,6 @@ fn main() {
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-workspace"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-css"))
         || arg.as_deref() == Some(std::ffi::OsStr::new("--smoke-test"));
-    let right_tools = welcome::right_default();
     let launch = welcome::Launch::from_args(arg.as_deref(), layout::preferred_powershell);
     // Show onboarding only before the first explicit startup choice.
     let workbench = arg.is_none() && !launch.show;
@@ -424,10 +491,10 @@ fn main() {
                 }
             })
             .detach();
-            let bounds = Bounds::centered(None, size(px(1190.), px(760.)), cx);
+            let window_bounds = restored_window_bounds(smoke, cx);
             cx.open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_bounds: Some(window_bounds),
                     window_min_size: Some(size(px(660.), px(420.))),
                     #[cfg(target_os = "linux")]
                     window_decorations: Some(WindowDecorations::Client),
@@ -478,17 +545,26 @@ fn main() {
                             .or(logging.as_ref().err())
                             .or(recents.as_ref().err())
                             .cloned();
+                        let loaded_prefs = opts.as_ref().copied().unwrap_or_default();
+                        let mut panels = Panels {
+                            sidebar_hidden: loaded_prefs.hide_sidebar,
+                            right_tools: loaded_prefs.right_panel == 2,
+                            shortcut_rail: loaded_prefs.right_panel == 1,
+                            ..Default::default()
+                        };
+                        panels.rail.preferred =
+                            f32::from(loaded_prefs.sidebar_width.clamp(252, 532));
+                        let minimap = MinimapState {
+                            hidden: !loaded_prefs.minimap,
+                            ..Default::default()
+                        };
                         let mut s = Workspace {
                             paint: PaintState::new(window),
-                            panels: Panels {
-                                right_tools,
-                                shortcut_rail: !right_tools,
-                                ..Default::default()
-                            },
+                            panels,
                             jobs: Default::default(),
                             layout: Default::default(),
                             interaction: Default::default(),
-                            minimap: Default::default(),
+                            minimap,
                             client_caption,
                             audio: Default::default(),
                             support: Default::default(),
@@ -500,14 +576,13 @@ fn main() {
                             navigation: Default::default(),
                             theme,
                             config_file: Default::default(),
-                            appearance: appearance::Settings::with_options(
-                                opts.as_ref().copied().unwrap_or_default(),
-                            ),
+                            appearance: appearance::Settings::with_options(loaded_prefs),
                             logging: logging.unwrap_or_default(),
                             keys: keymap.unwrap_or_default(),
-                            prefs: opts.unwrap_or_default(),
+                            prefs: loaded_prefs,
                             welcome: (launch.show && !workbench).then(|| {
-                                welcome::Guide::new(powershell, false).with_right(right_tools)
+                                welcome::Guide::new(powershell, false)
+                                    .with_right(loaded_prefs.right_panel == 2)
                             }),
                             powershell,
                             picker: None,
@@ -538,8 +613,12 @@ fn main() {
                         if !smoke {
                             s.start_config_file(cx);
                             match ambience::Preferences::read() {
-                                Ok(prefs) => s.audio.start(window, prefs, cx),
+                                Ok(prefs) => {
+                                    s.appearance.audio = prefs;
+                                    s.audio.start(window, prefs, cx);
+                                }
                                 Err(e) => {
+                                    s.appearance.audio = Default::default();
                                     s.audio.start(window, Default::default(), cx);
                                     s.status = e;
                                 }
@@ -585,9 +664,18 @@ fn main() {
                         );
                     }
                     let weak = view.downgrade();
-                    window.on_window_should_close(cx, move |_, cx| {
-                        weak.update(cx, |s, cx| s.allow_window_close(smoke, cx))
-                            .unwrap_or(true)
+                    window.on_window_should_close(cx, move |window, cx| {
+                        let allow = weak
+                            .update(cx, |s, cx| s.allow_window_close(smoke, cx))
+                            .unwrap_or(true);
+                        if allow
+                            && !smoke
+                            && let Some(saved) = capture_window_bounds(window)
+                            && let Err(err) = layout::save_window_bounds(saved)
+                        {
+                            eprintln!("未能保存窗口位置与尺寸 · {err}");
+                        }
+                        allow
                     });
                     view
                 },

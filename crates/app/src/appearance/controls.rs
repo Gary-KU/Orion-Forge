@@ -63,6 +63,7 @@ impl SettingClick for Stateful<Div> {
             move |s, _, window, cx| {
                 window.focus(&s.focus);
                 s.appearance.controls.blur();
+                s.appearance.search_focused = false;
                 action(s, cx);
             }
         }));
