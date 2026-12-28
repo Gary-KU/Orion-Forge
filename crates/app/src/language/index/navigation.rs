@@ -185,15 +185,22 @@ impl Workspace {
         show_dev_tools: bool,
     ) {
         let IndexError { code, message: raw } = error.into();
-        let ctags_module = self
+        let (ctags_module, is_kernel) = self
             .tabs
             .get(self.active)
             .and_then(Tab::remote_file)
-            .and_then(|file| {
-                let root = self.project_for(file)?;
-                let path = physical_file(&root, &file.path)?;
-                compdb::detect_module_dir(root.physical(), &path)
-            });
+            .map(|file| {
+                let Some(root) = self.project_for(file) else {
+                    return (None, false);
+                };
+                let Some(path) = physical_file(&root, &file.path) else {
+                    return (None, false);
+                };
+                let module = compdb::detect_module_dir(root.physical(), &path);
+                let kernel = compdb::detect_kernel_dir(root.physical(), Some(&path)).is_some();
+                (module, kernel)
+            })
+            .unwrap_or((None, false));
         let display_message = if code == ErrorCode::AgentNotInstalled {
             "当前主机未部署代理（无需服务器权限）：点「无代理直找定义」可直接用自带 rg/grep 跳过 extern 直跳 .c 定义，零上传零写入。".into()
         } else {
@@ -205,6 +212,8 @@ impl Workspace {
             show_dev_tools,
             code,
             ctags_module,
+            is_kernel,
+            aosp_root: None,
         });
     }
 
@@ -217,7 +226,8 @@ impl Workspace {
     ) -> Option<Stateful<Div>> {
         let hint = self.interaction.jump_hint.as_ref()?;
         let recovery = recovery_for(hint.code);
-        let show_compile_cmd = recovery == Recovery::CompileDatabase;
+        let show_compile_cmd = recovery == Recovery::CompileDatabase && hint.is_kernel;
+        let aosp_primary = recovery == Recovery::CompileDatabase && hint.aosp_root.is_some();
         if self.prompt.is_some() || self.picker.is_some() {
             return None;
         }
@@ -232,8 +242,40 @@ impl Workspace {
         let right = pane_right_gap + inset;
         let max_w = (f32::from(active_bounds.size.width) - inset - 16.).clamp(220., 380.);
         let mut actions = div().flex().items_center().flex_wrap().gap(px(6.)).pt_1();
+        if let Some(aosp) = hint.aosp_root.clone() {
+            let label = if aosp.has_compdb {
+                format!("关联 AOSP 根「{}」并重试 F12", middle_ellipsis(&aosp.label, 12))
+            } else {
+                format!("关联 AOSP 根「{}」", middle_ellipsis(&aosp.label, 12))
+            };
+            actions = actions.child(
+                div()
+                    .id("jump-hint-aosp-root")
+                    .px_2()
+                    .py(px(3.))
+                    .rounded(px(R_SM))
+                    .bg(if aosp_primary {
+                        rgba(p.soft)
+                    } else {
+                        rgb(p.hover)
+                    })
+                    .text_color(rgb(if aosp_primary { p.accent } else { p.primary }))
+                    .text_size(px(11.5))
+                    .when(aosp_primary, |d| d.font_weight(FontWeight::MEDIUM))
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
+                    .child(label)
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.interaction.jump_hint = None;
+                        w.focus(&s.focus);
+                        s.rebind_aosp_root_keeping_explorer(aosp.clone(), cx);
+                        cx.notify();
+                    })),
+            );
+        }
         if let Some(sym) = hint.symbol.clone().filter(|s| agentless::valid_symbol(s)) {
-            let primary = recovery == Recovery::Agentless;
+            let primary =
+                recovery == Recovery::Agentless || (recovery == Recovery::CompileDatabase && !show_compile_cmd && !aosp_primary);
             actions = actions.child(
                 div()
                     .id("jump-hint-agentless")

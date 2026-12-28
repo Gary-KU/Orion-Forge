@@ -341,6 +341,189 @@ impl Workspace {
         .detach();
     }
 
+    /// Lightweight read-only background check: when a non-kernel subdirectory
+    /// (e.g. `vendor/mediatek`) lacks `compile_commands.json`, look upward for
+    /// an enclosing AOSP/MTK root (`out/soong/...` or `out_sys/soong/...`) and
+    /// attach a one-click rebind button to the jump hint banner.
+    pub(in crate::language) fn probe_aosp_root_for_hint(&mut self, cx: &mut Context<Self>) {
+        let Some(hint) = self.interaction.jump_hint.as_ref() else {
+            return;
+        };
+        if hint.is_kernel
+            || hint.aosp_root.is_some()
+            || !matches!(
+                hint.code,
+                ErrorCode::DatabaseMissing | ErrorCode::DatabaseInvalid
+            )
+        {
+            return;
+        }
+        let Some(desk_idx) = self.tool_desk_index() else {
+            return;
+        };
+        let Some(desk) = self.tabs[desk_idx].desk() else {
+            return;
+        };
+        let host = desk.host.clone();
+        if !forge_remote::native_ssh::has_live_mux(&host) {
+            return;
+        }
+        let owner = desk.owner();
+        let Some(root) = desk.bound_project() else {
+            return;
+        };
+        let current_root = root.physical().to_owned();
+        let script = match compdb::detect_aosp_root_script(&current_root) {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        let expected_sym = hint.symbol.clone();
+        let job = cx.background_executor().spawn(async move {
+            forge_remote::native_ssh::exec_stdout(
+                &host,
+                &script,
+                Duration::from_secs(5),
+                4096,
+                || false,
+            )
+            .and_then(Result::ok)
+            .and_then(|out| compdb::parse_aosp_root(&current_root, &out))
+        });
+        cx.spawn(async move |this, cx| {
+            let Some(found) = job.await else {
+                return;
+            };
+            let _ = this.update(cx, |s, cx| {
+                let same_desk = s
+                    .tool_desk_index()
+                    .and_then(|i| s.tabs[i].desk())
+                    .is_some_and(|d| d.owner().ptr_eq(&owner));
+                if !same_desk {
+                    return;
+                }
+                if let Some(hint) = s.interaction.jump_hint.as_mut()
+                    && hint.symbol == expected_sym
+                    && hint.aosp_root.is_none()
+                {
+                    let extra = if found.has_compdb {
+                        let rel = found
+                            .compdb_rel
+                            .as_deref()
+                            .unwrap_or("out/soong/.../compile_commands.json");
+                        format!(
+                            "已在上级目录「{}」发现 {rel}：点下方按钮一键关联（左侧文件树保持不变）。",
+                            found.label
+                        )
+                    } else {
+                        format!(
+                            "已在上级目录发现 AOSP 根「{}」，可一键关联（左侧文件树保持不变；生成 compdb 请设置 SOONG_GEN_COMPDB=1）。",
+                            found.label
+                        )
+                    };
+                    hint.message = extra;
+                    hint.aosp_root = Some(found);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Re-bind the SSH desk's project root upward to an enclosing AOSP root
+    /// (e.g. `alps/`) while keeping the left explorer folder on the user's
+    /// focused subdirectory (e.g. `vendor/mediatek`).
+    pub(crate) fn rebind_aosp_root_keeping_explorer(
+        &mut self,
+        aosp: compdb::AospRoot,
+        cx: &mut Context<Self>,
+    ) {
+        if self.jobs.operation.is_some() || self.jobs.tool_change || self.is_publishing() {
+            self.index_status("请先等待当前远端操作结束".into(), true);
+            return;
+        }
+        let Some(desk_idx) = self.tool_desk_index() else {
+            self.index_status("未找到关联的 SSH 会话，请先连接服务器".into(), true);
+            return;
+        };
+        let Some(desk) = self.tabs[desk_idx].desk() else {
+            return;
+        };
+        let host = desk.host.clone();
+        let owner = desk.owner();
+        let dest = host.clone();
+        let target = aosp.root.clone();
+        let label = aosp.label.clone();
+        let has_compdb = aosp.has_compdb;
+        let current_folder_name = desk
+            .folder
+            .as_ref()
+            .and_then(|f| f.path.rsplit('/').next())
+            .unwrap_or("当前目录")
+            .to_owned();
+        self.file_request_with_context(
+            crate::files::Request::Read,
+            &format!("正在关联 AOSP 根「{label}」…   Esc 取消"),
+            move |session| session.resolve_project(&dest, &target),
+            move |s, result, cx| {
+                let Some(idx) = s
+                    .tabs
+                    .iter()
+                    .position(|t| t.desk().is_some_and(|d| d.owner().ptr_eq(&owner)))
+                else {
+                    s.status = "原 SSH 会话已关闭，未关联".into();
+                    return;
+                };
+                let root = match result {
+                    Ok(root) => root,
+                    Err(e) => {
+                        s.index_status(e, true);
+                        return;
+                    }
+                };
+                if root.host() != host {
+                    s.index_status("SSH 会话已变化，未关联".into(), true);
+                    return;
+                }
+                let save_err =
+                    crate::project_grants::remember(root.host(), root.physical(), root.login())
+                        .err();
+                let Some(d) = s.tabs[idx].desk_mut() else {
+                    return;
+                };
+                // Rebind scope & index to `alps/` while preserving `d.folder`
+                // and `d.tree` so the sidebar stays cleanly on `vendor/mediatek`.
+                d.rebind_scope(root);
+                if has_compdb {
+                    d.index.grant = Some(owner.clone());
+                    let msg = if save_err.is_some() {
+                        format!(
+                            "已临时关联 AOSP 根「{label}」（侧栏保留 {current_folder_name}），正在重试 F12…"
+                        )
+                    } else {
+                        format!(
+                            "已关联 AOSP 根「{label}」（侧栏保留 {current_folder_name}），正在重试 F12…"
+                        )
+                    };
+                    s.index_status(msg, false);
+                    if matches!(
+                        s.tabs.get(s.active).map(|t| &t.content),
+                        Some(Content::Code(_))
+                    ) {
+                        s.ask_index(Op::Definition, cx);
+                    }
+                } else {
+                    s.index_status(
+                        format!(
+                            "已关联 AOSP 根「{label}」（侧栏保留 {current_folder_name}）；暂未在 out/ 或 out_sys/ 找到 compile_commands.json，请设置 SOONG_GEN_COMPDB=1 生成"
+                        ),
+                        false,
+                    );
+                }
+            },
+            cx,
+        );
+    }
+
     /// One-click remote `compile_commands.json` generator/synchronizer over the
     /// live native SSH session (zero terminal paste, auto-discovers KERNEL_OBJ,
     /// and optionally auto-retries F12 on success).
@@ -790,6 +973,7 @@ impl Workspace {
                     self.index_status(e.message.clone(), true);
                     if definition || (key.retry_definition.is_some() && follow_up) {
                         self.set_jump_hint(e, self.current_symbol(), true);
+                        self.probe_aosp_root_for_hint(cx);
                     }
                 }
                 return;
@@ -960,6 +1144,7 @@ impl Workspace {
                             sym,
                             true,
                         );
+                        self.probe_aosp_root_for_hint(cx);
                     }
                     return;
                 }

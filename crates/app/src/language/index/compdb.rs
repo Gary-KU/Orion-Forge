@@ -21,6 +21,85 @@ fn is_kernel_segment(name: &str) -> bool {
     name == "kernel" || name.starts_with("kernel-") || name.starts_with("linux-")
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AospRoot {
+    pub root: String,
+    pub label: String,
+    pub has_compdb: bool,
+    pub compdb_rel: Option<String>,
+}
+
+/// Build a read-only POSIX script that walks upward from `project_root` (up to
+/// 8 ancestor levels, never leaving `$HOME` or reaching `/`) to locate an
+/// enclosing AOSP/MTK workspace root and any existing Soong `compile_commands.json`
+/// under `out/` or `out_sys/`.
+pub(crate) fn detect_aosp_root_script(project_root: &str) -> Result<String, &'static str> {
+    let q_root = posix_quote(project_root.trim_end_matches('/'))?;
+    Ok(format!(
+        "d={q_root}\n\
+i=0\n\
+fallback=''\n\
+while [ $i -lt 8 ]; do\n\
+  p=$(dirname \"$d\")\n\
+  if [ -z \"$p\" ] || [ \"$p\" = \"$d\" ] || [ \"$p\" = '/' ]; then break; fi\n\
+  d=\"$p\"\n\
+  if [ -n \"${{HOME:-}}\" ] && [ \"$d\" = \"$HOME\" ]; then break; fi\n\
+  for rel in out/soong/development/ide/compdb/compile_commands.json out_sys/soong/development/ide/compdb/compile_commands.json; do\n\
+    if [ -f \"$d/$rel\" ] && [ ! -L \"$d/$rel\" ]; then\n\
+      echo \"AOSP_ROOT=$d\"\n\
+      echo \"HAS_COMPDB=1\"\n\
+      echo \"COMPDB_REL=$rel\"\n\
+      exit 0\n\
+    fi\n\
+  done\n\
+  if [ -z \"$fallback\" ] && [ -f \"$d/build/envsetup.sh\" ] && [ -f \"$d/Android.bp\" ]; then\n\
+    fallback=\"$d\"\n\
+  fi\n\
+  i=$((i+1))\n\
+done\n\
+if [ -n \"$fallback\" ]; then\n\
+  echo \"AOSP_ROOT=$fallback\"\n\
+  echo \"HAS_COMPDB=0\"\n\
+fi"
+    ))
+}
+
+pub(crate) fn parse_aosp_root(current_root: &str, output: &str) -> Option<AospRoot> {
+    let cur = current_root.trim_end_matches('/');
+    let mut root = None;
+    let mut has_compdb = false;
+    let mut compdb_rel = None;
+    for raw in output.lines() {
+        let line = raw.trim();
+        if let Some(v) = line.strip_prefix("AOSP_ROOT=") {
+            if safe_abs_posix(v) {
+                let trimmed = v.trim_end_matches('/');
+                if trimmed != cur
+                    && cur
+                        .strip_prefix(trimmed)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                {
+                    root = Some(trimmed.to_owned());
+                }
+            }
+        } else if let Some(v) = line.strip_prefix("HAS_COMPDB=") {
+            has_compdb = v == "1";
+        } else if let Some(v) = line.strip_prefix("COMPDB_REL=")
+            && !v.is_empty()
+        {
+            compdb_rel = Some(v.to_owned());
+        }
+    }
+    let root = root?;
+    let label = root.rsplit('/').next().unwrap_or("AOSP").to_owned();
+    Some(AospRoot {
+        root,
+        label,
+        has_compdb,
+        compdb_rel,
+    })
+}
+
 /// Detect the kernel source directory (e.g. `.../alps/kernel-5.10`) from the
 /// active file path or authorized project root.
 pub(crate) fn detect_kernel_dir(auth_root: &str, file_path: Option<&str>) -> Option<String> {
@@ -205,6 +284,38 @@ mod tests {
             parse_output("ERR:NO_OBJ\n")
                 .unwrap_err()
                 .contains("KERNEL_OBJ")
+        );
+    }
+
+    #[test]
+    fn parses_enclosing_aosp_root_and_rejects_unrelated_paths() {
+        let script = detect_aosp_root_script("/mnt/work/alps/vendor/mediatek").unwrap();
+        assert!(script.contains("out_sys/soong/development/ide/compdb/compile_commands.json"));
+        let found = parse_aosp_root(
+            "/mnt/work/alps/vendor/mediatek",
+            "AOSP_ROOT=/mnt/work/alps\nHAS_COMPDB=1\nCOMPDB_REL=out_sys/soong/development/ide/compdb/compile_commands.json\n",
+        )
+        .unwrap();
+        assert_eq!(found.label, "alps");
+        assert!(found.has_compdb);
+        assert_eq!(
+            found.compdb_rel.as_deref(),
+            Some("out_sys/soong/development/ide/compdb/compile_commands.json")
+        );
+        // Must strictly be an ancestor of the current root.
+        assert!(
+            parse_aosp_root(
+                "/mnt/work/alps/vendor/mediatek",
+                "AOSP_ROOT=/mnt/other/alps\nHAS_COMPDB=1\n",
+            )
+            .is_none()
+        );
+        assert!(
+            parse_aosp_root(
+                "/mnt/work/alps",
+                "AOSP_ROOT=/mnt/work/alps\nHAS_COMPDB=1\n",
+            )
+            .is_none()
         );
     }
 }

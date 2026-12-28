@@ -176,6 +176,10 @@ impl Desk {
             .as_ref()
             .filter(|p| p.host() == self.host)
     }
+    pub(crate) fn rebind_scope(&mut self, root: forge_remote::browser::ProjectRoot) {
+        self.index = Default::default();
+        self.scope = Some(follow::Scope::bound(root));
+    }
     pub fn owner(&self) -> Weak<()> {
         Rc::downgrade(&self.id)
     }

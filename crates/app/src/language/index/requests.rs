@@ -44,6 +44,7 @@ impl Workspace {
                 if matches!(op, Op::Definition) {
                     let sym = self.current_symbol();
                     self.set_jump_hint(error, sym, true);
+                    self.probe_aosp_root_for_hint(cx);
                 }
             }
         }

@@ -184,6 +184,8 @@ pub(crate) struct JumpHint {
     pub show_dev_tools: bool,
     pub code: forge_remote::index_error::ErrorCode,
     pub ctags_module: Option<String>,
+    pub is_kernel: bool,
+    pub aosp_root: Option<language::index::compdb::AospRoot>,
 }
 struct Prompt {
     mode: Mode,

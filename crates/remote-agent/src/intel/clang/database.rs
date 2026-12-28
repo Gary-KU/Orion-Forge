@@ -18,7 +18,10 @@ const MAX_SCOPED_ENTRIES: usize = 2_500;
 const INDEX_BUILD_BUDGET: Duration = Duration::from_secs(8);
 const SCOPED_BUILD_BUDGET: Duration = Duration::from_secs(12);
 const DATABASE: &str = "compile_commands.json";
-const SOONG_DATABASE: &str = "out/soong/development/ide/compdb/compile_commands.json";
+const SOONG_DATABASES: &[&str] = &[
+    "out/soong/development/ide/compdb/compile_commands.json",
+    "out_sys/soong/development/ide/compdb/compile_commands.json",
+];
 const MAX_DIAG_BYTES: usize = 600;
 const SCAN_MAX_DIRS: usize = 400;
 const SCAN_MAX_DEPTH: usize = 6;
@@ -492,7 +495,10 @@ pub(in crate::intel) fn path(root: &Path, file: &Path) -> Option<PathBuf> {
             && canonical(candidate).as_deref() == Some(candidate)
     };
     loop {
-        for rel in [DATABASE, SOONG_DATABASE] {
+        if valid(&dir.join(DATABASE)) {
+            return Some(dir.join(DATABASE));
+        }
+        for rel in SOONG_DATABASES {
             let candidate = dir.join(rel);
             if valid(&candidate) {
                 return Some(candidate);
@@ -1145,5 +1151,13 @@ mod tests {
         // Without Android.bp, falls back to a 3-level subsystem scope.
         let vib_scope = module_scope(&root, &vib_cpp).unwrap();
         assert_eq!(vib_scope, root.join("hardware/interfaces/vibrator"));
+
+        // Also discovers MTK split-build `out_sys/soong/...` compdb.
+        let out_sys_dir = root.join("out_sys/soong/development/ide/compdb");
+        fs::create_dir_all(&out_sys_dir).unwrap();
+        let out_sys_db = out_sys_dir.join(DATABASE);
+        fs::write(&out_sys_db, serde_json::to_vec(&rows).unwrap()).unwrap();
+        fs::remove_file(&db).unwrap();
+        assert_eq!(path(&root, &power_cpp).as_deref(), Some(out_sys_db.as_path()));
     }
 }
