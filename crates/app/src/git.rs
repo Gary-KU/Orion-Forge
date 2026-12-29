@@ -524,6 +524,28 @@ impl Model {
         }
     }
 }
+pub(crate) enum FileLocation {
+    Local(PathBuf),
+    Remote {
+        host: String,
+        path: String,
+        project: ProjectRoot,
+        owner: Weak<()>,
+    },
+}
+
+fn safe_rel_path(rel: &str) -> Option<&str> {
+    if rel.is_empty()
+        || rel.starts_with('/')
+        || rel.contains('\\')
+        || rel.contains('\0')
+        || rel.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return None;
+    }
+    Some(rel)
+}
+
 pub(crate) struct Repo {
     source: Source,
     link: Option<Weak<link::Permit>>,
@@ -555,6 +577,46 @@ impl Repo {
     }
     pub fn has_link(&self) -> bool {
         self.link.is_some()
+    }
+    pub(crate) fn file_location(&self, repo_rel: &str) -> Option<FileLocation> {
+        let rel = safe_rel_path(repo_rel)?;
+        let m = self.model.borrow();
+        if m.revoked {
+            return None;
+        }
+        match &self.source {
+            Source::Local(root) => {
+                let mut full = root.clone();
+                for part in rel.split('/') {
+                    full.push(part);
+                }
+                Some(FileLocation::Local(full))
+            }
+            Source::Remote(project, owner, _, location) => {
+                let repo_prefix = m.repository.as_deref().unwrap_or_else(|| location.cwd());
+                let base = project.path().trim_end_matches('/');
+                let full = if repo_prefix.is_empty() {
+                    format!("{base}/{rel}")
+                } else {
+                    format!("{base}/{}/{rel}", repo_prefix.trim_matches('/'))
+                };
+                if !project.contains(&full) {
+                    return None;
+                }
+                Some(FileLocation::Remote {
+                    host: project.host().to_owned(),
+                    path: full,
+                    project: project.clone(),
+                    owner: owner.clone(),
+                })
+            }
+        }
+    }
+    pub(crate) fn file_abs_path(&self, repo_rel: &str) -> Option<String> {
+        match self.file_location(repo_rel)? {
+            FileLocation::Local(path) => Some(path.to_string_lossy().into_owned()),
+            FileLocation::Remote { path, .. } => Some(path),
+        }
     }
     pub fn caption(&self) -> String {
         let m = self.model.borrow();

@@ -1,7 +1,24 @@
 use super::{
     Commit, DETAIL, DIFF, LOG, Model, Op, Ordering, PAGE, Patch, STATUS, Slot, WINDOW,
-    remote_git_error,
+    remote_git_error, safe_rel_path,
 };
+
+#[test]
+fn safe_rel_path_rejects_traversal_and_absolute_paths() {
+    assert_eq!(
+        safe_rel_path("base/core/java/UsbManager.java"),
+        Some("base/core/java/UsbManager.java")
+    );
+    assert_eq!(safe_rel_path("Makefile"), Some("Makefile"));
+    assert_eq!(safe_rel_path(""), None);
+    assert_eq!(safe_rel_path("/etc/passwd"), None);
+    assert_eq!(safe_rel_path("../secret"), None);
+    assert_eq!(safe_rel_path("a/../../b"), None);
+    assert_eq!(safe_rel_path("a/./b"), None);
+    assert_eq!(safe_rel_path("a//b"), None);
+    assert_eq!(safe_rel_path("a\\b"), None);
+    assert_eq!(safe_rel_path("a\0b"), None);
+}
 
 #[test]
 fn status_retry_keeps_the_active_commit_and_patch() {

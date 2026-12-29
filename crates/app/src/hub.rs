@@ -63,6 +63,7 @@ impl Hub {
                         | Menu::RemoteFile { .. }
                         | Menu::LocalFolder { .. }
                         | Menu::LocalFile { .. }
+                        | Menu::GitFile { .. }
                         | Menu::Tab(_),
                     ..
                 }
@@ -125,6 +126,13 @@ pub(crate) enum Menu {
         parent: PathBuf,
         name: String,
     },
+    GitFile {
+        repo: Rc<git::Repo>,
+        sha: Option<String>,
+        path: String,
+        name: String,
+        deleted: bool,
+    },
     Tab(usize),
 }
 #[derive(Clone)]
@@ -183,6 +191,8 @@ pub(crate) enum Op {
     CopyPath(String),
     CopyRelPath(String),
     CopyName(String),
+    Git(Rc<git::Repo>, git::Op),
+    OpenGitFile(Rc<git::Repo>, String),
     RevealTab(usize),
     CloseTab(usize),
 }
@@ -814,6 +824,17 @@ impl Workspace {
                 self.close_hub();
                 cx.write_to_clipboard(ClipboardItem::new_string(name));
                 self.status = "已复制文件名".into();
+            }
+            Op::Git(repo, op) => {
+                self.close_hub();
+                if matches!(op, git::Op::Path(Some(_))) {
+                    self.git_tab(&repo);
+                }
+                self.git_op(&repo, op, cx);
+            }
+            Op::OpenGitFile(repo, path) => {
+                self.close_hub();
+                self.open_git_file(&repo, &path, cx);
             }
             Op::RevealTab(index) => {
                 self.close_hub();

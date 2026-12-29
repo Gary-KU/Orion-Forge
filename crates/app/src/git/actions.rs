@@ -213,7 +213,7 @@ impl Workspace {
         repo.request(Query::Status, cx);
         self.panels.git_drawer = Some(repo);
     }
-    fn git_tab(&mut self, g: &Rc<Repo>) {
+    pub(crate) fn git_tab(&mut self, g: &Rc<Repo>) {
         let index = self
             .tabs
             .iter()
@@ -491,5 +491,89 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    pub(crate) fn open_git_file(
+        &mut self,
+        repo: &Rc<Repo>,
+        repo_rel: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if !repo.check(self) {
+            self.status = REVOKED.into();
+            cx.notify();
+            return;
+        }
+        let Some(loc) = repo.file_location(repo_rel) else {
+            self.status = "无法解析此文件的有效路径".into();
+            cx.notify();
+            return;
+        };
+        match loc {
+            FileLocation::Local(path) => {
+                if let Some(i) = self
+                    .tabs
+                    .iter()
+                    .position(|t| matches!(&t.content, Content::Code(e) if matches!(&e.origin, Origin::Local(p) if p == &path)))
+                {
+                    self.select(i);
+                    self.reveal_active_file_if_enabled(cx);
+                } else {
+                    self.open_at(path, None, cx);
+                }
+            }
+            FileLocation::Remote {
+                host,
+                path,
+                project,
+                owner,
+            } => {
+                let file = RemoteFile { host, path: path.clone() };
+                if let Some(i) = self
+                    .tabs
+                    .iter()
+                    .position(|t| t.remote_file() == Some(&file))
+                {
+                    if self.activate_remote(i, Some(owner)) {
+                        self.reveal_active_file_if_enabled(cx);
+                    }
+                    return;
+                }
+                let expected_repo = repo.clone();
+                let target_file = file.clone();
+                self.file_request_with_context(
+                    crate::files::Request::Read,
+                    "正在读取文件…",
+                    move |session| session.project_read(&project, &path),
+                    move |s, result, cx| {
+                        if !expected_repo.valid(s) {
+                            s.status = "项目或会话已切换，未打开文件".into();
+                            return;
+                        }
+                        if let Some(i) = s
+                            .tabs
+                            .iter()
+                            .position(|t| t.remote_file() == Some(&target_file))
+                        {
+                            if s.activate_remote(i, Some(owner)) {
+                                s.reveal_active_file_if_enabled(cx);
+                            }
+                            return;
+                        }
+                        match result.and_then(|text| Tab::from_remote(target_file, text)) {
+                            Ok(tab) => {
+                                s.tabs.push(tab);
+                                s.activate_remote(s.tabs.len() - 1, Some(owner));
+                                s.reveal_active_file_if_enabled(cx);
+                            }
+                            Err(e) => {
+                                s.status = format!("无法打开文件：{e}");
+                            }
+                        }
+                    },
+                    cx,
+                );
+            }
+        }
     }
 }

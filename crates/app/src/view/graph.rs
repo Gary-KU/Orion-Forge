@@ -176,6 +176,11 @@ fn change(
     let (file_name, dir_hint, full_tip) =
         format_change_path(&path, row.old_path.as_deref(), dir_chars);
     let repo = repo.clone();
+    let ctx_repo = repo.clone();
+    let ctx_sha = sha.map(str::to_owned);
+    let ctx_path = path.clone();
+    let ctx_name = split_leaf(&path).0.to_owned();
+    let ctx_deleted = tag == 'D';
     let action = Op::Patch(sha.map(str::to_owned), path);
     let stats_w =
         if row.added.is_some() { 38. } else { 0. } + if row.deleted.is_some() { 34. } else { 0. };
@@ -282,6 +287,24 @@ fn change(
             })
             .into()
         })
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                cx.stop_propagation();
+                w.focus(&s.focus);
+                s.open_menu(
+                    hub::Menu::GitFile {
+                        repo: ctx_repo.clone(),
+                        sha: ctx_sha.clone(),
+                        path: ctx_path.clone(),
+                        name: ctx_name.clone(),
+                        deleted: ctx_deleted,
+                    },
+                    e.position,
+                    cx,
+                );
+            }),
+        )
         .on_click(cx.listener(move |s, _, w, cx| {
             w.focus(&s.focus);
             s.git_op(&repo, action.clone(), cx)

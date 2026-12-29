@@ -555,6 +555,47 @@ impl Workspace {
                     ),
                 ]
             }
+            Menu::GitFile {
+                repo,
+                sha,
+                path,
+                name,
+                deleted,
+            } => {
+                let mut rows = vec![
+                    I::new(
+                        "打开差异",
+                        "code",
+                        Op::Git(repo.clone(), git::Op::Patch(sha.clone(), path.clone())),
+                    )
+                    .key("Enter"),
+                    I::new(
+                        "打开文件",
+                        "file",
+                        Op::OpenGitFile(repo.clone(), path.clone()),
+                    )
+                    .when(!*deleted && repo.file_location(path).is_some()),
+                ];
+                if let Some(abs) = repo.file_abs_path(path) {
+                    rows.push(I::new("复制路径", "copy", Op::CopyPath(abs)).line());
+                    rows.push(I::new("复制相对路径", "copy", Op::CopyRelPath(path.clone())));
+                } else {
+                    rows.push(
+                        I::new("复制相对路径", "copy", Op::CopyRelPath(path.clone())).line(),
+                    );
+                }
+                rows.push(I::new("复制文件名", "copy", Op::CopyName(name.clone())));
+                rows.push(
+                    I::new(
+                        "按此文件筛选提交",
+                        "search",
+                        Op::Git(repo.clone(), git::Op::Path(Some(path.clone()))),
+                    )
+                    .key("X")
+                    .line(),
+                );
+                rows
+            }
             Menu::Tab(index) => {
                 let Some(tab) = self.tabs.get(*index) else {
                     return Vec::new();
@@ -858,6 +899,7 @@ impl Workspace {
                 | Menu::RemoteFile { .. }
                 | Menu::LocalFolder { .. }
                 | Menu::LocalFile { .. }
+                | Menu::GitFile { .. }
                 | Menu::Tab(_)
         );
         let bar = match kind {
@@ -1058,6 +1100,29 @@ impl Workspace {
                             .text_size(px(12.))
                             .text_ellipsis()
                             .child(relative.to_string_lossy().replace('\\', "/")),
+                    ),
+            );
+        }
+        if let Menu::GitFile { path, name, .. } = kind {
+            header = header.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .h(px(52.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_ellipsis()
+                            .child(name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(p.secondary))
+                            .text_size(px(12.))
+                            .text_ellipsis()
+                            .child(path.clone()),
                     ),
             );
         }
