@@ -152,8 +152,33 @@ fn scan_tracks(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     tracks
 }
 
+fn discover_tracks_from(
+    explicit_dir: Option<&std::path::Path>,
+    default_dir: Option<&std::path::Path>,
+    fallback_dir: Option<&std::path::Path>,
+) -> Vec<std::path::PathBuf> {
+    if let Some(dir) = explicit_dir {
+        return scan_tracks(dir);
+    }
+    if let Some(dir) = default_dir {
+        let found = scan_tracks(dir);
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    fallback_dir.map_or_else(Vec::new, scan_tracks)
+}
+
 fn discover_tracks() -> Vec<std::path::PathBuf> {
-    music_dir().map_or_else(Vec::new, |dir| scan_tracks(&dir))
+    let explicit = std::env::var_os("FORGETERM_MUSIC_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(std::path::PathBuf::from);
+    let default = music_dir();
+    #[cfg(windows)]
+    let fallback = Some(std::path::Path::new(r"D:\Music"));
+    #[cfg(not(windows))]
+    let fallback: Option<&std::path::Path> = None;
+    discover_tracks_from(explicit.as_deref(), default.as_deref(), fallback)
 }
 
 #[derive(Default)]
@@ -398,6 +423,35 @@ mod tests {
             .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .collect();
         assert_eq!(names, vec!["a.mp3", "b.OGG", "c.wav", "d.Flac"]);
+    }
+
+    #[test]
+    fn discover_tracks_falls_back_to_legacy_music_dir_when_default_empty() {
+        let explicit = tempfile::tempdir().unwrap();
+        let default = tempfile::tempdir().unwrap();
+        let fallback = tempfile::tempdir().unwrap();
+        std::fs::write(fallback.path().join("Wet Hands.mp3"), b"mp3").unwrap();
+        std::fs::write(default.path().join("notes.pkf"), b"ignored").unwrap();
+
+        let from_fallback = discover_tracks_from(
+            None,
+            Some(default.path()),
+            Some(fallback.path()),
+        );
+        assert_eq!(from_fallback.len(), 1);
+        assert_eq!(from_fallback[0].file_name().unwrap(), "Wet Hands.mp3");
+
+        // Explicit override must not silently fall back to D:\Music.
+        assert!(discover_tracks_from(Some(explicit.path()), Some(default.path()), Some(fallback.path())).is_empty());
+
+        std::fs::write(default.path().join("custom.ogg"), b"ogg").unwrap();
+        let from_default = discover_tracks_from(
+            None,
+            Some(default.path()),
+            Some(fallback.path()),
+        );
+        assert_eq!(from_default.len(), 1);
+        assert_eq!(from_default[0].file_name().unwrap(), "custom.ogg");
     }
 
     #[test]
