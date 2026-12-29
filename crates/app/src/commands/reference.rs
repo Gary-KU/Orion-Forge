@@ -6,39 +6,49 @@ use crate::bindings::{Bindings, Navigation};
 
 type Group = &'static [(&'static str, &'static str)];
 
-const WORKSPACE: Group = &[
-    Navigation::NEXT_REGION,
-    Navigation::PREV_REGION,
+// Workspace groups: split into task-intent sections so users locate chords immediately.
+const WORKSPACE_OPEN: Group = &[
     ("操作菜单", "Ctrl+K"),
-    ("Git Graph", "Ctrl+Shift+G"),
     ("快速打开", "Ctrl+P"),
     ("打开文件", CommandId::Open.default_label()),
     ("全文搜索", CommandId::Search.default_label()),
+    ("Git Graph", "Ctrl+Shift+G"),
     ("新建终端", CommandId::NewTerminal.default_label()),
+    ("设置", CommandId::Settings.default_label()),
+];
+const WORKSPACE_TABS: Group = &[
     ("切换标签", CommandId::SwitchTab.default_label()),
-    Navigation::NUMBER,
-    Navigation::PREVIOUS,
     ("下个标签", CommandId::NextTab.default_label()),
+    Navigation::PREVIOUS,
+    Navigation::NUMBER,
     ("关闭标签", CommandId::Close.default_label()),
+    Navigation::NEXT_REGION,
+    Navigation::PREV_REGION,
+];
+const WORKSPACE_VIEW: Group = &[
     ("左侧栏", CommandId::Sidebar.default_label()),
     ("专注模式", "Alt+Z"),
-    ("切换全局静音", "Ctrl+Alt+M"),
     ("切换主题", CommandId::Theme.default_label()),
+    ("切换全局静音", "Ctrl+Alt+M"),
     ("放大字号", CommandId::ZoomIn.default_label()),
     ("缩小字号", CommandId::ZoomOut.default_label()),
     ("还原字号", CommandId::ZoomReset.default_label()),
-    ("设置", CommandId::Settings.default_label()),
 ];
-const TERMINAL: Group = &[
+
+// Terminal groups: clipboard/find separated from command history and display toggles.
+const TERM_CLIPBOARD: Group = &[
     ("复制", "Ctrl+Shift+C"),
     ("粘贴", "Ctrl+Shift+V"),
     ("查找输出", "Ctrl+Alt+F"),
+];
+const TERM_COMMAND: Group = &[
     ("快捷命令", "Ctrl+Shift+K"),
-    ("行号显示", "Ctrl+Shift+N"),
-    ("时间戳", CommandId::Timestamps.default_label()),
     ("上条命令", "Ctrl+Alt+↑"),
     ("下条命令", "Ctrl+Alt+↓"),
+    ("行号显示", "Ctrl+Shift+N"),
+    ("时间戳", CommandId::Timestamps.default_label()),
 ];
+
 const SSH: Group = &[
     ("远程项目", CommandId::OpenRemote.default_label()),
     ("远端开发工具", "Ctrl+Shift+I"),
@@ -46,7 +56,9 @@ const SSH: Group = &[
     ("远程指南", "Ctrl+F1"),
 ];
 const BUILD: Group = &[("下个报错", "F8"), ("上个报错", "Shift+F8")];
-const EDITOR: Group = &[
+
+// Editor groups: ordered by coding workflow (navigate -> find/edit -> fold -> diagnostics -> file/view).
+const EDITOR_NAV: Group = &[
     ("跳转定义", "F12"),
     (
         "点击定义",
@@ -59,24 +71,42 @@ const EDITOR: Group = &[
     ("后退", "Alt+←"),
     ("前进", "Alt+→"),
     ("头/源互切", "Alt+O"),
+    ("跳转行", CommandId::Goto.default_label()),
+];
+const EDITOR_EDIT: Group = &[
     ("查找", "Ctrl+F"),
     ("替换", CommandId::Replace.default_label()),
-    ("跳转行", CommandId::Goto.default_label()),
     ("下个同名词", "Ctrl+D"),
     ("行注释", CommandId::Comment.default_label()),
+];
+const EDITOR_FOLD: Group = &[
     ("折叠代码块", CommandId::Fold.default_label()),
     ("展开代码块", CommandId::Unfold.default_label()),
     ("全部折叠", CommandId::FoldAll.default_label()),
     ("全部展开", CommandId::UnfoldAll.default_label()),
+];
+const EDITOR_FILE: Group = &[
     ("保存", CommandId::Save.default_label()),
     ("另存副本", CommandId::SaveCopy.default_label()),
+];
+const EDITOR_FILE_RELOAD: Group = &[
+    ("保存", CommandId::Save.default_label()),
+    ("另存副本", CommandId::SaveCopy.default_label()),
+    ("从磁盘重载", "Ctrl+Shift+R"),
+];
+const EDITOR_VIEW: Group = &[
     ("行号显示", "Ctrl+Shift+N"),
     ("代码缩略图", CommandId::Minimap.default_label()),
-    ("下个报错", "F8"),
-    ("上个报错", "Shift+F8"),
 ];
+
+// File explorer panel shortcuts (fixed chords handled in panel_keys.rs).
+const EXPLORER: Group = &[
+    ("折叠全部目录", "Ctrl+Shift+Alt+["),
+    ("展开 / 折叠", "← / →"),
+    ("打开项", "Enter"),
+];
+
 const HISTORY: Group = &[("提示符历史", "Ctrl+R")];
-const RELOAD: Group = &[("从磁盘重载", "Ctrl+Shift+R")];
 const REMOTE: Group = &[
     ("文件大纲", "Ctrl+Shift+O"),
     ("查找符号", "Ctrl+T"),
@@ -142,6 +172,7 @@ struct ReferenceState {
     history: bool,
     reload: bool,
     remote: bool,
+    has_tree: bool,
     split: bool,
     managed: bool,
 }
@@ -156,28 +187,26 @@ impl Render for ShortcutList {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = self.state.theme.palette();
         let focus = self.state.focus;
-        let group = |title: &'static str, rows: Group| {
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .child(
-                    div()
-                        .text_color(rgb(p.secondary))
-                        .pt_2()
-                        .pb_1()
-                        .child(title),
-                )
-                .children(rows.iter().filter_map(|&(action, key)| {
-                    if key == CommandId::Theme.default_label() && self.state.managed {
+        let mut first = true;
+        let mut section = |title: &'static str, rows: Group, literal: bool| {
+            let is_first = first;
+            first = false;
+            let items: Vec<_> = rows
+                .iter()
+                .filter_map(|&(action, key)| {
+                    if !literal && key == CommandId::Theme.default_label() && self.state.managed {
                         return None;
                     }
-                    let label = self.keys.visible_hint(key, self.state.context)?;
+                    let label = if literal {
+                        std::borrow::Cow::Borrowed(key)
+                    } else {
+                        self.keys.visible_hint(key, self.state.context)?
+                    };
                     Some(
                         div()
                             .flex()
                             .flex_none()
-                            .h(px(29.))
+                            .h(px(27.))
                             .items_center()
                             .gap_1()
                             .child(
@@ -194,54 +223,109 @@ impl Render for ShortcutList {
                                     .rounded(px(view::R_SM))
                                     .bg(rgb(p.elevated))
                                     .px(px(5.))
-                                    .py(px(2.))
+                                    .py(px(1.))
                                     .text_size(px(12.))
-                                    .line_height(px(17.))
+                                    .line_height(px(16.))
                                     .child(SharedString::from(label)),
                             ),
                     )
-                }))
+                })
+                .collect();
+            if items.is_empty() {
+                return None;
+            }
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .when(!is_first, |d| {
+                        d.mt(px(6.))
+                            .pt(px(6.))
+                            .border_t_1()
+                            .border_color(rgba(p.edge))
+                    })
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .line_height(px(16.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.secondary))
+                            .pb(px(3.))
+                            .child(title),
+                    )
+                    .children(items),
+            )
         };
-        let mut list = div()
+        let mut sections = Vec::new();
+        let mut push = |title: &'static str, rows: Group, literal: bool| {
+            if let Some(el) = section(title, rows, literal) {
+                sections.push(el);
+            }
+        };
+        for (title, rows) in focus.primary_groups(self.state.reload) {
+            push(title, rows, false);
+        }
+        if self.state.remote {
+            push("远端索引", REMOTE, false);
+        }
+        if self.state.history {
+            push("命令记录", HISTORY, false);
+        }
+        for (title, rows) in focus.extra() {
+            push(title, rows, false);
+        }
+        if self.state.has_tree {
+            push("文件栏", EXPLORER, true);
+        }
+        if self.state.split {
+            push("分屏", PANE, false);
+        }
+        push("打开与面板", WORKSPACE_OPEN, false);
+        push("标签与区域", WORKSPACE_TABS, false);
+        push("界面与字号", WORKSPACE_VIEW, false);
+        div()
             .id(("shortcut-reference", focus as usize))
             .size_full()
             .track_scroll(&self.scroll)
-            .overflow_y_scroll();
-        if let Some((title, rows)) = focus.primary() {
-            list = list.child(group(title, rows));
-        }
-        if self.state.history {
-            list = list.child(group("命令记录", HISTORY));
-        }
-        if self.state.reload {
-            list = list.child(group("本地文件", RELOAD));
-        }
-        if self.state.remote {
-            list = list.child(group("远端索引", REMOTE));
-        }
-        for (title, rows) in focus.extra() {
-            list = list.child(group(title, rows));
-        }
-        if self.state.split {
-            list = list.child(group("分屏", PANE));
-        }
-        list.child(group("工作区", WORKSPACE))
+            .overflow_y_scroll()
+            .children(sections)
     }
 }
 
 impl Focus {
-    fn primary(self) -> Option<(&'static str, Group)> {
+    fn primary_groups(self, reload: bool) -> Vec<(&'static str, Group)> {
         match self {
-            Self::Empty => None,
-            Self::Terminal => Some(("终端", TERMINAL)),
-            Self::Ssh => Some(("SSH", TERMINAL)),
-            Self::Shell => Some(("本地 Shell", TERMINAL)),
-            Self::Serial => Some(("串口", TERMINAL)),
-            Self::Telnet => Some(("Telnet", TERMINAL)),
-            Self::Local | Self::Remote => Some(("编辑器", EDITOR)),
-            Self::Log => Some(("日志阅读", LOG)),
-            Self::Graph => Some(("Git Graph", GRAPH)),
-            Self::Patch => Some(("Git 差异", PATCH)),
+            Self::Empty => Vec::new(),
+            Self::Terminal | Self::Ssh | Self::Shell | Self::Serial | Self::Telnet => {
+                let kind = match self {
+                    Self::Terminal => "终端 · 剪贴板与查找",
+                    Self::Ssh => "SSH · 剪贴板与查找",
+                    Self::Shell => "本地 Shell · 剪贴板与查找",
+                    Self::Serial => "串口 · 剪贴板与查找",
+                    Self::Telnet => "Telnet · 剪贴板与查找",
+                    _ => unreachable!(),
+                };
+                vec![(kind, TERM_CLIPBOARD), ("命令与显示", TERM_COMMAND)]
+            }
+            Self::Local | Self::Remote => vec![
+                ("跳转与导航", EDITOR_NAV),
+                ("查找与编辑", EDITOR_EDIT),
+                ("代码折叠", EDITOR_FOLD),
+                ("诊断定位", BUILD),
+                (
+                    "文件",
+                    if reload {
+                        EDITOR_FILE_RELOAD
+                    } else {
+                        EDITOR_FILE
+                    },
+                ),
+                ("编辑器视图", EDITOR_VIEW),
+            ],
+            Self::Log => vec![("日志阅读", LOG)],
+            Self::Graph => vec![("Git Graph", GRAPH)],
+            Self::Patch => vec![("Git 差异", PATCH)],
         }
     }
     fn extra(self) -> impl Iterator<Item = (&'static str, Group)> {
@@ -441,6 +525,7 @@ impl Workspace {
             history: matches!(active, Some(Content::Shell(s)) if s.recall.enabled && s.recall_supported() && !s.term.alternate_screen()),
             reload: focus == Focus::Local && self.can_reload() && !self.reload_key().is_empty(),
             remote: focus == Focus::Remote && self.desk_index().is_some(),
+            has_tree: self.desk_index().is_some() || self.project.has_tree,
             split: self.split.is_some(),
             managed: self.config_file.controls_theme(),
         };
@@ -509,16 +594,30 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bindings, EDITOR, Focus, GRAPH, PATCH, REMOTE, SSH, TERMINAL, WORKSPACE, resolved,
+        BUILD, Bindings, EDITOR_EDIT, EDITOR_FILE, EDITOR_FILE_RELOAD, EDITOR_FOLD, EDITOR_NAV,
+        EDITOR_VIEW, EXPLORER, Focus, GRAPH, PATCH, REMOTE, SSH, TERM_CLIPBOARD, TERM_COMMAND,
+        WORKSPACE_OPEN, WORKSPACE_TABS, WORKSPACE_VIEW, resolved,
     };
     use crate::bindings::COMMANDS;
     #[test]
     fn every_configurable_action_has_a_reference_entry() {
         for &(title, default) in COMMANDS {
             assert!(
-                [TERMINAL, SSH, EDITOR, WORKSPACE]
-                    .into_iter()
-                    .any(|entries| entries.iter().any(|(_, key)| *key == default)),
+                [
+                    TERM_CLIPBOARD,
+                    TERM_COMMAND,
+                    SSH,
+                    EDITOR_NAV,
+                    EDITOR_EDIT,
+                    EDITOR_FOLD,
+                    EDITOR_FILE,
+                    EDITOR_VIEW,
+                    WORKSPACE_OPEN,
+                    WORKSPACE_TABS,
+                    WORKSPACE_VIEW,
+                ]
+                .into_iter()
+                .any(|entries| entries.iter().any(|(_, key)| *key == default)),
                 "{title} · {default}"
             );
         }
@@ -554,12 +653,14 @@ mod tests {
     #[test]
     fn only_offer_commands_supported_by_the_transport() {
         for (focus, label, remote, logs, build) in [
-            (Focus::Ssh, "SSH", true, true, true),
-            (Focus::Shell, "本地 Shell", false, false, true),
-            (Focus::Serial, "串口", false, true, false),
-            (Focus::Telnet, "Telnet", false, false, false),
+            (Focus::Ssh, "SSH · 剪贴板与查找", true, true, true),
+            (Focus::Shell, "本地 Shell · 剪贴板与查找", false, false, true),
+            (Focus::Serial, "串口 · 剪贴板与查找", false, true, false),
+            (Focus::Telnet, "Telnet · 剪贴板与查找", false, false, false),
         ] {
-            assert_eq!(focus.primary(), Some((label, TERMINAL)));
+            let groups = focus.primary_groups(false);
+            assert_eq!(groups[0], (label, TERM_CLIPBOARD));
+            assert_eq!(groups[1], ("命令与显示", TERM_COMMAND));
             let has = |key| {
                 focus
                     .extra()
@@ -573,24 +674,39 @@ mod tests {
     }
     #[test]
     fn shortcuts_follow_the_current_surface() {
-        assert!(Focus::Empty.primary().is_none());
+        assert!(Focus::Empty.primary_groups(false).is_empty());
         assert!(
-            Focus::Terminal
-                .primary()
-                .unwrap()
+            Focus::Terminal.primary_groups(false)[0]
                 .1
                 .contains(&("粘贴", "Ctrl+Shift+V"))
         );
-        assert!(
-            Focus::Local
-                .primary()
-                .unwrap()
-                .1
-                .contains(&("跳转定义", "F12"))
+        let editor_groups = Focus::Local.primary_groups(false);
+        assert_eq!(
+            editor_groups
+                .iter()
+                .map(|(t, _)| *t)
+                .collect::<Vec<_>>(),
+            vec![
+                "跳转与导航",
+                "查找与编辑",
+                "代码折叠",
+                "诊断定位",
+                "文件",
+                "编辑器视图",
+            ]
         );
+        assert!(editor_groups[0].1.contains(&("跳转定义", "F12")));
+        assert_eq!(editor_groups[3].1, BUILD);
+        assert!(
+            Focus::Local.primary_groups(true)[4]
+                .1
+                .contains(&("从磁盘重载", "Ctrl+Shift+R"))
+        );
+        assert_eq!(Focus::Local.primary_groups(true)[4].1, EDITOR_FILE_RELOAD);
+        assert!(EXPLORER.contains(&("折叠全部目录", "Ctrl+Shift+Alt+[")));
         assert!(REMOTE.contains(&("查找符号", "Ctrl+T")));
-        assert_eq!(Focus::Graph.primary().unwrap().1, GRAPH);
-        assert_eq!(Focus::Patch.primary().unwrap().1, PATCH);
+        assert_eq!(Focus::Graph.primary_groups(false)[0].1, GRAPH);
+        assert_eq!(Focus::Patch.primary_groups(false)[0].1, PATCH);
         for key in [
             "Ctrl+F",
             "F5",
@@ -612,8 +728,8 @@ mod tests {
             assert!(PATCH.iter().any(|(_, k)| *k == key));
         }
         assert!(!PATCH.iter().any(|(_, k)| *k == "↑ / ↓"));
-        assert!(WORKSPACE.contains(&("Git Graph", "Ctrl+Shift+G")));
-        assert!(WORKSPACE.contains(&("切换全局静音", "Ctrl+Alt+M")));
+        assert!(WORKSPACE_OPEN.contains(&("Git Graph", "Ctrl+Shift+G")));
+        assert!(WORKSPACE_VIEW.contains(&("切换全局静音", "Ctrl+Alt+M")));
         assert!(!Focus::Graph.editor());
     }
 }

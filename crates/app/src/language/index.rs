@@ -35,6 +35,7 @@ pub(crate) enum Op {
     Suggest(Tool, usize),
     Deploy(Tool),
     ImportClangdZip,
+    ImportJdtlsKit,
     Remove(Tool, usize),
     Build,
     Cancel,
@@ -278,7 +279,8 @@ impl Request {
             | Op::Cancel
             | Op::Revoke
             | Op::Suggest(..)
-            | Op::ImportClangdZip => unreachable!(),
+            | Op::ImportClangdZip
+            | Op::ImportJdtlsKit => unreachable!(),
         }
     }
     pub fn target(&self) -> String {
@@ -314,6 +316,7 @@ impl Request {
             Op::InstallAgent => "在私有目录并排安装，不改原代理、PATH 或项目授权。完成后复查。",
             Op::Deploy(_) => "校验、安装并复查远端工具，请核实来源",
             Op::ImportClangdZip => "本机校验并导入官方 clangd-linux-*.zip 离线包",
+            Op::ImportJdtlsKit => "本机校验并缓存官方 jdt-language-server-*.tar.gz 离线包",
             Op::Remove(..) => "仅删除下方托管版本",
             Op::ApplyRename => "仅修改当前缓冲区，可撤销。保存仍需单独确认",
             Op::Rename if self.authorized => "仅接受当前文件修改，先预览后应用",

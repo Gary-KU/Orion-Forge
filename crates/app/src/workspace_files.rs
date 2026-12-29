@@ -289,7 +289,7 @@ impl Workspace {
                         if id.ptr_eq(&Rc::downgrade(&editor.read_id)))
                 }) && !self.close_blocked_by_publish(index)
                 {
-                    self.remove_tab(index);
+                    self.remove_tab(index, cx);
                 }
             }
         }
@@ -303,7 +303,7 @@ impl Workspace {
         blocked
     }
 
-    pub(super) fn close_tab(&mut self, index: usize) {
+    pub(super) fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.close_blocked_by_publish(index) {
             return;
         }
@@ -315,12 +315,12 @@ impl Workspace {
             {
                 self.ask(Mode::Discard(Rc::downgrade(&editor.read_id)));
             } else {
-                self.remove_tab(index);
+                self.remove_tab(index, cx);
             }
         }
     }
 
-    fn remove_tab(&mut self, index: usize) {
+    fn remove_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         let active = self.active;
         let dock = self.project_terminal();
         let replacement = self.replacement_editor(index);
@@ -394,6 +394,7 @@ impl Workspace {
             } else {
                 self.select(focus);
             }
+            self.reveal_active_file_if_enabled(cx);
         }
     }
 

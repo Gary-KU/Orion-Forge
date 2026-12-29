@@ -2,12 +2,36 @@
 //! rechecks the active document and the selected target before moving the caret.
 use super::*;
 #[allow(dead_code)]
+pub(crate) mod android_bp;
+#[allow(dead_code)]
+pub(crate) mod call_hierarchy;
+#[allow(dead_code)]
 mod clangd_cache;
 #[allow(dead_code)]
 mod clangd_download;
 #[allow(dead_code)]
 mod clangd_zip;
+#[allow(dead_code)]
+pub(crate) mod diagnostics;
+#[allow(dead_code)]
+pub(crate) mod ftcz_deflate;
+#[allow(dead_code)]
+pub(crate) mod glibc_check;
+#[allow(dead_code)]
+pub(crate) mod hover;
 pub(crate) mod index;
+#[allow(dead_code)]
+pub(crate) mod java_hints;
+#[allow(dead_code)]
+pub(crate) mod jdtls_download;
+#[allow(dead_code)]
+pub(crate) mod jdtls_kit;
+#[allow(dead_code)]
+pub(crate) mod jump_history;
+#[allow(dead_code)]
+pub(crate) mod lsp_actions;
+#[cfg(test)]
+mod lsp_wiring_tests;
 mod remote_intel;
 mod source;
 use forge_editor::SyntaxInput;
@@ -598,9 +622,28 @@ impl Workspace {
             Content::Code(e) => Some(Place::at(e)),
         }
     }
+    pub(crate) fn current_jump_point(&self) -> Option<jump_history::JumpPoint> {
+        let Content::Code(e) = &self.tabs.get(self.active)?.content else {
+            return None;
+        };
+        let target = match &e.origin {
+            Origin::Remote { file, .. } | Origin::Log { file, .. } => {
+                jump_history::JumpTarget::Remote {
+                    host: file.host.clone(),
+                    path: file.path.clone(),
+                }
+            }
+            Origin::Local(path) => jump_history::JumpTarget::Local { path: path.clone() },
+        };
+        let (_, line, col) = e.doc.stamp();
+        Some(jump_history::JumpPoint { target, line, col })
+    }
     pub(crate) fn remember_location(&mut self) {
         if let Some(origin) = self.location() {
             self.navigation.record(origin);
+        }
+        if let Some(point) = self.current_jump_point() {
+            self.interaction.jump_history.push(point);
         }
     }
     pub(crate) fn can_navigate(&self, forward: bool) -> bool {

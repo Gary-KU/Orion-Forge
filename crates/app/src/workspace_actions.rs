@@ -156,7 +156,7 @@ impl Workspace {
                     self.reveal_active_file_if_enabled(cx);
                 }
             }
-            Action::Close => self.close_tab(self.active),
+            Action::Close => self.close_tab(self.active, cx),
             Action::PreferredShell => {
                 if let Some((name, cmd)) = startup::extra_shell(self.prefs.shell) {
                     self.launch_local(name, cmd, cx)

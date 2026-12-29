@@ -152,8 +152,8 @@ pub(crate) struct Strip {
 impl Strip {
     pub fn new(room: f32, count: usize) -> Self {
         // Fixed control area prevents the strip from jumping with label widths:
-        // three icon tools plus the native window buttons share the tab row.
-        let controls = 246. + if count > 1 { 40. } else { 0. };
+        // history nav, three icon tools, panel toggles, and window buttons.
+        let controls = 406. + if count > 1 { 40. } else { 0. };
         let width = (room - 60. - controls).max(110.);
         let slots = (width / 96.).floor() as usize;
         let tab = (width / count.clamp(1, slots) as f32).min(178.);
@@ -573,7 +573,7 @@ mod tests {
     fn adjacent_tabs_follow_while_distant_switches_only_slide_a_few_pixels() {
         let mut m = Motion::default();
         // Adjacent indicators can interpolate only when both tabs fit.
-        let g = Strip::new(60. + 246. + 40. + 2. * 110., 100);
+        let g = Strip::new(60. + 406. + 40. + 2. * 110., 100);
         assert_eq!(g.width, 2. * g.tab);
         let start = Instant::now();
         for (ms, active) in [
@@ -723,9 +723,9 @@ mod tests {
                 }
             }
         }
-        assert!(Strip::new(921., 6).limit > 0.);
-        assert_eq!(Strip::new(922., 6).limit, 0.);
-        assert_eq!(Strip::new(952., 6).limit, 0.);
+        assert!(Strip::new(1081., 6).limit > 0.);
+        assert_eq!(Strip::new(1082., 6).limit, 0.);
+        assert_eq!(Strip::new(1112., 6).limit, 0.);
         let small = Strip::new(433., 11);
         assert_eq!(small.width, small.tab);
         assert_eq!(small.reveal(10, 0.), small.tab * 10.);
@@ -873,7 +873,7 @@ mod tests {
 
     #[test]
     fn compact_strip_depends_on_tab_width_not_raw_tab_count() {
-        assert!(!Strip::new(1280., 5).compact);
+        assert!(!Strip::new(1280., 4).compact);
         assert!(Strip::new(1280., 8).compact);
         assert!(Strip::new(660., 1).compact);
     }

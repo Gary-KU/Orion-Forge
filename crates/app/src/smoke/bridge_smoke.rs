@@ -496,11 +496,11 @@ async fn tree_panes(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut 
             [Some(background + 1), Some(background), None, None]
         );
         s.select_session(1);
-        s.close_tab(background + 1);
+        s.close_tab(background + 1, cx);
         assert_eq!(s.active, first + 2);
         assert_eq!(s.project_terminal(), Some(1));
         s.reveal_section(Section::Remote);
-        s.close_tab(background);
+        s.close_tab(background, cx);
         assert!(s.panels.section == Section::Remote);
         assert_eq!(s.active, first + 2);
         assert_eq!(s.tabs.len(), background);
@@ -508,7 +508,7 @@ async fn tree_panes(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut 
 
         // A background code close must not focus it, change the dock, or
         // bypass the existing unsaved-changes confirmation.
-        s.close_tab(first);
+        s.close_tab(first, cx);
         assert_eq!(s.active, first + 2);
         assert!(matches!(
             s.prompt.as_ref().map(|p| &p.mode),
@@ -516,7 +516,7 @@ async fn tree_panes(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut 
         ));
         s.prompt_key("escape", cx);
         assert!(s.tabs[first].dirty());
-        s.close_tab(first + 1);
+        s.close_tab(first + 1, cx);
         assert_eq!(s.active, first + 1);
         assert_eq!(
             s.visible_all(),
@@ -554,7 +554,7 @@ async fn tree_panes(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut 
         s.select(1);
         click(s, cx, b, false);
         assert!(s.jobs.operation.is_some());
-        s.close_tab(first);
+        s.close_tab(first, cx);
     })
     .unwrap();
     settle(window, view, cx).await;
@@ -633,7 +633,7 @@ async fn tree_panes(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut 
         s.select(first + 2);
         s.act(Action::Split, cx);
         s.select_session(0);
-        s.close_tab(first + 2);
+        s.close_tab(first + 2, cx);
         assert_eq!(s.active, 0);
         s.select_session(1);
         assert_eq!(s.active, first + 1);
@@ -642,7 +642,7 @@ async fn tree_panes(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut 
         assert_eq!(s.split_ratio(), ratio);
         assert!(!s.tab_strip_entries().contains(&1));
         s.select(1);
-        s.close_tab(first + 1);
+        s.close_tab(first + 1, cx);
         assert_eq!(s.active, 1);
         assert_eq!(s.peer_index(), Some(first));
         s.select_session(first);
@@ -651,7 +651,7 @@ async fn tree_panes(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut 
         assert_eq!(s.visible_all(), [Some(first), Some(1), None, None]);
         assert_eq!(s.split_ratio(), ratio);
         assert!(!s.tab_strip_entries().contains(&1));
-        s.close_tab(first);
+        s.close_tab(first, cx);
         assert_eq!(s.visible_all(), [Some(1), None, None, None]);
         assert!(s.tab_strip_entries().contains(&1));
     })

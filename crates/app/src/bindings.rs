@@ -159,6 +159,20 @@ pub(crate) const GROUPS: &[(&str, &[usize])] = {
     use CommandId::*;
     &[
         (
+            "导航与查找",
+            &[Search as usize, Goto as usize, Replace as usize],
+        ),
+        (
+            "编辑与折叠",
+            &[
+                Comment as usize,
+                Fold as usize,
+                Unfold as usize,
+                FoldAll as usize,
+                UnfoldAll as usize,
+            ],
+        ),
+        (
             "文件",
             &[
                 Open as usize,
@@ -167,18 +181,7 @@ pub(crate) const GROUPS: &[(&str, &[usize])] = {
                 Close as usize,
             ],
         ),
-        (
-            "视图与设置",
-            &[
-                Sidebar as usize,
-                Minimap as usize,
-                Theme as usize,
-                ZoomIn as usize,
-                ZoomOut as usize,
-                ZoomReset as usize,
-                Settings as usize,
-            ],
-        ),
+        ("标签页", &[SwitchTab as usize, NextTab as usize]),
         (
             "终端与远程",
             &[
@@ -188,18 +191,16 @@ pub(crate) const GROUPS: &[(&str, &[usize])] = {
                 SwitchPeer as usize,
             ],
         ),
-        ("标签页", &[SwitchTab as usize, NextTab as usize]),
         (
-            "编辑与跳转",
+            "视图与字号",
             &[
-                Search as usize,
-                Goto as usize,
-                Replace as usize,
-                Comment as usize,
-                Fold as usize,
-                Unfold as usize,
-                FoldAll as usize,
-                UnfoldAll as usize,
+                Sidebar as usize,
+                Minimap as usize,
+                Theme as usize,
+                ZoomIn as usize,
+                ZoomOut as usize,
+                ZoomReset as usize,
+                Settings as usize,
             ],
         ),
     ]

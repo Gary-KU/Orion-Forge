@@ -69,6 +69,54 @@ impl Workspace {
                 cx.stop_propagation();
             }))
     }
+    fn chrome_icon_btn(
+        &self,
+        id: &'static str,
+        glyph: &'static str,
+        tip_text: String,
+        (active, enabled): (bool, bool),
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let p = self.theme.palette();
+        let show_tip = self.prompt.is_none() && self.picker.is_none();
+        let color = if active { p.accent } else { p.secondary };
+        div()
+            .id(id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(px(28.))
+            .h(px(TOP))
+            .rounded_b(px(R_SM))
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                    .active(move |d| d.bg(rgb(p.active)))
+            })
+            .when(!enabled, |d| d.opacity(0.35))
+            .child(icon(glyph, crate::icons::IconSize::Control, color))
+            .when(show_tip, |d| {
+                d.tooltip(move |_, cx| {
+                    cx.new(|_| FindHint {
+                        text: tip_text.clone(),
+                        palette: p,
+                    })
+                    .into()
+                })
+            })
+            .on_click(cx.listener(move |s, _, w, cx| {
+                cx.stop_propagation();
+                if !enabled {
+                    return;
+                }
+                w.focus(&s.focus);
+                on_click(s, cx);
+                cx.notify();
+            }))
+    }
+
     pub(in crate::view) fn tab_bar(
         &mut self,
         room: f32,
@@ -320,7 +368,7 @@ impl Workspace {
                                     return;
                                 }
                                 w.focus(&s.focus);
-                                s.close_tab(i);
+                                s.close_tab(i, cx);
                                 cx.notify();
                             })),
                     )
@@ -337,7 +385,7 @@ impl Workspace {
                             return;
                         }
                         w.focus(&s.focus);
-                        s.close_tab(i);
+                        s.close_tab(i, cx);
                         cx.notify();
                     }),
                 )
@@ -473,16 +521,103 @@ impl Workspace {
                 }
             }));
         let split = self.split.is_some();
-        // One 40px row: tabs, a drag gap, three icon tools and the native
-        // window buttons. Menus live behind the rail mark (and Ctrl+K).
+        let can_back = self.can_navigate(false);
+        let can_forward = self.can_navigate(true);
+        let left_open = !self.panels.sidebar_hidden;
+        let right_open = self.right_expanded();
+        let has_peer = self.peer_index().is_some();
+        let left_hint = {
+            let hint = self.keys.hint("Ctrl+Shift+B");
+            if hint == "未设置" || hint.is_empty() {
+                "切换左侧栏".to_owned()
+            } else {
+                format!("切换左侧栏 ({hint})")
+            }
+        };
+        let peer_hint = {
+            let hint = self.keys.hint("Ctrl+Shift+J");
+            if hint == "未设置" || hint.is_empty() {
+                "切换终端与代码".to_owned()
+            } else {
+                format!("切换终端与代码 ({hint})")
+            }
+        };
+        let back_btn = self.chrome_icon_btn(
+            "nav-back",
+            "arrow-left",
+            "后退 (Alt+←)".into(),
+            (false, can_back),
+            cx,
+            |s, cx| {
+                s.travel(false);
+                s.reveal_active_file_if_enabled(cx);
+            },
+        );
+        let fwd_btn = self.chrome_icon_btn(
+            "nav-forward",
+            "arrow",
+            "前进 (Alt+→)".into(),
+            (false, can_forward),
+            cx,
+            |s, cx| {
+                s.travel(true);
+                s.reveal_active_file_if_enabled(cx);
+            },
+        );
+        let left_btn = self.chrome_icon_btn(
+            "toggle-left-panel",
+            "sidebar",
+            left_hint,
+            (left_open, true),
+            cx,
+            |s, cx| s.toggle_sidebar(cx),
+        );
+        let bottom_btn = self.chrome_icon_btn(
+            "toggle-bottom-panel",
+            "panel",
+            peer_hint,
+            (split && has_peer, !self.tabs.is_empty()),
+            cx,
+            |s, cx| {
+                if s.peer_index().is_some() {
+                    s.act(Action::SwitchPeer, cx);
+                } else {
+                    s.act(Action::Split, cx);
+                }
+            },
+        );
+        let right_btn = self.chrome_icon_btn(
+            "toggle-right-panel",
+            "sidebar-right",
+            "切换右侧栏".into(),
+            (right_open, true),
+            cx,
+            |s, cx| {
+                if s.right_expanded() {
+                    s.set_right_panel(None, cx);
+                } else {
+                    let target = if s.panels.shortcut_rail {
+                        commands::RightPanel::Shortcuts
+                    } else {
+                        commands::RightPanel::Sessions
+                    };
+                    s.set_right_panel(Some(target), cx);
+                }
+            },
+        );
+        // One 40px row: history nav, tabs, a drag gap, icon tools,
+        // one-click panel toggles, and the native window buttons.
         div()
             .flex()
             .flex_none()
             .items_start()
             .h(px(TOP))
             .gap(px(2.))
-            .pl(px(6.))
+            .pl(px(4.))
             .bg(rgb(p.surface))
+            .child(back_btn)
+            .child(fwd_btn)
+            .child(div().w(px(2.)).flex_none())
             .child(self.tab_tail(tabs, g.tab, offset, cx))
             .when(self.tabs.len() > 1, |d| {
                 d.child(self.tool("down", "", Action::Switch, cx))
@@ -512,7 +647,19 @@ impl Workspace {
                 },
                 cx,
             ))
-            .child(div().w(px(6.)).flex_none())
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(px(TOP))
+                    .mx(px(3.))
+                    .child(div().w(px(1.)).h(px(16.)).bg(rgba(p.edge))),
+            )
+            .child(left_btn)
+            .child(bottom_btn)
+            .child(right_btn)
+            .child(div().w(px(4.)).flex_none())
             .when(self.client_caption, |d| {
                 d.child(crate::view::caption_buttons(p, maxed))
             })

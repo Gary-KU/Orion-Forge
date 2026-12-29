@@ -30,6 +30,14 @@ pub(crate) struct PanelKeys {
     rendered: Cell<bool>,
 }
 
+fn is_collapse_all_chord(key: &str, m: Modifiers) -> bool {
+    m.control
+        && m.shift
+        && m.alt
+        && !m.platform
+        && matches!(key, "[" | "{" | "bracketleft")
+}
+
 fn is_result(id: &ElementId) -> bool {
     matches!(id,ElementId::NamedInteger(kind,_) if matches!(kind.as_ref(),"open-tab"|"command"|"connect-host"|"saved-device"|"favorite-row"))
 }
@@ -285,6 +293,19 @@ impl Workspace {
     ) {
         let m = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
+        if !right && !self.panels.sidebar_hidden && is_collapse_all_chord(key, m) {
+            match self.panels.section {
+                Section::Remote => {
+                    self.collapse_all(cx);
+                    return;
+                }
+                Section::Project if self.project.show_tree && self.project.has_tree => {
+                    self.collapse_all_local(cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
         if m.platform || m.alt {
             return;
         }
@@ -477,7 +498,32 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{PanelKeys, advance, is_result};
+    use super::{PanelKeys, advance, is_collapse_all_chord, is_result};
+    use gpui::Modifiers;
+
+    #[test]
+    fn collapse_all_chord_matches_ctrl_shift_alt_left_bracket() {
+        let on = Modifiers {
+            control: true,
+            shift: true,
+            alt: true,
+            platform: false,
+            function: false,
+        };
+        assert!(is_collapse_all_chord("[", on));
+        assert!(is_collapse_all_chord("{", on));
+        assert!(is_collapse_all_chord("bracketleft", on));
+        assert!(!is_collapse_all_chord("]", on));
+        assert!(!is_collapse_all_chord("[", Modifiers { alt: false, ..on }));
+        assert!(!is_collapse_all_chord(
+            "[",
+            Modifiers {
+                platform: true,
+                ..on
+            }
+        ));
+    }
+
     #[test]
     fn only_the_matching_item_registers_an_action() {
         let keys = PanelKeys::default();

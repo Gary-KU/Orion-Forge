@@ -785,7 +785,7 @@ impl Workspace {
             Op::CloseTab(index) => {
                 self.close_hub();
                 if index < self.tabs.len() {
-                    self.close_tab(index);
+                    self.close_tab(index, cx);
                 }
             }
         }

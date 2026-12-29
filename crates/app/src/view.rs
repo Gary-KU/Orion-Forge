@@ -30,6 +30,9 @@ pub(crate) mod gallery;
 mod graph;
 pub(crate) mod labels;
 pub(crate) mod lanes;
+mod lsp_overlay;
+#[allow(dead_code)]
+mod lsp_widgets;
 pub(crate) mod minimap;
 mod overlays;
 pub(crate) use overlays::TermSearch;

@@ -13,6 +13,10 @@ impl Workspace {
             self.import_clangd_zip_dialog(cx);
             return;
         }
+        if matches!(op, Op::ImportJdtlsKit) {
+            self.import_jdtls_kit_dialog(cx);
+            return;
+        }
         if matches!(op, Op::Revoke) {
             if let Some(i) = self.tool_desk_index()
                 && let Some(d) = self.tabs[i].desk_mut()
@@ -224,12 +228,84 @@ impl Workspace {
             | Op::Revoke
             | Op::LocalDefinition
             | Op::ApplyRename
-            | Op::ImportClangdZip => unreachable!(),
+            | Op::ImportClangdZip
+            | Op::ImportJdtlsKit => unreachable!(),
         };
         Ok(Prompt {
             mode: Mode::Index(Box::new(request)),
             value,
         })
+    }
+
+    pub(crate) fn import_jdtls_kit_dialog(&mut self, cx: &mut Context<Self>) {
+        let dialog = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择官方 jdt-language-server-*.tar.gz 离线包".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = dialog.await else {
+                return;
+            };
+            let Some(tar_path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |s, cx| {
+                s.index_status("正在校验 JDT LS 离线包…".into(), false);
+                cx.notify();
+            });
+            let inspected = cx
+                .background_executor()
+                .spawn(async move {
+                    let meta = std::fs::metadata(&tar_path)
+                        .map_err(|e| format!("无法读取离线包：{e}"))?;
+                    if meta.len() > 256 * 1024 * 1024 {
+                        return Err("离线包超过 256 MiB 上限".to_owned());
+                    }
+                    let bytes = std::fs::read(&tar_path)
+                        .map_err(|e| format!("无法读取离线包：{e}"))?;
+                    let summary = crate::language::jdtls_kit::inspect_jdtls_tar_gz_bytes(&bytes)?;
+                    if let Ok(cache_root) = crate::language::clangd_cache::default_cache_root() {
+                        let _ = crate::language::clangd_cache::store_file(
+                            &cache_root,
+                            "jdtls",
+                            "noarch",
+                            &summary.version,
+                            crate::language::clangd_cache::SourceKind::OfficialZip,
+                            &tar_path,
+                        );
+                    }
+                    Ok(summary)
+                })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                match inspected {
+                    Ok(info) => {
+                        let short_sha: String = info.sha256.chars().take(12).collect();
+                        s.index_status(
+                            format!(
+                                "已校验并缓存 jdtls {}（{} 个 jar · SHA256 {}…）；需搭配 JDK 21+",
+                                info.version, info.jar_count, short_sha
+                            ),
+                            false,
+                        );
+                    }
+                    Err(err) => {
+                        let hint = crate::language::java_hints::hint_for(
+                            crate::language::java_hints::classify_java_error(&err),
+                            Some(&err),
+                        );
+                        s.index_status(
+                            format!("{} · {}", hint.status_line, err),
+                            true,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn import_clangd_zip_dialog(&mut self, cx: &mut Context<Self>) {

@@ -73,6 +73,9 @@ pub(super) struct Interaction {
     pub(super) marked: String,
     pub(super) ime: Bounds<Pixels>,
     pub(super) selection: Option<((usize, usize), (usize, usize))>,
+    pub(super) hover: language::hover::HoverState,
+    pub(super) diagnostics: std::collections::HashMap<usize, language::diagnostics::BufferDiagnostics>,
+    pub(super) jump_history: language::jump_history::JumpHistory,
 }
 
 #[derive(Default)]

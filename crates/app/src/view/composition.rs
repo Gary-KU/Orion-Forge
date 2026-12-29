@@ -496,6 +496,25 @@ impl Render for Workspace {
                             )
                             .child(div().flex_none().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
                         })
+                        .when_some(
+                            {
+                                let (errors, warnings) = self.active_diagnostic_counts();
+                                lsp_widgets::diagnostic_pill(skin, errors, warnings)
+                            },
+                            |d, pill| {
+                                d.child(
+                                    div()
+                                        .id("status-diag-pill")
+                                        .flex_none()
+                                        .cursor_pointer()
+                                        .child(pill)
+                                        .on_click(
+                                            cx.listener(|s, _, _, cx| s.jump_diagnostic(true, cx)),
+                                        ),
+                                )
+                                .child(div().flex_none().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
+                            },
+                        )
                         .when(self.can_session_log(), |d| d.child(self.log_indicator(cx)))
                         .when(self.tabs.is_empty() && self.jobs.operation.is_none(), |d| {
                             d.child(
@@ -660,6 +679,16 @@ impl Render for Workspace {
                                             )
                                             .when_some(
                                                 self.jump_hint_banner(
+                                                    active_bounds,
+                                                    room,
+                                                    height,
+                                                    minimap_width,
+                                                    cx,
+                                                ),
+                                                |d, el| d.child(el),
+                                            )
+                                            .when_some(
+                                                self.lsp_hover_overlay(
                                                     active_bounds,
                                                     room,
                                                     height,

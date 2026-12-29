@@ -1,0 +1,409 @@
+//! Live F12 coordinator for zero-build Java/Kotlin navigation, AIDL/HIDL
+//! source-first resolution, and bidirectional JNI Java <-> C/C++ jumps.
+//!
+//! Every emitted `Symbol` is strictly confined within `root`, uses a visible
+//! relative POSIX path, 1-based line numbers, and a bounded printable signature.
+
+use super::{aidl, cpp_to_jni, fallback, imports, jni_to_cpp, roots, syntax};
+use crate::index::{Matches, Provider};
+use crate::tags::Symbol;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const MAX_READ_BYTES: u64 = 1024 * 1024;
+const MAX_HITS: usize = 20;
+const MAX_JNI_FILES: usize = 128;
+
+fn is_java_or_kotlin(file: &str) -> bool {
+    matches!(
+        file.rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase())
+            .as_deref(),
+        Some("java" | "kt" | "kts")
+    )
+}
+
+fn is_cpp_like(file: &str) -> bool {
+    matches!(
+        file.rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase())
+            .as_deref(),
+        Some("c" | "cc" | "cpp" | "cxx" | "h" | "hpp")
+    )
+}
+
+fn rel_posix(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    let s = rel.to_str()?;
+    #[cfg(windows)]
+    let normalized = s.replace('\\', "/");
+    #[cfg(not(windows))]
+    let normalized = s.to_owned();
+    if !crate::visible_path(&normalized)
+        || normalized.contains(['\\', ':'])
+        || normalized.chars().any(crate::forbidden)
+        || !normalized
+            .split('/')
+            .all(|part| part.trim() == part && forge_project::public_name(part))
+    {
+        return None;
+    }
+    Some(normalized)
+}
+
+fn read_safe_text(root: &Path, path: &Path) -> Option<String> {
+    if !path.starts_with(root) {
+        return None;
+    }
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_READ_BYTES {
+        return None;
+    }
+    let canon = fs::canonicalize(path).ok()?;
+    let root_canon = fs::canonicalize(root).ok()?;
+    if !canon.starts_with(&root_canon) {
+        return None;
+    }
+    let text = fs::read_to_string(&canon).ok()?;
+    (!forge_project::binary_or_private(text.as_bytes())).then_some(text)
+}
+
+fn snippet_at(text: &str, line_1based: u32) -> String {
+    let idx = line_1based.saturating_sub(1) as usize;
+    let raw = text
+        .split('\n')
+        .nth(idx)
+        .unwrap_or_default()
+        .trim_end_matches('\r')
+        .trim();
+    let cleaned = raw
+        .chars()
+        .take(126)
+        .collect::<String>()
+        .replace('\t', " ");
+    if forge_remote::toolchain::printable(&cleaned) {
+        cleaned
+    } else {
+        String::new()
+    }
+}
+
+fn push_symbol(
+    out: &mut Vec<Symbol>,
+    root: &Path,
+    path: &Path,
+    line_1based: u32,
+    name: &str,
+    text: &str,
+) {
+    if out.len() >= MAX_HITS || line_1based == 0 {
+        return;
+    }
+    let Some(rel) = rel_posix(root, path) else {
+        return;
+    };
+    if out.iter().any(|s| s.path == rel && s.line == line_1based) {
+        return;
+    }
+    out.push(Symbol {
+        path: rel,
+        line: line_1based,
+        name: name.chars().take(256).collect(),
+        signature: snippet_at(text, line_1based),
+    });
+}
+
+fn nearby_jni_dirs(root: &Path, java_file: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut push_if = |p: PathBuf| {
+        if p.starts_with(root) && p.is_dir() && !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    };
+    if let Some(parent) = java_file.parent() {
+        let mut cur = Some(parent);
+        for _ in 0..5 {
+            let Some(dir) = cur else { break };
+            if !dir.starts_with(root) {
+                break;
+            }
+            push_if(dir.join("jni"));
+            if dir.join("Android.bp").is_file() || dir.join("Android.mk").is_file() {
+                push_if(dir.to_path_buf());
+                break;
+            }
+            cur = dir.parent();
+        }
+    }
+    push_if(root.join("frameworks/base/core/jni"));
+    push_if(root.join("frameworks/base/services/core/jni"));
+    dirs
+}
+
+fn java_import_lines(parsed: &imports::JavaImports) -> Vec<String> {
+    let mut lines = Vec::new();
+    for s in &parsed.single {
+        lines.push(format!("import {s};"));
+    }
+    for s in &parsed.statics {
+        lines.push(format!("import static {s};"));
+    }
+    for (fqn, _) in &parsed.aliases {
+        lines.push(format!("import {fqn};"));
+    }
+    lines
+}
+
+fn try_aidl_or_hidl(
+    root: &Path,
+    file_path: &Path,
+    parsed: &imports::JavaImports,
+    symbol: &str,
+    cancel: &dyn Fn() -> bool,
+) -> Option<Matches> {
+    let import_list = java_import_lines(parsed);
+    let iref = aidl::parse_interface_ref(symbol, &import_list)?;
+    let rel_paths = aidl::candidate_interface_paths(&iref);
+    if rel_paths.is_empty() {
+        return None;
+    }
+    let source_roots = roots::candidate_source_roots(file_path, root);
+    let mut items = Vec::new();
+    for base in &source_roots {
+        for rel in &rel_paths {
+            if cancel() {
+                return None;
+            }
+            let cand = base.join(rel);
+            if aidl::is_generated_stub_path(&cand) {
+                continue;
+            }
+            let Some(src) = read_safe_text(root, &cand) else {
+                continue;
+            };
+            if let Some((line, _col)) =
+                aidl::find_declaration_in_interface(&src, &iref.name, iref.member.as_deref())
+            {
+                let label = iref.member.as_deref().unwrap_or(&iref.name);
+                push_symbol(&mut items, root, &cand, line, label, &src);
+            }
+        }
+    }
+    (!items.is_empty()).then(|| Matches {
+        source: Provider::Jdtls,
+        fallback: None,
+        note: match iref.kind {
+            aidl::InterfaceKind::Aidl => "AIDL 接口源码穿透（跳过 out/ 生成桩）".into(),
+            aidl::InterfaceKind::Hidl => "HIDL 接口源码穿透（跳过 out/ 生成桩）".into(),
+        },
+        items,
+    })
+}
+
+fn try_jni_java_to_cpp(
+    root: &Path,
+    file_path: &Path,
+    text: &str,
+    is_kotlin: bool,
+    parsed: &imports::JavaImports,
+    symbol: &str,
+    cancel: &dyn Fn() -> bool,
+) -> Option<Matches> {
+    let decl = syntax::find_declaration(text, symbol, is_kotlin)?;
+    if !decl.is_native {
+        return None;
+    }
+    let class_name = decl
+        .container
+        .as_deref()
+        .or_else(|| file_path.file_stem().and_then(|s| s.to_str()))?;
+    let mangled = jni_to_cpp::jni_symbol_names(parsed.package.as_deref(), class_name, symbol);
+    if mangled.is_empty() {
+        return None;
+    }
+    let mut items = Vec::new();
+    for dir in nearby_jni_dirs(root, file_path) {
+        if cancel() || items.len() >= MAX_HITS {
+            break;
+        }
+        let hits = jni_to_cpp::scan_jni_dir(&dir, &mangled, symbol, MAX_JNI_FILES, cancel);
+        for hit in hits {
+            if let Some(src) = read_safe_text(root, &hit.path) {
+                push_symbol(&mut items, root, &hit.path, hit.line, symbol, &src);
+            }
+        }
+    }
+    (!items.is_empty()).then(|| Matches {
+        source: Provider::Jdtls,
+        fallback: None,
+        note: "JNI 跨层跳转 → C/C++ 实现".into(),
+        items,
+    })
+}
+
+fn try_java_file(
+    root: &Path,
+    file: &str,
+    text: &str,
+    row: usize,
+    col: usize,
+    fallback_symbol: &str,
+    cancel: &dyn Fn() -> bool,
+) -> Option<Matches> {
+    if cancel() {
+        return None;
+    }
+    let file_path = root.join(file);
+    let is_kotlin = file
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kt") || ext.eq_ignore_ascii_case("kts"));
+    let line_str = text
+        .split('\n')
+        .nth(row)
+        .unwrap_or_default()
+        .trim_end_matches('\r');
+    let byte_col = line_str
+        .char_indices()
+        .nth(col)
+        .map_or(line_str.len(), |(i, _)| i);
+    let symbol = fallback::extract_identifier_at(line_str, byte_col)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_symbol);
+    if symbol.is_empty() {
+        return None;
+    }
+    let parsed = imports::parse_imports(text);
+
+    // 1. JNI Java -> C/C++ bridge when cursor is on a native/external method.
+    if let Some(jni_res) =
+        try_jni_java_to_cpp(root, &file_path, text, is_kotlin, &parsed, symbol, cancel)
+    {
+        return Some(jni_res);
+    }
+
+    // 2. AIDL / HIDL source-first penetration (prefer `.aidl`/`.hal` over generated stubs).
+    let aidl_sym = if fallback_symbol.contains('.') {
+        fallback_symbol
+    } else {
+        symbol
+    };
+    if let Some(aidl_res) = try_aidl_or_hidl(root, &file_path, &parsed, aidl_sym, cancel) {
+        return Some(aidl_res);
+    }
+
+    // 3. Instant same-file declaration lookup.
+    if let Some(hit) = fallback::find_same_file_match(text, symbol, &file_path) {
+        let mut items = Vec::new();
+        push_symbol(&mut items, root, &file_path, hit.line, symbol, text);
+        if !items.is_empty() {
+            return Some(Matches {
+                source: Provider::Jdtls,
+                fallback: None,
+                note: "Java/Kotlin 当前文件快速定位（免 JDT LS）".into(),
+                items,
+            });
+        }
+    }
+
+    // 4. Cross-file import / package / AOSP root lookup (bounded 64 file reads).
+    let rel_paths = imports::candidate_relative_paths(symbol, &parsed);
+    let source_roots = roots::candidate_source_roots(&file_path, root);
+    if !rel_paths.is_empty() && !source_roots.is_empty() {
+        let hits = fallback::resolve_via_candidates(
+            symbol,
+            &rel_paths,
+            &source_roots,
+            |p| read_safe_text(root, p),
+            cancel,
+        );
+        let mut items = Vec::new();
+        for hit in hits {
+            if let Some(src) = read_safe_text(root, &hit.path) {
+                push_symbol(&mut items, root, &hit.path, hit.line, symbol, &src);
+            }
+        }
+        if !items.is_empty() {
+            return Some(Matches {
+                source: Provider::Jdtls,
+                fallback: None,
+                note: "Java/Kotlin 快速定位（import/包路径，免 JDT LS）".into(),
+                items,
+            });
+        }
+    }
+    None
+}
+
+fn try_cpp_reverse_jni(
+    root: &Path,
+    file: &str,
+    text: &str,
+    row: usize,
+    symbol: &str,
+    cancel: &dyn Fn() -> bool,
+) -> Option<Matches> {
+    if cancel() {
+        return None;
+    }
+    let file_path = root.join(file);
+    let line_str = text
+        .split('\n')
+        .nth(row)
+        .unwrap_or_default()
+        .trim_end_matches('\r');
+    let target = cpp_to_jni::parse_jni_export(symbol)?;
+    let source_roots = roots::candidate_source_roots(&file_path, root);
+    let mut items = Vec::new();
+    for base in &source_roots {
+        for rel in &target.relative_paths {
+            if cancel() || items.len() >= MAX_HITS {
+                break;
+            }
+            let cand = base.join(rel);
+            let Some(src) = read_safe_text(root, &cand) else {
+                continue;
+            };
+            if let Some((line_0, _col)) = cpp_to_jni::find_java_native_method(&src, &target.method)
+            {
+                push_symbol(
+                    &mut items,
+                    root,
+                    &cand,
+                    line_0.saturating_add(1),
+                    &target.method,
+                    &src,
+                );
+            }
+        }
+    }
+    if items.is_empty()
+        && let Some(method) = cpp_to_jni::parse_native_method_entry(line_str)
+    {
+        let _ = method;
+    }
+    (!items.is_empty()).then(|| Matches {
+        source: Provider::Clangd,
+        fallback: None,
+        note: "JNI 反向跳转 → Java/Kotlin native 声明".into(),
+        items,
+    })
+}
+
+/// Entry point wired into `crates/remote-agent/src/index.rs` for live F12 calls.
+pub(crate) fn try_fast_navigate(
+    root: &Path,
+    file: &str,
+    text: &str,
+    row: usize,
+    col: usize,
+    symbol: &str,
+    cancel: &dyn Fn() -> bool,
+) -> Option<Matches> {
+    if is_java_or_kotlin(file) {
+        try_java_file(root, file, text, row, col, symbol, cancel)
+    } else if is_cpp_like(file) {
+        try_cpp_reverse_jni(root, file, text, row, symbol, cancel)
+    } else {
+        None
+    }
+}

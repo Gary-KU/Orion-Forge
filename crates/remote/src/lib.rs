@@ -6,8 +6,10 @@ pub mod bootstrap;
 pub mod bundle;
 pub mod diagnostics;
 pub mod index_error;
+pub mod landlock_probe;
 pub mod toolchain;
 pub mod toolchain_glibc;
+pub mod toolchain_jdk;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandSpec {

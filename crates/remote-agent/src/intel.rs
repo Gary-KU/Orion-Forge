@@ -3,6 +3,10 @@
 //! document. The deployment owns the server and project root.
 mod clang;
 pub(crate) mod fallback;
+#[allow(dead_code)]
+pub(crate) mod impl_fallback;
+#[allow(dead_code)]
+pub(crate) mod java;
 pub mod pool;
 use forge_tools::{
     desktop,

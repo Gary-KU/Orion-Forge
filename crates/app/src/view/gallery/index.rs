@@ -683,6 +683,15 @@ impl Workspace {
                         cx,
                     ));
                 }
+                if tool == Tool::Jdtls {
+                    actions = actions.child(self.chip(
+                        id + 31,
+                        "导入包…",
+                        false,
+                        Choice::Index(Op::ImportJdtlsKit),
+                        cx,
+                    ));
+                }
             }
             card = card.child(actions);
             if tool == Tool::Clangd

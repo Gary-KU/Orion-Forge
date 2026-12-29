@@ -130,6 +130,59 @@ impl Workspace {
                             .gap(px(2.))
                             .child(self.local_root_action(false, skin, cx))
                             .child(self.local_root_action(true, skin, cx))
+                            .child(if self.project.has_expanded() {
+                                div()
+                                    .id("local-collapse-all")
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(forge_ui::metrics::HIT_COMPACT))
+                                    .rounded(px(R_SM))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(skin.hover)))
+                                    .child(crate::icons::icon(
+                                        "collapse-all",
+                                        crate::icons::IconSize::Small,
+                                        skin.secondary,
+                                    ))
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| explorer::Tip {
+                                            text: "全部折叠 (Ctrl+Shift+Alt+[)".into(),
+                                            palette: skin,
+                                        })
+                                        .into()
+                                    })
+                                    .map(|button| {
+                                        self.panel_button(button, false, cx, |s, _, w, cx| {
+                                            w.focus(&s.focus);
+                                            s.collapse_all_local(cx);
+                                        })
+                                    })
+                            } else {
+                                div()
+                                    .id("local-collapse-all")
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(forge_ui::metrics::HIT_COMPACT))
+                                    .rounded(px(R_SM))
+                                    .opacity(0.42)
+                                    .child(crate::icons::icon(
+                                        "collapse-all",
+                                        crate::icons::IconSize::Small,
+                                        skin.muted,
+                                    ))
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| explorer::Tip {
+                                            text: "全部折叠（无已展开目录 · Ctrl+Shift+Alt+[）"
+                                                .into(),
+                                            palette: skin,
+                                        })
+                                        .into()
+                                    })
+                            })
                             .child(
                                 div()
                                     .id("tree-refresh")

@@ -1,6 +1,6 @@
 [package]
 name = "forgeterm"
-version = "0.14.57"
+version = "0.14.58"
 edition = "2024"
 
 [target.'cfg(windows)'.dependencies]

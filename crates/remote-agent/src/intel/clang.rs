@@ -1,5 +1,7 @@
 //! One deployment-approved clangd, one restricted compile command, one
 //! snapshot. Never trust file paths or edits returned by the server.
+#[allow(dead_code)]
+pub(super) mod cache;
 pub(super) mod database;
 
 use super::{ClangdState, Failure, Feature, QueryError, Reply, Request, line};

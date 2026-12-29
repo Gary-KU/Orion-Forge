@@ -197,6 +197,21 @@ impl Project {
         Ok(())
     }
 
+    pub fn has_expanded(&self) -> bool {
+        self.rows.iter().any(|row| row.expanded)
+    }
+
+    pub fn collapse_all(&mut self) -> bool {
+        if !self.has_expanded() {
+            return false;
+        }
+        self.rows.retain(|row| row.depth == 0);
+        for row in &mut self.rows {
+            row.expanded = false;
+        }
+        true
+    }
+
     fn collapse(&mut self, index: usize) {
         self.rows[index].expanded = false;
         let depth = self.rows[index].depth;
@@ -217,6 +232,14 @@ impl Drop for Project {
 impl Workspace {
     pub fn open_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.load_tree(path, PathBuf::new(), cx);
+    }
+
+    pub(crate) fn collapse_all_local(&mut self, cx: &mut Context<Self>) {
+        self.project.loading = None;
+        if self.project.collapse_all() {
+            self.status.clear();
+            cx.notify();
+        }
     }
 
     pub fn activate_tree(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -589,6 +612,11 @@ mod tests {
         assert_eq!(p.tree_index(Path::new("b/file")), Some(2));
         assert!(!p.rows[0].expanded);
         assert!(p.rows[1].expanded);
+        assert!(p.has_expanded());
+        assert!(p.collapse_all());
+        assert_eq!(p.rows.len(), 2);
+        assert!(!p.has_expanded());
+        assert!(!p.collapse_all());
     }
 
     #[test]

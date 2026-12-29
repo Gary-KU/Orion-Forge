@@ -91,8 +91,9 @@ pub(super) fn start(
             ProjectMeta::File(db, ..) => {
                 // Stream the project database through the strict allowlist into a
                 // private temp file (module-scoped automatically for huge Soong DBs)
-                // so `clangd --background-index` resolves real cross-file `.c`/`.cpp`
-                // definitions and references safely without loading a gigabyte file.
+                // so optional `clangd --background-index=true` can resolve real
+                // cross-file `.c`/`.cpp` definitions and references safely without
+                // loading a gigabyte file.
                 let scope = clang::database::auto_scope(db, &key.root, file);
                 clang::database::write_sanitized_db_scoped(
                     db,
@@ -143,11 +144,7 @@ pub(super) fn start(
             "--log=error",
             "-j=2",
         ]);
-        if is_synthetic {
-            cmd.arg("--background-index=false");
-        } else {
-            cmd.arg("--background-index");
-        }
+        cmd.args(clangd_index_args(is_synthetic, false));
         cmd.arg(format!(
             "--compile-commands-dir={}",
             tmp.to_str().ok_or(INVALID)?
@@ -165,6 +162,18 @@ pub(super) fn start(
         commands: Default::default(),
         last: Instant::now(),
     })
+}
+
+/// Returns background-indexing CLI flags for `clangd`.
+///
+/// Synthetic databases must never enable background indexing, and real
+/// (`ProjectMeta::File`) databases stay disabled until explicitly opted in.
+pub(super) fn clangd_index_args(is_synthetic: bool, allow_bg_index: bool) -> Vec<&'static str> {
+    if is_synthetic || !allow_bg_index {
+        vec!["--background-index=false"]
+    } else {
+        vec!["--background-index=true", "--background-index-priority=low"]
+    }
 }
 
 fn java(cmd: &mut Command, home: &Path, tmp: &Path) -> Result<Value, String> {
@@ -293,4 +302,31 @@ fn restrict_writes(cmd: &mut Command, tmp: &Path) -> std::io::Result<()> {
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clangd_index_args;
+
+    #[test]
+    fn clangd_index_args_disables_synthetic_even_when_opted_in() {
+        assert_eq!(clangd_index_args(true, false), ["--background-index=false"]);
+        assert_eq!(clangd_index_args(true, true), ["--background-index=false"]);
+    }
+
+    #[test]
+    fn clangd_index_args_defaults_to_disabled_for_real_db() {
+        assert_eq!(
+            clangd_index_args(false, false),
+            ["--background-index=false"]
+        );
+    }
+
+    #[test]
+    fn clangd_index_args_enables_low_priority_only_for_real_db_opt_in() {
+        assert_eq!(
+            clangd_index_args(false, true),
+            ["--background-index=true", "--background-index-priority=low"]
+        );
+    }
 }

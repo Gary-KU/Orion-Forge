@@ -3,11 +3,14 @@
 use crate::transport::ToolProcess;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io,
     process::Command,
     time::{Duration, Instant},
 };
+
+const MAX_DIAGNOSTIC_URIS: usize = 64;
+const MAX_DIAGNOSTICS_PER_URI: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Position {
@@ -70,9 +73,45 @@ pub struct LspClient {
     sync_kind: u64,
     symbol_support: [bool; 3],
     documents: HashMap<String, Document>,
+    diagnostics: HashMap<String, Vec<Value>>,
+    diagnostics_order: VecDeque<String>,
     folders: Value,
     settings: Value,
     notify: NotificationHandler,
+}
+
+fn store_diagnostics(
+    diagnostics: &mut HashMap<String, Vec<Value>>,
+    order: &mut VecDeque<String>,
+    params: &Value,
+) {
+    let Some(uri) = params
+        .get("uri")
+        .and_then(Value::as_str)
+        .filter(|uri| !uri.is_empty())
+    else {
+        return;
+    };
+    let Some(items) = params.get("diagnostics").and_then(Value::as_array) else {
+        return;
+    };
+    let capped: Vec<Value> = items
+        .iter()
+        .take(MAX_DIAGNOSTICS_PER_URI)
+        .cloned()
+        .collect();
+    if diagnostics.contains_key(uri) {
+        order.retain(|existing| existing != uri);
+    } else {
+        while diagnostics.len() >= MAX_DIAGNOSTIC_URIS {
+            let Some(oldest) = order.pop_front() else {
+                break;
+            };
+            diagnostics.remove(&oldest);
+        }
+    }
+    order.push_back(uri.to_owned());
+    diagnostics.insert(uri.to_owned(), capped);
 }
 
 impl LspClient {
@@ -139,6 +178,8 @@ impl LspClient {
             sync_kind: 0,
             symbol_support: [false; 3],
             documents: HashMap::new(),
+            diagnostics: HashMap::new(),
+            diagnostics_order: VecDeque::new(),
             folders: root_uri.map_or(Value::Null, |uri| json!([{"uri":uri,"name":"ForgeTerm"}])),
             settings,
             notify: Box::new(notify),
@@ -150,7 +191,9 @@ impl LspClient {
             "capabilities":{"general":{"positionEncodings":["utf-16"]},
                 "workspace":{"configuration":true,"workspaceFolders":true},
                 "textDocument":{"completion":{},"definition":{"linkSupport":true},
-                    "declaration":{"linkSupport":true},"references":{},"rename":{"prepareSupport":false}}}
+                    "declaration":{"linkSupport":true},"references":{},"rename":{"prepareSupport":false},
+                    "hover":{},"implementation":{"linkSupport":true},"callHierarchy":{},
+                    "publishDiagnostics":{}}}
         }),timeout,cancelled)?;
         let caps = response
             .get("capabilities")
@@ -253,6 +296,13 @@ impl LspClient {
                 if let Some(request_id) = packet.get("id") {
                     self.respond(request_id, method, &packet["params"])?;
                 } else {
+                    if method == "textDocument/publishDiagnostics" {
+                        store_diagnostics(
+                            &mut self.diagnostics,
+                            &mut self.diagnostics_order,
+                            &packet["params"],
+                        );
+                    }
                     (self.notify)(method, &packet["params"]);
                 }
                 continue;
@@ -309,13 +359,36 @@ impl LspClient {
         Ok(())
     }
 
+    pub fn take_diagnostics(&mut self, uri: &str) -> Option<Vec<Value>> {
+        let removed = self.diagnostics.remove(uri)?;
+        self.diagnostics_order.retain(|existing| existing != uri);
+        Some(removed)
+    }
+
+    pub fn diagnostics_for(&self, uri: &str) -> Option<&[Value]> {
+        self.diagnostics.get(uri).map(Vec::as_slice)
+    }
+
     fn query(&mut self, method: &str, uri: &str, position: Position) -> io::Result<Value> {
+        self.query_while(method, uri, position, self.timeout, &|| false)
+    }
+
+    fn query_while(
+        &mut self,
+        method: &str,
+        uri: &str,
+        position: Position,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Value> {
         if !self.documents.contains_key(uri) {
             return Err(io::ErrorKind::NotFound.into());
         }
-        self.request(
+        self.request_while(
             method,
             json!({"textDocument":{"uri":uri},"position":position.value()}),
+            timeout,
+            cancelled,
         )
     }
 
@@ -333,13 +406,76 @@ impl LspClient {
         timeout: Duration,
         cancelled: &dyn Fn() -> bool,
     ) -> io::Result<Value> {
-        if !self.documents.contains_key(uri) {
-            return Err(io::ErrorKind::NotFound.into());
+        self.query_while("textDocument/definition", uri, position, timeout, cancelled)
+    }
+
+    pub fn hover_while(
+        &mut self,
+        uri: &str,
+        position: Position,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Value> {
+        self.query_while("textDocument/hover", uri, position, self.timeout, cancelled)
+    }
+
+    pub fn implementation_while(
+        &mut self,
+        uri: &str,
+        position: Position,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Value> {
+        self.query_while(
+            "textDocument/implementation",
+            uri,
+            position,
+            self.timeout,
+            cancelled,
+        )
+    }
+
+    pub fn prepare_call_hierarchy_while(
+        &mut self,
+        uri: &str,
+        position: Position,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Value> {
+        self.query_while(
+            "textDocument/prepareCallHierarchy",
+            uri,
+            position,
+            self.timeout,
+            cancelled,
+        )
+    }
+
+    pub fn incoming_calls_while(
+        &mut self,
+        item: Value,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Value> {
+        if !item.is_object() {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
         self.request_while(
-            "textDocument/definition",
-            json!({"textDocument":{"uri":uri},"position":position.value()}),
-            timeout,
+            "callHierarchy/incomingCalls",
+            json!({"item": item}),
+            self.timeout,
+            cancelled,
+        )
+    }
+
+    pub fn outgoing_calls_while(
+        &mut self,
+        item: Value,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Value> {
+        if !item.is_object() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.request_while(
+            "callHierarchy/outgoingCalls",
+            json!({"item": item}),
+            self.timeout,
             cancelled,
         )
     }
@@ -435,5 +571,52 @@ mod tests {
                 character: 1
             }
         );
+    }
+
+    #[test]
+    fn diagnostics_capture_replaces_caps_and_evicts_oldest() {
+        let mut map = HashMap::new();
+        let mut order = VecDeque::new();
+
+        // Caps items per URI at MAX_DIAGNOSTICS_PER_URI
+        let many: Vec<Value> = (0..(MAX_DIAGNOSTICS_PER_URI + 10))
+            .map(|i| json!({"message": format!("d{i}")}))
+            .collect();
+        store_diagnostics(&mut map, &mut order, &json!({"uri": "file:///a.c", "diagnostics": many}));
+        assert_eq!(map["file:///a.c"].len(), MAX_DIAGNOSTICS_PER_URI);
+        assert_eq!(map["file:///a.c"][0]["message"], "d0");
+
+        // Replaces per-URI and moves URI to most-recent position
+        store_diagnostics(
+            &mut map,
+            &mut order,
+            &json!({"uri": "file:///b.c", "diagnostics": [{"message": "b1"}]}),
+        );
+        store_diagnostics(
+            &mut map,
+            &mut order,
+            &json!({"uri": "file:///a.c", "diagnostics": [{"message": "a2"}]}),
+        );
+        assert_eq!(map["file:///a.c"].len(), 1);
+        assert_eq!(map["file:///a.c"][0]["message"], "a2");
+        assert_eq!(order.front().map(String::as_str), Some("file:///b.c"));
+        assert_eq!(order.back().map(String::as_str), Some("file:///a.c"));
+
+        // Evicts oldest when exceeding MAX_DIAGNOSTIC_URIS
+        for i in 0..MAX_DIAGNOSTIC_URIS {
+            let uri = format!("file:///f{i}.c");
+            store_diagnostics(&mut map, &mut order, &json!({"uri": uri, "diagnostics": []}));
+        }
+        assert_eq!(map.len(), MAX_DIAGNOSTIC_URIS);
+        assert_eq!(order.len(), MAX_DIAGNOSTIC_URIS);
+        assert!(!map.contains_key("file:///b.c"));
+        assert!(!map.contains_key("file:///a.c"));
+        assert!(map.contains_key("file:///f0.c"));
+
+        // Ignores malformed notifications
+        store_diagnostics(&mut map, &mut order, &json!({"uri": "", "diagnostics": []}));
+        store_diagnostics(&mut map, &mut order, &json!({"uri": "file:///x.c", "diagnostics": "bad"}));
+        assert_eq!(map.len(), MAX_DIAGNOSTIC_URIS);
+        assert!(!map.contains_key("file:///x.c"));
     }
 }

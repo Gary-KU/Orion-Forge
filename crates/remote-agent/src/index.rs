@@ -854,9 +854,27 @@ impl Server {
                     }
                 }
                 if provider != Provider::Ctags {
+                    if provider == Provider::Clangd
+                        && let Some(doc) = doc.as_ref()
+                        && let Some(jni) = crate::intel::java::dispatch::try_fast_navigate(
+                            root, file, &doc.text, doc.row, doc.col, symbol, &cancel,
+                        )
+                    {
+                        return Ok(ResultSet::Matches(jni));
+                    }
                     match self.semantic(s, file, doc.as_ref(), None, &cancel) {
                         Ok(result) => return Ok(result),
-                        Err(e) => fallback = Some(e),
+                        Err(e) => {
+                            if provider == Provider::Jdtls
+                                && let Some(doc) = doc.as_ref()
+                                && let Some(fast) = crate::intel::java::dispatch::try_fast_navigate(
+                                    root, file, &doc.text, doc.row, doc.col, symbol, &cancel,
+                                )
+                            {
+                                return Ok(ResultSet::Matches(fast));
+                            }
+                            fallback = Some(e);
+                        }
                     }
                 }
                 (Mode::Definition, symbol)
