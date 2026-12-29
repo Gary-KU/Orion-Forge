@@ -1,4 +1,7 @@
 use super::{INVALID, Key, ProjectMeta, Session, clang};
+#[cfg(target_os = "linux")]
+use crate::intel::java::jvm_tune::parse_meminfo_total_mb;
+use crate::intel::java::jvm_tune::{JavaProjectScale, recommend_jvm_plan};
 use forge_tools::lsp::LspClient;
 use serde_json::{Value, json};
 #[cfg(target_os = "linux")]
@@ -181,14 +184,19 @@ fn java(cmd: &mut Command, home: &Path, tmp: &Path) -> Result<Value, String> {
     cmd.env("JAVA_HOME", home)
         .env("PATH", env::join_paths(paths).map_err(|_| INVALID)?)
         .env("GRADLE_USER_HOME", tmp.join("gradle"));
-    let jvm = [
-        "-Xms128m".into(),
-        "-Xmx1024m".into(),
-        "-XX:ActiveProcessorCount=2".into(),
-        "-Djava.import.generatesMetadataFilesAtProjectRoot=false".into(),
-        format!("-Duser.home={}", tmp.display()),
-        format!("-Djava.io.tmpdir={}", tmp.display()),
-    ];
+    #[cfg(target_os = "linux")]
+    let total_ram_mb = read_bounded("/proc/meminfo", 4096)
+        .as_deref()
+        .and_then(parse_meminfo_total_mb);
+    #[cfg(not(target_os = "linux"))]
+    let total_ram_mb: Option<u32> = None;
+    let total_cpus = std::thread::available_parallelism()
+        .ok()
+        .map(|n| u32::try_from(n.get()).unwrap_or(u32::MAX));
+    let plan = recommend_jvm_plan(total_ram_mb, total_cpus, JavaProjectScale::AospModule, None);
+    let mut jvm = plan.args;
+    jvm.push(format!("-Duser.home={}", tmp.display()));
+    jvm.push(format!("-Djava.io.tmpdir={}", tmp.display()));
     if let Some(kit) = forge_remote::bundle::java_launcher(Path::new(cmd.get_program()))? {
         if cmd.get_program() != home.join("bin/java").as_os_str() {
             return Err("托管 JDT LS 请使用配套 JDK，请清空自定义 JAVA_HOME 后重试".into());
@@ -215,15 +223,14 @@ fn java(cmd: &mut Command, home: &Path, tmp: &Path) -> Result<Value, String> {
             .arg(kit.jar);
     } else {
         cmd.env("PYTHONDONTWRITEBYTECODE", "1")
-            .args(jvm.map(|arg| format!("--jvm-arg={arg}")));
+            .args(jvm.into_iter().map(|arg| format!("--jvm-arg={arg}")));
     }
     cmd.arg("-data")
         .arg(tmp.join("workspace"))
         .arg("-configuration")
         .arg(tmp.join("configuration"));
     #[cfg(target_os = "linux")]
-    restrict_writes(cmd, tmp)
-        .map_err(|_| "jdtls 需要 Linux Landlock ABI ≥3 以保护工程文件，请使用 ctags")?;
+    restrict_writes(cmd, tmp).map_err(|_| landlock_fallback_message())?;
     Ok(json!({"settings":{"java":{
         "autobuild":{"enabled":false},
         "configuration":{"updateBuildConfiguration":"disabled"},
@@ -234,6 +241,41 @@ fn java(cmd: &mut Command, home: &Path, tmp: &Path) -> Result<Value, String> {
             "maven":{"offline":{"enabled":true}}},
         "maven":{"downloadSources":false}
     }}}))
+}
+
+#[cfg(target_os = "linux")]
+fn read_bounded(path: &str, limit: u64) -> Option<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    File::open(path)
+        .ok()?
+        .take(limit)
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(text)
+}
+
+#[cfg(target_os = "linux")]
+fn landlock_fallback_message() -> String {
+    use forge_remote::landlock_probe::{LandlockStatus, evaluate_kernel_for_jdtls, user_guidance};
+    let release = read_bounded("/proc/sys/kernel/osrelease", 256).unwrap_or_default();
+    let status = evaluate_kernel_for_jdtls(&release, None);
+    match status {
+        LandlockStatus::TooOld { major, minor } => {
+            format!("{}（内核 {major}.{minor}）", user_guidance(status))
+        }
+        LandlockStatus::Unknown => user_guidance(status).to_owned(),
+        LandlockStatus::LikelySupported { major, minor } => {
+            format!(
+                "未能启用 JDT LS 所需的 Landlock ABI 3 沙箱（内核 {major}.{minor}，可能被容器或安全策略禁用），已自动回退到零配置 Java 快速跳转 / Ctags。"
+            )
+        }
+        LandlockStatus::Supported { abi } => {
+            format!(
+                "未能启用 JDT LS 所需的 Landlock ABI 3 沙箱（ABI {abi}，可能被容器或安全策略禁用），已自动回退到零配置 Java 快速跳转 / Ctags。"
+            )
+        }
+    }
 }
 
 // Eclipse importers and build tools may ignore preferences. Constrain file

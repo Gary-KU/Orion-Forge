@@ -9,6 +9,8 @@ pub mod aidl;
 #[allow(dead_code)]
 pub mod classpath;
 #[allow(dead_code)]
+pub mod coords;
+#[allow(dead_code)]
 pub mod cpp_to_jni;
 pub mod dispatch;
 #[allow(dead_code)]

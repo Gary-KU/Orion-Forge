@@ -173,7 +173,7 @@ fn commit_row(
                 label(badge(r), fg)
                     .flex_none()
                     .text_size(px(11.))
-                    .max_w(px((room * 0.22).min(148.)))
+                    .max_w(px((room * 0.18).min(124.)))
                     .bg(rgba((fg << 8) | 0x1a))
                     .px_2()
                     .py(px(2.))
@@ -287,33 +287,56 @@ impl Workspace {
             .flex_1()
             .min_w_0()
             .h_full()
-            .p_2()
+            .p_3()
             .text_color(rgb(p.secondary))
             .child(
                 div()
-                    .text_color(rgb(p.primary))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("{author}    ·    {}", local_time(*time))),
-            )
-            .when(g.model.borrow().terminal.is_some(), |d| {
-                d.child(
-                    control(
-                        "git-fill",
-                        "填入 git show · 不执行",
-                        p,
-                        g,
-                        Op::Fill(sha.clone()),
-                        cx,
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(p.primary))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{author}    ·    {}", local_time(*time))),
                     )
-                    .bg(rgba(p.soft))
-                    .mt_1(),
-                )
-            })
+                    .when(g.model.borrow().terminal.is_some(), |d| {
+                        d.child(
+                            control(
+                                "git-fill",
+                                "填入 git show",
+                                p,
+                                g,
+                                Op::Fill(sha.clone()),
+                                cx,
+                            )
+                            .flex_none()
+                            .h(px(26.))
+                            .px(px(10.))
+                            .text_size(px(12.))
+                            .rounded(px(R_SM))
+                            .bg(rgba(p.soft))
+                            .border_1()
+                            .border_color(rgba((p.accent << 8) | 0x44))
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| explorer::Tip {
+                                    text: "仅填入终端命令，不自动执行".into(),
+                                    palette: p,
+                                })
+                                .into()
+                            }),
+                        )
+                    }),
+            )
             .child(
                 div()
                     .font_family(fonts::mono())
                     .text_size(px(12.))
                     .mt_1()
+                    .text_color(rgb(p.muted))
                     .child(sha.clone()),
             )
             .when(!refs.is_empty(), |d| {
@@ -338,15 +361,19 @@ impl Workspace {
                     .text_size(px(12.))
                     .child(format!("父提交  {v}"))
             }));
-        let files_w = (w * 0.4).max(136.);
-        let dir_chars = (((files_w - 56.).max(80.)) / 6.5) as usize;
-        let dir_chars = dir_chars.clamp(14, 42);
+        let files_w = (w * 0.44).clamp(240., 560.).min((w - 180.).max(160.));
+        let dir_chars = (((files_w - 86.).max(80.)) / 6.5) as usize;
+        let dir_chars = dir_chars.clamp(16, 58);
         let files = div()
             .h_full()
+            .flex_none()
             .flex()
             .flex_col()
             .w(px(files_w))
             .min_w_0()
+            .pl_2()
+            .border_l_1()
+            .border_color(rgba(p.edge))
             .child(
                 div()
                     .w_full()
@@ -402,15 +429,19 @@ impl Workspace {
                     }),
                 )
                 .track_scroll(model.file_scroll.clone())
+                .w_full()
                 .flex_1()
                 .min_h_0(),
             );
         div()
             .flex_none()
             .flex()
+            .w_full()
             .gap_2()
             .px_2()
             .h(px(h))
+            .border_t_1()
+            .border_color(rgba(p.edge))
             .bg(rgb(p.surface))
             .child(info)
             .child(files)

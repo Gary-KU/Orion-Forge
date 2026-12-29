@@ -1311,10 +1311,27 @@ impl Workspace {
                             }
                             None => "F12 未找到符号 · 见建议浮窗".into(),
                         };
+                        let is_java_file = self
+                            .tabs
+                            .get(self.active)
+                            .and_then(Tab::remote_file)
+                            .is_some_and(|f| {
+                                let p = f.path.to_ascii_lowercase();
+                                p.ends_with(".java")
+                                    || p.ends_with(".kt")
+                                    || p.ends_with(".kts")
+                                    || p.ends_with(".aidl")
+                            });
                         let msg = if let Some(s) = &sym {
-                            format!(
-                                "未找到「{s}」的语义定义（可能缺少 compile_commands.json 或未建模块索引）"
-                            )
+                            if is_java_file {
+                                format!(
+                                    "未找到「{s}」定义（已尝试免 JDT LS 快速跳转与 ctags；JDK/跨类方法调用需完整 JDT LS 与 .classpath）"
+                                )
+                            } else {
+                                format!(
+                                    "未找到「{s}」的语义定义（可能缺少 compile_commands.json 或未建模块索引）"
+                                )
+                            }
                         } else {
                             format!("{source} · 暂无匹配符号   {note}")
                         };
@@ -1337,8 +1354,23 @@ impl Workspace {
                             "{source} · 未找到「{}」· 见建议浮窗",
                             middle_ellipsis(&sym, 18)
                         );
+                        let is_java_file = self
+                            .tabs
+                            .get(self.active)
+                            .and_then(Tab::remote_file)
+                            .is_some_and(|f| {
+                                let p = f.path.to_ascii_lowercase();
+                                p.ends_with(".java")
+                                    || p.ends_with(".kt")
+                                    || p.ends_with(".kts")
+                                    || p.ends_with(".aidl")
+                            });
                         let msg = if !note.is_empty() {
                             format!("{source} · {note}")
+                        } else if is_java_file {
+                            format!(
+                                "未找到「{sym}」的 Java 语义结果（当前为 Android.bp 模块，跨类/JDK 方法需 .classpath 或 JDT LS）"
+                            )
                         } else {
                             format!(
                                 "未找到「{sym}」的语义结果（可能缺少 compile_commands.json 或未关联 AOSP 根目录）"

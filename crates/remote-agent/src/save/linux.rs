@@ -211,7 +211,9 @@ pub(super) fn replace(request: &Save<'_>) -> Result<()> {
         .rsplit_once('/')
         .ok_or_else(|| SaveError::new(Failure::Invalid, "missing parent"))?;
     let backup = request.backup();
-    let stage = backup.rsplit_once('/').unwrap().1;
+    let (_, stage) = backup
+        .rsplit_once('/')
+        .ok_or_else(|| SaveError::new(Failure::Invalid, "missing backup parent"))?;
     let dir = directory(parent)?;
     lock(&dir, "flock(dir)")?;
     let dir_id = dir

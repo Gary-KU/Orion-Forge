@@ -1,117 +1,78 @@
-# ForgeTerm Remote Agent 0.10.0 · Linux x86_64 / aarch64 研发预览
+# `forge-remote-agent`
 
-代理在原 SSH 目标上按需运行，通过标准输入输出收发数据。搜索、保存与单文档查询完成后退出，项目索引通道可在同一项目内复用。它不监听端口，不注册服务。**保存和工具管理具有写入能力。** 只需要交互终端、图形 SFTP、目录跟随、发布新修订或 [0.14.3 SSH Git Graph](../../docs/phases/14-3-ssh.md) 时，可以不安装代理。
+**v0.10.7** · On-demand, stdio-only remote companion binary for ForgeTerm (`edition = "2024"`, static musl Linux `x86_64` binary ~4.9 MB).
 
-| 目的 | 桌面端入口（默认快捷键） | 远端固定参数 |
+`forge-remote-agent` executes one capability per non-interactive SSH `exec` channel over framed stdin/stdout. It opens **no listening sockets**, installs **no background daemons or services**, and performs **no shell interpolation**.
+
+## Design Goals
+
+- **Least privilege & zero persistence** — Runs strictly under the SSH user's permissions on demand and exits cleanly when done or idle.
+- **Explicit capability separation** — Distinct stdio modes isolate read-only search, atomic save, language intelligence, project indexing, and toolchain installation.
+- **Fail-closed validation** — Both client and agent enforce strict request/response schemas, visible relative paths, symlink rejection, bounded budgets, and cooperative cancellation.
+
+## CLI Modes
+
+The binary accepts **exactly one** operation flag (`src/main.rs`) and rejects missing, unknown, or extra arguments:
+
+| Flag | Purpose | Notes |
 |---|---|---|
-| 在项目子目录中搜索文本 | 「远程」侧栏内 Ctrl+Shift+F，或图形 SFTP 列表内 F | 登录目录内 `--stdio`；已核准的挂载项目用 `--index-stdio` 的一次性文本通道 |
-| 把草稿保存到原路径并保留旧文件 | Ctrl+S 查看差异，Ctrl+R 核对，Ctrl+Enter 后输入 `SAVE` 并确认 | `--save-stdio` |
-| 查询当前 CSS、SCSS、Less 文档 | Ctrl+F12 跳转到定义，Ctrl+Alt+空格请求补全，逐次确认 | `--intel-stdio` |
-| 远端探测、模块索引和符号导航 | 在已确认项目中使用 F12、Ctrl+T、Ctrl+Shift+O；C/C++ 和 Java 还可右键查询声明、引用、定义预览及单文件重命名 | `--index-stdio` |
-| 只读 Git Graph | SSH `cd` 到仓库，提示符返回后按 Ctrl+Shift+G | 0.14.3 直接调用系统 Git，不经过代理 |
-| 可选的 clangd、JDT LS + JDK 与 Universal Ctags 管理 | Ctrl+Shift+I → 检查环境，另行点击确认部署或卸载 | `--install-stdio` |
+| `--stdio` | One-shot read-only workspace text search | Framed JSON protocol v1 (16 KiB max request); closes on stdin hangup or extra byte. |
+| `--save-stdio` | Explicitly confirmed atomic file replacement | `FTS1` handshake echoing exact cwd before content is sent; Linux 5.6+ `openat2` + `RENAME_EXCHANGE` with backup (600 s idle limit). |
+| `--intel-stdio` | Single-snapshot language queries | CSS/SCSS/Less (Node LSP) and single-document C/C++ `clangd` queries (see [CLANGD.md](CLANGD.md)). |
+| `--index-stdio` | Framed per-workspace project index & navigation RPC (v2) | Pins one physical project root per channel; supports text search, ctags, `clangd`/JDT LS pool, and legacy Git RPC. Server closes after 100 s idle (client retires at 90 s; LSP pool reaps idle servers at 930 s). |
+| `--install-stdio` | Managed offline toolchain staging, verification, and removal | Separate `FTI1` protocol for `clangd`, JDT LS + JDK, and Universal Ctags. |
 
-**配套要求**　代理包号沿用 0.10.0。较早的同号二进制可能没有新入口，部署前请核对本次产物的 SHA-256。见[本轮 DevTools 验收记录](../../docs/phases/14-2-devtools.md)、[索引使用说明](../../docs/phases/14-project-index.md)和[离线目录及打包说明](../../packaging/README.md)。
+There is no `--version` flag, daemon mode, or interactive CLI.
 
-## 远端开发工具
+## Security Boundaries
 
-只允许在可信项目上探测、建索引和请求语义服务。探测会尝试执行已配置的程序和符合条件的工程预置程序。先检查工程来源，尤其是 AOSP 工具、Gradle 和 Maven 元数据。账户不应具有特权。版本检查和散列不提供发布者认证。
+- **Path & FD confinement** — Validates physical paths with `symlink_metadata` + `canonicalize`, restricts operations to visible relative project paths (rejecting hidden segments, `..`, control/bidi characters, and symlinks), and opens files/directories with `O_NOFOLLOW | O_NONBLOCK` (plus `O_CLOEXEC` / `O_NOCTTY` on Linux opens).
+- **Clean child process environments** — Spawns external tools (`clangd`, JDT LS, `ctags`, `git`) with `env_clear()` and only explicitly constructed, minimal environment variables.
+- **Parent-death & privilege hardening (Linux)** — LSP child processes configure `PR_SET_PDEATHSIG(SIGKILL)` (with `getppid()` race check) and `PR_SET_NO_NEW_PRIVS` in `pre_exec` (`src/intel/pool/launch.rs`).
+- **Landlock ABI ≥ 3 enforcement (Linux)** —
+  - JDT LS and all descendant processes are restricted so file mutations (write, create, remove, rename, truncate) are confined to the process's private `0700` scratch directory and `/dev/null` (`src/intel/pool/launch.rs`).
+  - External Git metadata queries use pinned-inode read-only Landlock rules plus `PR_SET_NO_NEW_PRIVS`, failing closed if ABI < 3 or `openat2` is unavailable (`src/git/command/landlock.rs`).
+- **Strict `compile_commands.json` sanitization** — Streams databases in bounded windows (`MAX_DB = 2 GiB`, `MAX_ENTRY = 256 KiB`), never passes the original DB to `clangd`, never executes compiler drivers from entries, and rebuilds arguments in a private `0700` directory from an allowlist (`-I`, `-iquote`, `-isystem`, `-include`, `-imacros`, `-D`, `-U`, `-std=`, `--target=`; max 4,096 args). Runs `clangd` with `--enable-config=false`, `--clang-tidy=false`, `--header-insertion=never`, no `--query-driver`, and `--background-index=false` by default (never enabled for synthetic DBs).
+- **Bounded budgets & cancellation** —
+  - Text search: 256-byte query, 1 MiB/file, 100 hits max, 20 s scan deadline (30 s client timeout).
+  - Atomic save: 1 MiB UTF-8 max per payload, no NUL bytes or private-key markers, strict ownership/mode checks, collaborative `flock`.
+  - Document snapshots & ctags: 1 MiB max document/source, 128 MiB max ctags index, 100 hits max, cooperative deadline/cancel checks.
+  - Sanitized compdb output: capped at 60,000 entries (2,500 when module-scoped; 8 s / 12 s build budgets).
 
-- `--index-stdio` 使用带长度头的 JSON v2。一个 SSH 通道仅接受同一登录目录、项目物理路径与路径配置。首个请求固定为索引、一次性挂载文本查询或兼容旧客户端的 Git 操作，各类请求不能复用同一管道。Git RPC 只接受空工具配置，提交分页最多 300 条。桌面按 SSH 标签和项目分开管理连接。代理约 90 秒回收空闲语言服务，约 100 秒退出空闲通道。关闭 SSH 会话后不保留常驻服务。
-- 建索引前填写项目内子目录。缓存位于 `~/.local/share/forgeterm/index/<物理根路径的 SHA-256>/tags`。模块界限、符号数量和资源限制见上述验收记录。语言服务使用独立临时目录。clangd 读取项目根 `compile_commands.json` 中筛选后的参数。Java 可用托管 JDT LS 和配套 JDK，也可自行配置可信启动器与 JDK；需项目根 `pom.xml`、`build.gradle` 或 `.classpath`，以及 Landlock ABI ≥ 3。定义查询失败时可回退到已有的 ctags 索引，声明、引用、预览和重命名不会用文本匹配冒充语义结果。
-- 欢迎页选择仅保存本地偏好。绑定 SSH 项目后按提示确认探测，每个缺失的工具包单独确认部署。仅登录不会部署，部署也不授予源码查询权限。重命名先预览，明确确认后只修改当前缓冲区；跨文件修改会被拒绝。
-- `--install-stdio` 使用独立的 FTI1 消息。桌面先固定并验证离线包，代理按登录账号准备私有暂存目录，SFTP 独占写入 payload。代理再次验证文件、架构和摘要，禁止覆盖同名版本，运行版本自检后签发托管记录。仅记录、目录和文件均相符的版本可卸载。断线结果不明确时先检查当前状态，避免重复操作。
+> Run only under a dedicated unprivileged account on trusted repositories. Path checks and compiler-flag allowlists do not turn `clangd` or source parsing into a full OS sandbox.
 
-## 安装与升级
+## Indexing & Navigation Capabilities
 
-**仅看 Git 图请跳过本节。** 0.14.3 内置配套 Linux x86_64 二进制时，可在原生 SSH 标签按 Ctrl+Shift+I → 检查环境，核对并点击确认后安装至 `~/.local/share/forgeterm/agents/<SHA256>`。不会修改原有 `~/.local/bin`、PATH 或项目授权。已安装的配套文件若校验失败，不会退回旧文件。保存仍走独立的旧入口。下方是旧入口的手工配置方式。
+- **C/C++ (`clangd` + fallbacks)**
+  - Auto-discovers `compile_commands.json` at the project root or Soong paths (`out*/soong/development/ide/compdb/compile_commands.json`), automatically scoping databases larger than 64 MiB to the active module.
+  - Synthesizes a bounded, module-scoped compile database in the private scratch directory when no real `compile_commands.json` is present (`src/intel/clang/database/synthesize.rs`).
+  - Borrows same-language flags from nearby translation units for headers/uncompiled sources, and falls back to lightweight source scanning when LSP results are unavailable (`src/intel/fallback.rs`, `src/intel/impl_fallback.rs`).
+- **Android Java / Kotlin**
+  - **Zero-build fast jump** — Import resolution, syntax parsing, source-root discovery, and bounded fallback (`src/intel/java/{imports,syntax,roots,fallback}.rs`).
+  - **AIDL / HIDL source penetration** — Resolves generated stub references (`Stub`, `Proxy`, `Default`, `asInterface`) back to real `.aidl` / `.hal` source definitions instead of `out/soong/.intermediates/` (`src/intel/java/aidl.rs`).
+  - **Bidirectional JNI** — Jumps between Java/Kotlin `native` declarations and C/C++ implementations in both directions (`src/intel/java/{jni_to_cpp,cpp_to_jni,dispatch}.rs`).
+  - **JDT LS / Soong** — Optional full semantic server with classpath discovery, offline Gradle/Maven flags, capped JVM heap (`-Xmx1024m`), and Landlock ABI ≥ 3 write confinement (`src/intel/java/{classpath,jvm_tune}.rs`).
+- **Universal Ctags**
+  - Bounded per-project symbol index stored under the user's cache directory, accepting numeric line addresses (patterns treated strictly as display text; ex addresses are never executed).
 
-1. 仅在获准管理的非特权 Linux 账号上部署。核对来源、目标架构和发布包的 SHA-256，在新的空目录解压。也可在目标 Linux 构建环境的源码根目录执行 `cargo build --release --locked --offline -p forge-remote-agent`，默认输出为 `target/release/forge-remote-agent`。
-2. 核实登录目录与 `$HOME` 一致，安装目录及其上级可信且只有本人可修改。以下示例在**远端已核验的独立解压目录**执行。安装前确认目标不存在，最终文件应归当前用户所有。请勿使用提权或特权位。
+## Dependencies
 
-~~~sh
-mkdir -p "$HOME/.local/bin"
-chmod 700 ./forge-remote-agent
-ln -T -- ./forge-remote-agent "$HOME/.local/bin/forge-remote-agent"
-~~~
+Workspace crates: `forge-project`, `forge-remote`, `forge-tools`.  
+External crates (`Cargo.toml`): `serde` (derive), `serde_json`, `sha2` (`0.10.9`), `shlex` (`1.3`), `tempfile` (`3`), `url` (`2`), plus Linux-only `libc` (`0.2`) and `rustix` (`1.1`, features `fs`, `process`).
 
-该示例使用硬链接，两处须在同一文件系统。已有目标时命令会失败。源文件和安装文件共享同一个 inode，勿再原地修改解压出的文件。升级时先等待在途操作结束，核实并保留旧版独立副本，再使用空出的目标路径部署。客户端不会自动安装、上传或更新代理。
+## Build & Test
 
-3. 在桌面端通过可信渠道核验主机密钥，配置系统 OpenSSH 的已知主机与公钥认证。代理使用独立的非交互式 SSH exec 通道，不会沿用终端内输入的密码。SSH 登录目录与 SFTP 的默认目录应对应同一文件树。仅允许 internal-sftp 的账号无法使用代理。
-4. [桌面端启动逻辑](../remote/src/lib.rs)使用相对登录目录的固定命令 `./.local/bin/forge-remote-agent` 加上表中一个参数。非交互式会话的标准输出应仅包含协议消息。若服务器限制可执行命令，请按实际授权范围精确限制参数，尤其是保存操作。桌面端的确认框只约束桌面端流程，不能代替服务器权限管理。
+Run from the workspace root:
 
-## 搜索项目
+```sh
+# Unit and integration tests
+cargo test -p forge-remote-agent
 
-在 SSH 标签按 Ctrl+Shift+E，核对主机和项目目录，打开例如 `~/kernel` 的可见子目录。按表中搜索快捷键，输入区分大小写的字面量并确认。结果含相对路径、行号及片段。选中后按 Enter，通过 SFTP 读取文件并跳转。Esc 可取消等待。
+# clangd integration harness (set FORGETERM_TEST_CLANGD=/abs/path/to/clangd to add live clangd checks)
+cargo test --locked -p forge-remote-agent --test intel_clang
 
-- 不扫描整个登录目录。跳过链接、隐藏路径和不合规文件名，遵循项目忽略规则。会过滤二进制和常见私钥标识，但仍可能返回其他敏感内容。仅在可信项目中使用。
-- 查询最多 256 字节。每文件不超过 1 MiB，正文累计预算 32 MiB，候选项预算 8,192（含起始目录），最多返回 100 个匹配行，每行一个片段。遍历时间预算 20 秒，客户端等待上限约 30 秒。遇到超限、权限不足或超时时可能看到部分结果。
-- 搜索读取服务器磁盘上的文件。尚未保存的草稿不会参与搜索。详见[搜索实现](src/scan.rs)。
+# Static Linux x86_64 musl release binary
+cargo build --release --locked --target x86_64-unknown-linux-musl -p forge-remote-agent
+```
 
-## 保存原文件与恢复
-
-**在差异窗口直接按 Enter 会发布新修订，原路径内容不变。** 发布成功后，原编辑标签会切换到新修订的路径。编译前请核对实际使用的文件名。如果需要让构建工具读到原路径的新内容，请使用以下流程。
-
-1. 在远程文本标签修改内容，按 Ctrl+S。本地先比较打开时的原文和当前草稿，尚未写入远端。
-2. 点「核对远端」或按 Ctrl+R。通过 SFTP 重新读取原文和登录目录。如果原文已变化，差异窗口对比最新远端内容和草稿，同时禁用两种发布方式。先用 Ctrl+Shift+S 另存本地副本，核对他人变更，再以最新版本为基础合并。预览被截短或简化时，直接替换也会禁用。无冲突时仍可发布完整草稿为新修订。
-3. 通过核对后点「保存原文件」或按 Ctrl+Enter。再次核对主机和路径，输入大写 `SAVE` 后确认。保存代理先报告工作目录，客户端确认与 SFTP 登录目录完全一致后才发送路径、原文和新内容。服务器再次逐字节核对原文，同目录独占创建新文件并同步，原子交换两个文件名。成功时原路径指向新文件，旧文件保留为同目录的 `.ft-backup-<32 位十六进制标识>`。备份路径见传输队列。
-
-### 保存条件
-
-- Linux 5.6 及以上，需允许 `openat2`、`flock`、文件与目录同步，底层文件系统需支持 `RENAME_EXCHANGE`。使用本账号独占写入的可信本地文件系统。路径不得跨挂载点或经过软链接。
-- 限登录目录下可见项目子目录中已存在的普通文件，例如 `./kernel/timer.rs`。登录目录顶层文件、隐藏路径、敏感文件名、多重硬链接均被拒绝。原文和新内容各不超过 1 MiB，须为 UTF-8，不得含空字节或已知私钥标识。
-- 登录目录、沿途目录和目标文件须归当前有效用户所有，不允许特殊权限位、组写、其他用户写或可见扩展属性。查询属性失败也会拒绝。原文件要求属主可读写，暂存文件的属组须匹配原件。普通权限位会复制到新文件。ACL、安全标签或共享项目权限可能使保存不可用。请保留原有安全控制，改用新修订或本地副本。
-
-### 失败、备份和回退
-
-- 文件锁是协作式的。未遵守锁的其他程序依然可能并发写入。已打开的句柄也可能继续访问交换前的文件。请避免多人并发修改同一路径。
-- 若断线、超时或出现「保存结果待核对」，**不要立即重试**。先保全本地草稿，在可信 SSH 会话中检查原路径和提示中的隐藏文件。交换前该隐藏路径可能仍是暂存的新内容，交换后才是旧文件。比较两份内容、属主和权限，确认实际状态后再决定是否恢复。服务器不会自动回滚。
-- 需要恢复时暂停相关写入，另存当前版本和备份，确认要恢复的内容后按项目流程恢复并复核。备份不会自动清理，可能保留原文件的组读或其他用户读权限，也会占用磁盘。按项目保留策略管理。详见[保存协议](src/save.rs)和 [Linux 交换实现](src/save/linux.rs)。
-
-## 开启远端 CSS 服务
-
-只有这个功能需要远端额外安装可信 Node.js 和兼容 LSP、支持 `--stdio` 的 CSS 服务。代理没有捆绑它们。为**实际启动代理的远端非交互式 SSH 会话**提供以下环境变量。示例路径需替换为受信任安装的真实路径。
-
-~~~sh
-export FORGETERM_CSS_SERVER=/opt/css-language-service/dist/node/cssServerMain.js
-export FORGETERM_NODE=/usr/bin/node
-~~~
-
-- `FORGETERM_CSS_SERVER` 必填，指向已安装的绝对 `.js` 文件。保留语言服务自身需要的依赖。Linux 默认使用 `/usr/bin/node`，自定义时必须指向名为 `node` 的可信绝对路径。两者路径均不得含 `..` 分量。仅在当前交互终端中执行 export 不会改变后续独立 SSH exec 的环境。
-- 在远程文件中将光标置于变量引用上按 Ctrl+F12，或置于属性前缀末尾按 Ctrl+Alt+空格。检查目的主机和文件，点「本次允许」。每次查询都会发送**当前文档全文，包括未保存内容**、语言、操作类型和光标位置。请求不携带实际文件路径或其他项目文件。Esc 可取消等待，已经发出的内容无法撤回。
-- 仅支持非隐藏路径的 CSS、SCSS、Less 完整文本，至多 1 MiB，支持 LF 和 CRLF，不接受单独 CR。最多等待约 30 秒。只返回当前文档内的定义位置或最多 12 个候选标识符，不接收服务端编辑指令。没有跨文件索引、持续同步或远程调试。未配置服务时仍可编辑和搜索。详见[语言请求](src/intel.rs)与[服务启动](../tools/src/desktop.rs)。
-
-## 版本与停用
-
-[旧版 0.14.2](../../docs/phases/14-2-ssh-graph.md) 的 Git 跟随依赖 v2 `GitAt`。0.14.3 桌面直接使用 SSH exec 和系统 Git，停用代理不影响其 Git Graph。
-
-排查旧版或索引协议时，包版本号 0.10.0 不足以判断功能。请同时核对可信构建的 SHA-256 与 `--index-stdio` 返回的 `version=2`。该程序没有 `--version` 子命令。桌面后台连接只使用已验证主机上的公钥认证，终端密码登录不会给后台通道提供凭据。详见[代理与桌面回归验收](../../docs/phases/14-1-rail-agent.md)。
-
-0.8.0 的 `--stdio` 只读搜索协议 v1 在 0.10.0 继续保留。0.9 的终端与文件联动也可继续使用。旧代理不支持 `--save-stdio` 或 `--intel-stdio`。需要回退时先核对在途写入结果，再由账号管理者恢复已验证的旧二进制或停用该命令。仅停用 CSS 可撤销该服务入口配置。停用代理不会撤回已写入的文件，也不会清理备份。
-
-## 历史记录
-
-### 0.8.0 · Linux x86-64 只读搜索预览（原版说明，仅适用于旧版本）
-
-这个独立 Rust 程序按需处理一次只读项目搜索。它使用 SSH 会话的标准输入和标准输出，不开放端口、注册服务或保存配置。Windows 端可独立使用终端、SFTP 和本机编辑器，只有远端搜索需要这个程序。
-
-#### 使用
-
-1. 仅在自己获准管理的 Linux x86-64 账号上使用。先校验压缩包的 SHA-256，解压到新的空目录。可从仓库使用 `cargo build --release --locked --offline -p forge-remote-agent` 自行构建适用于目标系统的二进制。
-2. 在服务器上核对 `$HOME/.local/bin` 路径，确保只有本人可以修改。将二进制放在 `$HOME/.local/bin/forge-remote-agent`，设为本人可执行。下列示例使用不覆盖已有路径的硬链接，从解压目录执行，要求两处在同一文件系统。如果目标已存在，先核实版本和来源。
-
-~~~sh
-mkdir -p "$HOME/.local/bin"
-chmod 700 ./forge-remote-agent
-ln -T -- ./forge-remote-agent "$HOME/.local/bin/forge-remote-agent"
-~~~
-
-3. 在 Windows 端通过可信渠道核对主机密钥，配置系统 OpenSSH 的已知主机和公钥登录。远端需允许 SSH 执行固定命令，并使 SSH 和 SFTP 的登录目录一致。只有 SFTP 权限或强制限制为 internal-sftp 的账号无法使用搜索。
-4. 打开 ForgeTerm 的「远程文件」，进入项目子目录，按 F。核对主机与目录，输入区分大小写的字面量，按 Enter 发起请求。选中结果按 Enter，通过现有 SFTP 通道读取并跳到对应行。按 Esc 可取消等待。客户端不会自动上传、部署或更新代理。
-
-#### 边界
-
-- 只处理 `./` 开头的可见项目子目录，拒绝登录目录整体扫描、链接、隐藏路径和不合规文件名。支持嵌套 .gitignore，按文件内容过滤二进制和常见私钥标识。过滤不能识别所有敏感内容，需使用自己信任且独占写入的项目。预览文本会传回本机。
-- 查询上限 256 字节。每个文件不超过 1 MiB，正文累计预算 32 MiB，最多检查 8,192 个候选项，最多返回 100 个匹配行。每行仅返回一个片段。目录或文件超限、超时时可能只获得部分结果。
-- 代理通过现有账号权限访问文件。它不提供系统级沙箱。不要把这个可执行文件安装成特权程序或授予不可信账号。没有远端调试、构建、终端守护及持续同步功能。
-- 版本 1 每条 SSH exec 通道只处理一条请求。兼容性不符时客户端拒绝响应。可在目标机器上移除自己部署的代理文件来禁用功能。
+The musl artifact is written to `target/x86_64-unknown-linux-musl/release/forge-remote-agent`.

@@ -7,12 +7,15 @@
 use super::{aidl, cpp_to_jni, fallback, imports, jni_to_cpp, roots, syntax};
 use crate::index::{Matches, Provider};
 use crate::tags::Symbol;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_HITS: usize = 20;
 const MAX_JNI_FILES: usize = 128;
+const MAX_REVERSE_JNI_FILES: usize = 48;
+const REVERSE_JNI_SKIP_DIRS: &[&str] = &["out", ".git", "prebuilts", "node_modules"];
 
 fn is_java_or_kotlin(file: &str) -> bool {
     matches!(
@@ -334,6 +337,113 @@ fn try_java_file(
     None
 }
 
+fn is_java_or_kt_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("java") || ext.eq_ignore_ascii_case("kt"))
+}
+
+fn scan_native_method_in_roots(
+    root: &Path,
+    source_roots: &[PathBuf],
+    method: &str,
+    max_files: usize,
+    cancel: &dyn Fn() -> bool,
+    items: &mut Vec<Symbol>,
+) {
+    let Ok(root_canon) = fs::canonicalize(root) else {
+        return;
+    };
+    let mut visited_dirs = HashSet::new();
+    let mut visited_files = HashSet::new();
+    let mut queue = VecDeque::new();
+    let mut scanned = 0usize;
+
+    for base in source_roots {
+        if cancel() {
+            return;
+        }
+        if !base.starts_with(root) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(base) else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+        if let Ok(canon) = fs::canonicalize(base)
+            && canon.starts_with(&root_canon)
+            && visited_dirs.insert(canon)
+        {
+            queue.push_back(base.clone());
+        }
+    }
+
+    while let Some(dir) = queue.pop_front() {
+        if cancel() || scanned >= max_files || items.len() >= MAX_HITS {
+            break;
+        }
+        let Ok(read_dir) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<_> = read_dir.flatten().collect();
+        entries.sort_by_key(fs::DirEntry::file_name);
+        for entry in entries {
+            if cancel() || scanned >= max_files || items.len() >= MAX_HITS {
+                break;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if ft.is_dir() {
+                let skip = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| REVERSE_JNI_SKIP_DIRS.contains(&name));
+                if !skip
+                    && path.starts_with(root)
+                    && let Ok(canon) = fs::canonicalize(&path)
+                    && canon.starts_with(&root_canon)
+                    && visited_dirs.insert(canon)
+                {
+                    queue.push_back(path);
+                }
+                continue;
+            }
+            if !ft.is_file() || !is_java_or_kt_path(&path) || !path.starts_with(root) {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() || meta.len() > MAX_READ_BYTES {
+                continue;
+            }
+            let Ok(canon) = fs::canonicalize(&path) else {
+                continue;
+            };
+            if !canon.starts_with(&root_canon) || !visited_files.insert(canon) {
+                continue;
+            }
+            scanned += 1;
+            let Some(src) = read_safe_text(root, &path) else {
+                continue;
+            };
+            if !src.contains(method) {
+                continue;
+            }
+            if let Some((line_0, _col)) = cpp_to_jni::find_java_native_method(&src, method) {
+                push_symbol(items, root, &path, line_0.saturating_add(1), method, &src);
+            }
+        }
+    }
+}
+
 fn try_cpp_reverse_jni(
     root: &Path,
     file: &str,
@@ -351,35 +461,47 @@ fn try_cpp_reverse_jni(
         .nth(row)
         .unwrap_or_default()
         .trim_end_matches('\r');
-    let target = cpp_to_jni::parse_jni_export(symbol)?;
     let source_roots = roots::candidate_source_roots(&file_path, root);
     let mut items = Vec::new();
-    for base in &source_roots {
-        for rel in &target.relative_paths {
-            if cancel() || items.len() >= MAX_HITS {
-                break;
-            }
-            let cand = base.join(rel);
-            let Some(src) = read_safe_text(root, &cand) else {
-                continue;
-            };
-            if let Some((line_0, _col)) = cpp_to_jni::find_java_native_method(&src, &target.method)
-            {
-                push_symbol(
-                    &mut items,
-                    root,
-                    &cand,
-                    line_0.saturating_add(1),
-                    &target.method,
-                    &src,
-                );
+    if let Some(target) = cpp_to_jni::parse_jni_export(symbol) {
+        for base in &source_roots {
+            for rel in &target.relative_paths {
+                if cancel() || items.len() >= MAX_HITS {
+                    break;
+                }
+                let cand = base.join(rel);
+                let Some(src) = read_safe_text(root, &cand) else {
+                    continue;
+                };
+                if let Some((line_0, _col)) =
+                    cpp_to_jni::find_java_native_method(&src, &target.method)
+                {
+                    push_symbol(
+                        &mut items,
+                        root,
+                        &cand,
+                        line_0.saturating_add(1),
+                        &target.method,
+                        &src,
+                    );
+                }
             }
         }
     }
     if items.is_empty()
         && let Some(method) = cpp_to_jni::parse_native_method_entry(line_str)
     {
-        let _ = method;
+        scan_native_method_in_roots(
+            root,
+            &source_roots,
+            &method,
+            MAX_REVERSE_JNI_FILES,
+            cancel,
+            &mut items,
+        );
+    }
+    if cancel() {
+        return None;
     }
     (!items.is_empty()).then(|| Matches {
         source: Provider::Clangd,

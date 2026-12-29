@@ -311,7 +311,7 @@ impl Workspace {
         &self,
         active_bounds: Bounds<Pixels>,
         room: f32,
-        height: f32,
+        _height: f32,
         minimap_width: f32,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
@@ -321,22 +321,7 @@ impl Workspace {
             return None;
         }
         let p = self.theme.palette();
-        let cursor_near_top = match self.tabs.get(self.active).map(|t| &t.content) {
-            Some(Content::Code(ed)) => {
-                let (doc_row, _) = ed.doc.cursor();
-                let (top_vis, _) = ed.top_visual();
-                let cursor_vis = if ed.folding.state.is_empty() {
-                    doc_row
-                } else {
-                    ed.folding.state.doc_to_visual(doc_row).unwrap_or(doc_row)
-                };
-                cursor_vis >= top_vis && cursor_vis - top_vis < 8
-            }
-            _ => false,
-        };
         let top = f32::from(active_bounds.origin.y) + 12.;
-        let pane_bottom_gap = (height - f32::from(active_bounds.bottom())).max(0.);
-        let bottom = pane_bottom_gap + 12.;
         let pane_right_gap = (room - f32::from(active_bounds.right())).max(0.);
         let inset = if minimap_width > 0. {
             minimap_width + 16.
@@ -484,8 +469,7 @@ impl Workspace {
             div()
                 .id("jump-hint-banner")
                 .absolute()
-                .when(cursor_near_top, |d| d.bottom(px(bottom)))
-                .when(!cursor_near_top, |d| d.top(px(top)))
+                .top(px(top))
                 .right(px(right))
                 .max_w(px(max_w))
                 .px_3()

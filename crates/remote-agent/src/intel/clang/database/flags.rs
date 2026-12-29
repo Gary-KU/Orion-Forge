@@ -1,7 +1,7 @@
 use super::{Failure, MAX_ENTRY, absolute, canonical};
 use serde::Deserialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry as MapEntry},
     io::Read,
     path::{Component, Path, PathBuf},
 };
@@ -19,12 +19,11 @@ impl Entry {
         if !absolute(&self.directory) {
             return 0;
         }
-        let raw = if absolute(&self.file) {
-            self.file.clone()
+        let path = if absolute(&self.file) {
+            normalize_lexical(&self.file)
         } else {
-            self.directory.join(&self.file)
+            normalize_lexical(&self.directory.join(&self.file))
         };
-        let path = normalize_lexical(&raw);
         if !path.starts_with(root) || !absolute(&path) {
             return 0;
         }
@@ -150,14 +149,22 @@ pub(super) fn include_cached(
     if !absolute(&path) || !path.starts_with(root) {
         return None;
     }
-    let resolved = if let Some(hit) = cache.get(&path) {
-        hit.as_ref()?
+    let resolved = match cache.entry(path) {
+        MapEntry::Occupied(entry) => entry.into_mut(),
+        MapEntry::Vacant(entry) => {
+            let found = canonical(entry.key()).filter(|r| r.starts_with(root));
+            entry.insert(found)
+        }
+    }
+    .as_ref()?;
+    let kind_ok = if file {
+        resolved.is_file()
     } else {
-        let found = canonical(&path)
-            .filter(|r| r.starts_with(root) && if file { r.is_file() } else { r.is_dir() });
-        cache.insert(path.clone(), found);
-        cache.get(&path).and_then(Option::as_ref)?
+        resolved.is_dir()
     };
+    if !kind_ok {
+        return None;
+    }
     Some(resolved.to_str()?.to_owned())
 }
 
@@ -178,11 +185,16 @@ pub(super) fn is_safe_arg(s: &str) -> bool {
 }
 
 pub(super) fn validate_define_or_undef(flag: &str, value: &str) -> Option<String> {
-    if !is_safe_arg(value) {
+    if !is_safe_arg(value) || (flag == "-U" && value.contains('=')) {
         return None;
     }
     let name = value.split('=').next().unwrap_or_default();
-    if !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+    if name
+        .as_bytes()
+        .first()
+        .is_some_and(|&c| c.is_ascii_alphabetic() || c == b'_')
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
         Some(format!("{flag}{value}"))
     } else {
         None
@@ -190,7 +202,10 @@ pub(super) fn validate_define_or_undef(flag: &str, value: &str) -> Option<String
 }
 
 pub(super) fn validate_target_value(value: &str) -> bool {
-    !value.is_empty()
+    value
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
         && value
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b".-_+".contains(&c))
@@ -306,4 +321,207 @@ pub(super) fn flags(
     let mut dir_cache = HashMap::new();
     let mut inc_cache = HashMap::new();
     flags_cached(entry, root, file, lang, &mut dir_cache, &mut inc_cache)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn include_cache_distinguishes_files_and_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path()).unwrap();
+        let inc = root.join("inc");
+        let pre = root.join("pre.h");
+        let src = root.join("main.c");
+        fs::create_dir_all(&inc).unwrap();
+        fs::write(&pre, "#define OK 1\n").unwrap();
+        fs::write(&src, "int main(void) { return 0; }\n").unwrap();
+
+        let entry = Entry {
+            directory: root.clone(),
+            file: src.clone(),
+            arguments: Some(
+                [
+                    "clang", "-I", "inc", "-include", "inc", "-I", "pre.h", "-include", "pre.h",
+                ]
+                .map(String::from)
+                .to_vec(),
+            ),
+            command: None,
+        };
+        let rebuilt = flags(entry, &root, &src, "c").unwrap();
+        let inc_s = inc.to_str().unwrap();
+        let pre_s = pre.to_str().unwrap();
+        assert!(rebuilt.windows(2).any(|w| w[0] == "-I" && w[1] == inc_s));
+        assert!(
+            !rebuilt
+                .windows(2)
+                .any(|w| w[0] == "-include" && w[1] == inc_s)
+        );
+        assert!(!rebuilt.windows(2).any(|w| w[0] == "-I" && w[1] == pre_s));
+        assert!(
+            rebuilt
+                .windows(2)
+                .any(|w| w[0] == "-include" && w[1] == pre_s)
+        );
+    }
+
+    #[test]
+    fn quoted_command_paths_and_defines_are_parsed_and_bounded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path()).unwrap();
+        let inc_dir = root.join("inc dir");
+        let sys_dir = root.join("sys dir");
+        let hdr_dir = root.join("hdr dir");
+        let pre_h = hdr_dir.join("pre.h");
+        let src = root.join("main.c");
+        fs::create_dir_all(&inc_dir).unwrap();
+        fs::create_dir_all(&sys_dir).unwrap();
+        fs::create_dir_all(&hdr_dir).unwrap();
+        fs::write(&pre_h, "").unwrap();
+        fs::write(&src, "int main(void) { return 0; }\n").unwrap();
+
+        let entry = Entry {
+            directory: root.clone(),
+            file: src.clone(),
+            arguments: None,
+            command: Some(
+                r#"clang -I"inc dir" -isystem 'sys dir' -include "hdr dir/pre.h" -isystem "../outside" -DMSG="hello world" -c main.c"#
+                    .to_owned(),
+            ),
+        };
+        let rebuilt = flags(entry, &root, &src, "c").unwrap();
+        assert!(
+            rebuilt
+                .windows(2)
+                .any(|w| w[0] == "-I" && w[1] == inc_dir.to_str().unwrap())
+        );
+        assert!(
+            rebuilt
+                .windows(2)
+                .any(|w| w[0] == "-isystem" && w[1] == sys_dir.to_str().unwrap())
+        );
+        assert!(
+            rebuilt
+                .windows(2)
+                .any(|w| w[0] == "-include" && w[1] == pre_h.to_str().unwrap())
+        );
+        assert!(!rebuilt.iter().any(|a| a.contains("outside")));
+        assert!(rebuilt.contains(&"-DMSG=hello world".to_owned()));
+
+        let bad_quote = Entry {
+            directory: root.clone(),
+            file: src.clone(),
+            arguments: None,
+            command: Some(r#"clang -I"unterminated -c main.c"#.to_owned()),
+        };
+        assert!(matches!(
+            flags(bad_quote, &root, &src, "c"),
+            Err(Failure::Database)
+        ));
+    }
+
+    #[test]
+    fn rejects_leading_dash_targets_bad_defines_and_dangerous_flags() {
+        assert!(validate_target_value("aarch64-linux-android34"));
+        assert!(validate_target_value("gnu++20"));
+        assert!(validate_target_value("armv7a-linux-androideabi30"));
+        for bad in ["", "-c", "--help", "-fsyntax-only", ".hidden", "a;b", "a=b"] {
+            assert!(!validate_target_value(bad), "expected reject for {bad:?}");
+        }
+
+        assert_eq!(validate_std_or_target("-std=-c", true), None);
+        assert_eq!(
+            validate_std_or_target("--target=-fsyntax-only", true),
+            None
+        );
+        assert_eq!(
+            validate_std_or_target("--target=aarch64-linux-gnu", false),
+            None
+        );
+        assert_eq!(
+            validate_std_or_target("--target=aarch64-linux-gnu", true),
+            Some("--target=aarch64-linux-gnu".to_owned())
+        );
+
+        assert_eq!(
+            validate_define_or_undef("-D", "FOO=1"),
+            Some("-DFOO=1".to_owned())
+        );
+        assert_eq!(
+            validate_define_or_undef("-D", "_BAR"),
+            Some("-D_BAR".to_owned())
+        );
+        assert_eq!(
+            validate_define_or_undef("-D", "EMPTY="),
+            Some("-DEMPTY=".to_owned())
+        );
+        assert_eq!(
+            validate_define_or_undef("-U", "NDEBUG"),
+            Some("-UNDEBUG".to_owned())
+        );
+        for (flag, val) in [
+            ("-D", "1BAD=1"),
+            ("-D", "-fplugin=x"),
+            ("-D", "=1"),
+            ("-U", "FOO=1"),
+            ("-U", "0BAR"),
+        ] {
+            assert_eq!(
+                validate_define_or_undef(flag, val),
+                None,
+                "expected reject for {flag} {val}"
+            );
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path()).unwrap();
+        let src = root.join("main.c");
+        fs::write(&src, "int main(void) { return 0; }\n").unwrap();
+        let entry = Entry {
+            directory: root.clone(),
+            file: src.clone(),
+            arguments: Some(
+                [
+                    "clang",
+                    "-target",
+                    "-fsyntax-only",
+                    "-target",
+                    "aarch64-linux-android34",
+                    "-include-pch",
+                    "evil.pch",
+                    "-isystem",
+                    "-D__KERNEL__",
+                    "-D",
+                    "123=1",
+                    "-U",
+                    "BAD=1",
+                    "@resp",
+                    "-I-",
+                ]
+                .map(String::from)
+                .to_vec(),
+            ),
+            command: None,
+        };
+        let rebuilt = flags(entry, &root, &src, "c").unwrap();
+        assert!(rebuilt.contains(&"--target=aarch64-linux-android34".to_owned()));
+        assert!(!rebuilt.contains(&"--target=-fsyntax-only".to_owned()));
+        for forbidden in [
+            "-include-pch",
+            "evil.pch",
+            "-D__KERNEL__",
+            "-D123=1",
+            "-UBAD=1",
+            "@resp",
+            "-I-",
+        ] {
+            assert!(
+                !rebuilt.iter().any(|a| a == forbidden),
+                "unexpected {forbidden:?} in {rebuilt:?}"
+            );
+        }
+    }
 }

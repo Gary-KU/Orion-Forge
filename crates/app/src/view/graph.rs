@@ -147,6 +147,7 @@ fn change(
         .overflow_hidden()
         .child(
             label(file_name, p.primary)
+                .w_full()
                 .text_size(px(12.))
                 .line_height(px(15.))
                 .font_weight(FontWeight::MEDIUM),
@@ -154,6 +155,7 @@ fn change(
         .when_some(dir_hint, |d, dir| {
             d.child(
                 label(dir, p.secondary)
+                    .w_full()
                     .font_family(fonts::mono())
                     .text_size(px(forge_ui::TEXT_CAPTION))
                     .line_height(px(13.)),
@@ -175,6 +177,8 @@ fn change(
         .gap(px(6.))
         .h(px(34.))
         .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .px(px(7.))
         .rounded(px(R_SM))
         .cursor_pointer()

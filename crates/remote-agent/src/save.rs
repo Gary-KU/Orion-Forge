@@ -122,9 +122,11 @@ impl<'a> Save<'a> {
         if &head[..4] != HELLO {
             return Err(Failure::Invalid);
         }
-        let nonce = head[4..20].try_into().unwrap();
-        let path_len = u16::from_be_bytes(head[20..22].try_into().unwrap()) as usize;
-        let base_len = u32::from_be_bytes(head[22..26].try_into().unwrap()) as usize;
+        let nonce = head[4..20].try_into().map_err(|_| Failure::Invalid)?;
+        let path_len =
+            u16::from_be_bytes(head[20..22].try_into().map_err(|_| Failure::Invalid)?) as usize;
+        let base_len =
+            u32::from_be_bytes(head[22..26].try_into().map_err(|_| Failure::Invalid)?) as usize;
         let (path, rest) = payload.split_at_checked(path_len).ok_or(Failure::Invalid)?;
         let (base, text) = rest.split_at_checked(base_len).ok_or(Failure::Invalid)?;
         let utf8 = |b| std::str::from_utf8(b).map_err(|_| Failure::Invalid);
