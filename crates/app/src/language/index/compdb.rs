@@ -96,7 +96,7 @@ fi\n",
     Ok(format!(
         "fallback=''\n\
 check_aosp_root() {{\n\
-  for rel in compile_commands.json out/soong/development/ide/compdb/compile_commands.json out_sys/soong/development/ide/compdb/compile_commands.json out_vnd/soong/development/ide/compdb/compile_commands.json out_hal/soong/development/ide/compdb/compile_commands.json; do\n\
+  for rel in compile_commands.json out/soong/development/ide/compdb/compile_commands.json out_sys/soong/development/ide/compdb/compile_commands.json out_krn/soong/development/ide/compdb/compile_commands.json out_vnd/soong/development/ide/compdb/compile_commands.json out_hal/soong/development/ide/compdb/compile_commands.json; do\n\
     if [ -f \"$d/$rel\" ] && [ ! -L \"$d/$rel\" ]; then\n\
       echo \"AOSP_ROOT=$d\"\n\
       echo \"HAS_COMPDB=1\"\n\
@@ -270,8 +270,8 @@ else\n\
   [ -f scripts/clang-tools/gen_compile_commands.py ] || {{ echo 'ERR:NO_SCRIPT'; exit 2; }}\n\
   python3 scripts/clang-tools/gen_compile_commands.py -o compile_commands.json >/dev/null 2>&1 || true\n\
   if [ ! -s compile_commands.json ] || [ \"$(wc -c < compile_commands.json)\" -le 10 ]; then\n\
-    OBJ=$(find ../out out -maxdepth 6 -type d -name KERNEL_OBJ 2>/dev/null | head -n 1)\n\
-    if [ -z \"$OBJ\" ]; then CFG=$(find build ../out out -maxdepth 4 -type f -name .config 2>/dev/null | head -n 1); [ -n \"$CFG\" ] && OBJ=$(dirname \"$CFG\"); fi\n\
+    OBJ=$(find ../out ../out_krn out out_krn -maxdepth 6 -type d -name KERNEL_OBJ 2>/dev/null | head -n 1)\n\
+    if [ -z \"$OBJ\" ]; then CFG=$(find build ../out ../out_krn out out_krn -maxdepth 4 -type f -name .config 2>/dev/null | head -n 1); [ -n \"$CFG\" ] && OBJ=$(dirname \"$CFG\"); fi\n\
     if [ -z \"$OBJ\" ]; then echo 'ERR:NO_OBJ'; exit 3; fi\n\
     echo \"OBJ=$OBJ\"\n\
     python3 scripts/clang-tools/gen_compile_commands.py -d \"$OBJ\" -o compile_commands.json >/dev/null 2>&1 || {{ echo 'ERR:GEN_FAIL'; exit 4; }}\n\
@@ -323,7 +323,7 @@ pub(crate) fn parse_output(output: &str) -> Result<Summary, String> {
             return Err(match code {
                 "MISSING_DIR" => "远端未找到目标内核目录，请重新确认项目路径".into(),
                 "NO_SCRIPT" => "当前目录没有 scripts/clang-tools/gen_compile_commands.py，非 Linux 内核目录请改用 Ctags 或 bear".into(),
-                "NO_OBJ" => "默认生成为空，且在 ../out 与 out 中未找到 KERNEL_OBJ 编译产物；请先编译内核或手动指定 -d".into(),
+                "NO_OBJ" => "默认生成为空，且在 out / out_krn 中未找到 KERNEL_OBJ；请先编译内核或手动指定 -d".into(),
                 "GEN_FAIL" => "gen_compile_commands.py 执行失败，请检查 Python3 与 KERNEL_OBJ 目录权限".into(),
                 "EMPTY" => "生成的 compile_commands.json 仍为空（[]），请确认内核已完成一次编译".into(),
                 _ => "生成 compile_commands.json 失败".into(),
@@ -453,7 +453,7 @@ mod tests {
             );
         }
         assert!(script.contains(
-            "for rel in compile_commands.json out/soong/development/ide/compdb/compile_commands.json out_sys/soong/development/ide/compdb/compile_commands.json out_vnd/soong/development/ide/compdb/compile_commands.json out_hal/soong/development/ide/compdb/compile_commands.json; do"
+            "for rel in compile_commands.json out/soong/development/ide/compdb/compile_commands.json out_sys/soong/development/ide/compdb/compile_commands.json out_krn/soong/development/ide/compdb/compile_commands.json out_vnd/soong/development/ide/compdb/compile_commands.json out_hal/soong/development/ide/compdb/compile_commands.json; do"
         ));
 
         for marker in [

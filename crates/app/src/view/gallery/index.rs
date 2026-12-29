@@ -87,20 +87,20 @@ impl Workspace {
                     })),
             );
         self.appearance.controls.begin(true);
-        let content = self.index_preferences(42., cx);
+        let content = self.index_preferences(34., cx);
         let body = div()
             .flex()
             .flex_col()
-            .gap_2()
-            .p_3()
+            .gap(px(6.))
+            .p(px(10.))
             .shadow_md()
             .rounded(px(R_XL))
             .border_1()
             .border_color(rgba(p.edge))
             .bg(rgb(p.elevated))
-            .text_size(px(13.))
+            .text_size(px(12.5))
             .text_color(rgb(p.primary))
-            .w(px((room - 22.).clamp(240., 760.)))
+            .w(px((room - 24.).clamp(240., 640.)))
             .max_h(px((height - 26.).max(100.)))
             .child(title)
             .child(
@@ -116,9 +116,10 @@ impl Workspace {
                 d.child(
                     div()
                         .id("tools-note")
-                        .max_h(px(68.))
+                        .max_h(px(44.))
                         .overflow_y_scroll()
                         .px_2()
+                        .text_size(px(11.5))
                         .text_color(rgb(p.secondary))
                         .child(self.status.clone()),
                 )
@@ -180,29 +181,17 @@ impl Workspace {
         let agent_missing = check.is_some_and(|a| a.installed.is_none());
         let agent_ready = check.is_some_and(|a| a.installed.is_some());
 
-        let section_title = |step: &'static str, title: &'static str, hint: &'static str| {
+        let section_title = |title: &'static str, hint: &'static str| {
             div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .px_3()
-                .pt_3()
+                .pt_2()
                 .pb_1()
                 .child(
                     div()
-                        .size(px(21.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .bg(rgba(p.soft))
-                        .text_color(rgb(p.accent))
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(step.to_owned()),
-                )
-                .child(
-                    div()
+                        .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.primary))
                         .child(title),
@@ -292,10 +281,10 @@ impl Workspace {
                 )
         } else if found(Tool::Clangd) {
             (
-                    "clangd 已可用，按需跳转定义",
-                    "打开 C/C++ 文件，将光标放在符号上按 F12（声明可用右键菜单或 Shift+F12 查引用）。语义跳转还需要 compile_commands.json：项目根或当前文件所属子工程目录（如 kernel-5.10）均可；没有编译库时请使用下方 Ctags 模块索引。".into(),
-                    None,
-                )
+                "就绪 · clangd 可用，按 F12 跳转定义",
+                "未生成 compile_commands.json 也可自动推断常见 AOSP 头文件。".into(),
+                None,
+            )
         } else {
             (
                 "工具已检查，请在下方完成部署",
@@ -303,55 +292,74 @@ impl Workspace {
                 Some((7008, "重新检查".into(), Op::Probe)),
             )
         };
-        let banner = group(p)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .px_3()
-                    .py_2()
-                    .bg(rgba(p.soft))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(p.accent))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("推荐下一步"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.primary))
-                            .child(headline),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(18.))
-                            .text_color(rgb(p.secondary))
-                            .child(detail),
-                    ),
-            )
-            .when((idle && action.is_some()) || state.building(), |d| {
-                d.child(
-                    row(h)
-                        .justify_end()
-                        .when_some(action.filter(|_| idle), |d, (id, label, op)| {
-                            d.child(self.chip(id, &label, true, Choice::Index(op), cx))
-                        })
-                        .when(state.building(), |d| {
-                            d.child(self.chip(
-                                7009,
-                                "取消当前操作",
-                                false,
-                                Choice::Index(Op::Cancel),
-                                cx,
-                            ))
-                        }),
+        let banner_ready = found(Tool::Clangd) && idle && action.is_none() && !state.building();
+        let banner = if banner_ready {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py(px(6.))
+                .rounded(px(R_MD))
+                .bg(rgba(p.soft))
+                .border_1()
+                .border_color(rgba((p.ok << 8) | 0x44))
+                .child(div().size(px(6.)).rounded_full().bg(rgb(p.ok)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.primary))
+                        .child("就绪 · clangd 可用，按 F12 跳转定义（支持免编译库推断）"),
                 )
-            });
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py(px(8.))
+                .rounded(px(R_MD))
+                .bg(rgba(p.soft))
+                .border_1()
+                .border_color(rgba(p.edge))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.primary))
+                                .child(headline),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .line_height(px(16.))
+                                .text_color(rgb(p.secondary))
+                                .child(detail),
+                        ),
+                )
+                .when_some(action.filter(|_| idle), |d, (id, label, op)| {
+                    d.child(self.chip(id, &label, true, Choice::Index(op), cx))
+                })
+                .when(state.building(), |d| {
+                    d.child(self.chip(
+                        7009,
+                        "取消",
+                        false,
+                        Choice::Index(Op::Cancel),
+                        cx,
+                    ))
+                })
+        };
 
         // 1. Account and side-by-side agent (action pinned inline with status).
         let summary = check
@@ -366,78 +374,84 @@ impl Workspace {
             None if catalog.is_some() => ("使用独立安装的代理", p.ok),
             None => ("尚未检查", p.secondary),
         };
-        let agent_detail = match check {
-            Some(a) if let Some(hash) = &a.installed => format!(
-                "当前账号 {} · 已校验 {}/.local/share/forgeterm/agents/{hash}",
+        let agent_short_tip = match check {
+            Some(a) if let Some(hash) = &a.installed => Some(format!(
+                "账号 {} · {}/.local/share/forgeterm/agents/{hash}",
                 a.home,
                 a.home.trim_end_matches('/')
-            ),
-            Some(a) if a.can_install() => format!(
-                "当前 Linux 账号 {} 尚无配套代理；点击上方「部署代理…」安装，其他账号互不影响",
-                a.home
-            ),
-            Some(a) if a.arch != "x86_64" => format!("检测到 {}；内置代理仅支持 x86_64", a.arch),
-            Some(a) => format!(
-                "账号 {} 当前不满足并排安装条件，请检查登录目录、写入权限或暂存目录",
-                a.home
-            ),
-            None if catalog.is_some() => "正在使用已单独安装并与当前桌面兼容的代理".into(),
-            None => "先检查环境，只读取版本和目录，不安装任何工具".into(),
+            )),
+            Some(a) if a.can_install() => Some(format!("账号 {} 可并排安装代理，互不影响", a.home)),
+            Some(a) if a.arch != "x86_64" => Some(format!("检测到 {}；内置代理仅支持 x86_64", a.arch)),
+            Some(a) => Some(format!("账号 {} 不满足并排安装条件", a.home)),
+            None => None,
         };
-        let s1 = group(p)
-            .child(section_title("1", "账号与环境检查", "工具管理通道"))
-            .child(row(32.).child(note(p, summary)))
+        let mut env_row = row(34.)
+            .child(div().size(px(6.)).rounded_full().bg(rgb(agent_state.1)))
             .child(
-                row(40.)
-                    .child(div().size(px(8.)).rounded_full().bg(rgb(agent_state.1)))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(p.primary))
-                            .child(agent_state.0),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.secondary))
-                            .child(agent_detail),
-                    )
-                    .when(idle, |d| {
-                        d.child(self.chip(
-                            6102,
-                            if check.is_some() || catalog.is_some() {
-                                "重新检查环境"
-                            } else {
-                                "检查环境"
-                            },
-                            false,
-                            Choice::Index(Op::Probe),
-                            cx,
-                        ))
+                div()
+                    .id("agent-status-detail")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(11.5))
+                    .text_color(rgb(p.secondary))
+                    .child(format!("{summary}  ·  {}", agent_state.0))
+                    .when_some(agent_short_tip, |d, tip| {
+                        d.tooltip(move |_, cx| {
+                            cx.new(|_| FindHint {
+                                text: tip.clone(),
+                                palette: p,
+                            })
+                            .into()
+                        })
                     }),
             );
+        if idle {
+            env_row = env_row.child(self.chip(
+                6102,
+                if check.is_some() || catalog.is_some() {
+                    "重新检查"
+                } else {
+                    "检查环境"
+                },
+                false,
+                Choice::Index(Op::Probe),
+                cx,
+            ));
+        }
 
-        // 2. Authorized project and permission.
-        let mut s2 = group(p).child(section_title("2", "项目与查询权限", "授权与安装分离"));
+        // Combined compact Project & Environment card (placed below daily tools).
+        let mut s_env = group(p).child(section_title("项目与连接", "悬停路径查看完整信息"));
         if let Some(root) = root {
-            let mut line = row(h)
-                .child(div().size(px(8.)).rounded_full().bg(rgb(if granted {
+            let root_path = root.physical().to_owned();
+            let root_tip = root_path.clone();
+            let mut line = row(34.)
+                .child(div().size(px(6.)).rounded_full().bg(rgb(if granted {
                     p.ok
                 } else {
                     p.secondary
                 })))
                 .child(
                     div()
+                        .id("project-grant-path")
                         .flex_1()
                         .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
                         .font_family(fonts::mono())
-                        .text_size(px(12.))
+                        .text_size(px(11.5))
                         .text_color(rgb(p.primary))
-                        .child(root.physical().to_owned()),
+                        .child(root_path)
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| FindHint {
+                                text: root_tip.clone(),
+                                palette: p,
+                            })
+                            .into()
+                        }),
                 );
             if idle {
                 line = line.child(self.chip(
@@ -452,36 +466,32 @@ impl Workspace {
                     cx,
                 ));
             }
-            s2 = s2
-                .child(line)
-                .child(row(34.).child(preferences::description(
-                    p,
-                    if granted {
-                        "已允许当前 SSH 会话查询此项目；切换主机、会话或重新绑定后自动失效"
-                    } else {
-                        "尚未允许查询源码；安装工具不会自动获得源码读取权限"
-                    },
-                )));
+            s_env = s_env.child(line);
         } else {
-            s2 = s2.child(row(38.).child(preferences::description(
+            s_env = s_env.child(row(34.).child(preferences::description(
                 p,
                 format!(
-                    "尚未绑定项目。请在原 SSH 终端进入项目目录，按 {} 确认目录后再授权查询。",
+                    "在 SSH 终端 cd 到项目根后按 {} 绑定",
                     self.keys.hint("Ctrl+Shift+E")
                 ),
             )));
         }
+        s_env = s_env.child(
+            div()
+                .border_t_1()
+                .border_color(rgba(p.hairline))
+                .child(env_row),
+        );
 
-        // 3. Language tools & index: all three tools live inside one cohesive
-        // card, and Ctags module indexing sits right next to Ctags itself.
+        // Daily tools first (clangd -> Ctags -> JDT LS).
         let module_hint = root
             .and(desk.folder.as_ref())
             .and_then(|f| f.path.strip_prefix("./"))
             .filter(|p| crate::language::index::valid_module(p))
             .map(str::to_owned)
             .or_else(|| state.last_module());
-        let mut s3 = group(p).child(section_title("3", "语言工具与索引", "各自独立安装"));
-        for tool in [Tool::Clangd, Tool::Jdtls, Tool::Ctags] {
+        let mut s3 = group(p).child(section_title("语言工具", "常用操作优先"));
+        for tool in [Tool::Clangd, Tool::Ctags, Tool::Jdtls] {
             let title = match tool {
                 Tool::Clangd => "C/C++ · clangd",
                 Tool::Jdtls => "Java · JDT LS + JDK",
@@ -496,12 +506,7 @@ impl Workspace {
                 Some(Ok(f)) => (
                     "已可用",
                     p.ok,
-                    format!(
-                        "{}  ·  {}  ·  {}",
-                        f.source.label(),
-                        short_version(&f.version),
-                        f.path
-                    ),
+                    format!("{}  ·  {}", f.source.label(), short_version(&f.version)),
                     Some(format!(
                         "{}  ·  {}  ·  {}",
                         f.source.label(),
@@ -529,17 +534,18 @@ impl Workspace {
                 .border_t_1()
                 .border_color(rgba(p.hairline))
                 .child(
-                    row(34.)
-                        .child(div().size(px(8.)).rounded_full().bg(rgb(state_color)))
+                    row(30.)
+                        .child(div().size(px(6.)).rounded_full().bg(rgb(state_color)))
                         .child(
                             div()
+                                .text_size(px(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.primary))
                                 .child(title),
                         )
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(11.5))
                                 .text_color(rgb(state_color))
                                 .child(state_text),
                         ),
@@ -829,7 +835,7 @@ impl Workspace {
                         .pb_2()
                         .text_size(px(11.))
                         .text_color(rgb(p.muted))
-                        .child("自动跳过：out、build、prebuilts、node_modules（也可在左侧文件栏浏览到目标目录直接点索引图标）"),
+                        .child("自动跳过 out / build / prebuilts / node_modules"),
                 );
             }
             if let Some(c) = catalog
@@ -837,17 +843,15 @@ impl Workspace {
             {
                 let guidance = match tool {
                     Tool::Clangd if c.report.hints.compile_commands => {
-                        "已在授权项目根发现 compile_commands.json，可按 F12 验证语义跳转".to_owned()
+                        "已发现 compile_commands.json，按 F12 跳转".to_owned()
                     }
-                    Tool::Clangd => {
-                        "F12 语义跳转需要 compile_commands.json：放在授权项目根或当前文件所属子目录（如 kernel-5.10）均可，查询时会自动向上查找。没有编译库时可用下方 Ctags 搜索符号/大纲".to_owned()
-                    }
+                    Tool::Clangd => "未找到 compile_commands.json（已启用免编译库推断）".to_owned(),
                     Tool::Jdtls => match c.report.hints.java_project {
-                        Some(true) => "已发现 Java 项目配置；首次 F12 会启动语言服务并自动查询".into(),
-                        Some(false) => "缺 pom.xml、build.gradle 或 .classpath；纯 Android.bp 项目请用 Ctags".into(),
-                        None => "旧代理未报告 Java 项目配置状态，请更新配套代理".into(),
+                        Some(true) => "已发现 Java 项目配置，首次 F12 自动启动".into(),
+                        Some(false) => "缺 pom.xml / build.gradle（纯 Android.bp 请用 Ctags）".into(),
+                        None => "旧代理未报告 Java 项目状态".into(),
                     },
-                    Tool::Ctags => "用于 Ctrl+Shift+O 大纲和 Ctrl+T 搜索符号；不负责 F12 语义定义".into(),
+                    Tool::Ctags => "用于 Ctrl+Shift+O 大纲 / Ctrl+T 搜符号".into(),
                     Tool::Java => String::new(),
                 };
                 if !guidance.is_empty() {
@@ -868,102 +872,273 @@ impl Workspace {
                             .when(
                                 tool == Tool::Clangd && !c.report.hints.compile_commands,
                                 |d| {
-                                    d.child(
+                                    let active_remote =
+                                        self.tabs.get(self.active).and_then(Tab::remote_file);
+                                    let has_active_file = active_remote.is_some();
+                                    let active_is_kernel = root.is_some_and(|r| {
+                                        active_remote.is_some_and(|f| {
+                                            crate::language::index::compdb::detect_kernel_dir(
+                                                r.physical(),
+                                                Some(&f.path),
+                                            )
+                                            .is_some()
+                                        })
+                                    });
+                                    let aosp_copied = self.status.starts_with("✓ 已复制 AOSP")
+                                        || self.status.starts_with("已复制 AOSP");
+                                    let kernel_copied = self.status.starts_with("✓ 已复制内核")
+                                        || self.status.starts_with("已复制内核");
+                                    let compdb_msg = if self.appearance_open()
+                                        && !self.appearance.error.is_empty()
+                                    {
+                                        self.appearance.error.as_str()
+                                    } else {
+                                        self.status.as_str()
+                                    };
+                                    let compdb_done = self
+                                        .status
+                                        .starts_with("已生成 compile_commands.json")
+                                        || self
+                                            .status
+                                            .starts_with("检测到已有 compile_commands.json");
+                                    let compdb_fail_kind = if compdb_msg.contains("未找到 KERNEL_OBJ")
+                                        || compdb_msg.contains("gen_compile_commands.py")
+                                            && compdb_msg.contains("没有")
+                                    {
+                                        Some(0u8) // No KERNEL_OBJ / no kernel script -> steer to Ctags
+                                    } else if compdb_msg.contains("执行失败")
+                                        || compdb_msg.contains("仍为空")
+                                        || compdb_msg.contains("未收到 compile_commands.json")
+                                        || compdb_msg.contains("未找到目标内核目录")
+                                        || compdb_msg.contains("未能执行自动生成")
+                                        || compdb_msg.contains("不是内置原生 SSH")
+                                    {
+                                        Some(1u8) // Script/SSH issue -> steer to manual kernel cmd
+                                    } else {
+                                        None
+                                    };
+                                    let compdb_busy = self.jobs.operation.is_some();
+                                    let primary_btn = |id: &'static str, label: &'static str| {
                                         div()
+                                            .id(id)
+                                            .h(px(26.))
+                                            .px(px(10.))
                                             .flex()
+                                            .flex_none()
                                             .items_center()
-                                            .flex_wrap()
-                                            .gap_2()
-                                            .pt_1()
+                                            .justify_center()
+                                            .rounded(px(R_SM))
+                                            .bg(rgba(p.soft))
+                                            .border_1()
+                                            .border_color(rgba((p.accent << 8) | 0x55))
+                                            .text_color(rgb(p.accent))
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .cursor_pointer()
+                                            .hover(move |d| d.bg(rgb(p.hover)))
+                                            .active(|d| d.opacity(0.78))
+                                            .child(label)
+                                    };
+                                    let secondary_btn = |id: &'static str, label: &'static str| {
+                                        div()
+                                            .id(id)
+                                            .h(px(26.))
+                                            .px(px(10.))
+                                            .flex()
+                                            .flex_none()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(R_SM))
+                                            .bg(rgb(p.hover))
+                                            .border_1()
+                                            .border_color(rgba(p.edge))
+                                            .text_color(rgb(p.primary))
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .cursor_pointer()
+                                            .hover(move |d| {
+                                                d.bg(rgba(p.soft)).text_color(rgb(p.accent))
+                                            })
+                                            .active(|d| d.opacity(0.78))
+                                            .child(label)
+                                    };
+                                    let recheck_btn = || {
+                                        primary_btn("recheck-after-compdb", "执行完点重新检查")
+                                            .setting_click(self, cx, move |s, cx| {
+                                                s.ask_index(Op::Probe, cx);
+                                                cx.notify();
+                                            })
+                                    };
+                                    let mut actions_line = div()
+                                        .flex()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .gap(px(6.))
+                                        .pt_1();
+
+                                    if compdb_busy {
+                                        actions_line = actions_line.child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.))
+                                                .h(px(26.))
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(p.accent))
+                                                .child(
+                                                    div()
+                                                        .size(px(6.))
+                                                        .rounded_full()
+                                                        .bg(rgb(p.accent)),
+                                                )
+                                                .child("正在生成编译库，完成后会自动刷新…"),
+                                        );
+                                    } else if compdb_done {
+                                        actions_line = actions_line
                                             .child(
                                                 div()
-                                                    .id("run-kernel-compdb")
-                                                    .h(px(32.))
-                                                    .px(px(12.))
-                                                    .flex()
-                                                    .flex_none()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .rounded(px(R_SM))
-                                                    .bg(rgba(p.soft))
-                                                    .border_1()
-                                                    .border_color(rgba((p.accent << 8) | 0x55))
-                                                    .text_color(rgb(p.accent))
-                                                    .text_size(px(12.))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .cursor_pointer()
-                                                    .hover(move |d| d.bg(rgb(p.hover)))
-                                                    .active(|d| d.opacity(0.78))
-                                                    .child("一键生成编译库")
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(p.ok))
+                                                    .child("✓ 编译库已就绪，按 F12 即可语义跳转"),
+                                            )
+                                            .when(idle, |d| d.child(recheck_btn()));
+                                    } else if let Some(kind) = compdb_fail_kind {
+                                        // Hide the failed generate button and steer straight to the next step.
+                                        let retry_link = div()
+                                            .id("retry-kernel-compdb")
+                                            .h(px(26.))
+                                            .px(px(6.))
+                                            .flex()
+                                            .flex_none()
+                                            .items_center()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(p.secondary))
+                                            .cursor_pointer()
+                                            .hover(move |d| d.text_color(rgb(p.primary)))
+                                            .child("重试")
+                                            .setting_click(self, cx, move |s, cx| {
+                                                s.generate_compdb_one_click(false, cx);
+                                                cx.notify();
+                                            });
+                                        if kind == 0 {
+                                            actions_line = actions_line
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.5))
+                                                        .text_color(rgb(p.warn))
+                                                        .child("未找到内核编译产物"),
+                                                )
+                                                .when(found(Tool::Ctags), |d| {
+                                                    d.child(
+                                                        primary_btn(
+                                                            "fallback-ctags-build",
+                                                            "改用 Ctags 索引模块…",
+                                                        )
+                                                        .setting_click(self, cx, move |s, cx| {
+                                                            s.ask_index(Op::Build, cx);
+                                                            cx.notify();
+                                                        }),
+                                                    )
+                                                })
+                                                .child(retry_link);
+                                        } else {
+                                            actions_line = actions_line
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.5))
+                                                        .text_color(rgb(p.warn))
+                                                        .child("自动生成未完成"),
+                                                )
+                                                .child(
+                                                    primary_btn(
+                                                        "fallback-copy-kernel",
+                                                        "复制内核命令排查",
+                                                    )
+                                                    .setting_click(self, cx, move |s, cx| {
+                                                        let cmd =
+                                                            crate::language::index::KERNEL_COMPDB_CMD;
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(cmd.into()),
+                                                        );
+                                                        if s.dev_tools_open() {
+                                                            s.prompt = None;
+                                                        }
+                                                        s.status = "✓ 已复制内核命令 · 到终端粘贴执行排查（完成后直接按 F12）".into();
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                                .child(retry_link);
+                                        }
+                                    } else if aosp_copied || kernel_copied {
+                                        // Hide copy buttons after clicking; guide the user to the next step.
+                                        let next_step = if aosp_copied {
+                                            "✓ 已复制 · 到 alps/ 终端粘贴执行，跑完再点："
+                                        } else {
+                                            "✓ 已复制 · 到内核目录终端粘贴执行，跑完再点："
+                                        };
+                                        actions_line = actions_line
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(p.ok))
+                                                    .child(next_step),
+                                            )
+                                            .when(idle, |d| d.child(recheck_btn()));
+                                    } else if !has_active_file {
+                                        // No file open yet: show lightweight next-step prompt only.
+                                        actions_line = actions_line.child(note(
+                                            p,
+                                            "先打开一个 C/C++ 文件，自动显示对应编译库操作",
+                                        ));
+                                    } else if active_is_kernel {
+                                        // Kernel file: hide AOSP button completely.
+                                        actions_line = actions_line
+                                            .child(
+                                                primary_btn("run-kernel-compdb", "一键生成编译库")
                                                     .setting_click(self, cx, move |s, cx| {
                                                         s.generate_compdb_one_click(false, cx);
                                                         cx.notify();
                                                     }),
                                             )
                                             .child(
-                                                div()
-                                                    .id("copy-kernel-compdb")
-                                                    .h(px(32.))
-                                                    .px(px(12.))
-                                                    .flex()
-                                                    .flex_none()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .rounded(px(R_SM))
-                                                    .bg(rgb(p.hover))
-                                                    .border_1()
-                                                    .border_color(rgba(p.edge))
-                                                    .text_color(rgb(p.primary))
-                                                    .text_size(px(12.))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .cursor_pointer()
-                                                    .hover(move |d| {
-                                                        d.bg(rgba(p.soft)).text_color(rgb(p.accent))
-                                                    })
-                                                    .active(|d| d.opacity(0.78))
-                                                    .child("复制内核命令")
+                                                secondary_btn("copy-kernel-compdb", "复制内核命令")
                                                     .setting_click(self, cx, move |s, cx| {
-                                                        let cmd = crate::language::index::KERNEL_COMPDB_CMD;
+                                                        let cmd =
+                                                            crate::language::index::KERNEL_COMPDB_CMD;
                                                         cx.write_to_clipboard(
                                                             ClipboardItem::new_string(cmd.into()),
                                                         );
-                                                        s.status = "已复制内核命令：若生成为 2 字节 []，会自动查找 ../out/KERNEL_OBJ 重跑".into();
+                                                        if s.dev_tools_open() {
+                                                            s.prompt = None;
+                                                        }
+                                                        s.status = "✓ 已复制内核命令 · 到终端粘贴执行（完成后直接按 F12）".into();
                                                         cx.notify();
                                                     }),
                                             )
+                                            .child(note(p, "自动探测 out / out_krn 的 KERNEL_OBJ"));
+                                    } else {
+                                        // AOSP / HAL / Native file: hide kernel buttons completely.
+                                        actions_line = actions_line
                                             .child(
-                                                div()
-                                                    .id("copy-aosp-compdb")
-                                                    .h(px(32.))
-                                                    .px(px(12.))
-                                                    .flex()
-                                                    .flex_none()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .rounded(px(R_SM))
-                                                    .bg(rgb(p.hover))
-                                                    .border_1()
-                                                    .border_color(rgba(p.edge))
-                                                    .text_color(rgb(p.primary))
-                                                    .text_size(px(12.))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .cursor_pointer()
-                                                    .hover(move |d| {
-                                                        d.bg(rgba(p.soft)).text_color(rgb(p.accent))
-                                                    })
-                                                    .active(|d| d.opacity(0.78))
-                                                    .child("复制 AOSP 命令")
+                                                primary_btn("copy-aosp-compdb", "复制 AOSP 命令")
                                                     .setting_click(self, cx, move |s, cx| {
-                                                        let cmd = crate::language::index::AOSP_COMPDB_CMD;
+                                                        let cmd =
+                                                            crate::language::index::AOSP_COMPDB_CMD;
                                                         cx.write_to_clipboard(
                                                             ClipboardItem::new_string(cmd.into()),
                                                         );
-                                                        s.status = "已复制 AOSP 编译库命令（请在 alps/ 根目录粘贴执行，无需全编镜像）".into();
+                                                        if s.dev_tools_open() {
+                                                            s.prompt = None;
+                                                        }
+                                                        s.status = "✓ 已复制 AOSP 命令 · 到 alps/ 终端粘贴执行（无需全编镜像，完成后直接按 F12）".into();
                                                         cx.notify();
                                                     }),
                                             )
-                                            .child(note(p, "内核自动探测 KERNEL_OBJ；AOSP 在 alps/ 执行即可")),
-                                    )
+                                            .child(note(p, "在 alps/ 粘贴执行，无需全编镜像"));
+                                    }
+                                    d.child(actions_line)
                                 },
                             ),
                     );
@@ -1115,45 +1290,20 @@ impl Workspace {
             s3 = s3.child(card);
         }
 
-        // Pure shortcut cheat sheet & safety reminder (no mixed action buttons).
-        let footer = group(p)
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .text_size(px(11.5))
-                    .line_height(px(18.))
-                    .text_color(rgb(p.secondary))
-                    .child("语义跳转（C/C++ · Java）：F12 定义 · Shift+F12 引用 · Alt+F12 预览 · F2 重命名"),
-            )
-            .child(
-                div()
-                    .px_3()
-                    .pb_2()
-                    .text_size(px(11.5))
-                    .line_height(px(18.))
-                    .text_color(rgb(p.secondary))
-                    .child("符号索引（Ctags）：Ctrl+Shift+O 大纲 · Ctrl+T 搜索符号"),
-            )
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(rgba(p.hairline))
-                    .text_size(px(11.))
-                    .line_height(px(17.))
-                    .text_color(rgb(p.muted))
-                    .child("每一步都需单独确认：检查环境不安装，部署代理/工具不授权源码，允许查询不修改远端项目。关闭面板不会中止正在进行的传输或索引。"),
-            );
+        // Compact 1-line shortcut cheat sheet.
+        let footer = div()
+            .px_2()
+            .pt_1()
+            .text_size(px(11.))
+            .text_color(rgb(p.muted))
+            .child("F12 定义 · Shift+F12 引用 · Alt+F12 预览 · F2 重命名 · Ctrl+Shift+O 大纲 · Ctrl+T 搜符号");
         div()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(8.))
             .child(banner)
-            .child(s1)
-            .child(s2)
             .child(s3)
+            .child(s_env)
             .child(footer)
     }
 }

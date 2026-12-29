@@ -631,9 +631,9 @@ impl Workspace {
             .and_then(|file| physical_file(root, &file.path));
         let Some(kernel_dir) = compdb::detect_kernel_dir(root.physical(), active_file.as_deref())
         else {
-            cx.write_to_clipboard(ClipboardItem::new_string(KERNEL_COMPDB_CMD.into()));
+            cx.write_to_clipboard(ClipboardItem::new_string(AOSP_COMPDB_CMD.into()));
             self.index_status(
-                "未从当前文件识别出内核目录（如 kernel-5.10）；已复制自动命令供手动在内核根目录执行"
+                "当前不是内核目录（kernel-*）：已自动复制 AOSP 编译库命令，请在 alps/ 根目录粘贴执行"
                     .into(),
                 true,
             );
