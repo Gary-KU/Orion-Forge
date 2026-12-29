@@ -40,9 +40,9 @@ pub struct JdtlsRelease {
 const OFFICIAL_RELEASES: &[JdtlsRelease] = &[
     JdtlsRelease {
         version: "1.45.0",
-        url: "https://download.eclipse.org/jdtls/milestones/1.45.0/",
+        url: "https://download.eclipse.org/jdtls/milestones/1.45.0/jdt-language-server-1.45.0-202502271238.tar.gz",
         requires_jdk: 21,
-        notes: "官方 milestones 目录页（未硬编码未知时间戳文件名，也未内置静态 SHA-256）；需 JDK 21+ 运行语言服务器。仅适合标准 Maven/Gradle/Eclipse 工程，不支持完整 AOSP Soong/Make 索引，Android Gradle 项目可能存在 AGP 兼容限制。",
+        notes: "官方里程碑归档包（未内置静态 SHA-256，下载后需自行核验归档完整性与官方来源）；需 JDK 21+ 运行语言服务器。仅适合标准 Maven/Gradle/Eclipse 工程，不支持完整 AOSP Soong/Make 索引，Android Gradle 项目可能存在 AGP 兼容限制。",
     },
     JdtlsRelease {
         version: "1.44.0",
@@ -306,6 +306,11 @@ mod tests {
             assert!(
                 release.url.starts_with(OFFICIAL_MILESTONES_INDEX_URL),
                 "unexpected release origin: {}",
+                release.url
+            );
+            assert!(
+                release.url.ends_with(".tar.gz"),
+                "official release must point to a .tar.gz archive, not a directory page: {}",
                 release.url
             );
             assert!(

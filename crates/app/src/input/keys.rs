@@ -151,14 +151,17 @@ impl Workspace {
                     || (!editor && matches!(k, "[" | "{" | "bracketleft")));
             if collapse_folders && !event.is_held {
                 if self.panels.section == Section::Remote || self.desk_index().is_some() {
-                    if self.panels.section == Section::Project && self.project.has_tree {
+                    if self.panels.section == Section::Project
+                        && self.project.show_tree
+                        && self.project.has_tree
+                    {
                         self.collapse_all_local(cx);
                     } else {
                         self.collapse_all(cx);
                     }
                     cx.stop_propagation();
                     return;
-                } else if self.project.has_tree {
+                } else if self.project.show_tree && self.project.has_tree {
                     self.collapse_all_local(cx);
                     cx.stop_propagation();
                     return;
@@ -370,6 +373,7 @@ impl Workspace {
             && bare_escape
             && self.interaction.marked.is_empty()
             && self.interaction.jump_hint.is_some()
+            && self.jobs.operation.is_none()
         {
             if !event.is_held {
                 self.interaction.jump_hint = None;
@@ -468,7 +472,13 @@ impl Workspace {
                         self.log_key(k, reverse, cx);
                         true
                     }
-                    ("f8", false, false, reverse) => self.diagnostic(reverse, cx),
+                    ("f8", false, false, reverse) => {
+                        let moved = self.diagnostic(reverse, cx);
+                        if moved {
+                            self.dismiss_hover_if_unpinned();
+                        }
+                        moved
+                    }
                     ("l", true, true, false) if self.can_session_log() => {
                         self.open_serial_log();
                         true
@@ -476,7 +486,8 @@ impl Workspace {
                     ("left" | "right", false, true, false)
                         if editor || self.can_navigate(k == "right") =>
                     {
-                        self.travel(k == "right");
+                        self.travel_and_reveal(k == "right", cx);
+                        self.dismiss_hover_if_unpinned();
                         true
                     }
                     ("d", true, false, false) if editor => {
@@ -489,6 +500,7 @@ impl Workspace {
                                 format!("已选 {count} 处 · Esc 取消")
                             };
                         }
+                        self.dismiss_hover_if_unpinned();
                         true
                     }
                     ("[" | "]", true, true, false) if self.split.is_some() => {
@@ -529,6 +541,7 @@ impl Workspace {
             return;
         }
         if self.prompt.is_none() && self.jobs.operation.is_some() && k == "escape" {
+            self.interaction.jump_hint = None;
             self.dismiss();
             self.status.clear();
             cx.notify();
@@ -567,6 +580,9 @@ impl Workspace {
         }
         if m.control && !m.alt && k == "v" && (m.shift || editor || self.prompt.is_some()) {
             self.paste(cx);
+            if editor && self.prompt.is_none() {
+                self.dismiss_hover_if_unpinned();
+            }
         } else if self.prompt.is_some() {
             match k {
                 "enter" | "backspace" if !self.interaction.marked.is_empty() => return,
@@ -648,6 +664,22 @@ impl Workspace {
                 }
                 _ => return,
             }
+        } else if bare_escape
+            && self.welcome.is_none()
+            && self.interaction.marked.is_empty()
+            && self
+                .interaction
+                .hover
+                .card
+                .as_ref()
+                .is_some_and(|card| !card.pinned)
+        {
+            if !event.is_held {
+                self.dismiss_hover_if_unpinned();
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
         } else if editor && bare_escape && self.welcome.is_none() && self.escape_to_ssh() {
             // Consume this event before dispatch can send it to the newly
             // focused shell. A following physical Escape still reaches Vim.
@@ -725,31 +757,41 @@ impl Workspace {
                         e.doc.extend_cursor(limit, limit);
                         e.reveal(self.grid, &self.prefs);
                     }
+                    self.dismiss_hover_if_unpinned();
                 }
-                "pageup" | "pagedown" | "home" | "end" if editor => self.move_page(k, cx),
+                "pageup" | "pagedown" | "home" | "end" if editor => {
+                    self.move_page(k, cx);
+                    self.dismiss_hover_if_unpinned();
+                }
                 "t" if !m.shift && !m.alt => self.act(self.new_terminal(), cx),
                 "w" if !m.shift && !m.alt => self.act(Action::Close, cx),
                 "space" if editor => self.act(Action::Complete, cx),
                 "f" if editor && !m.shift && !m.alt => self.act(Action::Find, cx),
                 "c" if !m.alt => self.copy(cx),
-                "x" if editor && !m.shift && !m.alt => self.copy_code(true, cx),
+                "x" if editor && !m.shift && !m.alt => {
+                    self.copy_code(true, cx);
+                    self.dismiss_hover_if_unpinned();
+                }
                 "a" if editor && !m.shift && !m.alt => {
                     if let Content::Code(e) = &mut self.tabs[self.active].content {
                         e.doc.select_all();
                         e.reveal(self.grid, &self.prefs);
                     }
+                    self.dismiss_hover_if_unpinned();
                 }
                 "left" | "right" if editor && !m.alt => {
                     if let Content::Code(e) = &mut self.tabs[self.active].content {
                         e.doc.move_word(k == "right", m.shift);
                         e.reveal(self.grid, &self.prefs);
                     }
+                    self.dismiss_hover_if_unpinned();
                 }
                 "backspace" if editor && !m.shift && !m.alt => {
                     if let Content::Code(e) = &mut self.tabs[self.active].content {
                         e.doc.delete_word_backward();
                         e.reveal(self.grid, &self.prefs);
                     }
+                    self.dismiss_hover_if_unpinned();
                 }
                 "z" | "y" if editor => {
                     if let Content::Code(e) = &mut self.tabs[self.active].content {
@@ -760,6 +802,7 @@ impl Workspace {
                         }
                         e.reveal(self.grid, &self.prefs);
                     }
+                    self.dismiss_hover_if_unpinned();
                 }
                 _ => return,
             }
@@ -865,6 +908,7 @@ impl Workspace {
                     if (e.top, e.wrap_start) != top {
                         self.show_grid_bars(self.active, cx);
                     }
+                    self.dismiss_hover_if_unpinned();
                 }
             }
         } else {

@@ -30,12 +30,27 @@ pub(crate) struct PanelKeys {
     rendered: Cell<bool>,
 }
 
+impl PanelKeys {
+    pub(crate) fn reset_index(&self) {
+        self.index.set(0);
+    }
+}
+
 fn is_collapse_all_chord(key: &str, m: Modifiers) -> bool {
     m.control
         && m.shift
         && m.alt
         && !m.platform
         && (key.eq_ignore_ascii_case("e") || matches!(key, "[" | "{" | "bracketleft"))
+}
+
+fn is_content_action(id: Option<&ElementId>) -> bool {
+    matches!(
+        id,
+        Some(ElementId::NamedInteger(kind, n))
+            if kind.as_ref() == "command"
+                && matches!(n, 8 | 9 | 10 | 20 | 22 | 25 | 26 | 32 | 33)
+    )
 }
 
 fn is_result(id: &ElementId) -> bool {
@@ -295,7 +310,7 @@ impl Workspace {
         let key = event.keystroke.key.as_str();
         if !right && !self.panels.sidebar_hidden && is_collapse_all_chord(key, m) {
             match self.panels.section {
-                Section::Remote => {
+                Section::Remote if self.desk().is_some_and(|d| d.tree_rows().is_some()) => {
                     self.collapse_all(cx);
                     return;
                 }
@@ -449,12 +464,16 @@ impl Workspace {
                 bounds: k.bounds.get(),
                 ..Default::default()
             });
+            let selected = k.selected.borrow().clone();
             let expanded = self.right_expanded();
             let open = !self.panels.sidebar_hidden;
             let old = self.active;
             let count = self.tabs.len();
             action(self, &click, w, cx);
-            if self.active != old || self.tabs.len() != count {
+            if self.active != old
+                || self.tabs.len() != count
+                || (!right && is_content_action(selected.as_ref()))
+            {
                 self.return_to_content(cx);
             } else if (right && expanded && !self.right_expanded())
                 || (!right && open && self.panels.sidebar_hidden)
@@ -498,8 +517,20 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{PanelKeys, advance, is_collapse_all_chord, is_result};
+    use super::{PanelKeys, advance, is_collapse_all_chord, is_content_action, is_result};
     use gpui::Modifiers;
+
+    #[test]
+    fn tool_row_content_actions_return_focus_to_content() {
+        for id in [8usize, 9, 10, 20, 22, 25, 26, 32, 33] {
+            let elem = ("command", id).into();
+            assert!(is_content_action(Some(&elem)), "command {id}");
+        }
+        assert!(!is_content_action(Some(&("command", 6usize).into())));
+        assert!(!is_content_action(Some(&("command", 61usize).into())));
+        assert!(!is_content_action(Some(&("open-tab", 8usize).into())));
+        assert!(!is_content_action(None));
+    }
 
     #[test]
     fn collapse_all_chord_matches_ctrl_shift_alt_left_bracket() {

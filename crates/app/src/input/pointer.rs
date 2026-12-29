@@ -62,6 +62,7 @@ impl Workspace {
         self.interaction.selection = None;
         self.interaction.link_hover = None;
         crate::folding_ui::clear_hover(&mut self.interaction);
+        self.dismiss_hover_if_unpinned();
         cx.notify();
         true
     }
@@ -207,6 +208,7 @@ impl Workspace {
                     let pos = ed.hit(y, x, &self.prefs, self.grid, unit == Unit::Word);
                     self.interaction.edit_drag =
                         Some(EditDrag::start(&mut ed.doc, pos, unit, e.modifiers.shift));
+                    self.dismiss_hover_if_unpinned();
                 }
                 Content::Shell(s) => {
                     if let Some(prefix) = s.prompt_text() {
@@ -473,7 +475,7 @@ impl Workspace {
         lines: i32,
         grid: (u16, u16),
     ) -> ScrollState {
-        match self.tabs.get_mut(index).map(|tab| &mut tab.content) {
+        let state = match self.tabs.get_mut(index).map(|tab| &mut tab.content) {
             Some(Content::Shell(s)) => {
                 let state = s.term.scroll_with_edges(lines);
                 if state.moved {
@@ -525,7 +527,11 @@ impl Workspace {
                 }
             }
             _ => ScrollState::default(),
+        };
+        if state.moved {
+            self.dismiss_hover_if_unpinned();
         }
+        state
     }
     pub(crate) fn glide_offset(&self, index: usize) -> f32 {
         self.board

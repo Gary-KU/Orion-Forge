@@ -450,7 +450,29 @@ impl Tab {
     }
 }
 
+fn is_error_status(status: &str) -> bool {
+    const ERRORS: &[&str] = &[
+        "未能保存",
+        "保存未写入",
+        "未写入",
+        "失败",
+        "错误",
+        "拒绝",
+        "缺失",
+        "缺少",
+        "未就绪",
+        "未找到",
+        "已阻止",
+        "已失效",
+        "已断开",
+    ];
+    ERRORS.iter().any(|needle| status.contains(needle))
+}
+
 impl Workspace {
+    fn can_set_routine_transfer_status(&self) -> bool {
+        self.jobs.operation.is_none() && !is_error_status(&self.status)
+    }
     pub fn show_transfers(&mut self) {
         let rows = self.jobs.transfers.rows();
         if rows.is_empty() {
@@ -503,7 +525,9 @@ impl Workspace {
         match self.queue_job(job) {
             Err(e) => self.status = e,
             Ok(()) => {
-                self.status = "已加入传输队列".into();
+                if self.can_set_routine_transfer_status() {
+                    self.status = "已加入传输队列".into();
+                }
                 self.drive(None, cx);
             }
         }
@@ -625,7 +649,7 @@ impl Workspace {
                         );
                     }
                 }
-                self.status = if fast.is_some()
+                let next_status = if fast.is_some()
                     && row.label.starts_with("已原位保存")
                     && !row.label.contains("原编辑标签已变化")
                 {
@@ -633,11 +657,18 @@ impl Workspace {
                 } else {
                     format!("完成  {}", row.label)
                 };
+                if fast.is_some() || self.can_set_routine_transfer_status() {
+                    self.status = next_status;
+                }
             }
             Err(e) => {
                 row.state = "失败";
                 row.label = format!("{e}  ·  {}", row.label);
-                self.status = row.label.clone();
+                self.status = if row.label.starts_with("传输失败") {
+                    row.label.clone()
+                } else {
+                    format!("传输失败 · {}", row.label)
+                };
                 if let Some(attempt) = fast {
                     attempt.failed(self, &e);
                 }
@@ -764,7 +795,6 @@ impl Workspace {
         let Some(picker) = self.picker.take() else {
             return;
         };
-        self.jobs.preparing_upload = true;
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -774,12 +804,51 @@ impl Workspace {
         let ticket = self.ticket("选择文件并准备本地上传快照…");
         cx.spawn(async move |this, cx| {
             let selected = match paths.await {
-                Ok(Ok(Some(mut files))) => files.pop(),
-                _ => None,
+                Ok(Ok(Some(mut files))) => Ok(files.pop()),
+                Ok(Ok(None)) => Ok(None),
+                Ok(Err(err)) => Err(format!("上传失败 · 无法选择本地文件 · {err}")),
+                Err(_) => Err("上传失败 · 无法选择本地文件".into()),
             };
+            let path = match selected {
+                Ok(Some(path)) => path,
+                Ok(None) => {
+                    let _ = this.update(cx, |s, cx| {
+                        if ticket.upgrade().is_some() {
+                            s.jobs.operation = None;
+                            s.status.clear();
+                            s.picker = Some(picker);
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+                Err(err) => {
+                    let _ = this.update(cx, |s, cx| {
+                        if ticket.upgrade().is_some() {
+                            s.jobs.operation = None;
+                            s.picker = Some(picker);
+                            s.status = err;
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let preparing = this
+                .update(cx, |s, _| {
+                    if ticket.upgrade().is_none() || s.jobs.preparing_upload {
+                        return false;
+                    }
+                    s.jobs.preparing_upload = true;
+                    true
+                })
+                .unwrap_or(false);
+            if !preparing {
+                return;
+            }
             let selected = cx
                 .background_executor()
-                .spawn(async move { selected.map(Upload::new).transpose() })
+                .spawn(async move { Upload::new(path) })
                 .await;
             let _ = this.update(cx, |s, cx| {
                 s.jobs.preparing_upload = false;
@@ -790,7 +859,7 @@ impl Workspace {
                 s.jobs.operation = None;
                 s.status.clear();
                 match selected {
-                    Ok(Some(source)) => {
+                    Ok(source) => {
                         if let Some(name) = source.source.file_name().and_then(|v| v.to_str()) {
                             let file = RemoteFile {
                                 host,
@@ -811,10 +880,13 @@ impl Workspace {
                             s.status = "文件名需要 UTF-8 编码".into();
                         }
                     }
-                    Ok(None) => s.picker = Some(picker),
                     Err(err) => {
                         s.picker = Some(picker);
-                        s.status = err;
+                        s.status = if is_error_status(&err) {
+                            err
+                        } else {
+                            format!("上传失败 · {err}")
+                        };
                     }
                 }
                 cx.notify();
@@ -825,8 +897,8 @@ impl Workspace {
     pub fn download(&mut self, host: String, path: String, name: &str, cx: &mut Context<Self>) {
         // Treat the remote name as a hint only if it cannot select a path or device.
         let chosen = cx.prompt_for_new_path(&self.cwd, browser::download_hint(name));
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(local))) = chosen.await {
+        cx.spawn(async move |this, cx| match chosen.await {
+            Ok(Ok(Some(local))) => {
                 let _ = this.update(cx, |s, cx| {
                     s.enqueue(
                         Job {
@@ -835,6 +907,19 @@ impl Workspace {
                         },
                         cx,
                     )
+                });
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(err)) => {
+                let _ = this.update(cx, |s, cx| {
+                    s.status = format!("下载失败 · 无法选择保存位置 · {err}");
+                    cx.notify();
+                });
+            }
+            Err(_) => {
+                let _ = this.update(cx, |s, cx| {
+                    s.status = "下载失败 · 无法选择保存位置".into();
+                    cx.notify();
                 });
             }
         })
@@ -1012,5 +1097,17 @@ mod tests {
         assert_eq!(edited.as_ref(), "b\n");
         assert_eq!(revision, 9);
         assert_eq!(queue.pending(), 1);
+    }
+
+    #[test]
+    fn error_status_classifier_matches_transfer_failure_prefix() {
+        assert!(super::is_error_status(
+            "传输失败 · Permission denied (publickey)  ·  下载  host  a.txt"
+        ));
+        assert!(super::is_error_status(
+            "保存未写入（草稿已保留）· a.rs · timeout"
+        ));
+        assert!(!super::is_error_status("已加入传输队列"));
+        assert!(!super::is_error_status("完成  上传  host  a.txt"));
     }
 }

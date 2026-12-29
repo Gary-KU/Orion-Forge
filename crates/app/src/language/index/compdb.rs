@@ -264,7 +264,7 @@ pub(crate) fn build_script(kernel_dir: &str) -> Result<String, &'static str> {
     let q_kernel = posix_quote(kernel_dir)?;
     Ok(format!(
         "cd {q_kernel} || {{ echo 'ERR:MISSING_DIR'; exit 1; }}\n\
-if [ -f compile_commands.json ] && [ \"$(wc -c < compile_commands.json)\" -gt 1024 ]; then\n\
+if [ -f compile_commands.json ] && [ ! -L compile_commands.json ] && [ \"$(wc -c < compile_commands.json)\" -gt 1024 ]; then\n\
   echo 'REUSED=1'\n\
 else\n\
   [ -f scripts/clang-tools/gen_compile_commands.py ] || {{ echo 'ERR:NO_SCRIPT'; exit 2; }}\n\
@@ -381,6 +381,7 @@ mod tests {
         assert!(build_script("/mnt/../kernel-5.10").is_err());
         let script = build_script("/mnt/alps/kernel-5.10").unwrap();
         assert!(script.contains("cd '/mnt/alps/kernel-5.10'"));
+        assert!(script.contains("[ ! -L compile_commands.json ]"));
         assert!(!script.contains("cp compile_commands.json"));
         let ok = parse_output("REUSED=1\nSIZE=16777216\n").unwrap();
         assert_eq!(

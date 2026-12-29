@@ -10,6 +10,7 @@
 
 use super::*;
 use crate::bridge::Folder;
+use crate::project::Project;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -76,10 +77,97 @@ fn normalize_remote_path(path: &str) -> Option<String> {
     Some(out)
 }
 
+fn strip_local_prefix(root: &Path, file_path: &Path) -> Option<PathBuf> {
+    let root_key = layout::local_key(root);
+    let file_key = layout::local_key(file_path);
+    let rel_key = file_key.strip_prefix(&root_key).ok()?;
+    let rel_len = rel_key.components().count();
+    let file_components: Vec<_> = file_path.components().collect();
+    if file_components.len() < rel_len {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for component in &file_components[file_components.len() - rel_len..] {
+        out.push(component.as_os_str());
+    }
+    Some(out)
+}
+
+fn local_rel_eq(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        a.to_string_lossy()
+            .replace('/', "\\")
+            .eq_ignore_ascii_case(&b.to_string_lossy().replace('/', "\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+fn local_tree_index(project: &Project, rel: &Path) -> Option<usize> {
+    project.tree_index(rel).or_else(|| {
+        project
+            .rows
+            .iter()
+            .position(|r| local_rel_eq(&r.entry.relative, rel))
+    })
+}
+
+fn remote_reveal_still_valid(
+    s: &Workspace,
+    editor_id: &std::rc::Weak<()>,
+    host: &str,
+    target_file: &str,
+    expected_active: bool,
+) -> bool {
+    let matches_target = |tab: &Tab| match &tab.content {
+        Content::Code(ed) => {
+            editor_id.ptr_eq(&Rc::downgrade(&ed.read_id))
+                && matches!(
+                    &ed.origin,
+                    Origin::Remote { file, .. } | Origin::Log { file, .. }
+                        if file.host == host && file.path == target_file
+                )
+        }
+        _ => false,
+    };
+    if expected_active {
+        s.tabs.get(s.active).is_some_and(matches_target)
+    } else {
+        s.tabs.iter().any(matches_target)
+    }
+}
+
+fn local_reveal_still_valid(
+    s: &Workspace,
+    editor_id: &std::rc::Weak<()>,
+    target_file: &Path,
+    expected_active: bool,
+) -> bool {
+    let target_key = layout::local_key(target_file);
+    let matches_target = |tab: &Tab| match &tab.content {
+        Content::Code(ed) => {
+            editor_id.ptr_eq(&Rc::downgrade(&ed.read_id))
+                && matches!(
+                    &ed.origin,
+                    Origin::Local(path) if layout::local_key(path) == target_key
+                )
+        }
+        _ => false,
+    };
+    if expected_active {
+        s.tabs.get(s.active).is_some_and(matches_target)
+    } else {
+        s.tabs.iter().any(matches_target)
+    }
+}
+
 /// Return relative ancestor directories strictly between `root` and `file_path`,
 /// ordered top-down. Returns `None` if `file_path` is not inside `root`.
 pub(crate) fn local_ancestors(root: &Path, file_path: &Path) -> Option<Vec<PathBuf>> {
-    let rel = file_path.strip_prefix(root).ok()?;
+    let rel = strip_local_prefix(root, file_path)?;
     let parent = rel.parent()?;
     let mut current = PathBuf::new();
     let mut ancestors = Vec::new();
@@ -112,31 +200,56 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(target) = self.tabs.get(index).and_then(|t| match &t.content {
-            Content::Code(ed) => match &ed.origin {
-                Origin::Remote { file, .. } | Origin::Log { file, .. } => {
-                    Some((Some(file.host.clone()), file.path.clone(), PathBuf::new()))
+            Content::Code(ed) => {
+                let editor_id = Rc::downgrade(&ed.read_id);
+                match &ed.origin {
+                    Origin::Remote { file, .. } | Origin::Log { file, .. } => Some((
+                        editor_id,
+                        Some(file.host.clone()),
+                        file.path.clone(),
+                        PathBuf::new(),
+                    )),
+                    Origin::Local(path) => Some((editor_id, None, String::new(), path.clone())),
                 }
-                Origin::Local(path) => Some((None, String::new(), path.clone())),
-            },
+            }
             _ => None,
         }) else {
             return;
         };
+        let expected_active = index == self.active;
 
         match target {
-            (Some(host), path, _) => {
-                self.reveal_remote_file_in_explorer(host, path, allow_switch_root, explicit, cx);
+            (editor_id, Some(host), path, _) => {
+                self.reveal_remote_file_in_explorer(
+                    host,
+                    path,
+                    editor_id,
+                    expected_active,
+                    allow_switch_root,
+                    explicit,
+                    cx,
+                );
             }
-            (None, _, path) => {
-                self.reveal_local_file_in_explorer(path, allow_switch_root, explicit, cx);
+            (editor_id, None, _, path) => {
+                self.reveal_local_file_in_explorer(
+                    path,
+                    editor_id,
+                    expected_active,
+                    allow_switch_root,
+                    explicit,
+                    cx,
+                );
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn reveal_remote_file_in_explorer(
         &mut self,
         host: String,
         file_path: String,
+        editor_id: std::rc::Weak<()>,
+        expected_active: bool,
         allow_switch_root: bool,
         explicit: bool,
         cx: &mut Context<Self>,
@@ -166,7 +279,16 @@ impl Workspace {
             if explicit {
                 self.reveal_section(Section::Remote);
             }
-            self.expand_remote_chain(host, owner, binding, ancestors, file_path, cx);
+            self.expand_remote_chain(
+                host,
+                owner,
+                binding,
+                ancestors,
+                file_path,
+                editor_id,
+                expected_active,
+                cx,
+            );
             return;
         }
 
@@ -180,15 +302,18 @@ impl Workspace {
         let Some(parent) = remote_parent(&file_path) else {
             return;
         };
-        if let Some(desk) = self.tabs.get_mut(shell).and_then(Tab::desk_mut)
-            && let Some(scope) = desk.scope.as_mut()
-        {
-            scope.enabled = false;
-        }
         if explicit {
             self.reveal_section(Section::Remote);
         }
-        self.open_directory(host.clone(), parent.clone(), cx);
+        self.open_directory_guarded(
+            host.clone(),
+            parent.clone(),
+            Some((editor_id.clone(), file_path.clone(), expected_active)),
+            cx,
+        );
+        let Some(op_ticket) = self.jobs.operation.as_ref().map(Arc::downgrade) else {
+            return;
+        };
         let wait_owner = owner;
         let wait_host = host;
         let wait_parent = normalize_remote_path(&parent).unwrap_or(parent);
@@ -197,6 +322,15 @@ impl Workspace {
             for _ in 0..120 {
                 Timer::after(std::time::Duration::from_millis(50)).await;
                 let done = this.update(cx, |s, cx| {
+                    if !remote_reveal_still_valid(
+                        s,
+                        &editor_id,
+                        &wait_host,
+                        &target_file,
+                        expected_active,
+                    ) {
+                        return true;
+                    }
                     let Some(shell) = s.desk_index() else {
                         return true;
                     };
@@ -215,7 +349,7 @@ impl Workspace {
                         s.scroll_to_remote_path(&target_file, cx);
                         return true;
                     }
-                    false
+                    op_ticket.upgrade().is_none()
                 });
                 if !matches!(done, Ok(false)) {
                     break;
@@ -225,6 +359,7 @@ impl Workspace {
         .detach();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn expand_remote_chain(
         &mut self,
         host: String,
@@ -232,8 +367,13 @@ impl Workspace {
         binding: Option<forge_remote::browser::ProjectRoot>,
         mut remaining: Vec<String>,
         target_file: String,
+        editor_id: std::rc::Weak<()>,
+        expected_active: bool,
         cx: &mut Context<Self>,
     ) {
+        if !remote_reveal_still_valid(self, &editor_id, &host, &target_file, expected_active) {
+            return;
+        }
         let Some(shell) = self.desk_index() else {
             return;
         };
@@ -286,8 +426,26 @@ impl Workspace {
                         }) else {
                             return;
                         };
-                        if desk.finish_tree_branch(&dir, &ticket, result).is_none() {
-                            s.expand_remote_chain(host, owner, binding, remaining, target_file, cx);
+                        let branch_err = desk.finish_tree_branch(&dir, &ticket, result);
+                        if branch_err.is_none()
+                            && remote_reveal_still_valid(
+                                s,
+                                &editor_id,
+                                &host,
+                                &target_file,
+                                expected_active,
+                            )
+                        {
+                            s.expand_remote_chain(
+                                host,
+                                owner,
+                                binding,
+                                remaining,
+                                target_file,
+                                editor_id,
+                                expected_active,
+                                cx,
+                            );
                         }
                         cx.notify();
                     });
@@ -324,6 +482,8 @@ impl Workspace {
     fn reveal_local_file_in_explorer(
         &mut self,
         path: PathBuf,
+        editor_id: std::rc::Weak<()>,
+        expected_active: bool,
         allow_switch_root: bool,
         explicit: bool,
         cx: &mut Context<Self>,
@@ -332,6 +492,7 @@ impl Workspace {
             && let Some(ancestors) = local_ancestors(&self.cwd, &path)
         {
             if explicit {
+                self.project.show_tree = true;
                 self.reveal_section(Section::Project);
             }
             self.expand_local_chain(self.cwd.clone(), ancestors, path, cx);
@@ -347,17 +508,26 @@ impl Workspace {
             return;
         };
         if explicit {
+            self.project.show_tree = true;
             self.reveal_section(Section::Project);
         }
         self.open_project(parent.clone(), cx);
+        if !self.project.tree_busy() {
+            return;
+        }
         let target_file = path;
         cx.spawn(async move |this, cx| {
             for _ in 0..120 {
                 Timer::after(std::time::Duration::from_millis(50)).await;
                 let done = this.update(cx, |s, cx| {
-                    if s.cwd == parent && s.project.has_tree {
-                        if let Ok(rel) = target_file.strip_prefix(&parent)
-                            && let Some(idx) = s.project.tree_index(rel)
+                    if !local_reveal_still_valid(s, &editor_id, &target_file, expected_active) {
+                        return true;
+                    }
+                    if layout::local_key(&s.cwd) == layout::local_key(&parent)
+                        && s.project.has_tree
+                    {
+                        if let Some(rel) = strip_local_prefix(&parent, &target_file)
+                            && let Some(idx) = local_tree_index(&s.project, &rel)
                         {
                             s.panels
                                 .keyboard
@@ -367,7 +537,7 @@ impl Workspace {
                         }
                         return true;
                     }
-                    false
+                    !s.project.tree_busy()
                 });
                 if !matches!(done, Ok(false)) {
                     break;
@@ -431,5 +601,24 @@ mod tests {
             Some(vec![])
         );
         assert_eq!(local_ancestors(root, Path::new("C:/other/a.rs")), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_ancestors_normalizes_case_slashes_and_verbatim_prefix() {
+        assert_eq!(
+            local_ancestors(
+                Path::new("C:/repo/proj"),
+                Path::new(r"\\?\c:\REPO\proj\src\ui\mod.rs")
+            ),
+            Some(vec![PathBuf::from("src"), PathBuf::from(r"src\ui")])
+        );
+        assert_eq!(
+            local_ancestors(
+                Path::new("C:/repo/proj"),
+                Path::new(r"c:\repo\proj2\mod.rs")
+            ),
+            None
+        );
     }
 }

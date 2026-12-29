@@ -647,17 +647,41 @@ impl Workspace {
         }
     }
     pub(crate) fn can_navigate(&self, forward: bool) -> bool {
-        !(if forward {
+        let current = self.location();
+        let stack = if forward {
             &self.navigation.future
         } else {
             &self.navigation.history
+        };
+        stack.iter().any(|place| {
+            if place.id.strong_count() == 0 {
+                return false;
+            }
+            if current
+                .as_ref()
+                .is_some_and(|p| p.id.ptr_eq(&place.id) && p.stamp == place.stamp)
+            {
+                return false;
+            }
+            self.tabs.iter().any(|t| match &t.content {
+                Content::Shell(sh) => place.id.ptr_eq(&Rc::downgrade(&sh.id)),
+                Content::Graph(_) => false,
+                Content::Code(e) => place.id.ptr_eq(&Rc::downgrade(&e.read_id)),
+            })
         })
-        .is_empty()
     }
     pub fn navigate_back(&mut self) {
         self.travel(false);
     }
     pub(crate) fn travel(&mut self, forward: bool) {
+        let _ = self.travel_inner(forward);
+    }
+    pub(crate) fn travel_and_reveal(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.travel_inner(forward) {
+            self.reveal_active_file_if_enabled(cx);
+        }
+    }
+    fn travel_inner(&mut self, forward: bool) -> bool {
         let current = self.location();
         while let Some(place) = (if forward {
             &mut self.navigation.future
@@ -695,9 +719,10 @@ impl Workspace {
                 e.doc.set_cursor(place.stamp.1, place.stamp.2);
                 e.reveal(self.grid, &self.prefs);
             }
-            return;
+            return true;
         }
         self.status = "没有更多有效跳转位置".into();
+        false
     }
 
     pub fn jump_to_target(&mut self, targets: Targets, index: usize, cx: &mut Context<Self>) {
@@ -772,6 +797,7 @@ impl Workspace {
                 };
                 s.navigation.record(origin);
                 s.select(i);
+                s.reveal_active_file_if_enabled(cx);
                 if let Content::Code(e) = &mut s.tabs[i].content {
                     e.doc.set_cursor(hit.row, hit.column);
                     if definition {

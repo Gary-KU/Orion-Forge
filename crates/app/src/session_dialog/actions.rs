@@ -3,8 +3,41 @@ use form::Busy;
 use std::rc::Weak;
 
 enum Saved {
-    Ssh(Vec<Profile>),
+    Ssh {
+        items: Vec<Profile>,
+        saved: Profile,
+        previous: Option<Profile>,
+    },
     Device(devices::Library),
+}
+
+fn ssh_title_matches(name: &str, destination: Option<&str>, previous: &Profile) -> bool {
+    destination == Some(previous.destination.as_str())
+        && (name == previous.name
+            || name == previous.destination
+            || name == format!("SSH  {}", previous.destination))
+}
+
+fn sync_ssh_tab_titles(tabs: &mut [Tab], previous: &Profile, updated: &Profile) {
+    if previous.name == updated.name {
+        return;
+    }
+    for tab in tabs {
+        let Content::Shell(sh) = &tab.content else {
+            continue;
+        };
+        if sh.desk.is_none() {
+            continue;
+        }
+        let destination = sh
+            .reconnect
+            .as_ref()
+            .map(|c| c.destination.as_str())
+            .or_else(|| sh.desk.as_ref().map(|d| d.host.as_str()));
+        if ssh_title_matches(&tab.name, destination, previous) {
+            tab.name.clone_from(&updated.name);
+        }
+    }
 }
 
 fn infer_error_field(form: &Form, error: &str, from_identity: bool) -> Option<Field> {
@@ -215,9 +248,16 @@ impl Workspace {
     }
 
     fn choose_shell_directory(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = self.discovery().filter(|f| f.kind == Kind::Shell) else {
+        let Some(f) = self
+            .discovery()
+            .filter(|f| f.kind == Kind::Shell && f.busy == Busy::Idle)
+        else {
             return;
         };
+        if Rc::strong_count(&f.directory_picker) > 1 {
+            return;
+        }
+        let guard = Rc::clone(&f.directory_picker);
         let ticket = Rc::downgrade(&f.id);
         let pending = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -233,6 +273,7 @@ impl Workspace {
                 Ok(Ok(_)) => return,
                 _ => Err("无法选择启动目录".into()),
             };
+            drop(guard);
             let _ = this.update(cx, |s, cx| {
                 if !s.same_form(&ticket) {
                     return;
@@ -556,11 +597,17 @@ impl Workspace {
                         sftp: false,
                         settings,
                     };
-                    match original_ssh {
-                        Some(old) => profiles::replace(&old, item),
+                    let saved = item.clone();
+                    let previous = original_ssh;
+                    match &previous {
+                        Some(old) => profiles::replace(old, item),
                         None => profiles::add(item),
                     }
-                    .map(Saved::Ssh)
+                    .map(|items| Saved::Ssh {
+                        items,
+                        saved,
+                        previous,
+                    })
                 }
                 Plan::Device(target) => {
                     library.save(
@@ -591,10 +638,23 @@ impl Workspace {
                 let current = s.same_form(&id);
                 match saved {
                     Ok(result) => {
-                        match result {
-                            Saved::Ssh(items) => s.saved.install(items),
-                            Saved::Device(library) => s.devices = library,
-                        }
+                        let saved_ssh = match result {
+                            Saved::Ssh {
+                                items,
+                                saved,
+                                previous,
+                            } => {
+                                s.saved.install(items);
+                                if let Some(previous) = &previous {
+                                    sync_ssh_tab_titles(&mut s.tabs, previous, &saved);
+                                }
+                                Some(saved)
+                            }
+                            Saved::Device(library) => {
+                                s.devices = library;
+                                None
+                            }
+                        };
                         if current {
                             if save_only {
                                 s.prompt = None;
@@ -606,6 +666,11 @@ impl Workspace {
                                 }) = &mut s.prompt
                                 {
                                     f.editing = Some(title.clone());
+                                    if f.original_ssh.is_some()
+                                        && let Some(saved_item) = saved_ssh
+                                    {
+                                        f.original_ssh = Some(saved_item);
+                                    }
                                 }
                                 s.launch_plan(plan, Some(title), cx);
                             }
@@ -762,5 +827,44 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ssh_title_matches;
+    use forge_remote::profiles::Profile;
+
+    fn profile(name: &str, destination: &str) -> Profile {
+        Profile {
+            name: name.into(),
+            destination: destination.into(),
+            group: None,
+            sftp: false,
+            settings: Default::default(),
+        }
+    }
+
+    #[test]
+    fn ssh_title_matches_only_old_name_or_destination_on_same_host() {
+        let old = profile("Kernel", "dev@builder:2201");
+        assert!(ssh_title_matches("Kernel", Some("dev@builder:2201"), &old));
+        assert!(ssh_title_matches(
+            "dev@builder:2201",
+            Some("dev@builder:2201"),
+            &old
+        ));
+        assert!(ssh_title_matches(
+            "SSH  dev@builder:2201",
+            Some("dev@builder:2201"),
+            &old
+        ));
+        assert!(!ssh_title_matches("Kernel", Some("dev@other:2201"), &old));
+        assert!(!ssh_title_matches("Kernel", None, &old));
+        assert!(!ssh_title_matches(
+            "SFTP  dev@builder:2201",
+            Some("dev@builder:2201"),
+            &old
+        ));
     }
 }

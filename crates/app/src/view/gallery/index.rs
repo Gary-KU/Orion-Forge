@@ -162,7 +162,10 @@ impl Workspace {
         };
         let root = desk.bound_project();
         let state = &desk.index;
-        let idle = state.busy.is_none() && !self.jobs.tool_change;
+        let idle = state.busy.is_none()
+            && !self.jobs.tool_change
+            && !self.is_publishing()
+            && self.jobs.operation.is_none();
         let catalog = if root.is_some() {
             state.for_root(root).and_then(|s| s.catalog.as_ref())
         } else {
@@ -263,7 +266,10 @@ impl Workspace {
                 ),
                 Some((7006, "一键复用 clangd…".into(), Op::Suggest(Tool::Clangd, 0))),
             )
-        } else if clang_missing && let Some(b) = clang_bundle {
+        } else if clang_missing
+            && let Some(b) = clang_bundle
+            && catalog.is_some_and(|c| !c.report.get(Tool::Clangd).managed.contains(&b.version))
+        {
             (
                 "下一步：部署 C/C++ 语言服务 clangd",
                 format!(
@@ -292,7 +298,12 @@ impl Workspace {
                 Some((7008, "重新检查".into(), Op::Probe)),
             )
         };
-        let banner_ready = found(Tool::Clangd) && idle && action.is_none() && !state.building();
+        let banner_ready = root.is_some()
+            && granted
+            && found(Tool::Clangd)
+            && idle
+            && action.is_none()
+            && !state.building();
         let banner = if banner_ready {
             div()
                 .flex()
@@ -760,6 +771,7 @@ impl Workspace {
                         .gap(px(6.))
                         .px(px(30.))
                         .pb_2();
+                    let mod_build_ready = idle && root.is_some() && deployed;
                     for (idx, m) in saved_modules.iter().enumerate() {
                         let name = m.clone();
                         let remove_name = m.clone();
@@ -779,7 +791,11 @@ impl Workspace {
                                 .border_color(rgba(p.hairline))
                                 .font_family(fonts::mono())
                                 .text_size(px(11.))
-                                .text_color(rgb(p.primary))
+                                .text_color(rgb(if mod_build_ready {
+                                    p.primary
+                                } else {
+                                    p.muted
+                                }))
                                 .child(
                                     div()
                                         .id(("ctags-mod-build", idx))
@@ -790,50 +806,74 @@ impl Workspace {
                                         .h(px(32.))
                                         .flex()
                                         .items_center()
-                                        .cursor_pointer()
-                                        .hover(move |d| d.text_color(rgb(p.accent)))
                                         .child(name.clone())
-                                        .setting_click(self, cx, move |s, cx| {
-                                            if let Some(i) = s.tool_desk_index()
-                                                && let Some(d) = s.tabs[i].desk_mut()
-                                            {
-                                                d.index.record_module(&name);
-                                            }
-                                            s.ask_index(Op::Build, cx);
-                                            if let Some(prompt) = s.prompt.as_mut() {
-                                                prompt.value = name.clone();
-                                            }
-                                            cx.notify();
+                                        .when(mod_build_ready, |d| {
+                                            d.cursor_pointer()
+                                                .hover(move |d| d.text_color(rgb(p.accent)))
+                                                .setting_click(self, cx, move |s, cx| {
+                                                    if s.jobs.operation.is_some()
+                                                        || s.jobs.tool_change
+                                                        || s.is_publishing()
+                                                        || s.tool_desk_index()
+                                                            .and_then(|i| s.tabs[i].desk())
+                                                            .is_some_and(|d| {
+                                                                d.index.busy.is_some()
+                                                            })
+                                                    {
+                                                        return;
+                                                    }
+                                                    if let Some(i) = s.tool_desk_index()
+                                                        && let Some(d) = s.tabs[i].desk_mut()
+                                                    {
+                                                        d.index.record_module(&name);
+                                                    }
+                                                    s.ask_index(Op::Build, cx);
+                                                    if let Some(prompt) = s.prompt.as_mut() {
+                                                        prompt.value = name.clone();
+                                                    }
+                                                    cx.notify();
+                                                })
                                         }),
                                 )
-                                .child(
-                                    div()
-                                        .id(("ctags-mod-rm", idx))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .size(px(32.))
-                                        .flex_none()
-                                        .rounded(px(R_SM))
-                                        .cursor_pointer()
-                                        .text_color(rgb(p.muted))
-                                        .hover(move |d| {
-                                            d.bg(rgba(p.soft)).text_color(rgb(p.primary))
-                                        })
-                                        .child(crate::icons::icon(
-                                            "close",
-                                            crate::icons::IconSize::Small,
-                                            p.secondary,
-                                        ))
-                                        .setting_click(self, cx, move |s, cx| {
-                                            if let Some(i) = s.tool_desk_index()
-                                                && let Some(d) = s.tabs[i].desk_mut()
-                                            {
-                                                d.index.forget_module(&remove_name);
-                                            }
-                                            cx.notify();
-                                        }),
-                                ),
+                                .when(idle, |d| {
+                                    d.child(
+                                        div()
+                                            .id(("ctags-mod-rm", idx))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(px(32.))
+                                            .flex_none()
+                                            .rounded(px(R_SM))
+                                            .cursor_pointer()
+                                            .text_color(rgb(p.muted))
+                                            .hover(move |d| {
+                                                d.bg(rgba(p.soft)).text_color(rgb(p.primary))
+                                            })
+                                            .child(crate::icons::icon(
+                                                "close",
+                                                crate::icons::IconSize::Small,
+                                                p.secondary,
+                                            ))
+                                            .setting_click(self, cx, move |s, cx| {
+                                                if s.jobs.operation.is_some()
+                                                    || s.jobs.tool_change
+                                                    || s.is_publishing()
+                                                    || s.tool_desk_index()
+                                                        .and_then(|i| s.tabs[i].desk())
+                                                        .is_some_and(|d| d.index.busy.is_some())
+                                                {
+                                                    return;
+                                                }
+                                                if let Some(i) = s.tool_desk_index()
+                                                    && let Some(d) = s.tabs[i].desk_mut()
+                                                {
+                                                    d.index.forget_module(&remove_name);
+                                                }
+                                                cx.notify();
+                                            }),
+                                    )
+                                }),
                         );
                     }
                     card = card.child(chips);
@@ -884,13 +924,21 @@ impl Workspace {
                                     let active_remote =
                                         self.tabs.get(self.active).and_then(Tab::remote_file);
                                     let has_active_file = active_remote.is_some();
+                                    let active_is_cpp = active_remote.is_some_and(|f| {
+                                        forge_remote_agent::index::preferred(&f.path)
+                                            == forge_remote_agent::index::Provider::Clangd
+                                    });
                                     let active_is_kernel = root.is_some_and(|r| {
                                         active_remote.is_some_and(|f| {
-                                            crate::language::index::compdb::detect_kernel_dir(
-                                                r.physical(),
-                                                Some(&f.path),
-                                            )
-                                            .is_some()
+                                            crate::language::index::physical_file(r, &f.path)
+                                                .as_deref()
+                                                .and_then(|phys| {
+                                                    crate::language::index::compdb::detect_kernel_dir(
+                                                        r.physical(),
+                                                        Some(phys),
+                                                    )
+                                                })
+                                                .is_some()
                                         })
                                     });
                                     let aosp_copied = self.status.starts_with("✓ 已复制 AOSP")
@@ -910,9 +958,11 @@ impl Workspace {
                                         || self
                                             .status
                                             .starts_with("检测到已有 compile_commands.json");
+                                    let is_no_script = compdb_msg
+                                        .contains("gen_compile_commands.py")
+                                        && compdb_msg.contains("没有");
                                     let compdb_fail_kind = if compdb_msg.contains("未找到 KERNEL_OBJ")
-                                        || compdb_msg.contains("gen_compile_commands.py")
-                                            && compdb_msg.contains("没有")
+                                        || is_no_script
                                     {
                                         Some(0u8) // No KERNEL_OBJ / no kernel script -> steer to Ctags
                                     } else if compdb_msg.contains("执行失败")
@@ -926,7 +976,10 @@ impl Workspace {
                                     } else {
                                         None
                                     };
-                                    let compdb_busy = self.jobs.operation.is_some();
+                                    let compdb_busy = self.jobs.operation.is_some()
+                                        || state.busy.is_some()
+                                        || self.jobs.tool_change
+                                        || self.is_publishing();
                                     let primary_btn = |id: &'static str, label: &'static str| {
                                         div()
                                             .id(id)
@@ -974,6 +1027,7 @@ impl Workspace {
                                     let recheck_btn = || {
                                         primary_btn("recheck-after-compdb", "执行完点重新检查")
                                             .setting_click(self, cx, move |s, cx| {
+                                                s.appearance.error.clear();
                                                 s.ask_index(Op::Probe, cx);
                                                 cx.notify();
                                             })
@@ -986,6 +1040,11 @@ impl Workspace {
                                         .pt_1();
 
                                     if compdb_busy {
+                                        let busy_text = if self.jobs.operation.is_some() {
+                                            "正在生成编译库，完成后会自动刷新…"
+                                        } else {
+                                            "正在执行远端操作，完成后会自动刷新…"
+                                        };
                                         actions_line = actions_line.child(
                                             div()
                                                 .flex()
@@ -1000,7 +1059,7 @@ impl Workspace {
                                                         .rounded_full()
                                                         .bg(rgb(p.accent)),
                                                 )
-                                                .child("正在生成编译库，完成后会自动刷新…"),
+                                                .child(busy_text),
                                         );
                                     } else if compdb_done {
                                         actions_line = actions_line
@@ -1027,6 +1086,7 @@ impl Workspace {
                                             .hover(move |d| d.text_color(rgb(p.primary)))
                                             .child("重试")
                                             .setting_click(self, cx, move |s, cx| {
+                                                s.appearance.error.clear();
                                                 s.generate_compdb_one_click(false, cx);
                                                 cx.notify();
                                             });
@@ -1036,7 +1096,11 @@ impl Workspace {
                                                     div()
                                                         .text_size(px(11.5))
                                                         .text_color(rgb(p.warn))
-                                                        .child("未找到内核编译产物"),
+                                                        .child(if is_no_script {
+                                                            "非内核目录，无编译库生成脚本"
+                                                        } else {
+                                                            "未找到内核编译产物"
+                                                        }),
                                                 )
                                                 .when(found(Tool::Ctags), |d| {
                                                     d.child(
@@ -1045,12 +1109,13 @@ impl Workspace {
                                                             "改用 Ctags 索引模块…",
                                                         )
                                                         .setting_click(self, cx, move |s, cx| {
+                                                            s.appearance.error.clear();
                                                             s.ask_index(Op::Build, cx);
                                                             cx.notify();
                                                         }),
                                                     )
                                                 })
-                                                .child(retry_link);
+                                                .when(!is_no_script, |d| d.child(retry_link));
                                         } else {
                                             actions_line = actions_line
                                                 .child(
@@ -1070,9 +1135,7 @@ impl Workspace {
                                                         cx.write_to_clipboard(
                                                             ClipboardItem::new_string(cmd.into()),
                                                         );
-                                                        if s.dev_tools_open() {
-                                                            s.prompt = None;
-                                                        }
+                                                        s.appearance.error.clear();
                                                         s.status = "✓ 已复制内核命令 · 到终端粘贴执行排查（完成后直接按 F12）".into();
                                                         cx.notify();
                                                     }),
@@ -1101,12 +1164,18 @@ impl Workspace {
                                             p,
                                             "先打开一个 C/C++ 文件，自动显示对应编译库操作",
                                         ));
+                                    } else if !active_is_cpp {
+                                        actions_line = actions_line.child(note(
+                                            p,
+                                            "当前文件不是 C/C++ 源码，打开 C/C++ 文件后显示编译库操作",
+                                        ));
                                     } else if active_is_kernel {
                                         // Kernel file: hide AOSP button completely.
                                         actions_line = actions_line
                                             .child(
                                                 primary_btn("run-kernel-compdb", "一键生成编译库")
                                                     .setting_click(self, cx, move |s, cx| {
+                                                        s.appearance.error.clear();
                                                         s.generate_compdb_one_click(false, cx);
                                                         cx.notify();
                                                     }),
@@ -1119,9 +1188,7 @@ impl Workspace {
                                                         cx.write_to_clipboard(
                                                             ClipboardItem::new_string(cmd.into()),
                                                         );
-                                                        if s.dev_tools_open() {
-                                                            s.prompt = None;
-                                                        }
+                                                        s.appearance.error.clear();
                                                         s.status = "✓ 已复制内核命令 · 到终端粘贴执行（完成后直接按 F12）".into();
                                                         cx.notify();
                                                     }),
@@ -1138,9 +1205,7 @@ impl Workspace {
                                                         cx.write_to_clipboard(
                                                             ClipboardItem::new_string(cmd.into()),
                                                         );
-                                                        if s.dev_tools_open() {
-                                                            s.prompt = None;
-                                                        }
+                                                        s.appearance.error.clear();
                                                         s.status = "✓ 已复制 AOSP 命令 · 到 alps/ 终端粘贴执行（无需全编镜像，完成后直接按 F12）".into();
                                                         cx.notify();
                                                     }),

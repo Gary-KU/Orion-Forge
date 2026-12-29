@@ -407,6 +407,7 @@ impl SerialLog {
             .and_then(|w| w.first_live.as_ref())
             .unwrap_or(&state.decoder)
             .pending(state.latest + 1);
+        let mut changed = false;
         if let Some(writer) = &mut state.writer
             && writer.tx.is_some()
         {
@@ -421,6 +422,11 @@ impl SerialLog {
             } else {
                 state.message = "正在完成写入";
             }
+            changed = true;
+        }
+        drop(state);
+        if changed && let Some(screen) = self.0.screen.upgrade() {
+            screen.mark_changed();
         }
     }
 }

@@ -397,3 +397,92 @@ fn dispatch_resolves_receiver_member_calls_for_java_and_kotlin() {
     assert_eq!(kt_p.items[0].path, painting_path);
     assert_eq!(kt_p.items[0].line, 3);
 }
+
+#[test]
+fn dispatch_resolves_multiline_fluent_chained_calls() {
+    use super::dispatch::{
+        ReceiverChain, extract_method_return_type, extract_receiver_chain, try_fast_navigate,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let view_dir = root.join("frameworks/base/core/java/android/view");
+    let app_dir = root.join("packages/apps/Demo/src/com/example/demo");
+    std::fs::create_dir_all(&view_dir).unwrap();
+    std::fs::create_dir_all(&app_dir).unwrap();
+
+    let view_path = "frameworks/base/core/java/android/view/View.java";
+    let view_src = concat!(
+        "package android.view;\n",
+        "public class View {\n",
+        "    public ViewPropertyAnimator animate() {\n",
+        "        return new ViewPropertyAnimator(this);\n",
+        "    }\n",
+        "}\n",
+    );
+    std::fs::write(root.join(view_path), view_src).unwrap();
+
+    let anim_path = "frameworks/base/core/java/android/view/ViewPropertyAnimator.java";
+    let anim_src = concat!(
+        "package android.view;\n",
+        "public class ViewPropertyAnimator {\n",
+        "    public ViewPropertyAnimator translationY(float value) { return this; }\n",
+        "    public ViewPropertyAnimator alpha(float value) { return this; }\n",
+        "    public ViewPropertyAnimator setDuration(long duration) { return this; }\n",
+        "    public ViewPropertyAnimator withEndAction(Runnable runnable) { return this; }\n",
+        "}\n",
+    );
+    std::fs::write(root.join(anim_path), anim_src).unwrap();
+
+    let activity_path = "packages/apps/Demo/src/com/example/demo/DemoActivity.java";
+    let activity_src = concat!(
+        "package com.example.demo;\n",
+        "import android.view.View;\n",
+        "public class DemoActivity {\n",
+        "    private View toolbar = null;\n",
+        "    void hideBar(View bar) {\n",
+        "        bar.animate()\n",
+        "            .translationY(toolbar.getHeight()/2)\n",
+        "            .alpha(0f) // fade out\n",
+        "            .setDuration(150)\n",
+        "            .withEndAction(() -> {});\n",
+        "    }\n",
+        "}\n",
+    );
+    std::fs::write(root.join(activity_path), activity_src).unwrap();
+
+    assert_eq!(
+        extract_method_return_type(view_src, "animate", false).as_deref(),
+        Some("ViewPropertyAnimator")
+    );
+    assert_eq!(
+        extract_method_return_type(anim_src, "translationY", false).as_deref(),
+        Some("ViewPropertyAnimator")
+    );
+    assert_eq!(
+        extract_receiver_chain(activity_src, 9, 15),
+        Some(ReceiverChain {
+            base: "bar".into(),
+            calls: vec![
+                "animate".into(),
+                "translationY".into(),
+                "alpha".into(),
+                "setDuration".into(),
+            ],
+        })
+    );
+
+    let hit = try_fast_navigate(
+        root,
+        activity_path,
+        activity_src,
+        9,
+        15,
+        "withEndAction",
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(hit.items[0].path, anim_path);
+    assert_eq!(hit.items[0].line, 6);
+    assert!(hit.note.contains("ViewPropertyAnimator.withEndAction"));
+}

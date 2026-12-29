@@ -576,6 +576,19 @@ impl Render for Workspace {
             };
             f32::from(effective) / 100.
         };
+        let minimap_restore_visible = code_active && self.minimap.hidden;
+        let top_right_offset = if minimap_restore_visible { 36. } else { 0. };
+        let mut top_right_bounds = active_bounds;
+        top_right_bounds.origin.y += px(top_right_offset);
+        top_right_bounds.size.height =
+            (top_right_bounds.size.height - px(top_right_offset)).max(px(0.));
+        let jump_hint =
+            self.jump_hint_banner(top_right_bounds, room, height, minimap_width, cx);
+        let lsp_hover = if jump_hint.is_some() {
+            None
+        } else {
+            self.lsp_hover_overlay(top_right_bounds, room, height, minimap_width, cx)
+        };
         div()
             .size_full()
             .relative()
@@ -677,27 +690,9 @@ impl Render for Workspace {
                                                 ),
                                                 |d, el| d.child(el),
                                             )
-                                            .when_some(
-                                                self.jump_hint_banner(
-                                                    active_bounds,
-                                                    room,
-                                                    height,
-                                                    minimap_width,
-                                                    cx,
-                                                ),
-                                                |d, el| d.child(el),
-                                            )
-                                            .when_some(
-                                                self.lsp_hover_overlay(
-                                                    active_bounds,
-                                                    room,
-                                                    height,
-                                                    minimap_width,
-                                                    cx,
-                                                ),
-                                                |d, el| d.child(el),
-                                            )
-                                            .when(code_active && self.minimap.hidden, |d| {
+                                            .when_some(jump_hint, |d, el| d.child(el))
+                                            .when_some(lsp_hover, |d, el| d.child(el))
+                                            .when(minimap_restore_visible, |d| {
                                                 d.child(self.minimap_restore_button(
                                                     active_bounds,
                                                     room,

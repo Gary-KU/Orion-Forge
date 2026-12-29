@@ -34,6 +34,7 @@ impl Workspace {
         } else {
             "另存并切换到新修订，保留原文件".into()
         };
+        let publishing = self.is_publishing();
         let mut actions = div()
             .flex()
             .flex_wrap()
@@ -53,6 +54,7 @@ impl Workspace {
                 continue;
             }
             let primary = choice == Choice::Publish;
+            let disabled = publishing && choice != Choice::Cancel;
             actions = actions.child(
                 div()
                     .id(id)
@@ -63,18 +65,26 @@ impl Workspace {
                     .gap_2()
                     .text_color(rgb(if primary { p.canvas } else { p.primary }))
                     .rounded(px(R_SM))
-                    .cursor_pointer()
-                    .when(primary, |b| b.bg(rgb(p.primary)).hover(|s| s.opacity(0.89)))
-                    .when(!primary, |b| b.hover(move |s| s.bg(rgb(p.active))))
+                    .when(disabled, |b| b.opacity(0.45))
+                    .when(!disabled, |b| b.cursor_pointer())
+                    .when(primary, |b| {
+                        b.bg(rgb(p.primary))
+                            .when(!disabled, |b| b.hover(|s| s.opacity(0.89)))
+                    })
+                    .when(!primary && !disabled, |b| {
+                        b.hover(move |s| s.bg(rgb(p.active)))
+                    })
                     .child(label)
                     .when(!compact, |b| {
                         b.child(div().text_size(px(11.)).opacity(0.72).child(key))
                     })
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        w.focus(&s.focus);
-                        s.review_action(choice, cx);
-                        cx.notify();
-                    })),
+                    .when(!disabled, |b| {
+                        b.on_click(cx.listener(move |s, _, w, cx| {
+                            w.focus(&s.focus);
+                            s.review_action(choice, cx);
+                            cx.notify();
+                        }))
+                    }),
             );
         }
         let count = r.diff.rows.len();

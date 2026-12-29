@@ -2,6 +2,16 @@
 //! render path focused on pane layout and text painting.
 use super::*;
 
+// Shared anchor offsets coordinated with top-right banners (`broadcast_banner`,
+// `jump_hint_banner`, `lsp_hover_overlay`) wired in `composition.rs`.
+const TOP_OVERLAY_INSET: f32 = 8.;
+const BROADCAST_BANNER_HEIGHT: f32 = 26.;
+const BROADCAST_BANNER_CLEAR_TOP: f32 = TOP_OVERLAY_INSET + BROADCAST_BANNER_HEIGHT + 6.;
+const RIGHT_BANNER_INSET: f32 = 16.;
+const MINIMAP_RESTORE_HEIGHT: f32 = 28.;
+const MINIMAP_RESTORE_TOP_INSET: f32 = 10.;
+const MINIMAP_RESTORE_RIGHT_INSET: f32 = 20.;
+
 #[derive(Default)]
 pub(crate) struct TermSearch {
     pub open: bool,
@@ -207,15 +217,17 @@ impl Workspace {
             return None;
         }
         let skin = self.theme.palette();
+        let has_broadcast = self.interaction.broadcast_input && self.broadcast_shell_count() >= 2;
         let top = f32::from(active_bounds.origin.y)
-            + if self.interaction.broadcast_input {
-                40.
+            + if has_broadcast {
+                BROADCAST_BANNER_CLEAR_TOP
             } else {
-                8.
+                TOP_OVERLAY_INSET
             };
         // Keep the entire field and navigation cluster inside the workspace
         // even when the active pane is the narrow left half of a split.
-        let width = (room - 24.).clamp(0., 392.);
+        let width = (room - 24.).clamp(0., 420.);
+        let show_esc_cue = width >= 300.;
         let right =
             (room - f32::from(active_bounds.right()) + 12.).clamp(0., (room - width - 12.).max(0.));
         let count_text = if self.interaction.term_search.query.is_empty() {
@@ -305,7 +317,13 @@ impl Workspace {
                                 })
                                 .when(empty, |d| d.child("查找终端输出…"))
                                 .when(!query_empty, |d| {
-                                    d.child(self.interaction.term_search.query.clone())
+                                    d.child(
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .child(self.interaction.term_search.query.clone()),
+                                    )
                                 })
                                 .when(!empty && focused, |d| {
                                     d.child(
@@ -425,7 +443,8 @@ impl Workspace {
                     div()
                         .id("ts-close")
                         .flex_none()
-                        .w(px(26.))
+                        .when(show_esc_cue, |d| d.px(px(6.)).gap(px(4.)))
+                        .when(!show_esc_cue, |d| d.w(px(26.)))
                         .h(px(26.))
                         .flex()
                         .items_center()
@@ -433,6 +452,23 @@ impl Workspace {
                         .rounded(px(R_SM))
                         .cursor_pointer()
                         .hover(move |h| h.bg(rgb(skin.hover)))
+                        .when(show_esc_cue, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .px(px(4.))
+                                    .py(px(1.))
+                                    .rounded(px(forge_ui::R_XS))
+                                    .bg(rgb(skin.canvas))
+                                    .border_1()
+                                    .border_color(rgba(skin.hairline))
+                                    .font_family(fonts::mono())
+                                    .text_size(px(10.))
+                                    .line_height(px(12.))
+                                    .text_color(rgb(skin.muted))
+                                    .child("Esc"),
+                            )
+                        })
                         .child(crate::icons::icon(
                             "close",
                             crate::icons::IconSize::Small,
@@ -455,8 +491,43 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let skin = self.theme.palette();
-        let top = f32::from(active_bounds.origin.y) + 10.;
-        let right = (room - f32::from(active_bounds.right())).max(0.) + 20.;
+        let overlays_open = self.prompt.is_none() && self.picker.is_none();
+        let has_broadcast = self.interaction.broadcast_input && self.broadcast_shell_count() >= 2;
+        let has_jump_hint = overlays_open && self.interaction.jump_hint.is_some();
+        let hover_cursor_near_top = if overlays_open && self.interaction.hover.card.is_some() {
+            match self.tabs.get(self.active).map(|t| &t.content) {
+                Some(Content::Code(ed)) => {
+                    let (doc_row, _) = ed.doc.cursor();
+                    let (top_vis, _) = ed.top_visual();
+                    let cursor_vis = if ed.folding.state.is_empty() {
+                        doc_row
+                    } else {
+                        ed.folding.state.doc_to_visual(doc_row).unwrap_or(doc_row)
+                    };
+                    Some(cursor_vis >= top_vis && cursor_vis - top_vis < 8)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let has_top_hover = hover_cursor_near_top == Some(false);
+        let has_bottom_hover = hover_cursor_near_top == Some(true);
+        let origin_y = f32::from(active_bounds.origin.y);
+        let top = if has_jump_hint || has_top_hover {
+            if !has_bottom_hover {
+                (f32::from(active_bounds.bottom()) - MINIMAP_RESTORE_HEIGHT - 12.)
+                    .max(origin_y + MINIMAP_RESTORE_TOP_INSET)
+            } else {
+                (origin_y + (f32::from(active_bounds.size.height) - MINIMAP_RESTORE_HEIGHT) * 0.5)
+                    .max(origin_y + MINIMAP_RESTORE_TOP_INSET)
+            }
+        } else if has_broadcast {
+            origin_y + BROADCAST_BANNER_CLEAR_TOP
+        } else {
+            origin_y + MINIMAP_RESTORE_TOP_INSET
+        };
+        let right = (room - f32::from(active_bounds.right())).max(0.) + MINIMAP_RESTORE_RIGHT_INSET;
         div()
             .id("minimap-restore")
             .occlude()
@@ -464,7 +535,7 @@ impl Workspace {
             .top(px(top))
             .right(px(right))
             .w(px(forge_ui::metrics::HIT_COMPACT))
-            .h(px(28.))
+            .h(px(MINIMAP_RESTORE_HEIGHT))
             .flex()
             .items_center()
             .justify_center()
@@ -505,9 +576,9 @@ impl Workspace {
         }
         let skin = self.theme.palette();
         let has_new = sh.term.is_dirty();
-        let right = (room - f32::from(active_bounds.right())).max(0.) + 16.;
+        let right = (room - f32::from(active_bounds.right())).max(0.) + RIGHT_BANNER_INSET;
         let bottom_offset = f32::from(active_bounds.origin.y + active_bounds.size.height);
-        let top = (bottom_offset - 40.).max(f32::from(active_bounds.origin.y) + 8.);
+        let top = (bottom_offset - 40.).max(f32::from(active_bounds.origin.y) + TOP_OVERLAY_INSET);
         Some(
             div()
                 .id("scroll-to-bottom")
@@ -567,8 +638,8 @@ impl Workspace {
             return None;
         }
         let skin = self.theme.palette();
-        let top = f32::from(active_bounds.origin.y) + 8.;
-        let right = (room - f32::from(active_bounds.right())).max(0.) + 16.;
+        let top = f32::from(active_bounds.origin.y) + TOP_OVERLAY_INSET;
+        let right = (room - f32::from(active_bounds.right())).max(0.) + RIGHT_BANNER_INSET;
         Some(
             div()
                 .id("broadcast-banner")
@@ -576,7 +647,7 @@ impl Workspace {
                 .absolute()
                 .top(px(top))
                 .right(px(right))
-                .h(px(26.))
+                .h(px(BROADCAST_BANNER_HEIGHT))
                 .px(px(10.))
                 .flex()
                 .items_center()

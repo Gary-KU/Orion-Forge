@@ -192,10 +192,10 @@ impl Workspace {
             }
             let _ = this.update(cx, |s, cx| {
                 s.jobs.operation = None;
-                s.status.clear();
                 if s.tabs.get(s.active).is_some_and(|tab| origin.matches(tab))
                     && s.live_intel_owner().is_some_and(|live| live.ptr_eq(&owner))
                 {
+                    s.status.clear();
                     let (result, state) = answer.unwrap_or_else(|e| (Err(e), None));
                     if let Some(state) = state {
                         s.set_clangd(state);

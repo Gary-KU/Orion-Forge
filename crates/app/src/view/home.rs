@@ -478,7 +478,18 @@ impl Workspace {
                         .cursor_pointer()
                         .active(|d| d.opacity(0.84))
                         .child(card)
-                        .on_click(cx.listener(move |s, _, w, cx| {
+                        .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
+                            if event.click_count() != 1
+                                || !s.tabs.is_empty()
+                                || s.prompt.is_some()
+                                || s.picker.is_some()
+                                || s.jobs.operation.is_some()
+                                || !s
+                                    .hub
+                                    .accept_connection_click(event, std::time::Instant::now())
+                            {
+                                return;
+                            }
                             w.focus(&s.focus);
                             s.paint.motion.focus_home(None);
                             s.act(action.clone(), cx);

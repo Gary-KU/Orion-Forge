@@ -34,6 +34,40 @@ fn control(
     }))
 }
 
+fn control_enabled(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    p: Palette,
+    repo: &Rc<Repo>,
+    op: Op,
+    enabled: bool,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    if enabled {
+        control(id, text, p, repo, op, cx)
+    } else {
+        control_disabled(id, text, p)
+    }
+}
+
+fn control_disabled(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    p: Palette,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(32.))
+        .min_w(px(32.))
+        .rounded(px(R_MD))
+        .px(px(9.))
+        .opacity(0.45)
+        .child(label(text, p.muted))
+}
+
 fn control_base(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
@@ -260,7 +294,11 @@ impl Workspace {
                             p: Palette,
                             repo: &Rc<Repo>,
                             op: Op,
+                            enabled: bool,
                             cx: &Context<Self>| {
+            if !enabled {
+                return control_disabled(id, text.to_owned(), p);
+            }
             let repo = repo.clone();
             self.panel_button(
                 control_base(id, text.to_owned(), p),
@@ -274,6 +312,7 @@ impl Workspace {
             )
         };
         let m = repo.model.borrow();
+        let busy = m.busy();
         let (status_label, status_action) = m.status_action(self.active_git().is_some());
         let branch = m
             .status
@@ -307,6 +346,7 @@ impl Workspace {
                         p,
                         repo,
                         status_action,
+                        !busy,
                         cx,
                     )),
             )
@@ -317,7 +357,7 @@ impl Workspace {
                     .px_1(),
             )
             .child(
-                side_control("git-card", "打开 Git Graph", p, repo, Op::Open, cx)
+                side_control("git-card", "打开 Git Graph", p, repo, Op::Open, !busy, cx)
                     .my_2()
                     .flex_none()
                     .bg(rgba(p.soft))
@@ -331,7 +371,7 @@ impl Workspace {
                 } else {
                     ("核对此仓库", Op::InspectLink)
                 };
-                side_control("git-side-check", title, p, repo, op, cx)
+                side_control("git-side-check", title, p, repo, op, true, cx)
                     .flex_none()
                     .bg(rgb(p.active))
             });
@@ -347,6 +387,7 @@ impl Workspace {
                     p,
                     repo,
                     Op::IncludeUntracked,
+                    !busy,
                     cx,
                 )
                 .flex_none(),
@@ -491,6 +532,7 @@ impl Workspace {
         if let Some(patch) = &m.patch {
             return panel.child(self.git_patch(g, patch, cx));
         }
+        let busy = m.busy();
         let compact = w < 600.;
         let mut bar = div()
             .id("git-toolbar")
@@ -503,7 +545,7 @@ impl Workspace {
             .gap_1()
             .bg(rgb(p.surface))
             .child(
-                control(
+                control_enabled(
                     "git-branch",
                     if m.current_branch {
                         "当前分支"
@@ -513,6 +555,7 @@ impl Workspace {
                     p,
                     g,
                     Op::Branch,
+                    !busy,
                     cx,
                 )
                 .flex_none()
@@ -584,12 +627,13 @@ impl Workspace {
                 .flex_none(),
             );
         }
-        if self.has_git_link(g) {
+        if g.has_link() && self.has_git_link(g) {
             bar = bar
                 .child(control("git-unlink", "撤销外置授权", p, g, Op::RevokeLink, cx).flex_none());
         }
-        panel = panel
-            .child(bar.child(control("git-refresh", "刷新", p, g, Op::Refresh, cx).flex_none()));
+        panel = panel.child(bar.child(
+            control_enabled("git-refresh", "刷新", p, g, Op::Refresh, !busy, cx).flex_none(),
+        ));
         if m.blocked {
             panel = panel.child(div().flex().p_2().child(inspect_control(
                 "git-check",

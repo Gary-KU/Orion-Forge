@@ -51,6 +51,8 @@ impl Workspace {
         }
         self.interaction.link_hover = None;
         crate::folding_ui::clear_hover(&mut self.interaction);
+        self.interaction.hover.clear();
+        self.close_term_search();
         self.interaction.terminal_drag = false;
         self.interaction.edit_drag = None;
         self.minimap.drag = false;
@@ -353,6 +355,10 @@ impl Workspace {
         self.paint.tab_names.groups.close(index);
         self.tabs.remove(index);
         let remap = |i| (i != index).then(|| i - usize::from(i > index));
+        self.interaction.diagnostics = std::mem::take(&mut self.interaction.diagnostics)
+            .into_iter()
+            .filter_map(|(k, v)| remap(k).map(|nk| (nk, v)))
+            .collect();
         let reduced = |tree: &tiles::Tree| {
             tree.remap(&remap)
                 .filter(|tree| matches!(tree, tiles::Tree::Cut { .. }))
@@ -374,6 +380,8 @@ impl Workspace {
         // completion menu or stop its log tail as if we had left that tab.
         self.active = focus;
         if active == index {
+            self.interaction.hover.clear();
+            self.close_term_search();
             if let Some(Tab {
                 content: Content::Shell(sh),
                 ..

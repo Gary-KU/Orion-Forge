@@ -131,6 +131,29 @@ impl Drop for Loading {
     }
 }
 
+#[cfg(windows)]
+fn local_rel_key(path: &Path) -> PathBuf {
+    PathBuf::from(path.to_string_lossy().replace('/', "\\").to_lowercase())
+}
+
+#[cfg(not(windows))]
+fn local_rel_key(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+/// Strip `root` from `path` using `crate::layout::local_key` so Windows case
+/// and verbatim `\\?\` prefixes match consistently.
+pub(crate) fn local_rel_path(root: &Path, path: &Path) -> Option<PathBuf> {
+    let root_key = crate::layout::local_key(root);
+    let path_key = crate::layout::local_key(path);
+    let rel = path_key.strip_prefix(&root_key).ok()?;
+    (!rel.as_os_str().is_empty()).then(|| rel.to_path_buf())
+}
+
+pub(crate) fn local_rel_eq(a: &Path, b: &Path) -> bool {
+    local_rel_key(a) == local_rel_key(b)
+}
+
 #[derive(Default)]
 pub struct Project {
     pub hits: Vec<Arc<SearchHit>>,
@@ -166,7 +189,37 @@ impl Project {
     }
 
     pub fn tree_index(&self, relative: &Path) -> Option<usize> {
-        self.rows.iter().position(|r| r.entry.relative == relative)
+        self.rows
+            .iter()
+            .position(|r| r.entry.relative == relative)
+            .or_else(|| {
+                #[cfg(windows)]
+                {
+                    let key = local_rel_key(relative);
+                    self.rows
+                        .iter()
+                        .position(|r| local_rel_key(&r.entry.relative) == key)
+                }
+                #[cfg(not(windows))]
+                None
+            })
+    }
+
+    pub fn replace_root(&mut self, entries: Vec<Entry>) -> Result<(), String> {
+        if entries.len() > MAX_ROWS {
+            return Err("文件树已达 4096 项，请先折叠其他目录".into());
+        }
+        self.has_tree = true;
+        self.show_tree = true;
+        self.rows = entries
+            .into_iter()
+            .map(|entry| Row {
+                entry,
+                depth: 0,
+                expanded: false,
+            })
+            .collect();
+        Ok(())
     }
 
     fn insert(&mut self, relative: &Path, entries: Vec<Entry>) -> Result<(), String> {
@@ -235,13 +288,15 @@ impl Workspace {
     }
 
     pub(crate) fn collapse_all_local(&mut self, cx: &mut Context<Self>) {
-        self.project.loading = None;
+        let had_loading = self.project.loading.take().is_some();
         if self.project.collapse_all() {
             self.panels
                 .keyboard
                 .tree
                 .scroll_to_item(0, ScrollStrategy::Top);
             self.status = "已折叠全部目录".into();
+        } else if had_loading {
+            self.status = "已取消目录读取".into();
         } else {
             self.status = "当前没有已展开的目录".into();
         }
@@ -365,7 +420,9 @@ impl Workspace {
         target_file: PathBuf,
         cx: &mut Context<Self>,
     ) {
-        if self.cwd != root || !self.project.has_tree {
+        if crate::layout::local_key(&self.cwd) != crate::layout::local_key(&root)
+            || !self.project.has_tree
+        {
             return;
         }
         while !remaining.is_empty() {
@@ -388,13 +445,29 @@ impl Workspace {
                     .spawn(async move { tree::list(&base, &dir, &token) })
                     .await;
                 let _ = this.update(cx, |s, cx| {
-                    if !s.project.finish_loading(&cancel) || s.cwd != root {
+                    if !s.project.finish_loading(&cancel)
+                        || crate::layout::local_key(&s.cwd) != crate::layout::local_key(&root)
+                    {
                         return;
                     }
-                    if let Ok(entries) = result
-                        && s.project.insert(&rel, entries).is_ok()
-                    {
-                        s.expand_local_chain(root, remaining, target_file, cx);
+                    match result {
+                        Ok(entries) => match s.project.insert(&rel, entries) {
+                            Ok(()) => {
+                                s.expand_local_chain(root, remaining, target_file, cx);
+                            }
+                            Err(err) => {
+                                if !matches!(err.as_str(), "目录已关闭" | "目录状态已变化")
+                                    && s.jobs.operation.is_none()
+                                {
+                                    s.status = err;
+                                }
+                            }
+                        },
+                        Err(err) => {
+                            if s.jobs.operation.is_none() {
+                                s.status = err;
+                            }
+                        }
                     }
                     cx.notify();
                 });
@@ -403,8 +476,8 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if let Ok(rel) = target_file.strip_prefix(&root)
-            && let Some(idx) = self.project.tree_index(rel)
+        if let Some(rel) = local_rel_path(&root, &target_file)
+            && let Some(idx) = self.project.tree_index(&rel)
         {
             self.panels
                 .keyboard
@@ -426,10 +499,9 @@ impl Workspace {
         done_status: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let refresh_same_root = done_status.is_some()
-            && relative.as_os_str().is_empty()
-            && self.cwd == root
-            && self.project.has_tree;
+        let refresh_same_root = relative.as_os_str().is_empty()
+            && self.project.has_tree
+            && crate::layout::local_key(&self.cwd) == crate::layout::local_key(&root);
         let ticket = (relative.as_os_str().is_empty() && !refresh_same_root)
             .then(|| self.ticket("正在打开项目…"));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -464,22 +536,26 @@ impl Workspace {
                         s.project = Project::default();
                         s.reveal_section(Section::Project);
                     }
-                } else if refresh_same_root {
-                    if s.cwd != root {
-                        return;
-                    }
-                    if result.is_ok() {
-                        s.project.rows.clear();
-                        s.reveal_section(Section::Project);
-                    }
+                } else if refresh_same_root
+                    && crate::layout::local_key(&s.cwd) != crate::layout::local_key(&root)
+                {
+                    return;
                 }
                 let status = match result {
                     Ok(entries) => {
                         let empty = entries.is_empty();
-                        match s.project.insert(&relative, entries) {
+                        let count = entries.len();
+                        let inserted = if refresh_same_root {
+                            s.project.replace_root(entries)
+                        } else {
+                            s.project.insert(&relative, entries)
+                        };
+                        match inserted {
                             Err(e) => done_status.unwrap_or(e),
                             Ok(()) => {
-                                if !relative.as_os_str().is_empty()
+                                if refresh_same_root {
+                                    s.reveal_section(Section::Project);
+                                } else if !relative.as_os_str().is_empty()
                                     && s.panels.section == Section::Project
                                 {
                                     s.paint
@@ -490,6 +566,8 @@ impl Workspace {
                                     msg
                                 } else if empty {
                                     "没有可见文件".into()
+                                } else if refresh_same_root {
+                                    format!("已刷新项目目录  ·  {count} 项")
                                 } else {
                                     String::new()
                                 }
@@ -583,11 +661,11 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        Entry, Loading, MAX_ROWS, Project, create_local_entry_on_disk, resolve_local_entry_target,
-        validate_local_entry_name,
+        Entry, Loading, MAX_ROWS, Project, SearchHit, create_local_entry_on_disk, local_rel_eq,
+        local_rel_path, resolve_local_entry_target, validate_local_entry_name,
     };
     use std::{
-        path::Path,
+        path::{Path, PathBuf},
         sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
@@ -726,5 +804,65 @@ mod tests {
 
         assert!(resolve_local_entry_target(root, Path::new(".."), "escape.txt").is_err());
         assert!(resolve_local_entry_target(root, root, "abs.txt").is_err());
+    }
+
+    #[test]
+    fn replace_root_preserves_hits_and_guards_overflow() {
+        let mut p = Project::default();
+        p.insert(Path::new(""), vec![entry("a", true)]).unwrap();
+        p.insert(Path::new("a"), vec![entry("a/old.rs", false)])
+            .unwrap();
+        let hit = Arc::new(SearchHit::new(
+            forge_project::Hit {
+                path: PathBuf::from("C:/repo/src/main.rs"),
+                row: 0,
+                preview: "fn main() {}".into(),
+                matched: None,
+            },
+            Path::new("C:/repo"),
+            "main",
+        ));
+        p.hits.push(hit.clone());
+
+        p.replace_root(vec![entry("new.rs", false)]).unwrap();
+        assert!(p.has_tree);
+        assert!(p.show_tree);
+        assert_eq!(p.rows.len(), 1);
+        assert_eq!(p.rows[0].entry.relative, Path::new("new.rs"));
+        assert!(!p.rows[0].expanded);
+        assert_eq!(p.hits.len(), 1);
+        assert!(Arc::ptr_eq(&p.hits[0], &hit));
+
+        let too_many = (0..=MAX_ROWS).map(|_| entry("f", false)).collect();
+        assert!(p.replace_root(too_many).is_err());
+        assert_eq!(p.rows.len(), 1);
+        assert_eq!(p.rows[0].entry.relative, Path::new("new.rs"));
+        assert_eq!(p.hits.len(), 1);
+    }
+
+    #[test]
+    fn local_rel_path_normalizes_root_and_case() {
+        #[cfg(windows)]
+        {
+            let root = Path::new(r"\\?\C:\Users\Demo\Repo");
+            let file = Path::new(r"c:/users/demo/repo/Src/Main.rs");
+            let rel = local_rel_path(root, file).unwrap();
+            assert!(local_rel_eq(&rel, Path::new(r"src\Main.rs")));
+            assert!(local_rel_path(root, root).is_none());
+            assert!(local_rel_path(root, Path::new(r"C:\Users\Demo\Repo2\a.rs")).is_none());
+
+            let mut p = Project::default();
+            p.insert(Path::new(""), vec![entry(r"Src\Main.rs", false)])
+                .unwrap();
+            assert_eq!(p.tree_index(&rel), Some(0));
+        }
+        #[cfg(not(windows))]
+        {
+            let root = Path::new("/tmp/repo");
+            let file = Path::new("/tmp/repo/src/main.rs");
+            let rel = local_rel_path(root, file).unwrap();
+            assert!(local_rel_eq(&rel, Path::new("src/main.rs")));
+            assert!(local_rel_path(root, root).is_none());
+        }
     }
 }

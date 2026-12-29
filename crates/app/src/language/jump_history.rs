@@ -67,8 +67,22 @@ impl JumpHistory {
     /// Entries identical to `current` are skipped. When a valid destination is
     /// found, `current` is saved onto the forward stack if not already on top.
     pub fn go_back(&mut self, current: JumpPoint) -> Option<JumpPoint> {
+        self.go_back_where(current, |_| true)
+    }
+
+    /// Moves backward from `current`, skipping entries that are equal to
+    /// `current` or rejected by `is_valid`.
+    ///
+    /// `current` is only pushed onto `forward` (and `anchor` updated) once a
+    /// valid destination is found, so closed targets never strand `current` in
+    /// the opposite stack.
+    pub fn go_back_where(
+        &mut self,
+        current: JumpPoint,
+        mut is_valid: impl FnMut(&JumpPoint) -> bool,
+    ) -> Option<JumpPoint> {
         while let Some(prev) = self.back.pop_back() {
-            if prev == current {
+            if prev == current || !is_valid(&prev) {
                 continue;
             }
             if self.forward.back() != Some(&current) {
@@ -82,14 +96,29 @@ impl JumpHistory {
 
     /// Moves forward to the next jump point in the forward branch, if any.
     pub fn go_forward(&mut self) -> Option<JumpPoint> {
-        let next = self.forward.pop_back()?;
-        if let Some(origin) = self.anchor.take()
-            && self.back.back() != Some(&origin)
-        {
-            push_bounded(&mut self.back, origin);
+        self.go_forward_where(|_| true)
+    }
+
+    /// Moves forward to the next entry accepted by `is_valid`, discarding
+    /// invalid entries without pushing `anchor` or any closed target onto
+    /// `back`.
+    pub fn go_forward_where(
+        &mut self,
+        mut is_valid: impl FnMut(&JumpPoint) -> bool,
+    ) -> Option<JumpPoint> {
+        while let Some(next) = self.forward.pop_back() {
+            if !is_valid(&next) {
+                continue;
+            }
+            if let Some(origin) = self.anchor.take()
+                && self.back.back() != Some(&origin)
+            {
+                push_bounded(&mut self.back, origin);
+            }
+            self.anchor = Some(next.clone());
+            return Some(next);
         }
-        self.anchor = Some(next.clone());
-        Some(next)
+        None
     }
 
     /// Returns `true` if there is at least one entry to navigate back to.
@@ -337,5 +366,81 @@ mod tests {
         assert!(!history.can_go_forward());
         assert_eq!(history.go_back(local("/c.rs", 3, 0)), None);
         assert_eq!(history.go_forward(), None);
+    }
+
+    #[test]
+    fn go_back_where_does_not_strand_current_when_all_targets_invalid() {
+        let mut history = JumpHistory::new();
+        history.push(local("/closed_1.rs", 1, 0));
+        history.push(local("/closed_2.rs", 2, 0));
+
+        let current = local("/open.rs", 10, 0);
+        assert_eq!(
+            history.go_back_where(current, |p| matches!(
+                &p.target,
+                JumpTarget::Local { path } if path.ends_with("open.rs")
+            )),
+            None
+        );
+        assert!(!history.can_go_back());
+        assert!(!history.can_go_forward());
+        assert!(history.is_empty());
+        assert!(history.anchor.is_none());
+    }
+
+    #[test]
+    fn go_back_and_forward_where_skip_closed_targets_without_polluting_stacks() {
+        let mut history = JumpHistory::new();
+        let a = local("/a.rs", 1, 0);
+        let closed_b = local("/closed_b.rs", 2, 0);
+        let c = local("/c.rs", 3, 0);
+        let closed_d = local("/closed_d.rs", 4, 0);
+        let e = local("/e.rs", 5, 0);
+
+        history.push(a.clone());
+        history.push(closed_b);
+        history.push(c.clone());
+        history.push(closed_d);
+
+        let is_open = |p: &JumpPoint| match &p.target {
+            JumpTarget::Local { path } => !path.to_string_lossy().contains("closed"),
+            JumpTarget::Remote { .. } => false,
+        };
+
+        assert_eq!(history.go_back_where(e.clone(), is_open), Some(c.clone()));
+        assert_eq!(history.go_back_where(c.clone(), is_open), Some(a.clone()));
+        assert!(!history.can_go_back());
+
+        // Forward skips nothing invalid here and rebuilds valid back stack.
+        assert_eq!(history.go_forward_where(is_open), Some(c.clone()));
+        assert_eq!(history.go_forward_where(is_open), Some(e.clone()));
+        assert!(!history.can_go_forward());
+
+        // If all forward targets are invalid, anchor is preserved and not pushed.
+        let mut h2 = JumpHistory::new();
+        h2.push(a.clone());
+        h2.push(c.clone());
+        assert_eq!(h2.go_back_where(local("/closed_x.rs", 9, 0), is_open), Some(c.clone()));
+        assert_eq!(h2.anchor, Some(c.clone()));
+        assert_eq!(h2.go_forward_where(is_open), None);
+        assert_eq!(h2.anchor, Some(c.clone()));
+        assert_eq!(h2.back.len(), 1);
+        assert_eq!(h2.back.back(), Some(&a));
+
+        // Closed target between valid forward entries is never pushed to back.
+        let mut h3 = JumpHistory::new();
+        h3.push(a.clone());
+        h3.push(local("/closed_mid.rs", 20, 0));
+        h3.push(e.clone());
+        assert_eq!(h3.go_back_where(local("/end.rs", 30, 0), |_| true), Some(e.clone()));
+        assert_eq!(h3.go_back_where(e.clone(), is_open), Some(a.clone()));
+        h3.forward.push_front(local("/valid_far.rs", 40, 0));
+        h3.forward.push_back(local("/closed_near.rs", 25, 0));
+        assert_eq!(
+            h3.go_forward_where(is_open),
+            Some(e.clone())
+        );
+        assert_eq!(h3.back.back(), Some(&a));
+        assert!(!h3.back.iter().any(|p| !is_open(p)));
     }
 }

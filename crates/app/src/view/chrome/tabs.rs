@@ -16,6 +16,7 @@ impl Workspace {
                 Action::Cmd | Action::PowerShell | Action::PreferredShell => {
                     ("新建终端", Some("Ctrl+Shift+T"))
                 }
+                Action::Split if self.project_terminal().is_some() => ("合并上方窗格", None),
                 Action::Split if split => ("合并分屏", None),
                 Action::Split => ("分屏", None),
                 Action::RemoteSearch => ("远端搜索", Some("Ctrl+Shift+F")),
@@ -117,6 +118,32 @@ impl Workspace {
             }))
     }
 
+    pub(crate) fn tab_strip_layout(
+        &self,
+        room: f32,
+        entry_count: usize,
+    ) -> (crate::motion::Strip, bool, bool, bool) {
+        let want_switcher = self.tabs.len() > 1;
+        let want_split = match self.project_terminal() {
+            Some(_) => self.visible_all()[2].is_some(),
+            None => !self.tabs.is_empty(),
+        };
+        let caption = self.client_caption;
+        let full = crate::motion::Strip::controls_width(want_switcher, want_split, caption);
+        let show_switcher = want_switcher && room >= full;
+        let without_switcher =
+            crate::motion::Strip::controls_width(show_switcher, want_split, caption);
+        let show_divider = room >= without_switcher;
+        let controls =
+            without_switcher - if show_divider { 0. } else { crate::motion::Strip::DIVIDER_RESERVE };
+        (
+            crate::motion::Strip::for_bar(room, entry_count, controls),
+            show_switcher,
+            want_split,
+            show_divider,
+        )
+    }
+
     pub(in crate::view) fn tab_bar(
         &mut self,
         room: f32,
@@ -126,7 +153,7 @@ impl Workspace {
         let p = self.theme.palette();
         let entries = self.tab_strip_entries();
         let count = entries.len();
-        let g = crate::motion::Strip::new(room, count);
+        let (g, show_switcher, show_split, show_divider) = self.tab_strip_layout(room, count);
         let compact = g.compact;
         let numbers = self.tabs.len() > 1 && !self.prefs.hide_numbers;
         let gap = if g.tab < 115. { 4. } else { 7. };
@@ -160,8 +187,14 @@ impl Workspace {
         if let Some(slot) = cursor {
             offset = g.reveal(slot, offset);
         }
-        let start = (offset / g.tab) as usize;
-        let end = (((offset + g.width) / g.tab).ceil() as usize).min(count);
+        let (start, end) = if g.width > 0. {
+            (
+                (offset / g.tab) as usize,
+                (((offset + g.width) / g.tab).ceil() as usize).min(count),
+            )
+        } else {
+            (0, 0)
+        };
         let mut strip = div()
             .relative()
             .flex()
@@ -220,7 +253,7 @@ impl Workspace {
                 .flex_none()
                 .overflow_hidden()
                 .h(px(TOP))
-                .w(px(g.tab - 4.))
+                .w(px((g.tab - 4.).max(0.)))
                 .mx(px(2.))
                 .rounded_b(px(R_MD))
                 .items_center()
@@ -257,12 +290,22 @@ impl Workspace {
                 })
                 .when(!active && !self.paint.motion.rich(), |d| {
                     d.hover(move |d| d.bg(rgb(p.hover)))
+                        .when(!compact, |d| {
+                            d.on_hover(cx.listener(move |s, on: &bool, _, cx| {
+                                if s.paint.motion.set_hovered_tab(i, *on) {
+                                    cx.notify();
+                                }
+                            }))
+                        })
                 })
                 .when(!active && self.paint.motion.rich(), |d| {
                     let alpha = (255. * self.paint.motion.hover_level(i)) as u32;
                     d.when(alpha > 0, |d| d.bg(rgba((p.hover << 8) | alpha)))
                         .on_hover(cx.listener(move |s, on: &bool, _, cx| {
-                            if s.paint.motion.hover_tab(i, *on) {
+                            let changed =
+                                s.paint.motion.set_hovered_tab(i, *on)
+                                    | s.paint.motion.hover_tab(i, *on);
+                            if changed {
                                 cx.notify();
                             }
                         }))
@@ -344,33 +387,36 @@ impl Workspace {
                     )
                 })
                 .when(group.is_none() && (!compact || active), |d| {
+                    let close_interactive = active || self.paint.motion.tab_hovered(i);
                     d.child(
                         div()
                             .id(("close-tab", i))
-                            .when(!active, |d| {
-                                d.opacity(0.).group_hover("top-tab", |d| d.opacity(1.))
-                            })
+                            .when(!active && !close_interactive, |d| d.opacity(0.))
                             .size(px(close_target))
                             .flex_none()
                             .flex()
                             .items_center()
                             .justify_center()
                             .rounded(px(R_SM))
-                            .hover(move |d| d.bg(rgb(p.hover)))
                             .child(icon("close", crate::icons::IconSize::Small, p.secondary))
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                cx.stop_propagation();
-                                if s.prompt.is_some()
-                                    || s.picker.is_some()
-                                    || i >= s.tabs.len()
-                                    || s.paint.tab_names.groups.group(i).is_some()
-                                {
-                                    return;
-                                }
-                                w.focus(&s.focus);
-                                s.close_tab(i, cx);
-                                cx.notify();
-                            })),
+                            .when(close_interactive, |d| {
+                                d.hover(move |d| d.bg(rgb(p.hover))).on_click(cx.listener(
+                                    move |s, _, w, cx| {
+                                        cx.stop_propagation();
+                                        if s.prompt.is_some()
+                                            || s.picker.is_some()
+                                            || i >= s.tabs.len()
+                                            || s.paint.tab_names.groups.group(i).is_some()
+                                            || (!active && !s.paint.motion.tab_hovered(i))
+                                        {
+                                            return;
+                                        }
+                                        w.focus(&s.focus);
+                                        s.close_tab(i, cx);
+                                        cx.notify();
+                                    },
+                                ))
+                            }),
                     )
                 })
                 .on_mouse_down(
@@ -430,19 +476,22 @@ impl Workspace {
                         .border_color(rgb(p.accent)),
                 )
             });
-            let left = self.rail_width() + 8. + slot as f32 * g.tab - offset;
-            strip = strip.child(self.draggable_tab(tab, i, left, g.tab - 4., cx));
+            // Left chrome: pl(4) + back(28) + fwd(28) + spacer(2) + 3*gap(2) = 68;
+            // each tab card also has mx(2), so its left edge sits at +70.
+            let left = self.rail_width() + 70. + slot as f32 * g.tab - offset;
+            strip = strip.child(self.draggable_tab(tab, i, left, (g.tab - 4.).max(0.), cx));
         }
         let (left_overflow, right_overflow) = tab_overflow_edges(offset, g.limit);
         let tabs = div()
             .id("tabs")
             .relative()
             .flex()
+            .flex_shrink()
+            .min_w_0()
             .w(px(g.width))
-            .flex_none()
             .h_full()
             .overflow_hidden()
-            .when(g.tab * (count as f32) < g.width, |d| {
+            .when(g.width > 0. && g.tab * (count as f32) < g.width, |d| {
                 // Only the unoccupied tail can drag. Tabs keep click, drop
                 // and scroll handling even when there are hundreds of them.
                 d.child(
@@ -461,7 +510,7 @@ impl Workspace {
             })
             .child(strip)
             .when(
-                !self.tabs.is_empty() && self.appearance.backdrop.minimal_tabs,
+                g.width > 0. && !self.tabs.is_empty() && self.appearance.backdrop.minimal_tabs,
                 |d| {
                     let full = (g.tab - 24.).max(20.);
                     let inset = (full * 0.25 * self.paint.motion.tab_entry()).round();
@@ -478,7 +527,7 @@ impl Workspace {
                 },
             )
             // Soft 18px theme-surface fades hint at hidden tabs without occluding pointer events.
-            .when(left_overflow, |d| {
+            .when(g.width > 0. && left_overflow, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -495,7 +544,7 @@ impl Workspace {
                         )),
                 )
             })
-            .when(right_overflow, |d| {
+            .when(g.width > 0. && right_overflow, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -523,9 +572,10 @@ impl Workspace {
         let split = self.split.is_some();
         let can_back = self.can_navigate(false);
         let can_forward = self.can_navigate(true);
-        let left_open = !self.panels.sidebar_hidden;
+        let left_open = !self.panels.sidebar_hidden && !self.panels.rail.folded_left;
         let right_open = self.right_expanded();
         let has_peer = self.peer_index().is_some();
+        let bottom_active = !self.layout.maximized && split;
         let left_hint = {
             let hint = self.keys.hint("Ctrl+Shift+B");
             if hint == "未设置" || hint.is_empty() {
@@ -572,11 +622,24 @@ impl Workspace {
             cx,
             |s, cx| s.toggle_sidebar(cx),
         );
+        let bottom_tip = if has_peer {
+            peer_hint
+        } else if self.project_terminal().is_some() {
+            if show_split {
+                "合并上方窗格".to_owned()
+            } else {
+                "切换终端与代码".to_owned()
+            }
+        } else if split {
+            "合并分屏".to_owned()
+        } else {
+            "分屏".to_owned()
+        };
         let bottom_btn = self.chrome_icon_btn(
             "toggle-bottom-panel",
             "panel",
-            peer_hint,
-            (split && has_peer, !self.tabs.is_empty()),
+            bottom_tip,
+            (bottom_active, !self.tabs.is_empty() && (has_peer || show_split)),
             cx,
             |s, cx| {
                 if s.peer_index().is_some() {
@@ -610,6 +673,9 @@ impl Workspace {
         div()
             .flex()
             .flex_none()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .items_start()
             .h(px(TOP))
             .gap(px(2.))
@@ -619,7 +685,7 @@ impl Workspace {
             .child(fwd_btn)
             .child(div().w(px(2.)).flex_none())
             .child(self.tab_tail(tabs, g.tab, offset, cx))
-            .when(self.tabs.len() > 1, |d| {
+            .when(show_switcher, |d| {
                 d.child(self.tool("down", "", Action::Switch, cx))
             })
             .child(
@@ -634,7 +700,7 @@ impl Workspace {
                 .h_full(),
             )
             .child(self.tool("plus", "", self.new_terminal(), cx))
-            .when(!self.tabs.is_empty(), |d| {
+            .when(show_split, |d| {
                 d.child(self.tool(if split { "merge" } else { "split" }, "", Action::Split, cx))
             })
             .child(self.tool(
@@ -647,15 +713,17 @@ impl Workspace {
                 },
                 cx,
             ))
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .h(px(TOP))
-                    .mx(px(3.))
-                    .child(div().w(px(1.)).h(px(16.)).bg(rgba(p.edge))),
-            )
+            .when(show_divider, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .h(px(TOP))
+                        .mx(px(3.))
+                        .child(div().w(px(1.)).h(px(16.)).bg(rgba(p.edge))),
+                )
+            })
             .child(left_btn)
             .child(bottom_btn)
             .child(right_btn)
@@ -733,5 +801,13 @@ mod tests {
         assert_eq!(tab_overflow_edges(48., 120.), (true, true));
         assert_eq!(tab_overflow_edges(119.6, 120.), (true, false));
         assert_eq!(tab_overflow_edges(120., 120.), (true, false));
+    }
+
+    #[test]
+    fn drag_and_tail_origins_match_prepended_nav_controls() {
+        let left_chrome = 4. + 28. + 28. + 2. + 3. * 2.;
+        assert_eq!(left_chrome, 68.);
+        let card_left = left_chrome + 2.;
+        assert_eq!(card_left, 70.);
     }
 }

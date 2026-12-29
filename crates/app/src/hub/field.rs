@@ -228,11 +228,16 @@ impl Workspace {
     }
 
     pub(crate) fn drawer_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if !self.interaction.marked.is_empty() {
-            return;
-        }
         let k = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
+        if !self.interaction.marked.is_empty() {
+            if k == "escape" && !m.modified() {
+                self.interaction.marked.clear();
+                cx.notify();
+                cx.stop_propagation();
+            }
+            return;
+        }
         let accel = (m.control || m.platform) && !m.alt;
         let d = &mut self.hub.drawer;
         match k {

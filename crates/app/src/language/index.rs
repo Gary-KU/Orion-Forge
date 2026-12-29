@@ -376,7 +376,7 @@ fn relative<'a>(root: &ProjectRoot, path: &'a str) -> Option<&'a str> {
     path.strip_prefix(root.path())?.strip_prefix('/')
 }
 
-fn physical_file(root: &ProjectRoot, path: &str) -> Option<String> {
+pub(crate) fn physical_file(root: &ProjectRoot, path: &str) -> Option<String> {
     relative(root, path).map(|file| format!("{}/{file}", root.physical()))
 }
 

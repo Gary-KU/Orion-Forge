@@ -30,6 +30,7 @@ const LAUNCHER_PREFIX: &str = "org.eclipse.equinox.launcher_";
 const CORE_PREFIX: &str = "org.eclipse.jdt.ls.core_";
 const OSGI_PREFIX: &str = "org.eclipse.osgi_";
 const CONFIG_LINUX_INI: &str = "config_linux/config.ini";
+const CONFIG_LINUX_ARM_INI: &str = "config_linux_arm/config.ini";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JdtlsKitSummary {
@@ -269,6 +270,8 @@ pub fn inspect_jdtls_entries(
 
         if normalized == CONFIG_LINUX_INI
             || normalized.ends_with(&format!("/{CONFIG_LINUX_INI}"))
+            || normalized == CONFIG_LINUX_ARM_INI
+            || normalized.ends_with(&format!("/{CONFIG_LINUX_ARM_INI}"))
         {
             has_config_linux = true;
         }
@@ -281,7 +284,9 @@ pub fn inspect_jdtls_entries(
     let _osgi_jar =
         osgi_jar.ok_or_else(|| "missing required org.eclipse.osgi_*.jar".to_string())?;
     if !has_config_linux {
-        return Err("missing required config_linux/config.ini".into());
+        return Err(
+            "missing required config_linux/config.ini or config_linux_arm/config.ini".into(),
+        );
     }
 
     let version = extract_jdtls_version(&core_jar)
@@ -989,12 +994,39 @@ mod tests {
                 .contains("org.eclipse.osgi")
         );
 
-        // Missing config_linux/config.ini
+        // Missing config_linux/config.ini or config_linux_arm/config.ini
+        let err = inspect_jdtls_entries(&[base[0], base[1], base[2]], "abc".into()).unwrap_err();
         assert!(
-            inspect_jdtls_entries(&[base[0], base[1], base[2]], "abc".into())
-                .unwrap_err()
-                .contains("config_linux/config.ini")
+            err.contains("config_linux/config.ini") && err.contains("config_linux_arm/config.ini"),
+            "unexpected error: {err}"
         );
+
+        // Accepts aarch64 config_linux_arm/config.ini (root or prefixed)
+        let arm_root = [
+            base[0],
+            base[1],
+            base[2],
+            ("config_linux_arm/config.ini", 5u64),
+        ];
+        assert!(inspect_jdtls_entries(&arm_root, "abc".into()).unwrap().has_config_linux);
+
+        let arm_prefixed = [
+            base[0],
+            base[1],
+            base[2],
+            ("jdt-language-server-1.45.0/config_linux_arm/config.ini", 5u64),
+        ];
+        assert!(
+            inspect_jdtls_entries(&arm_prefixed, "abc".into())
+                .unwrap()
+                .has_config_linux
+        );
+
+        // Rejects non-matching config dirs
+        for wrong_cfg in ["config_win/config.ini", "config_linux_arm64/config.ini"] {
+            let entries = [base[0], base[1], base[2], (wrong_cfg, 5u64)];
+            assert!(inspect_jdtls_entries(&entries, "abc".into()).is_err());
+        }
 
         // Duplicate core jar
         let dup_core = [

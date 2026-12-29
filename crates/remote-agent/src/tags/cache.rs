@@ -231,6 +231,7 @@ pub(super) fn publish(
     let mut block = String::new();
     let mut runs = Vec::new();
     let mut count = 0;
+    let mut removed = 0;
     let mut append = |line: &str, new: bool| {
         let Some(hit) = parse(line) else {
             // An output stream may include generated tags with unsupported
@@ -238,6 +239,9 @@ pub(super) fn publish(
             return if new { Ok(()) } else { Err(BAD.to_owned()) };
         };
         if belongs(module, &hit.path) != new {
+            if !new {
+                removed += 1;
+            }
             return Ok(());
         }
         let record = format!(
@@ -259,7 +263,7 @@ pub(super) fn publish(
         scan(old, budget, |line| append(line, false))?;
     }
     scan(source, budget, |line| append(line, true))?;
-    if count == 0 {
+    if count == 0 && removed == 0 {
         return Err(
             "未找到可索引的符号，请检查模块和 Universal Ctags 的语言支持，旧索引已保留".into(),
         );
@@ -282,6 +286,12 @@ pub(super) fn publish(
     existing(&path)?;
     tmp.persist(&path)
         .map_err(|_| "发布 ctags 索引失败，旧索引已保留")?;
+    if count == 0 {
+        return Err(
+            "未找到可索引的符号，请检查模块和 Universal Ctags 的语言支持，已清除该模块旧索引"
+                .into(),
+        );
+    }
     Ok(count)
 }
 

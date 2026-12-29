@@ -281,6 +281,7 @@ impl Workspace {
         };
         if desk.collapse_all() {
             self.interaction.crumb_menu = false;
+            self.panels.keyboard.reset_index();
             self.panels
                 .keyboard
                 .remote
@@ -942,6 +943,17 @@ impl Workspace {
     }
 
     pub(crate) fn open_directory(&mut self, host: String, value: String, cx: &mut Context<Self>) {
+        self.open_directory_guarded(host, value, None, cx);
+    }
+
+    pub(crate) fn open_directory_guarded(
+        &mut self,
+        host: String,
+        value: String,
+        guard: Option<(Weak<()>, String, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        const VERIFY_STATUS: &str = "正在核对远程目录…   Esc 取消";
         let Some(owner) = self.remote_owner(&host) else {
             self.status = "原 SSH 标签已关闭，未发起连接".into();
             return;
@@ -953,9 +965,10 @@ impl Workspace {
             .filter(|r| r.host() == dest && r.contains(&value));
         let within = root.is_some();
         let reported = self.reported().filter(|p| p == &value);
+        let disable_follow = guard.is_some();
         self.file_request(
             Request::Read,
-            "正在核对远程目录…   Esc 取消",
+            VERIFY_STATUS,
             move |session| {
                 let path = if within {
                     value
@@ -969,11 +982,43 @@ impl Workspace {
                 Ok(Folder::new(path, entries))
             },
             move |s, result| {
-                let Some(i) = s.desk_index() else { return };
+                let clear_status = |s: &mut Workspace| {
+                    if s.status == VERIFY_STATUS {
+                        s.status.clear();
+                    }
+                };
+                if let Some((editor_id, expected_path, must_be_active)) = guard {
+                    let matches_target = |tab: &Tab| match &tab.content {
+                        Content::Code(ed) => {
+                            editor_id.ptr_eq(&Rc::downgrade(&ed.read_id))
+                                && matches!(
+                                    &ed.origin,
+                                    Origin::Remote { file, .. } | Origin::Log { file, .. }
+                                        if file.host == host && file.path == expected_path
+                                )
+                        }
+                        _ => false,
+                    };
+                    let still_valid = if must_be_active {
+                        s.tabs.get(s.active).is_some_and(matches_target)
+                    } else {
+                        s.tabs.iter().any(matches_target)
+                    };
+                    if !still_valid {
+                        clear_status(s);
+                        return;
+                    }
+                }
+                let Some(i) = s.desk_index() else {
+                    clear_status(s);
+                    return;
+                };
                 let Some(d) = s.tabs[i].desk_mut() else {
+                    clear_status(s);
                     return;
                 };
                 if !owner.ptr_eq(&d.owner()) || d.host != host {
+                    clear_status(s);
                     return;
                 }
                 match result {
@@ -985,8 +1030,17 @@ impl Workspace {
                             d.scope = reported
                                 .filter(|_| folder.path != ".")
                                 .map(|p| follow::Scope::new(p, folder.path.clone()));
+                        } else if disable_follow
+                            && let Some(scope) = d.scope.as_mut()
+                        {
+                            scope.enabled = false;
                         }
                         d.install_folder(Some(folder));
+                        s.panels.keyboard.reset_index();
+                        s.panels
+                            .keyboard
+                            .remote
+                            .scroll_to_item(0, ScrollStrategy::Top);
                         s.reveal_section(Section::Remote);
                         s.status = format!("已打开远程目录  ·  {count} 项");
                     }
@@ -1143,13 +1197,14 @@ impl Workspace {
             return;
         }
 
+        const REFRESH_STATUS: &str = "正在刷新远程目录…";
         let preserved_status = self.status.clone();
         let dest = host.clone();
         let target = dir.clone();
         let scope = root;
         self.file_request_with_context(
             Request::Read,
-            "正在刷新远程目录…",
+            REFRESH_STATUS,
             move |session| {
                 let entries = match scope {
                     Some(scope) => session.project_list(&scope, &target)?,
@@ -1158,16 +1213,24 @@ impl Workspace {
                 Ok(Folder::new(target, entries))
             },
             move |s, result, cx| {
+                let clear_status = |s: &mut Workspace| {
+                    if s.status == REFRESH_STATUS {
+                        s.status.clear();
+                    }
+                };
                 let Some(shell) = s.desk_index() else {
+                    clear_status(s);
                     return;
                 };
                 let Some(d) = s.tabs.get_mut(shell).and_then(Tab::desk_mut) else {
+                    clear_status(s);
                     return;
                 };
                 if !owner.ptr_eq(&d.owner())
                     || d.host != host
                     || d.bound_project() != binding.as_ref()
                 {
+                    clear_status(s);
                     return;
                 }
                 match result {
@@ -1194,7 +1257,7 @@ impl Workspace {
                             s.open_tree_row(&rows, idx, false, false, cx);
                         }
                         s.reveal_section(Section::Remote);
-                        if s.status == "正在刷新远程目录…" {
+                        if s.status == REFRESH_STATUS {
                             if !preserved_status.is_empty() {
                                 s.status = preserved_status;
                             } else {

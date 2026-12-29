@@ -747,11 +747,24 @@ impl Workspace {
             Menu::Bar(i) => Some(*i),
             _ => None,
         };
+        let error = (!self.hub.error.is_empty()).then_some(self.hub.error.as_str());
+        let error_lines = error
+            .map(|e| {
+                let width_units: usize = e.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+                width_units.div_ceil(40).clamp(1, 3)
+            })
+            .unwrap_or(0);
+        let error_h = if error_lines > 0 {
+            13. + error_lines as f32 * 16.
+        } else {
+            0.
+        };
         let h = items.len() as f32 * MENU_ROW
             + items.iter().filter(|x| x.separator).count() as f32 * 7.
             + 10.
             + if head { 52. } else { 0. }
-            + if bar.is_some() { BAR_HEADER } else { 0. };
+            + if bar.is_some() { BAR_HEADER } else { 0. }
+            + error_h;
         // Long menus scroll independently of their headings. Switching sections
         // must not move a heading away from the pointer in short windows.
         let anchor = f32::from(at.y).max(6.);
@@ -773,7 +786,7 @@ impl Workspace {
             .id("menu-scroll")
             .track_scroll(&self.hub.menu_scroll)
             .overflow_y_scroll()
-            .max_h(px((max_h - header_h).max(0.)));
+            .max_h(px((max_h - header_h - error_h).max(0.)));
         // The application menu: one popup, six headings as a segmented strip.
         if let Some(current) = bar {
             let mut strip = div()
@@ -1029,7 +1042,8 @@ impl Workspace {
         let progress = self.hub.progress;
         let popup_w = (if bar.is_some() { 288_f32 } else { 284_f32 }).min((width - 12.).max(0.));
         let travel = (top - 6.).min(8.) * (1. - progress);
-        self.glass_surface(p.elevated, crate::view::R_LG)
+        let mut popup = self
+            .glass_surface(p.elevated, crate::view::R_LG)
             .absolute()
             .opacity(progress)
             .top(px(top - travel))
@@ -1041,7 +1055,27 @@ impl Workspace {
             .border_color(rgba(p.edge))
             .shadow_lg()
             .child(header)
-            .child(list)
+            .child(list);
+        if let Some(err) = error {
+            popup = popup.child(
+                div()
+                    .flex_none()
+                    .mx(px(4.))
+                    .mt(px(4.))
+                    .pt(px(5.))
+                    .pb(px(3.))
+                    .px(px(4.))
+                    .max_h(px(error_h))
+                    .overflow_hidden()
+                    .border_t_1()
+                    .border_color(rgba(p.hairline))
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(rgb(p.error))
+                    .child(err.to_owned()),
+            );
+        }
+        popup
     }
 }
 

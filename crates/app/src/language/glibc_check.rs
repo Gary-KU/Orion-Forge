@@ -118,7 +118,7 @@ pub fn preflight_clangd_deploy(
                 level: PreflightLevel::Block,
                 headline,
                 detail: detail_parts.join("\n"),
-                recommended_version: None,
+                recommended_version: recommended.map(|spec| spec.version),
             }
         }
         GlibcCompat::Compatible => {
@@ -272,7 +272,7 @@ mod tests {
         let ubuntu18 = "ldd (Ubuntu GLIBC 2.27-3ubuntu1.6) 2.27";
         let blocked_custom = preflight_clangd_deploy(Some(ubuntu18), "x86_64", Some((2, 35)));
         assert_eq!(blocked_custom.level, PreflightLevel::Block);
-        assert_eq!(blocked_custom.recommended_version, None);
+        assert_eq!(blocked_custom.recommended_version, Some("20.1.8"));
         assert!(blocked_custom.headline.contains("2.27"));
         assert!(blocked_custom.headline.contains("2.35"));
         assert!(blocked_custom.detail.contains("prebuilts/clang"));

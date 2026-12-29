@@ -22,6 +22,7 @@ impl Workspace {
                 && let Some(d) = self.tabs[i].desk_mut()
             {
                 d.index.revoke();
+                self.appearance.error.clear();
                 self.index_status("已撤销本次索引授权".into(), false);
             }
             return;
@@ -33,6 +34,7 @@ impl Workspace {
                 .and_then(|d| d.index.cancel.as_ref())
             {
                 cancel.store(true, Ordering::Release);
+                self.appearance.error.clear();
                 self.index_status("正在取消索引…".into(), false);
             }
             return;
@@ -238,6 +240,18 @@ impl Workspace {
     }
 
     pub(crate) fn import_jdtls_kit_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.jobs.tool_change
+            || self.jobs.operation.is_some()
+            || self.is_publishing()
+            || self
+                .tool_desk_index()
+                .and_then(|i| self.tabs[i].desk())
+                .is_some_and(|d| d.index.busy.is_some())
+        {
+            self.index_status("请先等待当前远端操作结束".into(), true);
+            return;
+        }
+        self.jobs.tool_change = true;
         let dialog = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -246,12 +260,21 @@ impl Workspace {
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = dialog.await else {
+                let _ = this.update(cx, |s, cx| {
+                    s.jobs.tool_change = false;
+                    cx.notify();
+                });
                 return;
             };
             let Some(tar_path) = paths.into_iter().next() else {
+                let _ = this.update(cx, |s, cx| {
+                    s.jobs.tool_change = false;
+                    cx.notify();
+                });
                 return;
             };
             let _ = this.update(cx, |s, cx| {
+                s.appearance.error.clear();
                 s.index_status("正在校验 JDT LS 离线包…".into(), false);
                 cx.notify();
             });
@@ -266,26 +289,30 @@ impl Workspace {
                     let bytes = std::fs::read(&tar_path)
                         .map_err(|e| format!("无法读取离线包：{e}"))?;
                     let summary = crate::language::jdtls_kit::inspect_jdtls_tar_gz_bytes(&bytes)?;
-                    if let Ok(cache_root) = crate::language::clangd_cache::default_cache_root() {
-                        let _ = crate::language::clangd_cache::store_file(
-                            &cache_root,
-                            "jdtls",
-                            "noarch",
-                            &summary.version,
-                            crate::language::clangd_cache::SourceKind::OfficialZip,
-                            &tar_path,
-                        );
-                    }
+                    let cache_root = crate::language::clangd_cache::default_cache_root()
+                        .map_err(|e| format!("无法确定本地缓存目录：{e}"))?;
+                    crate::language::clangd_cache::store_file(
+                        &cache_root,
+                        "jdtls",
+                        "noarch",
+                        &summary.version,
+                        crate::language::clangd_cache::SourceKind::OfficialZip,
+                        &tar_path,
+                    )
+                    .map_err(|e| format!("写入本地缓存失败：{e}"))?;
                     Ok(summary)
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
+                s.jobs.tool_change = false;
                 match inspected {
                     Ok(info) => {
+                        s.refresh_local_catalog();
                         let short_sha: String = info.sha256.chars().take(12).collect();
+                        s.appearance.error.clear();
                         s.index_status(
                             format!(
-                                "已校验并缓存 jdtls {}（{} 个 jar · SHA256 {}…）；需搭配 JDK 21+",
+                                "已校验并缓存 jdtls {}（{} 个 jar · SHA256 {}…）；仍需单独部署或指定 JDK 21+ 路径后方可启动",
                                 info.version, info.jar_count, short_sha
                             ),
                             false,
@@ -309,6 +336,18 @@ impl Workspace {
     }
 
     pub(crate) fn import_clangd_zip_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.jobs.tool_change
+            || self.jobs.operation.is_some()
+            || self.is_publishing()
+            || self
+                .tool_desk_index()
+                .and_then(|i| self.tabs[i].desk())
+                .is_some_and(|d| d.index.busy.is_some())
+        {
+            self.index_status("请先等待当前远端操作结束".into(), true);
+            return;
+        }
+        self.jobs.tool_change = true;
         let dialog = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -317,12 +356,21 @@ impl Workspace {
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = dialog.await else {
+                let _ = this.update(cx, |s, cx| {
+                    s.jobs.tool_change = false;
+                    cx.notify();
+                });
                 return;
             };
             let Some(zip_path) = paths.into_iter().next() else {
+                let _ = this.update(cx, |s, cx| {
+                    s.jobs.tool_change = false;
+                    cx.notify();
+                });
                 return;
             };
             let _ = this.update(cx, |s, cx| {
+                s.appearance.error.clear();
                 s.index_status("正在校验并导入 clangd 离线包…".into(), false);
                 cx.notify();
             });
@@ -379,33 +427,51 @@ impl Workspace {
                     if had_old {
                         let _ = std::fs::remove_dir_all(&backup_dir);
                     }
-                    // Best-effort copy into the local tool cache for fast multi-server reuse.
-                    if let Ok(cache_root) = crate::language::clangd_cache::default_cache_root() {
-                        let _ = crate::language::clangd_cache::store_file(
-                            &cache_root,
-                            "clangd",
-                            &info.arch,
-                            &info.version,
-                            crate::language::clangd_cache::SourceKind::OfficialZip,
-                            &zip_path,
-                        );
-                    }
-                    Ok(info)
+                    let cache_error = crate::language::clangd_cache::default_cache_root()
+                        .map_err(|e| format!("无法确定本地缓存目录：{e}"))
+                        .and_then(|cache_root| {
+                            crate::language::clangd_cache::store_file(
+                                &cache_root,
+                                "clangd",
+                                &info.arch,
+                                &info.version,
+                                crate::language::clangd_cache::SourceKind::OfficialZip,
+                                &zip_path,
+                            )
+                            .map(|_| ())
+                            .map_err(|e| format!("写入本地缓存失败：{e}"))
+                        })
+                        .err();
+                    Ok((info, cache_error))
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
+                s.jobs.tool_change = false;
                 match imported {
-                    Ok(info) => {
+                    Ok((info, cache_error)) => {
                         s.refresh_local_catalog();
-                        s.index_status(
-                            format!(
-                                "已导入 clangd {} ({}) · {:.1} MiB，可直接点击「部署」",
-                                info.version,
-                                info.arch,
-                                info.total_bytes as f64 / 1048576.
-                            ),
-                            false,
-                        );
+                        if let Some(err) = cache_error {
+                            s.index_status(
+                                format!(
+                                    "已导入 clangd {} ({}) · {:.1} MiB，但本地缓存未更新：{err}",
+                                    info.version,
+                                    info.arch,
+                                    info.total_bytes as f64 / 1048576.
+                                ),
+                                true,
+                            );
+                        } else {
+                            s.appearance.error.clear();
+                            s.index_status(
+                                format!(
+                                    "已导入 clangd {} ({}) · {:.1} MiB，可直接点击「部署」",
+                                    info.version,
+                                    info.arch,
+                                    info.total_bytes as f64 / 1048576.
+                                ),
+                                false,
+                            );
+                        }
                     }
                     Err(err) => {
                         s.index_status(format!("导入 clangd 离线包失败 · {err}"), true);

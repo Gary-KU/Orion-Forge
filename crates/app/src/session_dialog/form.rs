@@ -121,6 +121,7 @@ pub(crate) struct Form {
     pub(super) ports: Option<Result<Vec<ports::Port>, String>>,
     pub(super) scan: Rc<()>,
     pub(super) id: Rc<()>,
+    pub(super) directory_picker: Rc<()>,
     pub(super) busy: Busy,
     // An invalid insertion leaves the old text intact. Never submit that
     // text accidentally, even after a focus change or protocol switch.
@@ -175,6 +176,7 @@ impl Form {
             ports: None,
             scan: Rc::new(()),
             id: Rc::new(()),
+            directory_picker: Rc::new(()),
             nav: Default::default(),
             busy: Busy::Idle,
             rejected: Vec::new(),
@@ -396,11 +398,10 @@ impl Form {
     pub(super) fn launch_failed(&mut self, current: &mut String, reason: String) {
         self.busy = Busy::Idle;
         let saved = self.editing.is_some();
-        if saved && self.kind == Kind::Ssh {
+        if saved && self.kind == Kind::Ssh && self.original_ssh.is_none() {
             // Adding an SSH favorite succeeded. Retrying should only connect,
             // not add the same favorite again. The saved fields remain available.
             self.editing = None;
-            self.original_ssh = None;
             self.new_ssh_favorite = false;
             if self.save() {
                 self.change(Intent::SaveToggle, current);
@@ -654,5 +655,43 @@ impl Form {
             profiles::validate_group(group)?;
         }
         Ok((name.into(), (!group.is_empty()).then(|| group.to_owned())))
+    }
+}
+
+#[cfg(test)]
+mod form_tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn launch_failed_preserves_existing_ssh_favorite_edit_state() {
+        let original = Profile {
+            name: "Kernel".into(),
+            destination: "dev@builder:2201".into(),
+            group: Some("Boards".into()),
+            sftp: false,
+            settings: profiles::SshSettings {
+                terminal: "xterm".into(),
+                description: "编译机".into(),
+                ..Default::default()
+            },
+        };
+        let updated = Profile {
+            name: "Kernel-2".into(),
+            destination: "dev@builder:2222".into(),
+            ..original.clone()
+        };
+        let mut f = Form::from_ssh(original);
+        let mut current = "2222".to_owned();
+        f.editing = Some(updated.name.clone());
+        f.original_ssh = Some(updated.clone());
+        f.busy = Busy::Saving;
+
+        f.launch_failed(&mut current, "PTY unavailable".into());
+
+        assert!(!f.is_saving());
+        assert!(f.save() && f.save_on_enter());
+        assert_eq!(f.editing.as_deref(), Some("Kernel-2"));
+        assert_eq!(f.original_ssh.as_ref(), Some(&updated));
+        assert_eq!(f.error.as_deref(), Some("会话已保存 · PTY unavailable"));
     }
 }

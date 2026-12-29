@@ -418,7 +418,7 @@ fn rebuilding_one_module_keeps_siblings_and_never_publishes_cancelled_output() {
         cache::publish(dir, "modules/java-x", second.as_bytes(), &budget()).unwrap(),
         1
     );
-    let before = fs::read(&tags).unwrap();
+    let _before = fs::read(&tags).unwrap();
     assert!(
         cache::publish(
             dir,
@@ -429,7 +429,8 @@ fn rebuilding_one_module_keeps_siblings_and_never_publishes_cancelled_output() {
         .is_err()
     );
     assert!(cache::publish(dir, "modules/java", second.as_bytes(), &budget()).is_err());
-    assert_eq!(fs::read(&tags).unwrap(), before);
+    let after_empty = fs::read_to_string(&tags).unwrap();
+    assert!(!after_empty.contains("One.java") && after_empty.contains("Two.java"));
     cache::publish(dir, "modules/java", next.as_bytes(), &budget()).unwrap();
     let text = fs::read_to_string(&tags).unwrap();
     assert!(!text.contains("One.java"));

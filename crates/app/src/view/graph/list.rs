@@ -279,6 +279,7 @@ impl Workspace {
             ..
         } = &detail.commit;
         let repo = g.clone();
+        let show_fill = self.has_live_git_terminal(g);
         let model = g.model.borrow();
         let info = div()
             .id(SharedString::from(format!("git-info-{sha}")))
@@ -303,7 +304,7 @@ impl Workspace {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("{author}    ·    {}", local_time(*time))),
                     )
-                    .when(g.model.borrow().terminal.is_some(), |d| {
+                    .when(show_fill, |d| {
                         d.child(
                             control(
                                 "git-fill",

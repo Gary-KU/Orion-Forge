@@ -248,19 +248,22 @@ pub(super) fn open_minecraft(candidates: Vec<usize>) -> Result<(usize, Arc<Track
     if tracks.is_empty() {
         return Err(EMPTY_LIBRARY_ERROR.into());
     }
+    let mut last_error = None;
     for index in candidates {
-        if let Some(path) = tracks.get(index)
-            && let Ok(track) = Track::open(path)
-        {
-            return Ok((index, track));
+        if let Some(path) = tracks.get(index) {
+            match Track::open(path) {
+                Ok(track) => return Ok((index, track)),
+                Err(err) => last_error = Some(err),
+            }
         }
     }
     for (index, path) in tracks.iter().enumerate() {
-        if let Ok(track) = Track::open(path) {
-            return Ok((index, track));
+        match Track::open(path) {
+            Ok(track) => return Ok((index, track)),
+            Err(err) => last_error = Some(err),
         }
     }
-    Err(EMPTY_LIBRARY_ERROR.into())
+    Err(last_error.unwrap_or_else(|| EMPTY_LIBRARY_ERROR.into()))
 }
 
 pub(super) enum Command {

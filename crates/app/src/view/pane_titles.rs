@@ -12,6 +12,7 @@ pub(super) struct Header {
     title: SharedString,
     detail: Option<SharedString>,
     tooltip: Option<String>,
+    serial: Option<forge_terminal::SerialConfig>,
 }
 
 fn breadcrumb(path: &str) -> String {
@@ -25,7 +26,7 @@ fn breadcrumb(path: &str) -> String {
 }
 
 impl Header {
-    fn new(tab: &Tab, name: &str, mark: &tab_marks::Mark) -> Self {
+    fn new(tab: &Tab, name: &str, serial: Option<forge_terminal::SerialConfig>) -> Self {
         let mut detail = None;
         let (_, host, path) = labels::identity(tab);
         let tooltip = match &tab.content {
@@ -40,21 +41,19 @@ impl Header {
             _ => None,
         };
         let (glyph, title) = match &tab.content {
-            Content::Code(_) => {
-                (
-                    "file",
-                    if path.is_empty() {
-                        name.to_owned()
-                    } else {
-                        breadcrumb(path)
-                    },
-                )
-            }
+            Content::Code(_) => (
+                "file",
+                if path.is_empty() {
+                    name.to_owned()
+                } else {
+                    breadcrumb(path)
+                },
+            ),
             Content::Graph(_) => ("git", name.to_owned()),
             Content::Shell(shell) => {
-                if let Some(port) = &mark.serial {
-                    detail = Some(format!("{}   ·   {}", port.baud, port.protocol).into());
-                    ("plug", format!("串口   {}", port.name))
+                if let Some(config) = &serial {
+                    detail = Some(format!("{}   ·   {}", config.baud, config.protocol()).into());
+                    ("plug", format!("串口   {}", config.port))
                 } else if shell.desk.is_some() || shell.reconnect.is_some() {
                     let kind = if tab.name.starts_with("SFTP  ") {
                         "SFTP"
@@ -76,6 +75,7 @@ impl Header {
             title: title.into(),
             detail,
             tooltip,
+            serial,
         }
     }
 }
@@ -89,6 +89,7 @@ impl Workspace {
         w.focus(&self.focus);
         if index != self.active {
             self.select(index);
+            self.reveal_active_file_if_enabled(cx);
         }
         if zoom {
             self.toggle_max();
@@ -108,9 +109,13 @@ impl Workspace {
         let upload = self.upload_drop(index, cx);
         let can_zoom = self.project_terminal().is_none();
         let show_tip = self.prompt.is_none() && self.picker.is_none();
+        let live_serial = match &self.tabs[index].content {
+            Content::Shell(shell) => shell.term.serial_config(),
+            _ => None,
+        };
         let saved = &mut self.paint.tab_names.pane_titles[slot];
         let header = match saved {
-            Some((i, h)) if *i == index => h,
+            Some((i, h)) if *i == index && h.serial == live_serial => h,
             _ => {
                 &mut saved
                     .insert((
@@ -118,7 +123,7 @@ impl Workspace {
                         Header::new(
                             &self.tabs[index],
                             &self.paint.tab_names.qualified[index],
-                            &self.paint.tab_names.marks.rows[index],
+                            live_serial,
                         ),
                     ))
                     .1

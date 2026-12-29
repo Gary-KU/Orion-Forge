@@ -10,6 +10,8 @@ use std::{
 
 const ENTRIES: usize = 100_000;
 const CONTENT: u64 = 512 * 1024 * 1024;
+const MAX_STDERR: u64 = 4096;
+const MAX_STDERR_MSG: usize = 384;
 const TOO_LARGE: &str = "所选模块超出 10 万项或 512 MiB 的源码预算，请选择更小的子目录";
 const IO: &str = "无法读取模块或创建私有索引快照，请检查目录权限与剩余空间";
 const TOOL: &str = "Universal Ctags 运行失败，请检查工具版本、执行权限和正则解析支持";
@@ -267,9 +269,33 @@ fn command(program: &Path, stage: &Path) -> Command {
         .env("TMPDIR", stage)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .arg("--options=NONE");
     cmd
+}
+
+fn format_tool_error(stderr: &str) -> String {
+    let mut cleaned = String::with_capacity(stderr.len().min(MAX_STDERR as usize));
+    let mut buf = [0u8; 4];
+    for ch in stderr.chars() {
+        let mapped = if ch.is_control() { ' ' } else { ch };
+        let encoded = mapped.encode_utf8(&mut buf);
+        if forge_remote::toolchain::printable(encoded) {
+            cleaned.push(mapped);
+        }
+    }
+    let trimmed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if trimmed.is_empty() {
+        return TOOL.into();
+    }
+    let mut brief = String::new();
+    for ch in trimmed.chars() {
+        if brief.len() + ch.len_utf8() > MAX_STDERR_MSG {
+            break;
+        }
+        brief.push(ch);
+    }
+    format!("{TOOL}：{brief}")
 }
 
 // Pipe through a limited stream rather than allowing ctags to pick files
@@ -277,7 +303,20 @@ fn command(program: &Path, stage: &Path) -> Command {
 fn capture(cmd: &mut Command, dir: &Path, limit: u64, budget: &Budget<'_>) -> Result<File, String> {
     budget.check()?;
     let mut dst = tempfile::tempfile_in(dir).map_err(|_| IO)?;
-    let child = cmd.spawn().map_err(|_| TOOL)?;
+    let mut child = cmd.spawn().map_err(|e| format_tool_error(&e.to_string()))?;
+    let stderr_handle = child.stderr.take().and_then(|mut err_pipe| {
+        std::thread::Builder::new()
+            .name("ctags-stderr".into())
+            .spawn(move || {
+                let mut buf = Vec::new();
+                let _ = err_pipe.by_ref().take(MAX_STDERR).read_to_end(&mut buf);
+                // Keep draining any remaining stderr so the child cannot block
+                // on a full pipe before closing stdout or exiting.
+                let _ = io::copy(&mut err_pipe, &mut io::sink());
+                String::from_utf8_lossy(&buf).into_owned()
+            })
+            .ok()
+    });
     let (file, status) = crate::capture::run(
         child,
         TOOL,
@@ -293,7 +332,10 @@ fn capture(cmd: &mut Command, dir: &Path, limit: u64, budget: &Budget<'_>) -> Re
         },
     )?;
     if !status.success() {
-        return Err(TOOL.into());
+        let stderr = stderr_handle
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        return Err(format_tool_error(&stderr));
     }
     Ok(file)
 }
@@ -421,5 +463,18 @@ mod tests {
                     .any(|arg| arg.starts_with(&format!("--regex-{lang}=")))
             );
         }
+    }
+
+    #[test]
+    fn stderr_capture_surfaces_loader_errors_and_sanitizes_output() {
+        assert_eq!(format_tool_error("  \n\t "), TOOL);
+        let msg = format_tool_error("ctags: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found\n");
+        assert!(msg.starts_with(TOOL));
+        assert!(msg.contains("GLIBC_2.38"));
+        assert!(forge_remote::toolchain::printable(&msg));
+
+        let long = format_tool_error(&"G".repeat(1024));
+        assert!(long.len() <= TOOL.len() + "：".len() + MAX_STDERR_MSG);
+        assert!(forge_remote::toolchain::printable(&long));
     }
 }

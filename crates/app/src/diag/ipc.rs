@@ -74,39 +74,41 @@ pub(crate) fn start(
 }
 
 pub(crate) fn write_discovery(endpoint: &str, allow_control: bool) {
-    let Ok(dir) = layout::config_directory() else {
-        return;
-    };
+    if let Err(err) = write_discovery_inner(endpoint, allow_control) {
+        eprintln!("[forgeterm-diag] 写入发现文件失败：{err}");
+    }
+}
+
+fn write_discovery_inner(endpoint: &str, allow_control: bool) -> Result<(), String> {
+    let dir = layout::config_directory()?;
     let payload = json!({
         "pid": std::process::id(),
         "endpoint": endpoint,
         "allow_control": allow_control,
         "version": env!("CARGO_PKG_VERSION"),
     });
-    let Ok(bytes) = serde_json::to_vec(&payload) else {
-        return;
-    };
+    let bytes = serde_json::to_vec(&payload).map_err(|e| format!("序列化发现文件失败：{e}"))?;
     if bytes.len() > DISCOVERY_LIMIT {
-        return;
+        return Err(format!(
+            "发现文件超出大小限制（{} > {} 字节）",
+            bytes.len(),
+            DISCOVERY_LIMIT
+        ));
     }
-    let Ok(_guard) = layout::lock(&dir, true) else {
-        return;
-    };
+    let _guard = layout::lock(&dir, true)?;
     let path = dir.join(DISCOVERY_FILE);
-    if layout::inspect(&path, true, true).is_err() {
-        return;
-    }
-    let before = layout::read_limited(&path, DISCOVERY_LIMIT).ok().flatten();
+    layout::inspect(&path, true, true)?;
+    let before = layout::read_limited(&path, DISCOVERY_LIMIT)?;
     if before.as_deref() == Some(bytes.as_slice()) {
-        return;
+        return Ok(());
     }
-    let _ = layout::commit_limited(
+    layout::commit_limited(
         &dir,
         DISCOVERY_FILE,
         before.as_deref(),
         &bytes,
         DISCOVERY_LIMIT,
-    );
+    )
 }
 
 pub(crate) fn remove_discovery() {
@@ -134,6 +136,39 @@ pub(crate) fn remove_discovery() {
     }
 }
 
+fn enqueue_request(
+    tx: &async_channel::Sender<Incoming>,
+    req: Request,
+    reply: mpsc::SyncSender<Response>,
+    shutdown: &AtomicBool,
+    deadline: Instant,
+) -> Result<(), (Response, bool)> {
+    let req_id = req.id;
+    let mut incoming = Some(Incoming {
+        request: req,
+        reply,
+    });
+    loop {
+        if shutdown.load(Ordering::Acquire) {
+            return Err((Response::err(req_id, "诊断通道正在关闭"), true));
+        }
+        match tx.try_send(incoming.take().expect("incoming request")) {
+            Ok(()) => return Ok(()),
+            Err(async_channel::TrySendError::Closed(_)) => {
+                return Err((Response::err(req_id, "主窗口已关闭或诊断通道已停止"), true));
+            }
+            Err(async_channel::TrySendError::Full(returned)) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err((Response::err(req_id, "诊断请求队列已满，主线程繁忙"), false));
+                }
+                incoming = Some(returned);
+                thread::sleep(remaining.min(Duration::from_millis(10)));
+            }
+        }
+    }
+}
+
 fn process_line(
     line: &[u8],
     tx: &async_channel::Sender<Incoming>,
@@ -148,17 +183,10 @@ fn process_line(
     };
     let req_id = req.id;
     let (reply_tx, reply_rx) = mpsc::sync_channel::<Response>(1);
-    if tx
-        .send_blocking(Incoming {
-            request: req,
-            reply: reply_tx,
-        })
-        .is_err()
-    {
-        let resp = Response::err(req_id, "主窗口已关闭或诊断通道已停止");
-        return (encode_response(&resp), true);
-    }
     let deadline = Instant::now() + REQUEST_TIMEOUT;
+    if let Err((resp, close)) = enqueue_request(tx, req, reply_tx, shutdown, deadline) {
+        return (encode_response(&resp), close);
+    }
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -670,3 +698,71 @@ mod platform {
 use platform::start_platform;
 #[cfg(windows)]
 use platform::wake_windows_pipe;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_req(id: u64) -> Request {
+        Request {
+            id,
+            method: "ping".into(),
+            params: serde_json::Value::Null,
+        }
+    }
+
+    #[test]
+    fn enqueue_request_does_not_block_forever_when_full_or_closed() {
+        let (tx, rx) = async_channel::bounded::<Incoming>(1);
+        let shutdown = AtomicBool::new(false);
+        let (reply_tx, _reply_rx) = mpsc::sync_channel(1);
+        enqueue_request(
+            &tx,
+            sample_req(1),
+            reply_tx,
+            &shutdown,
+            Instant::now() + Duration::from_millis(50),
+        )
+        .expect("first request should fit");
+
+        let (reply_tx2, _reply_rx2) = mpsc::sync_channel(1);
+        let (err, close) = enqueue_request(
+            &tx,
+            sample_req(2),
+            reply_tx2,
+            &shutdown,
+            Instant::now() + Duration::from_millis(30),
+        )
+        .expect_err("full queue should time out");
+        assert!(!err.ok);
+        assert!(!close);
+        assert_eq!(err.id, 2);
+
+        shutdown.store(true, Ordering::Release);
+        let (reply_tx3, _reply_rx3) = mpsc::sync_channel(1);
+        let (err, close) = enqueue_request(
+            &tx,
+            sample_req(3),
+            reply_tx3,
+            &shutdown,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .expect_err("shutdown should abort immediately");
+        assert!(close);
+        assert_eq!(err.id, 3);
+
+        shutdown.store(false, Ordering::Release);
+        drop(rx);
+        let (reply_tx4, _reply_rx4) = mpsc::sync_channel(1);
+        let (err, close) = enqueue_request(
+            &tx,
+            sample_req(4),
+            reply_tx4,
+            &shutdown,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .expect_err("closed queue should fail immediately");
+        assert!(close);
+        assert_eq!(err.id, 4);
+    }
+}

@@ -263,7 +263,7 @@ impl Workspace {
             let follow_tip = if enabled {
                 "跟随 cd 已启用 · 点击停止跟随终端目录"
             } else {
-                "跟随 cd · 终端切换目录时自动同步文件树"
+                "开启目录跟随…"
             };
             host_bar = host_bar.child(
                 div()
@@ -530,32 +530,50 @@ impl Workspace {
             }),
         );
         // Quick-add current directory to the Ctags module index (when inside a valid module).
-        let indexable = d
-            .bound_project()
-            .and_then(|root| {
-                let rel = path
-                    .strip_prefix(root.path())
-                    .and_then(|tail| tail.strip_prefix('/'))?;
-                crate::language::index::valid_module(rel).then_some(())
-            })
-            .is_some();
-        if indexable {
+        let index_rel = d.bound_project().and_then(|root| {
+            let rel = path
+                .strip_prefix(root.path())
+                .and_then(|tail| tail.strip_prefix('/'))?;
+            crate::language::index::valid_module(rel).then(|| rel.to_owned())
+        });
+        if let Some(rel) = index_rel {
+            let index_state = d.index.for_root(d.bound_project());
+            let index_building = index_state.is_some_and(|st| st.building());
+            let index_done = index_state.is_some_and(|st| st.modules().iter().any(|m| m == &rel));
+            let (index_glyph, index_color, index_tip) = if index_building {
+                ("stop", p.accent, "正在索引… 点击取消 (Ctags)")
+            } else if index_done {
+                ("stack", p.ok, "已建立索引 · 点击重建… (Ctags)")
+            } else {
+                ("stack", p.secondary, "索引此目录… (Ctags)")
+            };
+            let listing = folder.clone();
             actions = actions.child(
-                icon_btn(
-                    "remote-index-dir",
-                    "stack",
-                    p.secondary,
-                    "索引此目录 (Ctags)",
-                    p,
-                )
-                .map(|button| {
-                    self.panel_button(button, false, cx, |s, _, w, cx| {
-                        s.interaction.crumb_menu = false;
-                        w.focus(&s.focus);
-                        s.ask_index(crate::language::index::Op::Build, cx);
-                        cx.notify();
-                    })
-                }),
+                icon_btn("remote-index-dir", index_glyph, index_color, index_tip, p)
+                    .when(index_building, |d| d.bg(rgba(p.soft)))
+                    .map(|button| {
+                        self.panel_button(button, false, cx, move |s, _, w, cx| {
+                            let Some(d) = s.desk() else {
+                                return;
+                            };
+                            if !d.folder.as_ref().is_some_and(|f| Rc::ptr_eq(f, &listing)) {
+                                return;
+                            }
+                            let op = if d
+                                .index
+                                .for_root(d.bound_project())
+                                .is_some_and(|st| st.building())
+                            {
+                                crate::language::index::Op::Cancel
+                            } else {
+                                crate::language::index::Op::Build
+                            };
+                            s.interaction.crumb_menu = false;
+                            w.focus(&s.focus);
+                            s.ask_index(op, cx);
+                            cx.notify();
+                        })
+                    }),
             );
         }
         // Edit / jump to any directory directly.

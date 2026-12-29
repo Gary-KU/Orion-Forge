@@ -191,13 +191,17 @@ impl Workspace {
             "send_key" => self.diag_send_key(params, cx),
             "click" => self.diag_click(params, cx),
             "trigger_f12" => {
+                if self.appearance_open() {
+                    self.close_settings(cx);
+                }
+                self.welcome = None;
                 self.act(Action::Definition, cx);
                 Ok(serde_json::json!({
                     "triggered": true,
                     "active": self.active,
                 }))
             }
-            "toggle_follow" => self.diag_toggle_follow(),
+            "toggle_follow" => self.diag_toggle_follow(cx),
             "set_remote_root" => self.diag_set_remote_root(params, cx),
             other => Err(format!("不支持的控制方法：{other}")),
         }
@@ -215,6 +219,10 @@ impl Workspace {
                 self.tabs.len()
             ));
         }
+        if self.appearance_open() {
+            self.close_settings(cx);
+        }
+        self.welcome = None;
         self.select(index);
         self.reveal_active_file_if_enabled(cx);
         Ok(serde_json::json!({ "active": self.active }))
@@ -248,6 +256,12 @@ impl Workspace {
         let cmd = command_from_id(id).ok_or_else(|| format!("未知命令：{id}"))?;
         let allowed = self.focus_route().allows_commands();
         let enabled = self.command_enabled(cmd);
+        if !allowed {
+            return Err(format!("当前焦点状态不允许执行命令：{id}"));
+        }
+        if !enabled {
+            return Err(format!("命令当前不可用：{id}"));
+        }
         self.execute_command(cmd, cx);
         Ok(serde_json::json!({
             "id": id,
@@ -774,13 +788,17 @@ impl Workspace {
         }
     }
 
-    fn diag_toggle_follow(&mut self) -> Result<Value, String> {
+    fn diag_toggle_follow(&mut self, cx: &mut Context<Self>) -> Result<Value, String> {
         let Some(desk) = self.desk() else {
             return Err("当前标签未绑定 SSH 远程项目".into());
         };
         let Some(was_enabled) = desk.scope.as_ref().map(|s| s.enabled) else {
             return Err("当前 SSH 项目未确认目录范围，无法切换跟随".into());
         };
+        if self.appearance_open() {
+            self.close_settings(cx);
+        }
+        self.welcome = None;
         if was_enabled {
             self.ask_follow();
         } else {

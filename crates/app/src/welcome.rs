@@ -146,6 +146,12 @@ impl Workspace {
             guide.error = guide.kits.toggle(i).err();
             return;
         }
+        if matches!(
+            intent,
+            Intent::Back | Intent::Next | Intent::Select(_) | Intent::Columns(_)
+        ) {
+            guide.error = None;
+        }
         let Some(finish) = guide.draft.apply(intent) else {
             return;
         };

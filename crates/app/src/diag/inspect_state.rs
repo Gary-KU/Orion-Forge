@@ -22,6 +22,28 @@ fn section_name(section: Section) -> &'static str {
     }
 }
 
+fn route_name(route: crate::focus::Route) -> &'static str {
+    use crate::focus::Route;
+    match route {
+        Route::Workspace => "Workspace",
+        Route::EditorTool => "EditorTool",
+        Route::TerminalSearch => "TerminalSearch",
+        Route::Drawer => "Drawer",
+        Route::Menu => "Menu",
+        Route::Hub => "Hub",
+        Route::Settings => "Settings",
+        Route::Session => "Session",
+        Route::Picker => "Picker",
+        Route::Prompt => "Prompt",
+        Route::Welcome => "Welcome",
+        Route::Preview => "Preview",
+    }
+}
+
+fn active_tab_index(tab_count: usize, active: usize) -> Option<usize> {
+    (tab_count > 0).then_some(active)
+}
+
 fn prompt_kind(mode: &Mode) -> &'static str {
     match mode {
         Mode::Hub => "Hub",
@@ -161,7 +183,7 @@ impl Workspace {
             "version": env!("CARGO_PKG_VERSION"),
             "pid": std::process::id(),
             "tab_count": self.tabs.len(),
-            "active": self.active,
+            "active": active_tab_index(self.tabs.len(), self.active),
             "has_split": self.split.is_some(),
             "maximized": self.layout.maximized,
             "grid": [self.grid.0, self.grid.1],
@@ -180,6 +202,8 @@ impl Workspace {
                 "hub_open": self.hub_open(),
                 "picker_open": self.picker.is_some(),
                 "welcome_open": self.welcome.is_some(),
+                "term_search_open": self.interaction.term_search.open,
+                "focus_route": route_name(self.focus_route()),
                 "prompt_kind": prompt_kind_value,
             },
             "jobs": {
@@ -306,5 +330,18 @@ mod tests {
         let text = "你好世界abcdef";
         assert_eq!(truncate_chars(text, 4), "你好世界");
         assert_eq!(truncate_chars(text, 100), text);
+    }
+
+    #[test]
+    fn active_tab_and_route_names() {
+        use super::{active_tab_index, route_name};
+        use crate::focus::Route;
+
+        assert_eq!(active_tab_index(0, 0), None);
+        assert_eq!(active_tab_index(2, 1), Some(1));
+        assert_eq!(route_name(Route::Workspace), "Workspace");
+        assert_eq!(route_name(Route::TerminalSearch), "TerminalSearch");
+        assert_eq!(route_name(Route::Hub), "Hub");
+        assert_eq!(route_name(Route::Preview), "Preview");
     }
 }

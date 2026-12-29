@@ -30,7 +30,7 @@ pub const PAYLOAD_FILE: &str = "payload.bin";
 /// Allowlisted tool names.
 pub const ALLOWED_TOOLS: &[&str] = &["clangd", "ctags", "jdtls"];
 /// Allowlisted target architectures.
-pub const ALLOWED_ARCHES: &[&str] = &["x86_64", "aarch64"];
+pub const ALLOWED_ARCHES: &[&str] = &["x86_64", "aarch64", "noarch"];
 
 const MAX_VERSION_LEN: usize = 64;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
@@ -273,7 +273,8 @@ pub fn entry_dir(
 }
 
 /// Atomically stores `src_path` into `<cache_root>/<tool>/<arch>/<version>/payload.bin`
-/// along with a freshly computed `manifest.json`.
+/// along with a freshly computed `manifest.json` by staging both files in a sibling
+/// temporary directory before swapping it into place.
 pub fn store_file(
     cache_root: &Path,
     tool: &str,
@@ -291,53 +292,81 @@ pub fn store_file(
         return Err(CacheError::InvalidSourceFile(src_path.to_path_buf()));
     }
 
-    fs::create_dir_all(&dir)?;
+    let Some(parent) = dir.parent() else {
+        return Err(CacheError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cache entry directory has no parent directory",
+        )));
+    };
+    fs::create_dir_all(parent)?;
 
-    let payload_path = dir.join(PAYLOAD_FILE);
-    let manifest_path = dir.join(MANIFEST_FILE);
+    let stage_dir = create_temp_dir(parent, ".stage")?;
+    let staged_payload = stage_dir.join(PAYLOAD_FILE);
+    let staged_manifest = stage_dir.join(MANIFEST_FILE);
 
-    let (payload_tmp, sha256, total_bytes) = stage_copy_and_hash(&mut src_file, &dir)?;
+    let stage_result = stage_copy_and_hash(&mut src_file, &stage_dir).and_then(
+        |(payload_tmp, sha256, total_bytes)| {
+            let now = now_epoch_secs();
+            let manifest = CacheManifest {
+                tool: tool.to_owned(),
+                version: version.to_owned(),
+                arch: arch.to_owned(),
+                sha256,
+                total_bytes,
+                cached_at_epoch_secs: now,
+                last_used: now,
+                source_kind,
+            };
+            let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+            let manifest_tmp = write_temp_file(&stage_dir, &manifest_bytes)?;
+            fs::rename(&payload_tmp, &staged_payload)?;
+            fs::rename(&manifest_tmp, &staged_manifest)?;
+            Ok(manifest)
+        },
+    );
     drop(src_file);
 
-    let now = now_epoch_secs();
-    let manifest = CacheManifest {
-        tool: tool.to_owned(),
-        version: version.to_owned(),
-        arch: arch.to_owned(),
-        sha256,
-        total_bytes,
-        cached_at_epoch_secs: now,
-        last_used: now,
-        source_kind,
-    };
-
-    let manifest_bytes = match serde_json::to_vec_pretty(&manifest) {
-        Ok(bytes) => bytes,
+    let manifest = match stage_result {
+        Ok(manifest) => manifest,
         Err(err) => {
-            let _ = fs::remove_file(&payload_tmp);
-            return Err(CacheError::Serialize(err));
-        }
-    };
-
-    let manifest_tmp = match write_temp_file(&dir, &manifest_bytes) {
-        Ok(path) => path,
-        Err(err) => {
-            let _ = fs::remove_file(&payload_tmp);
+            let _ = fs::remove_dir_all(&stage_dir);
             return Err(err);
         }
     };
 
-    if let Err(err) = fs::rename(&payload_tmp, &payload_path) {
-        let _ = fs::remove_file(&payload_tmp);
-        let _ = fs::remove_file(&manifest_tmp);
+    let had_old = match fs::symlink_metadata(&dir) {
+        Ok(_) => true,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&stage_dir);
+            return Err(CacheError::Io(err));
+        }
+    };
+
+    let backup_dir = if had_old {
+        let backup = unique_temp_path(parent, ".backup")?;
+        if let Err(err) = fs::rename(&dir, &backup) {
+            let _ = fs::remove_dir_all(&stage_dir);
+            return Err(CacheError::Io(err));
+        }
+        Some(backup)
+    } else {
+        None
+    };
+
+    if let Err(err) = fs::rename(&stage_dir, &dir) {
+        if let Some(backup) = &backup_dir {
+            let _ = fs::rename(backup, &dir);
+        }
+        let _ = fs::remove_dir_all(&stage_dir);
         return Err(CacheError::Io(err));
     }
 
-    if let Err(err) = fs::rename(&manifest_tmp, &manifest_path) {
-        let _ = fs::remove_file(&manifest_tmp);
-        return Err(CacheError::Io(err));
+    if let Some(backup) = backup_dir {
+        let _ = fs::remove_dir_all(&backup);
     }
 
+    let payload_path = dir.join(PAYLOAD_FILE);
     Ok(CachedEntry {
         manifest,
         dir,
@@ -654,6 +683,45 @@ fn hash_file(path: &Path) -> Result<(String, u64), CacheError> {
         total = total.saturating_add(n as u64);
     }
     Ok((encode_hex_lower(&hasher.finalize()), total))
+}
+
+fn unique_temp_path(parent: &Path, prefix: &str) -> Result<PathBuf, CacheError> {
+    let pid = std::process::id();
+    for _ in 0..32 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let seq = TEMP_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+        let name = if seq == 0 {
+            format!("{prefix}-{pid}-{nanos}")
+        } else {
+            format!("{prefix}-{pid}-{nanos}-{seq}")
+        };
+        let path = parent.join(name);
+        if fs::symlink_metadata(&path).is_err() {
+            return Ok(path);
+        }
+    }
+    Err(CacheError::Io(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "failed to allocate unique temporary path in cache directory",
+    )))
+}
+
+fn create_temp_dir(parent: &Path, prefix: &str) -> Result<PathBuf, CacheError> {
+    for _ in 0..32 {
+        let path = unique_temp_path(parent, prefix)?;
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(CacheError::Io(err)),
+        }
+    }
+    Err(CacheError::Io(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "failed to allocate unique temporary directory in cache directory",
+    )))
 }
 
 fn create_temp_file(dir: &Path) -> Result<(PathBuf, File), CacheError> {
@@ -1275,5 +1343,55 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, vec![MANIFEST_FILE, PAYLOAD_FILE]);
+
+        let arch_names: Vec<String> = fs::read_dir(cache.join("clangd").join("x86_64"))
+            .expect("read arch dir")
+            .map(|e| e.expect("arch entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(arch_names, vec!["19.1.0"]);
+    }
+
+    #[test]
+    fn supports_noarch_and_atomically_replaces_existing_entry() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cache = tmp.path().join("tool-cache");
+        let src1 = write_source(tmp.path(), "jdtls-v1.tar.gz", b"jdtls-old-payload");
+        let src2 = write_source(tmp.path(), "jdtls-v2.tar.gz", b"jdtls-new-payload-bytes");
+
+        let first = store_file(
+            &cache,
+            "jdtls",
+            "noarch",
+            "1.45.0",
+            SourceKind::OfficialZip,
+            &src1,
+        )
+        .expect("store noarch v1");
+        assert_eq!(first.manifest.arch, "noarch");
+
+        let second = store_file(
+            &cache,
+            "jdtls",
+            "noarch",
+            "1.45.0",
+            SourceKind::OfficialZip,
+            &src2,
+        )
+        .expect("replace noarch v1");
+        assert_eq!(second.manifest.total_bytes, b"jdtls-new-payload-bytes".len() as u64);
+        assert_eq!(
+            fs::read(&second.payload_path).expect("read replaced payload"),
+            b"jdtls-new-payload-bytes"
+        );
+        let verified = verify_cached(&cache, "jdtls", "noarch", "1.45.0")
+            .expect("verify ok")
+            .expect("entry present");
+        assert_eq!(verified.manifest.sha256, second.manifest.sha256);
+
+        let arch_names: Vec<String> = fs::read_dir(cache.join("jdtls").join("noarch"))
+            .expect("read noarch dir")
+            .map(|e| e.expect("arch entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(arch_names, vec!["1.45.0"]);
     }
 }

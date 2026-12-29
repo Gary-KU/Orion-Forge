@@ -78,6 +78,7 @@ pub(super) struct Mixer {
     cursor: usize,
     preview: Option<(usize, usize)>,
     pub(super) focus: Option<usize>,
+    suppress_beds: bool,
     hold: bool,
     music: Option<Playback>,
     music_fading: Option<Playback>,
@@ -103,6 +104,7 @@ impl Mixer {
             cursor: 0,
             preview: None,
             focus: None,
+            suppress_beds: false,
             hold: false,
             music: None,
             music_fading: None,
@@ -159,6 +161,7 @@ impl Mixer {
         }
         if let Some(phase) = c.focus {
             use super::Focus;
+            self.suppress_beds = matches!(phase, Focus::Break | Focus::Finished);
             self.focus = match phase {
                 Focus::Running => {
                     Some(c.left.unwrap_or(u64::from(self.prefs.minutes) * 60) as usize * RATE)
@@ -235,7 +238,7 @@ impl Mixer {
     fn target(&self, i: usize) -> f32 {
         let on = match self.preview {
             Some((which, _)) => i == which,
-            None if self.hold || self.focus == Some(0) => false,
+            None if self.hold || self.focus == Some(0) || self.suppress_beds => false,
             None if self.focus.is_some() => {
                 self.prefs.focus_scene == Some(super::FocusSource::Nature(i))
             }
@@ -252,7 +255,7 @@ impl Mixer {
     fn voices(&mut self) -> [Option<usize>; 2] {
         // Direct timer controls and preview takeovers should respond faster
         // than a background fade so preempting two active scenes stays snappy.
-        let fast = self.focus.is_some() || self.preview.is_some();
+        let fast = self.focus.is_some() || self.preview.is_some() || self.suppress_beds;
         let fade = if fast { PREVIEW_FADE } else { FADE };
         let mut ids = [None; 2];
         let mut n = 0;
@@ -396,3 +399,46 @@ impl Mixer {
 }
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn break_and_finished_suppress_enabled_beds_until_off() {
+    use super::Focus;
+    let mut p = Preferences {
+        master: 60,
+        volume: [70; 5],
+        ..Default::default()
+    };
+    p.enabled[0] = true;
+    let mut m = Mixer::new(9, p);
+    assert!(m.target(0) > 0.);
+    let mut pcm = [0; BLOCK * 2];
+    for _ in 0..16 {
+        m.render(&mut pcm);
+    }
+    assert!(pcm.iter().any(|v| *v != 0));
+    for phase in [Focus::Break, Focus::Finished] {
+        m.commands(
+            Commands {
+                focus: Some(phase),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(m.target(0), 0.);
+        for _ in 0..8 {
+            m.render(&mut pcm);
+        }
+        assert!(!m.needs_audio());
+        assert_eq!(pcm, [0; BLOCK * 2]);
+    }
+    m.commands(
+        Commands {
+            focus: Some(Focus::Off),
+            ..Default::default()
+        },
+        false,
+    );
+    assert!(m.target(0) > 0.);
+    assert!(m.needs_audio());
+}

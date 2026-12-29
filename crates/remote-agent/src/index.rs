@@ -275,6 +275,36 @@ fn inspection(cwd: &str) -> crate::git::Target {
 fn short(s: &str) -> bool {
     printable(s) && s.len() <= 1024
 }
+fn clamp_message(s: &str) -> String {
+    let mut out = String::with_capacity(s.len().min(1024));
+    for ch in s.chars() {
+        let mapped = match ch {
+            '\n' | '\r' | '\t' => ' ',
+            c if c.is_control() => continue,
+            c => c,
+        };
+        if out.len() + mapped.len_utf8() > 1024 {
+            break;
+        }
+        out.push(mapped);
+    }
+    let trimmed = out.trim();
+    if printable(trimmed) {
+        return trimmed.to_owned();
+    }
+    let mut safe = String::with_capacity(trimmed.len());
+    let mut buf = [0u8; 4];
+    for ch in trimmed.chars() {
+        let encoded = ch.encode_utf8(&mut buf);
+        if printable(encoded) {
+            if safe.len() + encoded.len() > 1024 {
+                break;
+            }
+            safe.push(ch);
+        }
+    }
+    safe
+}
 /// Validate even recorded responses against the precise operation and snapshot.
 pub fn valid_reply(action: &Action, result: &ResultSet) -> bool {
     match (action, result) {
@@ -400,7 +430,7 @@ impl Response {
                 .err()
                 .map(|e| e.code)
                 .filter(|code| *code != ErrorCode::Other),
-            result: result.map_err(|e| e.message),
+            result: result.map_err(|e| clamp_message(&e.message)),
         }
     }
     fn into_result(self) -> Result<ResultSet, IndexError> {
@@ -716,6 +746,16 @@ impl Server {
         };
         if hits.is_empty() {
             if source == Provider::Clangd && (synthetic || !db) {
+                if db && synthetic {
+                    return Err(IndexError::new(
+                        ErrorCode::CompileEntryMissing,
+                        format!(
+                            "{} 未找到项目内的{}（compile_commands.json 存在但缺少当前文件编译项，已尝试推断参数）",
+                            source.label(),
+                            operation.map_or("定义", Navigation::label)
+                        ),
+                    ));
+                }
                 return Err(IndexError::new(
                     ErrorCode::DatabaseMissing,
                     format!(
@@ -735,7 +775,11 @@ impl Server {
             return Ok(ResultSet::Matches(Matches {
                 source: Provider::Clangd,
                 fallback: None,
-                note: "自动推断编译参数（未找到 compile_commands.json）".into(),
+                note: if db {
+                    "自动推断编译参数（compile_commands.json 缺少当前文件编译项）".into()
+                } else {
+                    "自动推断编译参数（未找到 compile_commands.json）".into()
+                },
                 items: hits,
             }));
         }
@@ -754,6 +798,7 @@ impl Server {
         }
         authorize(s)?;
         let mut fallback = None;
+        let mut java_fast_path_ran = false;
         let (mode, q) = match &req.action {
             Action::GitAt { target, query } => {
                 return crate::git::scoped(root, target, query, cancel)
@@ -867,11 +912,13 @@ impl Server {
                         Err(e) => {
                             if provider == Provider::Jdtls
                                 && let Some(doc) = doc.as_ref()
-                                && let Some(fast) = crate::intel::java::dispatch::try_fast_navigate(
-                                    root, file, &doc.text, doc.row, doc.col, symbol, &cancel,
-                                )
                             {
-                                return Ok(ResultSet::Matches(fast));
+                                java_fast_path_ran = true;
+                                if let Some(fast) = crate::intel::java::dispatch::try_fast_navigate(
+                                    root, file, &doc.text, doc.row, doc.col, symbol, &cancel,
+                                ) {
+                                    return Ok(ResultSet::Matches(fast));
+                                }
                             }
                             fallback = Some(e);
                         }
@@ -918,13 +965,37 @@ impl Server {
                     }
                 }
                 let items = ctags_result.map_err(|e| match &fallback {
-                    Some(reason) => IndexError::new(reason.code, format!("{reason} · {e}")),
-                    None => e.into(),
+                    Some(reason) => {
+                        let code = if e.contains("没有 ctags 索引") {
+                            reason.code
+                        } else {
+                            ErrorCode::Other
+                        };
+                        IndexError::new(code, clamp_message(&format!("{reason} · {e}")))
+                    }
+                    None => IndexError::new(ErrorCode::Other, clamp_message(&e)),
                 })?;
+                if java_fast_path_ran && items.is_empty() {
+                    let note = fallback.map_or_else(
+                        || "Java/Kotlin 快速定位未找到匹配定义，且无可用的 ctags 索引符号".into(),
+                        |reason| {
+                            format!(
+                                "{}；Java/Kotlin 快速定位与 ctags 均未找到匹配定义",
+                                reason.message
+                            )
+                        },
+                    );
+                    return Ok(ResultSet::Matches(Matches {
+                        source: Provider::Jdtls,
+                        fallback: None,
+                        note: clamp_message(&note),
+                        items,
+                    }));
+                }
                 Ok(ResultSet::Matches(Matches {
                     source: Provider::Ctags,
                     fallback: fallback.as_ref().map(|e| e.code),
-                    note: fallback.map(|e| e.message).unwrap_or_default(),
+                    note: fallback.map(|e| clamp_message(&e.message)).unwrap_or_default(),
                     items,
                 }))
             }

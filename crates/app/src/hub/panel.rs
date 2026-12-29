@@ -543,10 +543,11 @@ impl Workspace {
             }
             Page::Confirm(e) => {
                 let root_focus = self.focus.clone();
+                let busy = self.hub.busy;
                 let focus_confirm = canvas(
                     |_, _, _| (),
                     move |_, _, window, cx| {
-                        if root_focus.is_focused(window) {
+                        if !busy && root_focus.is_focused(window) {
                             let root_focus = root_focus.clone();
                             window.defer(cx, move |window, _| {
                                 if root_focus.is_focused(window) {

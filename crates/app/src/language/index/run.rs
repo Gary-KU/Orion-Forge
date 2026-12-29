@@ -29,14 +29,15 @@ enum Output {
     Rename(rpc::RenamePlan),
 }
 
-fn is_aosp_hint_error(code: ErrorCode, message: &str) -> bool {
+fn is_aosp_hint_error(code: ErrorCode) -> bool {
     matches!(
         code,
         ErrorCode::DatabaseMissing | ErrorCode::DatabaseInvalid | ErrorCode::CompileEntryMissing
-    ) || (code == ErrorCode::Other
-        && (message.contains("compile_commands.json")
-            || message.contains("编译库")
-            || message.contains("语义定义")))
+    )
+}
+
+fn is_cpp_path(path: &str) -> bool {
+    rpc::preferred(path) == Provider::Clangd
 }
 
 fn compact_jump_status(error: &IndexError, symbol: Option<&str>) -> Option<String> {
@@ -333,6 +334,7 @@ impl Workspace {
             origin: None,
             retry_definition: None,
         };
+        self.interaction.jump_hint = None;
         let ticket = self.ticket(&format!("无代理搜索「{symbol}」定义中…   Esc 取消"));
         let guard = ticket.clone();
         let sym = symbol.clone();
@@ -412,9 +414,13 @@ impl Workspace {
         let Some(hint) = self.interaction.jump_hint.as_ref() else {
             return;
         };
+        let Some(active_remote) = self.tabs.get(self.active).and_then(Tab::remote_file) else {
+            return;
+        };
         if hint.is_kernel
             || hint.aosp_root.is_some()
-            || !is_aosp_hint_error(hint.code, &hint.message)
+            || !is_cpp_path(&active_remote.path)
+            || !is_aosp_hint_error(hint.code)
         {
             return;
         }
@@ -433,17 +439,18 @@ impl Workspace {
             return;
         };
         let current_root = root.physical().to_owned();
-        let file_path = self
-            .tabs
-            .get(self.active)
-            .and_then(Tab::remote_file)
-            .and_then(|file| physical_file(root, &file.path));
+        let file_path = physical_file(root, &active_remote.path);
         let script =
             match compdb::detect_aosp_root_for_file_script(&current_root, file_path.as_deref()) {
                 Ok(s) => s,
                 Err(_) => return,
             };
+        let probe_seq = super::navigation::next_aosp_probe_seq();
+        let expected_tab = self.active;
+        let expected_file = file_path.clone();
         let expected_sym = hint.symbol.clone();
+        let expected_code = hint.code;
+        let expected_msg = hint.message.clone();
         let probe_root = current_root.clone();
         let job = cx.background_executor().spawn(async move {
             forge_remote::native_ssh::exec_stdout(
@@ -463,15 +470,34 @@ impl Workspace {
                 return;
             };
             let _ = this.update(cx, |s, cx| {
-                let same_desk = s
-                    .tool_desk_index()
-                    .and_then(|i| s.tabs[i].desk())
-                    .is_some_and(|d| d.owner().ptr_eq(&owner));
-                if !same_desk {
+                if super::navigation::current_aosp_probe_seq() != probe_seq {
+                    return;
+                }
+                if s.active != expected_tab {
+                    return;
+                }
+                let Some(desk_idx) = s.tool_desk_index() else {
+                    return;
+                };
+                let Some(desk) = s.tabs[desk_idx].desk() else {
+                    return;
+                };
+                if !desk.owner().ptr_eq(&owner) {
+                    return;
+                }
+                let cur_file = desk.bound_project().and_then(|root| {
+                    s.tabs
+                        .get(s.active)
+                        .and_then(Tab::remote_file)
+                        .and_then(|f| physical_file(root, &f.path))
+                });
+                if cur_file != expected_file {
                     return;
                 }
                 if let Some(hint) = s.interaction.jump_hint.as_mut()
                     && hint.symbol == expected_sym
+                    && hint.code == expected_code
+                    && hint.message == expected_msg
                     && hint.aosp_root.is_none()
                 {
                     let cur = current_root.trim_end_matches('/');
@@ -539,6 +565,7 @@ impl Workspace {
             .and_then(|f| f.path.rsplit('/').next())
             .unwrap_or("当前目录")
             .to_owned();
+        self.interaction.jump_hint = None;
         self.file_request_with_context(
             crate::files::Request::Read,
             &format!("正在关联 AOSP 根「{label}」…   Esc 取消"),
@@ -655,6 +682,7 @@ impl Workspace {
             return;
         }
         let name = kernel_dir.rsplit('/').next().unwrap_or("kernel").to_owned();
+        self.interaction.jump_hint = None;
         let ticket = self.ticket(&format!(
             "正在为 {name} 自动检测并准备 compile_commands.json…   Esc 取消"
         ));
@@ -736,6 +764,7 @@ impl Workspace {
         req.binding.origin = Some(Place::at(editor));
         req.binding.retry_definition = symbol;
         prompt.value = module;
+        self.interaction.jump_hint = None;
         self.prompt = Some(prompt);
     }
 
@@ -836,6 +865,11 @@ impl Workspace {
             state.revoke();
             state.catalog = None;
             state.source = None;
+            if t == Tool::Ctags
+                && let Some(root) = key.root.as_ref()
+            {
+                super::navigation::clear_failed_ctags_for_host_root(&key.host, root.physical());
+            }
             self.index_status(
                 format!("{} 已更新，仅当前项目会话生效，请重新探测", t.label()),
                 false,
@@ -853,6 +887,7 @@ impl Workspace {
             agent: req.agent,
         };
         let req_symbol_for_trace = req.symbol.clone();
+        let mut build_module = None;
         let (label, work) = match req.op {
             Op::Probe => {
                 state.agent = None;
@@ -894,6 +929,7 @@ impl Workspace {
                 if !rpc::valid_module(module) {
                     return Err("请选择项目内的可见子目录，禁止整树、上级或构建目录".into());
                 }
+                build_module = Some(module.to_owned());
                 ("ctags 索引中", Work::Query(Query::Build(module.into())))
             }
             Op::Outline => ("读取大纲", Work::Query(Query::Outline(req.file))),
@@ -1038,16 +1074,34 @@ impl Workspace {
                             d.index.busy = None;
                             d.index.cancel = None;
                             d.index.transfer = None;
-                            if changing {
+                            if changing && result.is_ok() {
                                 d.index.catalog = None;
                                 d.index.source = None;
                             }
+                        }
+                        if changing
+                            && result.is_ok()
+                            && let Some(root) = key.root.as_ref()
+                        {
+                            super::navigation::clear_failed_ctags_for_host_root(
+                                &key.host,
+                                root.physical(),
+                            );
                         }
                     } else {
                         s.jobs.operation = None;
                         s.jobs.operation_started = None;
                     }
-                    s.finish_index_with(key, result, definition, semantic_nav, changing, cx);
+                    s.finish_index_with(
+                        key,
+                        result,
+                        definition,
+                        semantic_nav,
+                        changing,
+                        setup,
+                        build_module,
+                        cx,
+                    );
                     cx.notify();
                 });
         })
@@ -1063,9 +1117,10 @@ impl Workspace {
         changing: bool,
         cx: &mut Context<Self>,
     ) {
-        self.finish_index_with(key, result, definition, definition, changing, cx);
+        self.finish_index_with(key, result, definition, definition, changing, false, None, cx);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finish_index_with(
         &mut self,
         key: Binding,
@@ -1073,6 +1128,8 @@ impl Workspace {
         definition: bool,
         semantic_nav: bool,
         changing: bool,
+        setup: bool,
+        build_module: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if matches!(
@@ -1086,6 +1143,7 @@ impl Workspace {
         }
         let visible = key.valid(self);
         if !visible && changing {
+            let is_err = result.is_err();
             self.index_status(
                 format!(
                     "{} · {}",
@@ -1096,11 +1154,14 @@ impl Workspace {
                         _ => "请重新探测".into(),
                     }
                 ),
-                false,
+                is_err,
             );
             return;
         }
         let Some(i) = key.locate(self) else {
+            if setup {
+                self.status.clear();
+            }
             return;
         };
         // Only continue in the originating project, in the workspace or on
@@ -1125,17 +1186,24 @@ impl Workspace {
         let state = &mut d.index;
         let message = match result {
             Err(e) => {
+                if let Some(ref module) = build_module
+                    && let Some(ref root) = key.root
+                {
+                    super::navigation::record_failed_ctags_build(
+                        &key.host,
+                        root.physical(),
+                        module,
+                    );
+                }
                 if visible {
                     let sym = self.current_symbol();
-                    let has_remote_file = self
+                    let is_cpp_file = self
                         .tabs
                         .get(self.active)
                         .and_then(Tab::remote_file)
-                        .is_some();
-                    let semantic_db_err = semantic_nav
-                        && has_remote_file
-                        && sym.is_some()
-                        && is_aosp_hint_error(e.code, &e.message);
+                        .is_some_and(|f| is_cpp_path(&f.path));
+                    let semantic_db_err =
+                        semantic_nav && is_cpp_file && sym.is_some() && is_aosp_hint_error(e.code);
                     let show_hint = definition
                         || (key.retry_definition.is_some() && follow_up)
                         || semantic_db_err;
@@ -1233,6 +1301,13 @@ impl Workspace {
                 }
             }
             Ok(Output::Indexed(module, summary)) => {
+                if let Some(ref root) = key.root {
+                    super::navigation::clear_failed_ctags_build(
+                        &key.host,
+                        root.physical(),
+                        &module,
+                    );
+                }
                 state.record_module(&module);
                 state.module = module;
                 state.source = Some(Provider::Ctags);
@@ -1303,6 +1378,16 @@ impl Workspace {
                 let count = hits.items.len();
                 let source = hits.source.label();
                 if count == 0 {
+                    let active_path = self
+                        .tabs
+                        .get(self.active)
+                        .and_then(Tab::remote_file)
+                        .map(|f| f.path.as_str());
+                    let is_java_file =
+                        active_path.is_some_and(super::navigation::is_java_like_path);
+                    let is_cpp_file = active_path.is_some_and(is_cpp_path);
+                    let note_trimmed = note.trim();
+                    let fallback_code = hits.fallback.unwrap_or_default();
                     if definition {
                         let sym = self.current_symbol();
                         self.status = match &sym {
@@ -1311,72 +1396,48 @@ impl Workspace {
                             }
                             None => "F12 未找到符号 · 见建议浮窗".into(),
                         };
-                        let is_java_file = self
-                            .tabs
-                            .get(self.active)
-                            .and_then(Tab::remote_file)
-                            .is_some_and(|f| {
-                                let p = f.path.to_ascii_lowercase();
-                                p.ends_with(".java")
-                                    || p.ends_with(".kt")
-                                    || p.ends_with(".kts")
-                                    || p.ends_with(".aidl")
-                            });
-                        let msg = if let Some(s) = &sym {
-                            if is_java_file {
-                                format!(
-                                    "未找到「{s}」定义（已尝试免 JDT LS 快速跳转与 ctags；JDK/跨类方法调用需完整 JDT LS 与 .classpath）"
-                                )
-                            } else {
-                                format!(
-                                    "未找到「{s}」的语义定义（可能缺少 compile_commands.json 或未建模块索引）"
-                                )
-                            }
+                        let msg = if !note_trimmed.is_empty() {
+                            note_trimmed.to_owned()
+                        } else if is_java_file {
+                            "已尝试免 JDT LS 快速跳转与 ctags · JDK/跨类方法调用需完整 JDT LS 与 .classpath".to_owned()
+                        } else if is_cpp_file && is_aosp_hint_error(fallback_code) {
+                            "可能缺少 compile_commands.json 或当前文件缺少编译项 · 可尝试生成编译库或快速索引此模块".to_owned()
                         } else {
-                            format!("{source} · 暂无匹配符号   {note}")
+                            format!("{source} · 暂无匹配定义，可尝试快速索引此模块或搜索符号")
                         };
-                        self.set_jump_hint(
-                            IndexError::new(hits.fallback.unwrap_or_default(), msg),
-                            sym,
-                            true,
-                        );
+                        self.set_jump_hint(IndexError::new(fallback_code, msg), sym, true);
+                        if hits.source == Provider::Ctags
+                            && let Some(hint) = self.interaction.jump_hint.as_mut()
+                        {
+                            hint.ctags_module = None;
+                        }
                         self.probe_aosp_root_for_hint(cx);
                     } else if semantic_nav
-                        && self
-                            .tabs
-                            .get(self.active)
-                            .and_then(Tab::remote_file)
-                            .is_some()
+                        && active_path.is_some()
                         && let Some(sym) = self.current_symbol()
-                        && let Some(code) = hits.fallback.filter(|&c| is_aosp_hint_error(c, &note))
+                        && let Some(code) = hits
+                            .fallback
+                            .filter(|&c| is_aosp_hint_error(c) || (is_java_file && !note_trimmed.is_empty()))
                     {
                         self.status = format!(
                             "{source} · 未找到「{}」· 见建议浮窗",
                             middle_ellipsis(&sym, 18)
                         );
-                        let is_java_file = self
-                            .tabs
-                            .get(self.active)
-                            .and_then(Tab::remote_file)
-                            .is_some_and(|f| {
-                                let p = f.path.to_ascii_lowercase();
-                                p.ends_with(".java")
-                                    || p.ends_with(".kt")
-                                    || p.ends_with(".kts")
-                                    || p.ends_with(".aidl")
-                            });
-                        let msg = if !note.is_empty() {
-                            format!("{source} · {note}")
+                        let msg = if !note_trimmed.is_empty() {
+                            note_trimmed.to_owned()
                         } else if is_java_file {
-                            format!(
-                                "未找到「{sym}」的 Java 语义结果（当前为 Android.bp 模块，跨类/JDK 方法需 .classpath 或 JDT LS）"
-                            )
+                            "当前为 Android.bp 模块 · 跨类/JDK 方法需 .classpath 或 JDT LS".to_owned()
+                        } else if is_cpp_file {
+                            "可能缺少 compile_commands.json 或未关联 AOSP 根目录".to_owned()
                         } else {
-                            format!(
-                                "未找到「{sym}」的语义结果（可能缺少 compile_commands.json 或未关联 AOSP 根目录）"
-                            )
+                            format!("{source} · 暂无匹配结果")
                         };
                         self.set_jump_hint(IndexError::new(code, msg), Some(sym), true);
+                        if hits.source == Provider::Ctags
+                            && let Some(hint) = self.interaction.jump_hint.as_mut()
+                        {
+                            hint.ctags_module = None;
+                        }
                         self.probe_aosp_root_for_hint(cx);
                     } else {
                         self.status = format!("{source} · 暂无匹配符号   {note}");
@@ -1404,5 +1465,30 @@ impl Workspace {
         if visible {
             self.index_status(message, false);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ErrorCode, is_aosp_hint_error, is_cpp_path};
+
+    #[test]
+    fn aosp_hint_error_only_matches_compdb_codes() {
+        assert!(is_aosp_hint_error(ErrorCode::DatabaseMissing));
+        assert!(is_aosp_hint_error(ErrorCode::DatabaseInvalid));
+        assert!(is_aosp_hint_error(ErrorCode::CompileEntryMissing));
+        assert!(!is_aosp_hint_error(ErrorCode::Other));
+        assert!(!is_aosp_hint_error(ErrorCode::AgentNotInstalled));
+        assert!(!is_aosp_hint_error(ErrorCode::AgentUnavailable));
+    }
+
+    #[test]
+    fn is_cpp_path_excludes_java_and_other_languages() {
+        assert!(is_cpp_path("drivers/gpu/msm.c"));
+        assert!(is_cpp_path("include/foo.hpp"));
+        assert!(!is_cpp_path("src/Main.java"));
+        assert!(!is_cpp_path("src/Main.kt"));
+        assert!(!is_cpp_path("aidl/IFoo.aidl"));
+        assert!(!is_cpp_path("src/lib.rs"));
     }
 }

@@ -320,6 +320,12 @@ impl Model {
     pub fn loading(&self) -> bool {
         self.jobs[LOG].0.is_some()
     }
+    pub fn status_loading(&self) -> bool {
+        self.jobs[STATUS].0.is_some()
+    }
+    pub fn busy(&self) -> bool {
+        self.loading() || self.status_loading()
+    }
     pub fn fetching(&self) -> bool {
         self.jobs[DETAIL].0.is_some() || self.jobs[DIFF].0.is_some()
     }
@@ -399,6 +405,7 @@ impl Model {
             STATUS => {
                 self.status = None;
                 self.status_error = None;
+                self.suggested_root = None;
             }
             LOG => self.log_error = None,
             // A later click in the old window takes precedence over a pending
@@ -458,7 +465,7 @@ impl Model {
     pub fn next_on_scroll(&self) -> bool {
         self.more
             && !self.loading()
-            && self.problem().is_none()
+            && self.log_error.is_none()
             && self.remaining_rows() >= PAGE
             && (self.search.is_empty() || self.search_left > 0)
     }
@@ -543,6 +550,9 @@ impl Repo {
     pub fn remote(&self) -> bool {
         matches!(self.source, Source::Remote(..))
     }
+    pub fn has_link(&self) -> bool {
+        self.link.is_some()
+    }
     pub fn caption(&self) -> String {
         let m = self.model.borrow();
         if m.revoked {
@@ -560,11 +570,14 @@ impl Repo {
         }
         self.title.clone()
     }
+    fn valid(&self, s: &Workspace) -> bool {
+        self.source.valid(s) && self.link_valid(s)
+    }
     fn check(&self, s: &Workspace) -> bool {
         if self.model.borrow().revoked {
             return false;
         }
-        if self.source.valid(s) && self.link_valid(s) {
+        if self.valid(s) {
             return true;
         }
         self.revoke(REVOKED);

@@ -150,13 +150,22 @@ pub(crate) struct Strip {
     slot: Option<usize>,
 }
 impl Strip {
-    pub fn new(room: f32, count: usize) -> Self {
-        // Fixed control area prevents the strip from jumping with label widths:
-        // history nav, three icon tools, panel toggles, and window buttons.
-        let controls = 406. + if count > 1 { 40. } else { 0. };
-        let width = (room - 60. - controls).max(110.);
-        let slots = (width / 96.).floor() as usize;
-        let tab = (width / count.clamp(1, slots) as f32).min(178.);
+    /// Width of the optional divider + its flex gap inside `tab_bar`.
+    pub(crate) const DIVIDER_RESERVE: f32 = 9.;
+    /// Fixed chrome width in `tab_bar`, excluding the tab strip and drag gap.
+    /// Left: pl(4) + back(28) + fwd(28) + spacer(2) + 3*gap(2) = 68.
+    /// Right: 2*gap(2) + plus(32) + gap(2) + search(32) + gap(2) + divider(7)
+    ///      + gap(2) + 3*panel(28) + 3*gap(2) + spacer(4) = 175.
+    /// Optional children each add width + gap(2): switcher(34), split(34), caption(140).
+    pub(crate) fn controls_width(switcher: bool, split_tool: bool, caption: bool) -> f32 {
+        243. + if switcher { 34. } else { 0. }
+            + if split_tool { 34. } else { 0. }
+            + if caption { 140. } else { 0. }
+    }
+    pub(crate) fn for_bar(room: f32, count: usize, controls: f32) -> Self {
+        let width = (room - controls).max(0.);
+        let slots = (width / 96.).floor().max(1.) as usize;
+        let tab = (width / count.clamp(1, slots) as f32).clamp(1., 178.);
         let compact = room < 695. || tab < 132.;
         Self {
             width,
@@ -165,6 +174,13 @@ impl Strip {
             compact,
             slot: None,
         }
+    }
+    pub fn new(room: f32, count: usize) -> Self {
+        Self::for_bar(
+            room,
+            count,
+            Self::controls_width(count > 1, count > 0, true),
+        )
     }
     pub(crate) fn reveal(self, active: usize, offset: f32) -> f32 {
         let x = active as f32 * self.tab;
@@ -183,6 +199,7 @@ pub(crate) struct Motion {
     paints: Option<u64>,
     previous: Option<Instant>,
     last_view: Option<(usize, usize, Section, Strip)>,
+    hovered_tab: Option<usize>,
     pane: Spring,
     pub(crate) enter_right: bool,
     pub(crate) sliding_split: bool,
@@ -200,6 +217,23 @@ pub(crate) struct Motion {
     pub(crate) scroll: gpui::ScrollHandle,
 }
 impl Motion {
+    pub(crate) fn set_hovered_tab(&mut self, i: usize, inside: bool) -> bool {
+        let next = if inside {
+            Some(i)
+        } else if self.hovered_tab == Some(i) {
+            None
+        } else {
+            return false;
+        };
+        if self.hovered_tab == next {
+            return false;
+        }
+        self.hovered_tab = next;
+        true
+    }
+    pub(crate) fn tab_hovered(&self, i: usize) -> bool {
+        self.hovered_tab == Some(i)
+    }
     pub(crate) fn animating(&self) -> bool {
         self.previous.is_some() || self.details.running
     }
@@ -310,6 +344,7 @@ impl Motion {
             } else if count != n {
                 self.sliding_split = false;
                 self.pane.enter(0.);
+                self.hovered_tab = None;
             }
             if section != page {
                 self.list = Spring::default();
@@ -471,7 +506,7 @@ impl Workspace {
         }
         let groups = &self.paint.tab_names.groups;
         let entries = self.tab_strip_entries();
-        let mut strip = Strip::new(room, entries.len());
+        let (mut strip, _, _, _) = self.tab_strip_layout(room, entries.len());
         let active = groups.slot(self.tab_strip_active());
         strip.slot = entries.iter().position(|&i| groups.slot(i) == active);
         let animate = self
@@ -512,6 +547,10 @@ mod tests {
     const RATES: [u32; 4] = [60, 120, 144, 240];
 
     fn check_selection(m: &Motion, g: Strip, active: usize) {
+        if g.width == 0. {
+            assert!(m.offset().is_finite() && m.indicator().is_finite());
+            return;
+        }
         // Match the rounded positions, inset and clipped marker in tab_bar.
         let offset = m.offset().min(g.limit);
         let left = m.indicator() - offset + 12.;
@@ -573,7 +612,7 @@ mod tests {
     fn adjacent_tabs_follow_while_distant_switches_only_slide_a_few_pixels() {
         let mut m = Motion::default();
         // Adjacent indicators can interpolate only when both tabs fit.
-        let g = Strip::new(60. + 406. + 40. + 2. * 110., 100);
+        let g = Strip::new(Strip::controls_width(true, true, true) + 2. * 110., 100);
         assert_eq!(g.width, 2. * g.tab);
         let start = Instant::now();
         for (ms, active) in [
@@ -612,7 +651,7 @@ mod tests {
 
     #[test]
     fn wheel_browsing_is_free_until_the_next_selection() {
-        let g = Strip::new(433., 100);
+        let g = Strip::new(Strip::controls_width(true, true, true) + 110., 100);
         for (delta, initial) in [
             (ScrollDelta::Lines(point(0., -3.)), 0.),
             (ScrollDelta::Pixels(point(px(-108.), px(0.))), 101.),
@@ -687,7 +726,7 @@ mod tests {
         for hz in RATES {
             let mut list = Spring::default();
             let mut m = Motion::default();
-            let g = Strip::new(433., 100);
+            let g = Strip::new(Strip::controls_width(true, true, true) + 110., 100);
             let mut now = Instant::now();
             m.step(now, 0, 100, Section::Sessions, g);
             let amount = -60. / hz as f32;
@@ -712,9 +751,15 @@ mod tests {
 
     #[test]
     fn every_selected_tab_fits_even_after_a_resize() {
+        let controls = Strip::controls_width(true, true, true);
         for width in [422., 660., 952., 1320., 1920.] {
             for count in [1, 2, 6, 9, 100, 256] {
                 let g = Strip::new(width, count);
+                assert!(g.tab.is_finite() && g.tab >= 1.);
+                assert!(g.limit.is_finite() && g.limit >= 0.);
+                if g.width == 0. {
+                    continue;
+                }
                 for i in 0..count {
                     for offset in [0., g.limit] {
                         let x = i as f32 * g.tab - g.reveal(i, offset);
@@ -723,10 +768,10 @@ mod tests {
                 }
             }
         }
-        assert!(Strip::new(1081., 6).limit > 0.);
-        assert_eq!(Strip::new(1082., 6).limit, 0.);
-        assert_eq!(Strip::new(1112., 6).limit, 0.);
-        let small = Strip::new(433., 11);
+        assert!(Strip::new(controls + 575., 6).limit > 0.);
+        assert_eq!(Strip::new(controls + 576., 6).limit, 0.);
+        assert_eq!(Strip::new(controls + 606., 6).limit, 0.);
+        let small = Strip::new(controls + 110., 11);
         assert_eq!(small.width, small.tab);
         assert_eq!(small.reveal(10, 0.), small.tab * 10.);
     }
@@ -876,5 +921,31 @@ mod tests {
         assert!(!Strip::new(1280., 4).compact);
         assert!(Strip::new(1280., 8).compact);
         assert!(Strip::new(660., 1).compact);
+    }
+
+    #[test]
+    fn narrow_strip_never_exceeds_room() {
+        for room in [408., 448., 500., 560., 608., 660., 760., 860.] {
+            for count in [0, 1, 2, 6] {
+                let controls = Strip::controls_width(count > 1, count > 0, true);
+                let g = Strip::new(room, count);
+                assert!(g.width >= 0. && g.tab.is_finite() && g.tab >= 1.);
+                assert!(g.width <= (room - controls).max(0.) + 0.01);
+                if room >= controls {
+                    assert!(controls + g.width <= room + 0.01);
+                } else {
+                    assert_eq!(g.width, 0.);
+                }
+            }
+        }
+        assert_eq!(Strip::controls_width(false, false, false), 243.);
+        assert_eq!(Strip::controls_width(false, true, true), 417.);
+        assert_eq!(Strip::controls_width(true, true, true), 451.);
+        assert_eq!(Strip::controls_width(true, false, true), 417.);
+        // At 660px window with 252px sidebar, room=408; dropping switcher (34) + divider (9) fits.
+        assert_eq!(
+            Strip::controls_width(false, true, true) - Strip::DIVIDER_RESERVE,
+            408.
+        );
     }
 }

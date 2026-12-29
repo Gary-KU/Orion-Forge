@@ -118,7 +118,13 @@ impl Workspace {
             Ok(src) => src,
             Err(reason) => {
                 if let Some(repo) = old {
-                    repo.pause(sh.desk.as_deref(), reason)
+                    let same_desk = sh.desk.as_deref().is_some_and(|d| repo.can_follow(d));
+                    if same_desk || (!repo.model.borrow().revoked && !repo.valid(self)) {
+                        repo.pause(
+                            if same_desk { sh.desk.as_deref() } else { None },
+                            if same_desk { reason } else { REVOKED },
+                        );
+                    }
                 }
                 return;
             }
@@ -292,6 +298,23 @@ impl Workspace {
         drop(m);
         g.reload(cx);
     }
+    pub(crate) fn has_live_git_terminal(&self, repo: &Repo) -> bool {
+        let Some(target) = repo.model.borrow().terminal.clone() else {
+            return false;
+        };
+        self.tabs.iter().any(|t| {
+            let Content::Shell(sh) = &t.content else {
+                return false;
+            };
+            let same = match &repo.source {
+                Source::Remote(_, owner, ..) => {
+                    sh.desk.as_ref().is_some_and(|d| owner.ptr_eq(&d.owner()))
+                }
+                Source::Local(root) => sh.desk.is_none() && sh.local_root.as_ref() == Some(root),
+            };
+            same && !sh.term.exited() && target.ptr_eq(&Rc::downgrade(&sh.id))
+        })
+    }
     pub(crate) fn git_op(&mut self, repo: &Rc<Repo>, op: Op, cx: &mut Context<Self>) {
         if self.prompt.is_some() || self.picker.is_some() || self.welcome.is_some() {
             return;
@@ -306,20 +329,38 @@ impl Workspace {
             Op::CancelInspect => repo.model.borrow_mut().inspection.cancel(),
             Op::RevokeLink => self.revoke_git_link(repo, cx),
             Op::Open => {
+                if repo.model.borrow().busy() {
+                    return;
+                }
                 if let Some(root) = repo.model.borrow().suggested_root.clone()
                     && self.prompt_git_repository_root(repo, root, cx)
                 {
+                    cx.notify();
                     return;
                 }
                 self.git_tab(repo);
                 if repo.model.borrow().blocked {
                     self.inspect_git_link(repo, true, cx);
-                } else if repo.model.borrow().rows.is_empty() {
-                    repo.model.borrow_mut().review_on_open = repo.remote();
-                    repo.reload(cx);
+                } else {
+                    let empty = {
+                        let mut m = repo.model.borrow_mut();
+                        m.error = None;
+                        m.log_error = None;
+                        let empty = m.rows.is_empty();
+                        if empty {
+                            m.review_on_open = repo.remote();
+                        }
+                        empty
+                    };
+                    if empty {
+                        repo.reload(cx);
+                    }
                 }
             }
             Op::Status => {
+                if repo.model.borrow().busy() {
+                    return;
+                }
                 let retry_graph = repo.model.borrow().blocked && self.active_git().is_some();
                 repo.request(Query::Status, cx);
                 if retry_graph {
@@ -327,11 +368,17 @@ impl Workspace {
                 }
             }
             Op::IncludeUntracked => {
+                if repo.model.borrow().busy() {
+                    return;
+                }
                 let tracked = repo.model.borrow().tracked_only;
                 repo.model.borrow_mut().tracked_only = !tracked;
                 repo.request(Query::Status, cx)
             }
             Op::Refresh => {
+                if repo.model.borrow().busy() {
+                    return;
+                }
                 repo.request(Query::Status, cx);
                 repo.reload(cx);
             }
@@ -343,6 +390,9 @@ impl Workspace {
                 repo.reload(cx);
             }
             Op::Branch => {
+                if repo.model.borrow().busy() {
+                    return;
+                }
                 let mut m = repo.model.borrow_mut();
                 m.current_branch = !m.current_branch;
                 drop(m);
@@ -390,6 +440,7 @@ impl Workspace {
                         }
                     };
                     (same
+                        && !sh.term.exited()
                         && target
                             .as_ref()
                             .is_some_and(|id| id.ptr_eq(&Rc::downgrade(&sh.id)))

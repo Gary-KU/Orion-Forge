@@ -49,33 +49,28 @@ impl ChunkCodec for DeflateChunkCodec {
         let mut encoder = DeflateEncoder::new(Vec::new(), self.level);
         encoder
             .write_all(raw)
-            .map_err(|e| format!("deflate compress failed: {e}"))?;
+            .map_err(|_| "压缩传输数据失败，请重试".to_string())?;
         encoder
             .finish()
-            .map_err(|e| format!("deflate finish failed: {e}"))
+            .map_err(|_| "完成数据压缩失败，请重试".to_string())
     }
 
     fn decompress(&self, wire: &[u8], expected_raw_len: usize) -> Result<Vec<u8>, String> {
         let guard_limit = (expected_raw_len as u64)
             .checked_add(1)
-            .ok_or_else(|| "expected_raw_len overflow computing deflate guard limit".to_string())?;
+            .ok_or_else(|| "压缩数据大小异常，无法解压，请重新下载或重新上传".to_string())?;
 
         let mut decoder = DeflateDecoder::new(wire).take(guard_limit);
         let mut out = Vec::with_capacity(expected_raw_len.min(INITIAL_DECOMPRESS_CAP));
         decoder
             .read_to_end(&mut out)
-            .map_err(|e| format!("deflate decompress failed: {e}"))?;
+            .map_err(|_| "解压数据失败，内容可能已损坏，请重新下载或重新上传后重试".to_string())?;
 
         if out.len() > expected_raw_len {
-            return Err(format!(
-                "deflate inflation exceeds expected_raw_len ({expected_raw_len} bytes)"
-            ));
+            return Err("解压数据超出预期大小，文件可能已损坏，请重新下载或重新上传后重试".into());
         }
         if out.len() != expected_raw_len {
-            return Err(format!(
-                "deflate chunk length mismatch: got {}, expected {expected_raw_len}",
-                out.len()
-            ));
+            return Err("解压数据长度不符，文件可能已损坏，请重新下载或重新上传后重试".into());
         }
         Ok(out)
     }
@@ -205,7 +200,7 @@ mod tests {
         // Direct decompression rejects inflation beyond expected_raw_len.
         let err = codec.decompress(&bomb_wire, 1024).unwrap_err();
         assert!(
-            err.contains("exceeds"),
+            err.contains("超出预期大小"),
             "unexpected error for zip bomb: {err}"
         );
 

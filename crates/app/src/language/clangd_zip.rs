@@ -180,7 +180,7 @@ fn is_plain_meta(meta: &fs::Metadata) -> bool {
 fn open_plain_zip(path: &Path) -> Result<File, String> {
     let meta = path
         .symlink_metadata()
-        .map_err(|e| format!("无法访问离线压缩包：{e}"))?;
+        .map_err(|_| "无法访问离线压缩包，请检查文件路径和读取权限")?;
     if !is_plain_meta(&meta) || !meta.is_file() {
         return Err("离线压缩包必须是普通文件，不可为符号链接或目录".into());
     }
@@ -200,10 +200,10 @@ fn open_plain_zip(path: &Path) -> Result<File, String> {
     }
     let file = opts
         .open(path)
-        .map_err(|e| format!("无法打开离线压缩包：{e}"))?;
+        .map_err(|_| "无法打开离线压缩包，请检查文件是否被占用及读取权限")?;
     let current = file
         .metadata()
-        .map_err(|e| format!("无法读取离线压缩包属性：{e}"))?;
+        .map_err(|_| "无法读取离线压缩包信息，请检查文件权限")?;
     if !is_plain_meta(&current) || !current.is_file() {
         return Err("离线压缩包必须是普通文件，不可为符号链接".into());
     }
@@ -231,7 +231,7 @@ fn reject_zip64_extra(extra: &[u8]) -> Result<(), String> {
 fn find_eocd<R: Read + Seek>(reader: &mut R) -> Result<Eocd, String> {
     let file_len = reader
         .seek(SeekFrom::End(0))
-        .map_err(|e| format!("无法定位离线压缩包末尾：{e}"))?;
+        .map_err(|_| "读取离线压缩包失败，请确认文件完整并重新下载")?;
     if file_len < EOCD_MIN_LEN as u64 {
         return Err("文件过小，不是有效的 ZIP 压缩包".into());
     }
@@ -239,11 +239,11 @@ fn find_eocd<R: Read + Seek>(reader: &mut R) -> Result<Eocd, String> {
     let tail_start = file_len - tail_len as u64;
     reader
         .seek(SeekFrom::Start(tail_start))
-        .map_err(|e| format!("无法读取 ZIP 结束目录：{e}"))?;
+        .map_err(|_| "读取离线压缩包失败，请确认文件完整并重新下载")?;
     let mut tail = vec![0u8; tail_len];
     reader
         .read_exact(&mut tail)
-        .map_err(|e| format!("读取 ZIP 结束目录失败：{e}"))?;
+        .map_err(|_| "读取离线压缩包失败，请确认文件完整并重新下载")?;
 
     let mut found = None;
     let mut pos = tail.len() - EOCD_MIN_LEN;
@@ -260,18 +260,18 @@ fn find_eocd<R: Read + Seek>(reader: &mut R) -> Result<Eocd, String> {
         }
         pos -= 1;
     }
-    let pos = found.ok_or("未找到有效的 ZIP 中央目录结束记录 (EOCD)")?;
+    let pos = found.ok_or("压缩包结构不完整或已损坏，请重新下载离线压缩包后重试")?;
     let eocd_offset = tail_start + pos as u64;
 
     if eocd_offset >= EOCD_LOC_LEN as u64 {
         let loc_offset = eocd_offset - EOCD_LOC_LEN as u64;
         reader
             .seek(SeekFrom::Start(loc_offset))
-            .map_err(|e| format!("无法检查 ZIP64 标记：{e}"))?;
+            .map_err(|_| "读取离线压缩包失败，请确认文件完整并重新下载")?;
         let mut sig = [0u8; 4];
         reader
             .read_exact(&mut sig)
-            .map_err(|e| format!("读取 ZIP64 标记失败：{e}"))?;
+            .map_err(|_| "读取离线压缩包失败，请确认文件完整并重新下载")?;
         if sig == ZIP64_EOCD_LOC_SIG {
             return Err("不支持 ZIP64 格式的离线压缩包".into());
         }
@@ -295,7 +295,9 @@ fn find_eocd<R: Read + Seek>(reader: &mut R) -> Result<Eocd, String> {
         return Err("ZIP 压缩包为空".into());
     }
     if total_entries > MAX_ENTRIES {
-        return Err(format!("ZIP 条目数超过上限 ({MAX_ENTRIES})"));
+        return Err(format!(
+            "压缩包条目数超过上限 ({MAX_ENTRIES})，请确认使用官方 clangd 离线压缩包"
+        ));
     }
     let cd_size = u64::from(cd_size);
     let cd_offset = u64::from(cd_offset);
@@ -394,12 +396,12 @@ fn parse_central_directory<R: Read + Seek>(
 ) -> Result<Vec<ZipEntry>, String> {
     reader
         .seek(SeekFrom::Start(eocd.cd_offset))
-        .map_err(|e| format!("无法定位 ZIP 中央目录：{e}"))?;
+        .map_err(|_| "压缩包目录信息已损坏，请重新下载离线压缩包后重试")?;
     let cd_len = usize::try_from(eocd.cd_size).map_err(|_| "ZIP 中央目录过大")?;
     let mut cd = vec![0u8; cd_len];
     reader
         .read_exact(&mut cd)
-        .map_err(|e| format!("读取 ZIP 中央目录失败：{e}"))?;
+        .map_err(|_| "读取压缩包目录失败，请重新下载离线压缩包后重试")?;
 
     let mut entries = Vec::with_capacity(eocd.total_entries);
     let mut raw_seen = HashSet::with_capacity(eocd.total_entries);
@@ -420,7 +422,7 @@ fn parse_central_directory<R: Read + Seek>(
         }
         let method = read_u16(&cd, pos + 10)?;
         if method != METHOD_STORE && method != METHOD_DEFLATE {
-            return Err(format!("不支持的 ZIP 压缩方式 ({method})，仅支持 STORE/DEFLATE"));
+            return Err("压缩包使用了不支持的压缩格式，请重新下载官方 clangd 离线压缩包".into());
         }
         let crc32 = read_u32(&cd, pos + 16)?;
         let comp_size = read_u32(&cd, pos + 20)?;
@@ -611,15 +613,13 @@ fn detect_elf_arch(header: &[u8]) -> Result<&'static str, String> {
         || !matches!(header[7], 0 | 3)
         || !matches!(u16::from_le_bytes([header[16], header[17]]), 2 | 3)
     {
-        return Err("bin/clangd 不是有效的 Linux ELF64 可执行文件".into());
+        return Err("bin/clangd 不是有效的 Linux 64 位可执行文件，请检查并下载 Linux x86_64 或 aarch64 离线包".into());
     }
     let machine = u16::from_le_bytes([header[18], header[19]]);
     match machine {
         62 => Ok("x86_64"),
         183 => Ok("aarch64"),
-        other => Err(format!(
-            "bin/clangd 架构不受支持 (ELF e_machine={other})，仅支持 x86_64 (62) 或 aarch64 (183)"
-        )),
+        _ => Err("bin/clangd 架构不受支持，仅支持 Linux x86_64 或 aarch64，请检查并下载对应架构的离线包".into()),
     }
 }
 
@@ -630,11 +630,11 @@ fn read_local_data_offset<R: Read + Seek>(
 ) -> Result<u64, String> {
     reader
         .seek(SeekFrom::Start(entry.local_header_offset))
-        .map_err(|e| format!("无法定位本地文件头：{e}"))?;
+        .map_err(|_| "压缩包内容已损坏，请重新下载离线压缩包后重试")?;
     let mut lfh = [0u8; LFH_HEADER_LEN];
     reader
         .read_exact(&mut lfh)
-        .map_err(|e| format!("读取本地文件头失败：{e}"))?;
+        .map_err(|_| "压缩包内容已损坏，请重新下载离线压缩包后重试")?;
     if lfh[0..4] != LFH_SIG {
         return Err(format!("ZIP 本地文件头签名无效：{}", entry.raw_name));
     }
@@ -672,14 +672,14 @@ fn read_local_data_offset<R: Read + Seek>(
     let mut name_buf = vec![0u8; name_len];
     reader
         .read_exact(&mut name_buf)
-        .map_err(|e| format!("读取本地文件名失败：{e}"))?;
+        .map_err(|_| "压缩包内容已损坏，请重新下载离线压缩包后重试")?;
     if name_buf.as_slice() != name_bytes_expected {
         return Err(format!("ZIP 本地文件名与中央目录不一致：{}", entry.raw_name));
     }
     let mut extra_buf = vec![0u8; extra_len];
     reader
         .read_exact(&mut extra_buf)
-        .map_err(|e| format!("读取本地扩展字段失败：{e}"))?;
+        .map_err(|_| "压缩包内容已损坏，请重新下载离线压缩包后重试")?;
     reject_zip64_extra(&extra_buf)?;
 
     let data_start = entry
@@ -719,13 +719,13 @@ fn extract_entry_bytes<R: Read + Seek>(
 ) -> Result<(u64, String, Option<&'static str>), String> {
     reader
         .seek(SeekFrom::Start(data_start))
-        .map_err(|e| format!("无法定位 ZIP 数据区：{e}"))?;
+        .map_err(|_| "压缩包内容已损坏，请重新下载离线压缩包后重试")?;
     let max_for_entry = MAX_FILE_BYTES.min(remaining_total);
     let limited_in = reader.take(entry.comp_size);
     let mut decoder: Box<dyn Read> = match entry.method {
         METHOD_STORE => Box::new(limited_in),
         METHOD_DEFLATE => Box::new(DeflateDecoder::new(limited_in)),
-        other => return Err(format!("不支持的 ZIP 压缩方式 ({other})")),
+        _ => return Err("压缩包使用了不支持的压缩格式，请重新下载官方 clangd 离线压缩包".into()),
     };
     let read_cap = max_for_entry.saturating_add(1);
     let mut capped = decoder.by_ref().take(read_cap);
@@ -739,7 +739,7 @@ fn extract_entry_bytes<R: Read + Seek>(
     loop {
         let n = capped
             .read(&mut buf)
-            .map_err(|e| format!("解压 {} 失败：{e}", entry.raw_name))?;
+            .map_err(|_| format!("解压 {} 失败，压缩包可能已损坏，请重新下载后重试", entry.raw_name))?;
         if n == 0 {
             break;
         }
@@ -761,20 +761,20 @@ fn extract_entry_bytes<R: Read + Seek>(
         sha.update(chunk);
         writer
             .write_all(chunk)
-            .map_err(|e| format!("写入暂存文件失败：{e}"))?;
+            .map_err(|_| "写入暂存文件失败，请检查磁盘空间和目录写入权限后重试")?;
     }
 
     if written != entry.uncomp_size {
         return Err(format!(
-            "文件 {} 解压后大小 ({written}) 与头信息 ({}) 不符",
-            entry.raw_name, entry.uncomp_size
+            "文件 {} 解压内容不完整，请重新下载离线压缩包后重试",
+            entry.raw_name
         ));
     }
     let actual_crc = crc.finalize();
     if actual_crc != entry.crc32 {
         return Err(format!(
-            "文件 {} CRC-32 校验失败（期望 {:#010x}，实际 {:#010x}）",
-            entry.raw_name, entry.crc32, actual_crc
+            "文件 {} 校验失败，压缩包可能已损坏，请重新下载后重试",
+            entry.raw_name
         ));
     }
     let arch = if is_binary {
@@ -784,6 +784,30 @@ fn extract_entry_bytes<R: Read + Seek>(
     };
     let sha256 = format!("{:x}", sha.finalize());
     Ok((written, sha256, arch))
+}
+
+fn cleanup_stale_import_dirs(parent: &Path) {
+    let Ok(read_dir) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in read_dir.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with(".clangd-import-staging-")
+            && !name_str.starts_with(".clangd-import-backup-")
+        {
+            continue;
+        }
+        let path = entry.path();
+        if let Ok(meta) = path.symlink_metadata()
+            && is_plain_meta(&meta)
+            && meta.is_dir()
+        {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
 }
 
 fn prepare_staging_dir(dest_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
@@ -796,19 +820,20 @@ fn prepare_staging_dir(dest_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
         }
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("无法检查目标目录：{e}")),
+        Err(_) => return Err("无法访问目标目录，请检查目录权限".into()),
     }
     let parent = match dest_dir.parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    fs::create_dir_all(&parent).map_err(|e| format!("无法创建父目录：{e}"))?;
+    fs::create_dir_all(&parent).map_err(|_| "无法创建目标目录，请检查磁盘空间和目录写入权限")?;
     let parent_meta = parent
         .symlink_metadata()
-        .map_err(|e| format!("无法检查父目录：{e}"))?;
+        .map_err(|_| "无法访问目标父目录，请检查目录权限")?;
     if !is_plain_meta(&parent_meta) || !parent_meta.is_dir() {
         return Err("父路径必须是普通目录，不可为符号链接".into());
     }
+    cleanup_stale_import_dirs(&parent);
     let pid = std::process::id();
     for _ in 0..16 {
         let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -816,7 +841,7 @@ fn prepare_staging_dir(dest_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
         match fs::create_dir(&staging) {
             Ok(()) => return Ok((parent, staging)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("无法创建暂存目录：{e}")),
+            Err(_) => return Err("无法创建暂存目录，请检查磁盘空间和目录写入权限".into()),
         }
     }
     Err("无法创建唯一的暂存目录".into())
@@ -829,19 +854,20 @@ fn swap_staging_into_dest(parent: &Path, staging: &Path, dest_dir: &Path) -> Res
         }
         Ok(_) => true,
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-        Err(e) => return Err(format!("无法检查目标目录：{e}")),
+        Err(_) => return Err("无法访问目标目录，请检查目录权限".into()),
     };
     if !existed {
-        fs::rename(staging, dest_dir).map_err(|e| format!("提交导入目录失败：{e}"))?;
+        fs::rename(staging, dest_dir).map_err(|_| "提交导入目录失败，请检查磁盘空间和目录写入权限")?;
         return Ok(());
     }
     let pid = std::process::id();
     let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
     let backup = parent.join(format!(".clangd-import-backup-{pid}-{seq}"));
-    fs::rename(dest_dir, &backup).map_err(|e| format!("无法备份旧工具目录：{e}"))?;
-    if let Err(err) = fs::rename(staging, dest_dir) {
+    fs::rename(dest_dir, &backup)
+        .map_err(|_| "无法备份旧工具目录，请确认相关文件未被占用并检查目录权限")?;
+    if fs::rename(staging, dest_dir).is_err() {
         let _ = fs::rename(&backup, dest_dir);
-        return Err(format!("提交导入目录失败：{err}"));
+        return Err("提交导入目录失败，请检查磁盘空间和目录写入权限".into());
     }
     let _ = fs::remove_dir_all(&backup);
     Ok(())
@@ -942,28 +968,29 @@ pub fn import_clangd_reader<R: Read + Seek>(
     for (entry, rel, data_start) in located {
         let out_path = staging.join(&rel);
         if let Some(dir) = out_path.parent() {
-            fs::create_dir_all(dir).map_err(|e| format!("无法创建暂存子目录：{e}"))?;
+            fs::create_dir_all(dir)
+                .map_err(|_| "无法创建暂存子目录，请检查磁盘空间和目录写入权限")?;
         }
         let mut out_file =
-            File::create(&out_path).map_err(|e| format!("无法创建暂存文件：{e}"))?;
+            File::create(&out_path).map_err(|_| "无法创建暂存文件，请检查磁盘空间和目录写入权限")?;
         let is_binary = rel == "bin/clangd";
         let remaining = MAX_TOTAL_BYTES.saturating_sub(total_bytes);
         let (size, sha256, arch) =
             extract_entry_bytes(reader, entry, data_start, remaining, &mut out_file, is_binary)?;
         out_file
             .flush()
-            .map_err(|e| format!("刷新暂存文件失败：{e}"))?;
+            .map_err(|_| "写入暂存文件失败，请检查磁盘空间和目录写入权限")?;
         #[cfg(unix)]
         if is_binary {
             use std::os::unix::fs::PermissionsExt;
             let mut perms = out_file
                 .metadata()
-                .map_err(|e| format!("无法读取文件权限：{e}"))?
+                .map_err(|_| "无法读取暂存文件权限，请检查目录权限")?
                 .permissions();
             perms.set_mode(0o755);
             out_file
                 .set_permissions(perms)
-                .map_err(|e| format!("无法设置执行权限：{e}"))?;
+                .map_err(|_| "无法设置 clangd 执行权限，请检查目录权限")?;
         }
         drop(out_file);
 
@@ -1005,18 +1032,18 @@ pub fn import_clangd_reader<R: Read + Seek>(
     let member_count = manifest.files.len();
 
     let manifest_bytes =
-        serde_json::to_vec_pretty(&manifest).map_err(|e| format!("生成工具清单失败：{e}"))?;
+        serde_json::to_vec_pretty(&manifest).map_err(|_| "生成工具清单失败，请重试")?;
     if manifest_bytes.len() > MAX_MANIFEST {
         return Err("生成的工具清单超过 1 MiB 上限".into());
     }
     let mut manifest_file = File::create(staging.join("manifest.json"))
-        .map_err(|e| format!("无法写入 manifest.json：{e}"))?;
+        .map_err(|_| "无法写入工具清单，请检查磁盘空间和目录写入权限")?;
     manifest_file
         .write_all(&manifest_bytes)
-        .map_err(|e| format!("无法写入 manifest.json：{e}"))?;
+        .map_err(|_| "无法写入工具清单，请检查磁盘空间和目录写入权限")?;
     manifest_file
         .flush()
-        .map_err(|e| format!("刷新 manifest.json 失败：{e}"))?;
+        .map_err(|_| "写入工具清单失败，请检查磁盘空间和目录写入权限")?;
     drop(manifest_file);
 
     swap_staging_into_dest(&parent, &staging, dest_dir)?;
@@ -1412,7 +1439,11 @@ mod tests {
             bad,
         ]);
         let err = import_clangd_reader(&mut Cursor::new(&zip), &dest, None).unwrap_err();
-        assert!(err.contains("CRC-32"), "unexpected error: {err}");
+        assert!(
+            err.contains("校验失败") && err.contains("重新下载"),
+            "unexpected error: {err}"
+        );
+        assert!(!err.contains("0x"), "should not expose raw hex CRC: {err}");
         assert!(!dest.exists());
         let _ = fs::remove_dir_all(&root);
     }
@@ -1505,5 +1536,42 @@ mod tests {
 
         let err = find_eocd(&mut Cursor::new(&eocd)).unwrap_err();
         assert!(err.contains("上限"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn cleans_stale_import_staging_and_backup_dirs() {
+        let root = temp_root("stale-clean");
+        let tools_dir = root.join("tools");
+        let dest = tools_dir.join("clangd-linux-x86_64");
+        let stale_staging = tools_dir.join(".clangd-import-staging-99999-1");
+        let stale_backup = tools_dir.join(".clangd-import-backup-99999-2");
+        let unrelated = tools_dir.join(".other-dir");
+        fs::create_dir_all(&stale_staging).unwrap();
+        fs::create_dir_all(&stale_backup).unwrap();
+        fs::create_dir_all(&unrelated).unwrap();
+        fs::write(stale_staging.join("leftover"), b"x").unwrap();
+
+        let (parent, staging) = prepare_staging_dir(&dest).unwrap();
+        assert_eq!(parent, tools_dir);
+        assert!(staging.exists());
+        assert!(!stale_staging.exists());
+        assert!(!stale_backup.exists());
+        assert!(unrelated.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn error_messages_omit_raw_internal_details() {
+        let err = find_eocd(&mut Cursor::new(&[0u8; 32])).unwrap_err();
+        assert!(!err.contains("EOCD"), "should not leak EOCD: {err}");
+        assert!(err.contains("重新下载"), "expected guidance: {err}");
+
+        let err = detect_elf_arch(&make_elf(40, 0)).unwrap_err();
+        assert!(
+            !err.contains("e_machine"),
+            "should not leak e_machine: {err}"
+        );
+        assert!(err.contains("x86_64") && err.contains("aarch64"), "{err}");
     }
 }

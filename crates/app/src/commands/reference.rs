@@ -373,10 +373,10 @@ impl Workspace {
             self.panels.zen_restore = None;
             self.panels.shortcut_rail = !(self.panels.shortcut_rail && self.right_expanded());
             self.request_right(self.panels.shortcut_rail || self.panels.right_tools);
-            let pref = if self.panels.right_tools {
-                2
-            } else if self.panels.shortcut_rail {
+            let pref = if self.panels.shortcut_rail {
                 1
+            } else if self.panels.right_tools {
+                2
             } else {
                 0
             };

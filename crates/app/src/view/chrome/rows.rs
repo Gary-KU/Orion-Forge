@@ -291,7 +291,7 @@ impl Workspace {
             ],
         );
         if self.drawer_matches(&["重新连接"])
-            && matches!(self.tabs.get(self.active).map(|t|&t.content), Some(Content::Shell(s)) if s.frame.exited && s.reconnect.is_some())
+            && matches!(self.tabs.get(self.active).map(|t| &t.content), Some(Content::Shell(s)) if s.term.exited() && s.reconnect.is_some())
         {
             side = side.child(self.button(24, "重新连接".into(), "新标签", Action::Reconnect, cx));
         } else if top == 0. {
@@ -413,7 +413,49 @@ impl Workspace {
                     .child(self.button(20, "代码补全".into(), "Ctrl Space", Action::Complete, cx))
                     .child(self.button(22, "转到定义".into(), "F12", Action::Definition, cx))
                     .child(self.button(26, "查找引用".into(), "⇧ F12", Action::References, cx))
-                    .child(self.button(25, "返回上一位置".into(), "Alt ←", Action::Back, cx));
+                    .child(if self.can_navigate(false) {
+                        self.button(25, "返回上一位置".into(), "Alt ←", Action::Back, cx)
+                            .into_any_element()
+                    } else {
+                        let p = self.theme.palette();
+                        div()
+                            .id(("command", 25usize))
+                            .flex()
+                            .flex_none()
+                            .h(px(self.command_height()))
+                            .mx(px(8.))
+                            .px(px(8.))
+                            .gap(px(11.))
+                            .items_center()
+                            .rounded(px(R_MD))
+                            .opacity(0.45)
+                            .child(icon("arrow", crate::icons::IconSize::Control, p.secondary))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child("返回上一位置"),
+                            )
+                            .when(self.rail_width() >= ICONS + 200., |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.secondary))
+                                        .child(
+                                            self.keys
+                                                .visible_hint("Alt ←", self.key_context())
+                                                .unwrap_or_default()
+                                                .replace("Shift+", "⇧ ")
+                                                .replace('+', " "),
+                                        ),
+                                )
+                            })
+                            .into_any_element()
+                    });
                 if !remote && !self.debugger.active() {
                     let lines = self.debugger.lines(ed);
                     let mark = if lines

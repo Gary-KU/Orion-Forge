@@ -185,8 +185,21 @@ impl Workspace {
             }
             menu = menu.child(tools);
         }
+        let is_transfers = matches!(&p.items, picker::Choices::Transfers(_));
+        let transfers_waiting = match &p.items {
+            picker::Choices::Transfers(rows) => {
+                rows.get(p.selected).is_some_and(|r| r.state == "等待中")
+            }
+            _ => false,
+        };
         for i in base..(base + 6).min(total) {
             let editable = matches!(&p.items,picker::Choices::Files{entries,..} if i>0 && !entries[i-1].is_dir);
+            let cancel_id = match &p.items {
+                picker::Choices::Transfers(rows) => {
+                    rows.get(i).filter(|r| r.state == "等待中").map(|r| r.id)
+                }
+                _ => None,
+            };
             let (name, detail) = p.label(i);
             body = body.child(
                 div()
@@ -238,6 +251,24 @@ impl Workspace {
                                 })),
                         )
                     })
+                    .when_some(cancel_id, |d, id| {
+                        d.child(
+                            div()
+                                .id(("cancel-transfer", i))
+                                .rounded(px(R_SM))
+                                .px_2()
+                                .flex_none()
+                                .text_color(rgb(skin.secondary))
+                                .hover(|s| s.bg(rgb(skin.active)))
+                                .child("取消")
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    w.focus(&s.focus);
+                                    s.cancel_waiting(id);
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .flex_none()
@@ -262,6 +293,12 @@ impl Workspace {
                     "滚轮查看路径 · Enter 确认"
                 } else if files {
                     "↵ 进入或下载 · E 编辑 · L 日志"
+                } else if is_transfers {
+                    if transfers_waiting {
+                        "↑ ↓ 选择 · Delete 取消等待项 · Esc 关闭"
+                    } else {
+                        "↑ ↓ 选择 · Esc 关闭"
+                    }
                 } else {
                     "↑ ↓ 选择 · Enter 确认"
                 }),
@@ -487,7 +524,7 @@ impl Workspace {
             }
             Mode::Paste(_) if p.raw_paste() => Some("未启用括号粘贴，原文可能逐行执行"),
             Mode::Paste(_) => Some("换行转为 LF，程序仍可能执行命令"),
-            Mode::Replace(_) => Some("仅限可信私有项目，复核后原子替换"),
+            Mode::Replace(_) => Some("仅限可信私有项目，复核后原子替换 · 区分大小写，输入不符将关闭且不写入"),
             Mode::Intel(req) => Some(req.consent()),
             Mode::Index(req) => Some(req.note()),
             Mode::AgentSearch(_) => {
@@ -816,6 +853,9 @@ impl Workspace {
                 if destructive { skin.error } else { skin.accent },
             ))
             .child(div().flex_1().min_w_0().child(label));
+        let replace_mismatch = matches!(&p.mode, Mode::Replace(_))
+            && !p.value.is_empty()
+            && p.value != "SAVE";
         let body = div()
             .flex()
             .flex_col()
@@ -854,6 +894,15 @@ impl Workspace {
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .child(error.to_owned()),
+                )
+            })
+            .when(replace_mismatch, |d| {
+                d.child(
+                    div()
+                        .text_color(rgb(skin.error))
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .child("需精确输入大写 SAVE（不含空格），否则确认后将关闭弹窗且不写入远端"),
                 )
             })
             .when(matches!(p.mode, Mode::AddSftp), |d| {

@@ -23,6 +23,7 @@ pub(crate) struct Hub {
     aliases: Vec<String>,
     pub(crate) entries: Vec<HostEntry>,
     pub(crate) busy: bool,
+    save_gen: u64,
     collapsed: bool,
     /// Server groups the user has opened in the host list (session only).
     pub(crate) expanded: std::collections::BTreeSet<String>,
@@ -224,6 +225,7 @@ impl Workspace {
         if self.picker.is_some() || (self.prompt.is_some() && !self.hub_open()) {
             return;
         }
+        self.hub.save_gen = self.hub.save_gen.wrapping_add(1);
         self.hub.caret = value.len();
         self.hub.selected = false;
         self.hub.menu_index = 0;
@@ -277,6 +279,7 @@ impl Workspace {
     }
 
     fn close_hub(&mut self) {
+        self.hub.save_gen = self.hub.save_gen.wrapping_add(1);
         if self.hub_open() {
             self.prompt = None;
         }
@@ -296,6 +299,7 @@ impl Workspace {
         }
         self.hub.busy = true;
         self.hub.error.clear();
+        let save_gen = self.hub.save_gen;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -304,17 +308,25 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |s, cx| {
                 s.hub.busy = false;
+                let current = s.hub.save_gen == save_gen;
                 match result {
                     Ok(book) => {
                         s.hub.entries = book.entries(&s.hub.aliases);
                         s.hub.refresh_groups(s.recents.ssh_id());
                         s.hub.book = book;
-                        if close {
+                        if close && current {
                             s.close_hub();
                         }
                         s.status = note.into();
                     }
-                    Err(err) => s.host_error(format!("{err}，请刷新主机列表")),
+                    Err(err) => {
+                        let msg = format!("{err}，请刷新主机列表");
+                        if current {
+                            s.host_error(msg);
+                        } else {
+                            s.status = msg;
+                        }
+                    }
                 }
                 cx.notify();
             });

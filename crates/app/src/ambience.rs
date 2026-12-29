@@ -309,8 +309,7 @@ impl Audio {
                 return;
             };
             let starting_music = matches!(&c.music, Some(music::Command::Play { .. }));
-            let other_audio = (self.focus != Focus::Running
-                && self.current.enabled.contains(&true))
+            let other_audio = (self.focus == Focus::Off && self.current.enabled.contains(&true))
                 || c.cue.is_some()
                 || self.preview.is_some()
                 || (self.focus == Focus::Running
@@ -353,6 +352,8 @@ impl Audio {
     pub fn update(&mut self, p: Preferences, focus: Option<Focus>, cx: &mut Context<Workspace>) {
         #[cfg(windows)]
         let source_changed = self.current.focus_scene != p.focus_scene;
+        #[cfg(windows)]
+        let became_audible = !self.current.audible() && p.audible();
         if let Some(start) = focus {
             self.focus = start;
         }
@@ -379,7 +380,10 @@ impl Audio {
             ..Default::default()
         });
         #[cfg(windows)]
-        if source_changed || focus == Some(Focus::Running) {
+        if source_changed
+            || focus == Some(Focus::Running)
+            || (self.focus == Focus::Running && became_audible)
+        {
             self.start_focus_music(cx);
         }
         #[cfg(not(windows))]
@@ -395,6 +399,8 @@ impl Audio {
         if self.focus == Focus::Running
             && self.current.focus_scene == Some(FocusSource::Minecraft)
             && !self.paused()
+            && self.current.audible()
+            && self.current.music_levels() != [0, 0]
             && self.music_playing.is_none()
             && self.events.is_some()
         {
@@ -416,9 +422,16 @@ impl Audio {
     }
     pub fn level(&mut self, p: Preferences) {
         self.current = p;
+        let stop_preview = self
+            .preview
+            .is_some_and(|i| !p.audible() || p.volume[i] == 0);
+        if stop_preview {
+            self.preview = None;
+        }
         #[cfg(windows)]
         self.send(Commands {
             prefs: Some(p),
+            preview: stop_preview.then_some(None),
             ..Default::default()
         });
     }

@@ -207,7 +207,13 @@ impl Workspace {
             Choices::RemoteHits(results) => self.jump_remote(results, index, cx),
             Choices::Symbols(results) => self.pick_symbol(*results, index, cx),
             Choices::Transfers(rows) => {
-                self.status = rows[index].label.clone();
+                self.status = if rows[index].state == "失败"
+                    && !rows[index].label.starts_with("传输失败")
+                {
+                    format!("传输失败 · {}", rows[index].label)
+                } else {
+                    rows[index].label.clone()
+                };
                 self.picker = Some(Picker {
                     items: Choices::Transfers(rows),
                     selected: index,

@@ -475,6 +475,8 @@ impl Workspace {
                                         move |s, e: &ClickEvent, w, cx| {
                                             if s.prompt.is_some()
                                                 || s.picker.is_some()
+                                                || s.jobs.operation.is_some()
+                                                || s.session_saving()
                                                 || !s.hub.accept_connection_click(
                                                     e,
                                                     std::time::Instant::now(),

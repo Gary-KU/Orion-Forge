@@ -73,7 +73,7 @@ impl Workspace {
                     name,
                     content: Content::Shell(s),
                 }) = self.tabs.get(self.active)
-                    && s.frame.exited
+                    && s.term.exited()
                     && let Some(spec) = s.reconnect.clone()
                 {
                     let protocol = if s.desk.is_some() {
@@ -278,6 +278,7 @@ impl Workspace {
             || s.jobs.saving_theme
             || s.jobs.saving_options
             || s.jobs.saving_audio
+            || s.jobs.queued_audio
         {
             let msg = "正在保存外观设置，请稍候";
             s.status = msg.into();

@@ -72,6 +72,7 @@ struct Controls {
     timestamps: bool,
     recording: bool,
     busy: bool,
+    exited: bool,
 }
 
 impl Controls {
@@ -84,6 +85,7 @@ impl Controls {
             timestamps: sh.term.serial_timestamps(),
             recording: log.recording(),
             busy: sh.log_pending || log.writing(),
+            exited: sh.term.exited(),
         })
     }
 
@@ -215,6 +217,7 @@ impl Controls {
             group = group.child(button("HEX", Tool::Hex, false, true, None));
         }
         if panel || room >= 486. {
+            let can_record = !self.busy && !self.exited && self.state != SerialState::Disconnected;
             let rec = if self.recording {
                 "停止录制"
             } else if self.busy {
@@ -238,7 +241,7 @@ impl Controls {
                         Tool::Record
                     },
                     false,
-                    self.recording || !self.busy,
+                    self.recording || can_record,
                     Some(if self.recording { p.error } else { p.muted }),
                 ));
         }

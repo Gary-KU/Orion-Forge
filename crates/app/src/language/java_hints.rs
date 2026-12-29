@@ -120,12 +120,13 @@ pub fn classify_java_error(raw: &str) -> JavaHintKind {
     }
 
     // 5. Missing build/classpath metadata (before generic ctags mention).
-    if lower.contains("classpath")
-        || lower.contains("pom.xml")
-        || lower.contains("build.gradle")
-        || lower.contains("android.bp")
-        || lower.contains("compile")
-        || trimmed.contains("类路径")
+    if !lower.contains("compile_commands")
+        && (lower.contains("classpath")
+            || lower.contains("pom.xml")
+            || lower.contains("build.gradle")
+            || lower.contains("android.bp")
+            || lower.contains("compile classpath")
+            || trimmed.contains("类路径"))
     {
         return JavaHintKind::NoClasspath;
     }
@@ -173,14 +174,14 @@ pub fn hint_for(kind: JavaHintKind, detail_extra: Option<&str>) -> JavaHint {
     let (status_line, base_detail, action_label, severity) = match kind {
         JavaHintKind::MissingJdk21 => (
             "需要 JDK 21 或更高版本",
-            "未检测到兼容的 JDK 21（JAVA_HOME），无法启动 Java 精确索引。请指定 JDK 21+，或导入含配套 JDK 的 jdtls 包。",
-            Some("导入 jdtls 包…"),
+            "未检测到兼容的 JDK 21（JAVA_HOME），无法启动 Java 精确索引。请在「远端开发工具」中指定 JDK 21+ 路径（或改用 Ctags）。",
+            Some("远端开发工具"),
             HintSeverity::Error,
         ),
         JavaHintKind::OnlyJre => (
             "仅检测到 JRE，缺少 JDK (javac)",
-            "当前 Java 环境不含 javac 编译器，无法运行 jdtls。请改用完整 JDK 21+，或导入含配套 JDK 的 jdtls 包。",
-            Some("导入 jdtls 包…"),
+            "当前 Java 环境不含 javac 编译器，无法运行 jdtls。请在「远端开发工具」中指定完整 JDK 21+ 路径（或改用 Ctags）。",
+            Some("远端开发工具"),
             HintSeverity::Error,
         ),
         JavaHintKind::MissingJdtls => (
@@ -204,7 +205,7 @@ pub fn hint_for(kind: JavaHintKind, detail_extra: Option<&str>) -> JavaHint {
         JavaHintKind::FastFallbackUsed => (
             "已自动切换至快速跳转",
             "Java 精确语义服务暂不可用，已使用轻量索引提供符号定位，不阻塞当前浏览。",
-            Some("使用快速跳转"),
+            None,
             HintSeverity::Info,
         ),
         JavaHintKind::JniMatched => (
@@ -328,6 +329,10 @@ mod tests {
             classify_java_error("failed to compile project without classpath"),
             JavaHintKind::NoClasspath
         );
+        assert_ne!(
+            classify_java_error("missing compile_commands.json"),
+            JavaHintKind::NoClasspath
+        );
         assert_eq!(
             classify_java_error("java.lang.OutOfMemoryError: Java heap space"),
             JavaHintKind::OutOfMemory
@@ -411,6 +416,14 @@ mod tests {
         assert_eq!(hint_for(JavaHintKind::Ready, None).severity, HintSeverity::Info);
 
         assert_eq!(
+            hint_for(JavaHintKind::MissingJdk21, None).action_label,
+            Some("远端开发工具")
+        );
+        assert_eq!(
+            hint_for(JavaHintKind::OnlyJre, None).action_label,
+            Some("远端开发工具")
+        );
+        assert_eq!(
             hint_for(JavaHintKind::MissingJdtls, None).action_label,
             Some("导入 jdtls 包…")
         );
@@ -424,7 +437,7 @@ mod tests {
         );
         assert_eq!(
             hint_for(JavaHintKind::FastFallbackUsed, None).action_label,
-            Some("使用快速跳转")
+            None
         );
         assert_eq!(
             hint_for(JavaHintKind::OutOfMemory, None).action_label,

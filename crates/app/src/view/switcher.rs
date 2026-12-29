@@ -125,6 +125,15 @@ impl Workspace {
         }
     }
 
+    fn dismiss_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.prompt.as_ref().map(|p| &p.mode), Some(Mode::Switch(_))) {
+            self.prompt = None;
+            self.interaction.marked.clear();
+            window.focus(&self.focus);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn switcher_panel(
         &self,
         prompt: &Prompt,
@@ -150,6 +159,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .occlude()
             .max_h(px((height - top).max(0.)))
             .bg(rgb(skin.elevated))
             .rounded(px(R_XL))
@@ -181,9 +191,36 @@ impl Workspace {
                     )
                     .child(
                         div()
-                            .font_family(fonts::mono())
-                            .text_color(rgb(skin.secondary))
-                            .child(format!("{} / {}", count, self.tabs.len())),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .font_family(fonts::mono())
+                                    .text_color(rgb(skin.secondary))
+                                    .child(format!("{} / {}", count, self.tabs.len())),
+                            )
+                            .child(
+                                div()
+                                    .id("switcher-close")
+                                    .flex()
+                                    .flex_none()
+                                    .size(px(24.))
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(R_SM))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(skin.hover)))
+                                    .child(icon(
+                                        "close",
+                                        crate::icons::IconSize::Control,
+                                        skin.secondary,
+                                    ))
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.dismiss_switcher(window, cx);
+                                        cx.stop_propagation();
+                                    })),
+                            ),
                     ),
             );
         }
@@ -337,16 +374,36 @@ impl Workspace {
                     .child("Esc 取消"),
             );
         }
-        self.overlay(room, top, panel).on_scroll_wheel(cx.listener(
-            |s, event: &ScrollWheelEvent, _, cx| {
+        // Sibling hitboxes keep panel clicks from reaching the backdrop dismiss target.
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px((top - self.paint.motion.overlay_y().round()).max(0.)))
+            .pb(px(12.))
+            .occlude()
+            .child(
+                div()
+                    .id("switcher-dismiss")
+                    .absolute()
+                    .inset_0()
+                    .bg(rgba((skin.canvas << 8) | 0x62))
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        s.dismiss_switcher(window, cx);
+                        cx.stop_propagation();
+                    })),
+            )
+            .child(panel.w(px(width)))
+            .on_scroll_wheel(cx.listener(|s, event: &ScrollWheelEvent, _, cx| {
                 let dy = f32::from(event.delta.pixel_delta(px(40.)).y);
                 if dy != 0. {
                     s.move_switcher(if dy < 0. { 1 } else { -1 });
                     cx.notify();
                 }
                 cx.stop_propagation();
-            },
-        ))
+            }))
     }
 }
 

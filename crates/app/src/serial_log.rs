@@ -26,7 +26,8 @@ enum Control {
     Time,
     Latest,
     Export,
-    Record,
+    StartRecord,
+    StopRecord,
     Folder,
     Close,
 }
@@ -217,7 +218,13 @@ impl Workspace {
         }
         let action = match key {
             "t" => Control::Time,
-            "r" => Control::Record,
+            "r" => {
+                if panel.recording.get() {
+                    Control::StopRecord
+                } else {
+                    Control::StartRecord
+                }
+            }
             "f" => Control::Folder,
             "e" => Control::Export,
             _ => return false,
@@ -230,7 +237,9 @@ impl Workspace {
         let state = panel.log.since(u64::MAX);
         // Pending native dialogs and a changed recording state can invalidate
         // a rendered button. Never turn a stale stop request into a new file.
-        if action == Control::Record && (panel.recording.get() != state.recording || pending) {
+        if matches!(action, Control::StartRecord | Control::StopRecord)
+            && (panel.recording.get() != state.recording || pending)
+        {
             return true;
         }
         if action == Control::Export
@@ -263,6 +272,7 @@ impl Workspace {
             cx.notify();
             return;
         }
+        let pending = self.log_session().is_some_and(|s| s.log_pending);
         let Some(Prompt {
             mode: Mode::SerialLog(panel),
             value,
@@ -274,15 +284,26 @@ impl Workspace {
         match action {
             Control::Latest => panel.rows.borrow_mut().offset = 0,
             Control::Time => panel.timestamps = !panel.timestamps,
-            Control::Record if state.recording => {
-                panel.log.stop();
-                panel.note.clear();
+            Control::StopRecord => {
+                // Guard against a stale click after overflow/error/disconnect.
+                if panel.recording.get() && state.recording {
+                    panel.log.stop();
+                    panel.note.clear();
+                }
             }
-            Control::Record if !panel.choosing && !state.busy && !state.ended => {
-                panel.note.clear();
-                let filter = value.clone();
-                let timestamps = panel.timestamps;
-                self.start_log(self.active, timestamps, filter, cx);
+            Control::StartRecord => {
+                if !panel.recording.get()
+                    && !pending
+                    && !panel.choosing
+                    && !state.recording
+                    && !state.busy
+                    && !state.ended
+                {
+                    panel.note.clear();
+                    let filter = value.clone();
+                    let timestamps = panel.timestamps;
+                    self.start_log(self.active, timestamps, filter, cx);
+                }
             }
             Control::Export if !panel.choosing && !state.busy => {
                 let token = Rc::downgrade(&panel.id);
@@ -527,7 +548,11 @@ impl Workspace {
                 false,
             ))
             .child(control(
-                Control::Record,
+                if info.recording {
+                    Control::StopRecord
+                } else {
+                    Control::StartRecord
+                },
                 if info.recording {
                     "停止记录"
                 } else if narrow {

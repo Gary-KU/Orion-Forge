@@ -68,10 +68,11 @@ impl Terminal {
     }
     pub fn serial_state(&self) -> Option<SerialState> {
         self.screen.serial.get().map(|l| {
+            let phase = l.state.lock().phase;
             if self.exited() {
                 SerialState::Disconnected
             } else {
-                l.state.lock().phase
+                phase
             }
         })
     }
@@ -223,7 +224,13 @@ impl Link {
         mut open: impl FnMut(&SerialConfig) -> io::Result<T>,
     ) -> Option<T> {
         let mut state = self.state.lock();
+        let mut failures = 0u32;
+        let mut last_generation = state.generation;
         loop {
+            if state.generation != last_generation {
+                last_generation = state.generation;
+                failures = 0;
+            }
             let wait_until = Instant::now() + retry;
             while !screen.exited.load(Ordering::Acquire) {
                 if state.phase == SerialState::Disconnected {
@@ -235,7 +242,12 @@ impl Link {
                 }
             }
             if screen.exited.load(Ordering::Acquire) {
+                state.phase = SerialState::Disconnected;
                 return None;
+            }
+            if state.generation != last_generation {
+                last_generation = state.generation;
+                failures = 0;
             }
             let config = state.config.clone();
             let generation = state.generation;
@@ -244,6 +256,9 @@ impl Link {
             let result = open(&config);
             state = self.state.lock();
             if generation != state.generation || screen.exited.load(Ordering::Acquire) {
+                if screen.exited.load(Ordering::Acquire) {
+                    state.phase = SerialState::Disconnected;
+                }
                 // Even closing a stale device can block inside a driver.
                 drop(state);
                 drop(result);
@@ -261,6 +276,12 @@ impl Link {
                 state.phase = SerialState::Disconnected;
                 state.notice = Some("重连失败，请检查设备和端口占用");
                 screen.mark_changed();
+            } else {
+                failures = failures.saturating_add(1);
+                if failures == 2 {
+                    state.notice = Some("重连失败，正在继续重试，请检查设备和端口占用");
+                    screen.mark_changed();
+                }
             }
         }
     }
@@ -534,6 +555,7 @@ fn supervise<R: Read, W: DeviceWriter + Send>(
         };
         (initial, pair) = next;
     }
+    link.state.lock().phase = SerialState::Disconnected;
     screen.finish();
 }
 

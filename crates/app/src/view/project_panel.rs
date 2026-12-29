@@ -183,7 +183,7 @@ impl Workspace {
                                         .into()
                                     })
                             })
-                            .child(
+                            .child(if !busy {
                                 div()
                                     .id("tree-refresh")
                                     .flex()
@@ -197,11 +197,11 @@ impl Workspace {
                                     .child(crate::icons::icon(
                                         "refresh",
                                         crate::icons::IconSize::Control,
-                                        if busy { skin.accent } else { skin.secondary },
+                                        skin.secondary,
                                     ))
                                     .tooltip(move |_, cx| {
                                         cx.new(|_| explorer::Tip {
-                                            text: if busy { "读取中…" } else { "刷新" }.into(),
+                                            text: "刷新".into(),
                                             palette: skin,
                                         })
                                         .into()
@@ -213,8 +213,30 @@ impl Workspace {
                                                 s.open_project(s.cwd.clone(), cx);
                                             }
                                         })
-                                    }),
-                            ),
+                                    })
+                            } else {
+                                div()
+                                    .id("tree-refresh")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(32.))
+                                    .rounded(px(R_SM))
+                                    .flex_none()
+                                    .opacity(0.42)
+                                    .child(crate::icons::icon(
+                                        "refresh",
+                                        crate::icons::IconSize::Control,
+                                        skin.muted,
+                                    ))
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| explorer::Tip {
+                                            text: "读取中…".into(),
+                                            palette: skin,
+                                        })
+                                        .into()
+                                    })
+                            }),
                     ),
             )
             .child(self.button(31, "全文搜索".into(), "Ctrl+Shift+F", Action::Search, cx));
@@ -232,7 +254,7 @@ impl Workspace {
                     cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
                         let active = s.tabs.get(s.active).and_then(|tab| match &tab.content {
                             Content::Code(ed) => match &ed.origin {
-                                Origin::Local(path) => path.strip_prefix(&s.cwd).ok(),
+                                Origin::Local(path) => crate::project::local_rel_path(&s.cwd, path),
                                 _ => None,
                             },
                             _ => None,
@@ -249,7 +271,9 @@ impl Workspace {
                                 .unwrap_or_default()
                                 .to_string_lossy()
                                 .into_owned();
-                            let current = active == Some(relative.as_path());
+                            let current = active
+                                .as_deref()
+                                .is_some_and(|a| crate::project::local_rel_eq(a, &relative));
                             let tint = if current { skin.accent } else { skin.secondary };
                             let is_dir = row.entry.is_dir;
                             let loading = s.project.loading(&relative);
@@ -404,15 +428,15 @@ impl Workspace {
                 .min_h_0(),
             );
         }
-        if matches!(
-            self.tabs.get(self.active).map(|t| &t.content),
-            Some(Content::Code(_))
-        ) {
+        if let Some(Content::Code(ed)) = self.tabs.get(self.active).map(|t| &t.content) {
             panel = panel
                 .child(self.button(32, "转到定义".into(), "F12", Action::Definition, cx))
-                .child(self.button(33, "查找引用".into(), "Shift+F12", Action::References, cx))
-                .child(self.button(34, "断点".into(), "F9", Action::Breakpoint, cx))
-                .child(self.button(35, "调试".into(), "F5", Action::Debug, cx));
+                .child(self.button(33, "查找引用".into(), "Shift+F12", Action::References, cx));
+            if matches!(ed.origin, Origin::Local(_)) {
+                panel = panel
+                    .child(self.button(34, "断点".into(), "F9", Action::Breakpoint, cx))
+                    .child(self.button(35, "调试".into(), "F5", Action::Debug, cx));
+            }
         }
         panel
     }

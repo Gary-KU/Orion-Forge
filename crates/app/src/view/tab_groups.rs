@@ -216,7 +216,8 @@ impl Workspace {
         offset: f32,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let origin = self.rail_width() + 6. - offset;
+        // Left chrome: pl(4) + back(28) + fwd(28) + spacer(2) + 3*gap(2) = 68.
+        let origin = self.rail_width() + 68. - offset;
         tabs.on_drop(cx.listener(move |s, info: &Drag, w, cx| {
             // Include the 4px gaps in the nearest reorder target. Only the
             // unused tail of the strip appends to the end.

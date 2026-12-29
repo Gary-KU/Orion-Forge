@@ -265,10 +265,19 @@ impl Workspace {
                 if let Some(next) = pending {
                     s.appearance.written = Some(saved);
                     s.write_settings(next, cx);
-                } else if s.appearance.original.is_some() {
-                    s.appearance.written = Some(saved);
-                } else if std::mem::take(&mut s.jobs.queued_options) {
-                    s.persist_options_toggle(cx);
+                } else {
+                    if s.appearance.original.is_some() {
+                        s.appearance.written = Some(saved);
+                    } else if std::mem::take(&mut s.jobs.queued_options) {
+                        s.persist_options_toggle(cx);
+                    }
+                    if std::mem::take(&mut s.jobs.queued_audio) {
+                        if s.appearance.original.is_some() {
+                            s.save_settings(cx);
+                        } else {
+                            s.persist_audio_toggle(cx);
+                        }
+                    }
                 }
                 s.apply_pending_config(cx);
                 cx.notify();
@@ -310,6 +319,7 @@ impl Workspace {
         self.appearance.font_editor = None;
         self.appearance.color_editor = None;
         self.appearance.duration_picker = None;
+        self.appearance.opacity_drag = None;
         self.appearance.error.clear();
         self.interaction.marked.clear();
         if was_nested {
@@ -341,6 +351,8 @@ impl Workspace {
         self.appearance.log_editor = false;
         self.appearance.font_editor = None;
         self.appearance.color_editor = None;
+        self.appearance.duration_picker = None;
+        self.appearance.opacity_drag = None;
         self.appearance.search.clear();
         self.appearance.search_focused = false;
         self.prompt = None;
