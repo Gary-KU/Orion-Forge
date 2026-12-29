@@ -243,6 +243,7 @@ fn find_nested_type_member(
 
 fn try_aosp_service_or_aidl(
     root: &Path,
+    file_path: &Path,
     source_roots: &[PathBuf],
     parsed: &imports::JavaImports,
     type_name: &str,
@@ -254,6 +255,7 @@ fn try_aosp_service_or_aidl(
     }
     let key = normalize_manager_key(type_name);
     let simple = type_name.rsplit('.').next().unwrap_or(type_name);
+    let aosp_root = roots::infer_aosp_root(file_path, root).unwrap_or_else(|| root.to_path_buf());
 
     // 1. Check matching AOSP System Server implementation (`services/core/java/.../*Service.java`).
     for &(mgr_key, svc_rel) in AOSP_MANAGER_SERVICES {
@@ -263,7 +265,7 @@ fn try_aosp_service_or_aidl(
         if mgr_key != key {
             continue;
         }
-        let svc_path = root.join(svc_rel);
+        let svc_path = aosp_root.join(svc_rel);
         let Some(src) = read_safe_text(root, &svc_path) else {
             continue;
         };
@@ -764,6 +766,100 @@ pub(super) fn extract_supertypes(source: &str, is_kotlin: bool) -> Vec<String> {
     out
 }
 
+/// Extract supertypes declared on enclosing scopes around `row` (0-based),
+/// ordered **innermost-first** so anonymous classes (`new Handler() { ... }`),
+/// Kotlin object expressions (`object : Runnable { ... }`), and nested classes
+/// take priority over the outer top-level class.
+pub(super) fn extract_enclosing_supertypes(
+    source: &str,
+    row: usize,
+    is_kotlin: bool,
+) -> Vec<String> {
+    let cleaned = strip_comments_and_strings(source);
+    let mut cursor_byte = 0usize;
+    for (idx, line) in cleaned.split('\n').enumerate() {
+        if idx >= row {
+            break;
+        }
+        cursor_byte = (cursor_byte + line.len() + 1).min(cleaned.len());
+    }
+    while cursor_byte < cleaned.len() && !cleaned.is_char_boundary(cursor_byte) {
+        cursor_byte += 1;
+    }
+
+    let bytes = cleaned.as_bytes();
+    let mut stack: Vec<Vec<String>> = Vec::new();
+    let mut stmt_start = 0usize;
+    for (idx, &b) in bytes[..cursor_byte].iter().enumerate() {
+        match b {
+            b';' | b'}' => {
+                if b == b'}' {
+                    stack.pop();
+                }
+                stmt_start = idx + 1;
+            }
+            b'{' => {
+                let header = cleaned[stmt_start..idx].trim();
+                let mut scope_supers = Vec::new();
+                // 1. Java anonymous class: `... = new Handler() {` or `foo(new Runnable() {`
+                if !is_kotlin && let Some(new_pos) = header.rfind("new ") {
+                    let ok_left = new_pos == 0 || !is_java_ident_byte(header.as_bytes()[new_pos - 1]);
+                    if ok_left {
+                        let tail = header[new_pos + 4..].trim_start();
+                        let end = tail.find(['(', '<']).unwrap_or(tail.len());
+                        let cand = tail[..end].trim();
+                        if !cand.is_empty()
+                            && tail[end..].contains('(')
+                            && let Some(name) = clean_supertype_token(cand)
+                        {
+                            scope_supers.push(name);
+                        }
+                    }
+                }
+                // 2. Kotlin object expression: `object : Foo(), Bar {`
+                if is_kotlin
+                    && let Some(obj_pos) = header.rfind("object")
+                    && header[obj_pos + 6..].trim_start().starts_with(':')
+                {
+                    let after_colon = header[obj_pos + 6..]
+                        .trim_start()
+                        .trim_start_matches(':')
+                        .split(" where ")
+                        .next()
+                        .unwrap_or_default();
+                    for item in split_top_level_commas(after_colon) {
+                        push_supertype(&mut scope_supers, item);
+                    }
+                }
+                // 3. Named class/interface/object header directly opening this `{`.
+                if scope_supers.is_empty()
+                    && (header.contains("class ")
+                        || header.contains("interface ")
+                        || header.contains("object "))
+                {
+                    scope_supers = extract_supertypes(&format!("{header}{{"), is_kotlin);
+                }
+                stack.push(scope_supers);
+                stmt_start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = Vec::new();
+    for scope in stack.into_iter().rev() {
+        for sup in scope {
+            if out.len() >= MAX_DIRECT_SUPERTYPES {
+                return out;
+            }
+            if !out.contains(&sup) {
+                out.push(sup);
+            }
+        }
+    }
+    out
+}
+
 fn try_supertype_chain(
     root: &Path,
     (file_path, text, is_kotlin): (&Path, &str, bool),
@@ -772,14 +868,44 @@ fn try_supertype_chain(
     symbol: &str,
     cancel: &dyn Fn() -> bool,
 ) -> Option<Matches> {
+    try_supertype_chain_at(
+        root,
+        (file_path, text, is_kotlin),
+        parsed,
+        source_roots,
+        symbol,
+        None,
+        cancel,
+    )
+}
+
+fn try_supertype_chain_at(
+    root: &Path,
+    (file_path, text, is_kotlin): (&Path, &str, bool),
+    parsed: &imports::JavaImports,
+    source_roots: &[PathBuf],
+    symbol: &str,
+    cursor_row: Option<usize>,
+    cancel: &dyn Fn() -> bool,
+) -> Option<Matches> {
     use std::collections::{HashSet, VecDeque};
     let mut visited = HashSet::new();
     if let Ok(canon) = fs::canonicalize(file_path) {
         visited.insert(canon);
     }
     let mut queue = VecDeque::new();
+    let mut seeded = HashSet::new();
+    if let Some(row) = cursor_row {
+        for sup in extract_enclosing_supertypes(text, row, is_kotlin) {
+            if seeded.insert(sup.clone()) {
+                queue.push_back((1usize, sup, parsed.clone()));
+            }
+        }
+    }
     for sup in extract_supertypes(text, is_kotlin) {
-        queue.push_back((1usize, sup, parsed.clone()));
+        if seeded.insert(sup.clone()) {
+            queue.push_back((1usize, sup, parsed.clone()));
+        }
     }
     let mut reads = 0usize;
     while let Some((depth, sup, owner_imports)) = queue.pop_front() {
@@ -1802,9 +1928,15 @@ fn try_receiver_chain(
                 });
             }
         }
-        if let Some(svc_res) =
-            try_aosp_service_or_aidl(root, source_roots, &cur_imports, &cur_type, symbol, cancel)
-        {
+        if let Some(svc_res) = try_aosp_service_or_aidl(
+            root,
+            file_path,
+            source_roots,
+            &cur_imports,
+            &cur_type,
+            symbol,
+            cancel,
+        ) {
             return Some(svc_res);
         }
     }
@@ -1824,12 +1956,13 @@ fn try_receiver_member(
         return None;
     }
     if receiver == "super" {
-        return try_supertype_chain(
+        return try_supertype_chain_at(
             root,
             (file_path, text, is_kotlin),
             parsed,
             source_roots,
             symbol,
+            Some(row),
             cancel,
         );
     }
@@ -1926,9 +2059,15 @@ fn try_receiver_member(
             }
         }
         // Cross-layer AOSP Manager -> Service / `.aidl` resolution.
-        if let Some(svc_res) =
-            try_aosp_service_or_aidl(root, source_roots, parsed, &type_name, symbol, cancel)
-        {
+        if let Some(svc_res) = try_aosp_service_or_aidl(
+            root,
+            file_path,
+            source_roots,
+            parsed,
+            &type_name,
+            symbol,
+            cancel,
+        ) {
             return Some(svc_res);
         }
     }
@@ -2066,14 +2205,16 @@ fn try_java_file(
         }
     }
 
-    // 5. Bounded superclass / interface chain fallback (e.g. Kotlin `: Drawable()` -> `invalidateSelf`).
+    // 6. Bounded superclass / interface chain fallback (including enclosing
+    // anonymous classes like `new Handler() { ... sendEmptyMessageDelayed(...) }`).
     if !source_roots.is_empty()
-        && let Some(super_res) = try_supertype_chain(
+        && let Some(super_res) = try_supertype_chain_at(
             root,
             (&file_path, text, is_kotlin),
             &parsed,
             &source_roots,
             symbol,
+            Some(row),
             cancel,
         )
     {

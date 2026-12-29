@@ -592,3 +592,180 @@ fn dispatch_resolves_nested_interface_and_aosp_manager_service() {
     assert_eq!(hit_aidl.items[0].line, 3);
     assert!(hit_aidl.note.contains("AIDL"));
 }
+
+#[test]
+fn dispatch_resolves_enclosing_anonymous_class_and_kotlin_object_supertypes() {
+    use super::dispatch::{extract_enclosing_supertypes, try_fast_navigate};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let os_dir = root.join("frameworks/base/core/java/android/os");
+    let app_dir = root.join("frameworks/base/core/java/android/app");
+    let fake_dir =
+        root.join("frameworks/base/packages/FakeOemFeatures/src/com/android/fakeoemfeatures");
+    std::fs::create_dir_all(&os_dir).unwrap();
+    std::fs::create_dir_all(&app_dir).unwrap();
+    std::fs::create_dir_all(&fake_dir).unwrap();
+
+    let handler_path = "frameworks/base/core/java/android/os/Handler.java";
+    std::fs::write(
+        root.join(handler_path),
+        concat!(
+            "package android.os;\n",
+            "public class Handler {\n",
+            "    public void handleMessage(Object msg) {}\n",
+            "    public final boolean sendEmptyMessageDelayed(int what, long delay) { return true; }\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("frameworks/base/core/java/android/app/Application.java"),
+        concat!(
+            "package android.app;\n",
+            "public class Application {\n",
+            "    public void onCreate() {}\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+
+    let fake_path =
+        "frameworks/base/packages/FakeOemFeatures/src/com/android/fakeoemfeatures/FakeApp.java";
+    let fake_src = concat!(
+        "package com.android.fakeoemfeatures;\n",
+        "import android.app.Application;\n",
+        "import android.os.Handler;\n",
+        "public class FakeApp extends Application {\n",
+        "    final Handler mHandler = new Handler() {\n",
+        "        @Override public void handleMessage(Object msg) {\n",
+        "            sendEmptyMessageDelayed(1, 1000);\n",
+        "            super.handleMessage(msg);\n",
+        "        }\n",
+        "    };\n",
+        "}\n",
+    );
+    std::fs::write(root.join(fake_path), fake_src).unwrap();
+
+    assert_eq!(
+        extract_enclosing_supertypes(fake_src, 6, false),
+        vec!["Handler", "Application"]
+    );
+
+    // Bare call inside `new Handler() { ... }` -> Handler.sendEmptyMessageDelayed
+    let hit = try_fast_navigate(
+        root,
+        fake_path,
+        fake_src,
+        6,
+        16,
+        "sendEmptyMessageDelayed",
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(hit.items[0].path, handler_path);
+    assert_eq!(hit.items[0].line, 4);
+    assert!(hit.note.contains("Handler"));
+
+    // `super.handleMessage(msg)` inside `new Handler() { ... }` -> Handler.handleMessage
+    let hit_super =
+        try_fast_navigate(root, fake_path, fake_src, 7, 20, "handleMessage", &|| false).unwrap();
+    assert_eq!(hit_super.items[0].path, handler_path);
+    assert_eq!(hit_super.items[0].line, 3);
+
+    // Kotlin `object : Handler() { ... }` expression
+    let kt_path =
+        "frameworks/base/packages/FakeOemFeatures/src/com/android/fakeoemfeatures/FakeKt.kt";
+    let kt_src = concat!(
+        "package com.android.fakeoemfeatures\n",
+        "import android.os.Handler\n",
+        "class FakeKt {\n",
+        "    val h = object : Handler() {\n",
+        "        fun tick() {\n",
+        "            sendEmptyMessageDelayed(1, 1000)\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+    );
+    std::fs::write(root.join(kt_path), kt_src).unwrap();
+    assert_eq!(extract_enclosing_supertypes(kt_src, 5, true), vec!["Handler"]);
+    let hit_kt = try_fast_navigate(
+        root,
+        kt_path,
+        kt_src,
+        5,
+        16,
+        "sendEmptyMessageDelayed",
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(hit_kt.items[0].path, handler_path);
+    assert_eq!(hit_kt.items[0].line, 4);
+}
+
+#[test]
+fn dispatch_resolves_nested_aosp_root_like_operation_alps() {
+    use super::dispatch::try_fast_navigate;
+
+    // Authorized project root wraps `operation/alps/` two levels above AOSP top-level dirs.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let io_dir = root.join("operation/alps/libcore/luni/src/main/java/libcore/io");
+    let os_dir = root.join("operation/alps/frameworks/base/core/java/android/os");
+    let am_svc_dir =
+        root.join("operation/alps/frameworks/base/services/core/java/com/android/server/am");
+    let app_dir = root.join(
+        "operation/alps/frameworks/base/packages/PrintSpooler/src/com/android/printspooler/renderer",
+    );
+    std::fs::create_dir_all(&io_dir).unwrap();
+    std::fs::create_dir_all(&os_dir).unwrap();
+    std::fs::create_dir_all(&am_svc_dir).unwrap();
+    std::fs::create_dir_all(&app_dir).unwrap();
+
+    let io_path = "operation/alps/libcore/luni/src/main/java/libcore/io/IoUtils.java";
+    std::fs::write(
+        root.join(io_path),
+        concat!(
+            "package libcore.io;\n",
+            "public final class IoUtils {\n",
+            "    public static void closeQuietly(Object closeable) {}\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    let svc_path = "operation/alps/frameworks/base/services/core/java/com/android/server/am/ActivityManagerService.java";
+    std::fs::write(
+        root.join(svc_path),
+        concat!(
+            "package com.android.server.am;\n",
+            "public class ActivityManagerService {\n",
+            "    public boolean stopServiceToken(int token) { return true; }\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+
+    let pdf_path = "operation/alps/frameworks/base/packages/PrintSpooler/src/com/android/printspooler/renderer/PdfManipulationService.java";
+    let pdf_src = concat!(
+        "package com.android.printspooler.renderer;\n",
+        "import android.app.IActivityManager;\n",
+        "import libcore.io.IoUtils;\n",
+        "public class PdfManipulationService {\n",
+        "    private IActivityManager mAm;\n",
+        "    void close(Object src) {\n",
+        "        IoUtils.closeQuietly(src);\n",
+        "        mAm.stopServiceToken(1);\n",
+        "    }\n",
+        "}\n",
+    );
+    std::fs::write(root.join(pdf_path), pdf_src).unwrap();
+
+    let hit_io = try_fast_navigate(root, pdf_path, pdf_src, 6, 20, "closeQuietly", &|| false).unwrap();
+    assert_eq!(hit_io.items[0].path, io_path);
+    assert_eq!(hit_io.items[0].line, 3);
+
+    let hit_svc =
+        try_fast_navigate(root, pdf_path, pdf_src, 7, 16, "stopServiceToken", &|| false).unwrap();
+    assert_eq!(hit_svc.items[0].path, svc_path);
+    assert_eq!(hit_svc.items[0].line, 3);
+}

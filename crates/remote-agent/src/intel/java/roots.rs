@@ -208,7 +208,17 @@ pub fn candidate_source_roots(file: &Path, project_root: &Path) -> Vec<PathBuf> 
         }
     }
 
-    // (3) Existing well-known AOSP Java roots under `project_root`.
+    // (3) Existing well-known AOSP Java roots under a nested AOSP root (when
+    //     `project_root` wraps `operation/alps`, etc.) and under `project_root`.
+    if let Some(aosp_root) = infer_aosp_root(file, project_root)
+        && aosp_root != project_root
+    {
+        for rel in AOSP_JAVA_ROOTS {
+            if push_if_valid(join_rel(&aosp_root, rel), false) {
+                return results;
+            }
+        }
+    }
     for rel in AOSP_JAVA_ROOTS {
         if push_if_valid(join_rel(project_root, rel), false) {
             break;
@@ -216,6 +226,35 @@ pub fn candidate_source_roots(file: &Path, project_root: &Path) -> Vec<PathBuf> 
     }
 
     results
+}
+
+/// Detects an enclosing AOSP checkout root (for example `Y24T/operation/alps`)
+/// strictly within `project_root` when the user authorized a parent wrapper
+/// directory above the real AOSP tree.
+pub fn infer_aosp_root(file: &Path, project_root: &Path) -> Option<PathBuf> {
+    let (base, rel_file) = resolve_within_root(file, project_root)?;
+    let mut cur = base.clone();
+    if let Some(rel_parent) = rel_file.parent() {
+        cur.push(rel_parent);
+    }
+    let root_canon = fs::canonicalize(project_root).ok();
+    for anc in cur.ancestors() {
+        if !anc.starts_with(&base) {
+            break;
+        }
+        if !is_within_root_canon(anc, project_root, root_canon.as_deref()) {
+            break;
+        }
+        let has_frameworks = anc.join("frameworks/base").is_dir();
+        let has_libcore = anc.join("libcore").is_dir();
+        if has_frameworks || (has_libcore && anc.join("Android.bp").is_file()) {
+            return Some(anc.to_path_buf());
+        }
+        if anc == base {
+            break;
+        }
+    }
+    None
 }
 
 fn join_rel(base: &Path, rel: &str) -> PathBuf {
