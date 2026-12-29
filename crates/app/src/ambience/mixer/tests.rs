@@ -531,3 +531,81 @@ fn preview_fade_fast_cuts_and_shortens_in_progress_fade_out() {
     }
     assert_eq!(r.value, 0.);
 }
+
+#[test]
+fn minecraft_crossfade_overlaps_and_keeps_noise_bed_continuous() {
+    let p = Preferences {
+        master: 100,
+        music_volume: Some(20),
+        music_noise: Some(12),
+        ..Default::default()
+    };
+    let mut m = mix(17, p);
+    let track_a = super::super::music::Track::synthetic("a", 8000, 4);
+    let track_b = super::super::music::Track::synthetic("b", 8000, 4);
+
+    m.commands(
+        Commands {
+            music: Some(MusicCommand::Play {
+                id: 1,
+                track: track_a,
+            }),
+            ..Default::default()
+        },
+        false,
+    );
+    // Warm up past fade-in so outgoing track and noise bed are at steady level.
+    for _ in 0..(RATE * 3 / 2) {
+        m.frame(&[None; 2]);
+    }
+    assert!(m.music.is_some() && m.music_fading.is_none());
+
+    // Switching tracks starts the incoming track immediately while fading the old one.
+    m.commands(
+        Commands {
+            music: Some(MusicCommand::Play {
+                id: 2,
+                track: track_b,
+            }),
+            ..Default::default()
+        },
+        false,
+    );
+    assert!(m.music.is_some() && m.music_fading.is_some());
+    let mut min_energy = f32::INFINITY;
+    for _ in 0..(RATE / 2) {
+        let s = m.frame(&[None; 2]);
+        min_energy = min_energy.min(s[0].abs().max(s[1].abs()));
+    }
+    assert!(min_energy > 0.01, "crossfade should not dip to silence: {min_energy}");
+    assert!(m.music_bed_on && m.music_bed.needs_audio(true, false));
+
+    // After the fading track ends and track 2 naturally ends, the noise bed stays on.
+    while m.music.is_some() || m.music_fading.is_some() {
+        m.frame(&[None; 2]);
+    }
+    assert_eq!(m.music_done, Some(2));
+    assert!(m.needs_audio(), "continuous noise bed stays alive across track gaps");
+
+    let mut gap_energy = 0.0_f64;
+    for _ in 0..(RATE / 4) {
+        let s = m.frame(&[None; 2]);
+        gap_energy += (s[0] as f64).powi(2);
+    }
+    let gap_rms = (gap_energy / (RATE / 4) as f64).sqrt();
+    assert!(gap_rms > 0.001, "noise bed should stay audible in track gap: {gap_rms}");
+
+    // Stopping during a gap keeps needs_audio true until the bed finishes fading out.
+    m.commands(
+        Commands {
+            music: Some(MusicCommand::Stop),
+            ..Default::default()
+        },
+        false,
+    );
+    assert!(m.needs_audio());
+    for _ in 0..RATE {
+        m.frame(&[None; 2]);
+    }
+    assert!(!m.needs_audio());
+}

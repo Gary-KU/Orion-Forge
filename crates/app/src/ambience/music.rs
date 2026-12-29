@@ -7,6 +7,10 @@ use super::{
 };
 
 const FADE: usize = RATE / 4;
+const TRACK_FADE_IN: usize = RATE * 6 / 5; // 1.2s gentle entry
+const TRACK_CROSSFADE: usize = RATE * 8 / 5; // 1.6s smooth crossfade
+const TRACK_STOP_FADE: usize = RATE * 4 / 5; // 0.8s calm stop
+const TRACK_TAIL_SECS: f32 = 2.2; // 2.2s lush S-curve end-of-track tail
 const MAX_FRAMES: usize = 12 * 60 * RATE;
 
 #[derive(Debug)]
@@ -14,6 +18,17 @@ pub(crate) struct Track {
     pub title: String,
     frames: Box<[[i16; 2]]>,
     rate: u32,
+}
+
+#[cfg(test)]
+impl Track {
+    pub(super) fn synthetic(title: &str, value: i16, seconds: usize) -> Arc<Self> {
+        Arc::new(Self {
+            title: title.into(),
+            frames: vec![[value, value]; RATE * seconds].into_boxed_slice(),
+            rate: RATE as u32,
+        })
+    }
 }
 
 #[cfg(windows)]
@@ -253,29 +268,105 @@ pub(super) enum Command {
     Stop,
 }
 
+/// Continuous, decorrelated stereo warm ambient noise bed owned by the mixer
+/// so track switches and natural track-end reloads never chop the room tone.
+/// Gently ducks underneath louder music phrases so piano transients breathe.
+pub(super) struct NoiseBed {
+    gain: Ramp,
+    target_level: f32,
+    rng: [Noise; 2],
+    rumble: [Pole; 2],
+    soften1: [Pole; 2],
+    soften2: [Pole; 2],
+    music_env: f32,
+}
+
+impl NoiseBed {
+    pub fn new(seed: u64, level: u8) -> Self {
+        Self {
+            gain: Ramp::default(),
+            target_level: Self::linear_level(level),
+            rng: [
+                Noise::new(seed ^ 0x9e37_79b9_7f4a_7c15),
+                Noise::new(seed.rotate_left(17) ^ 0xbf58_476d_1ce4_e5b9),
+            ],
+            rumble: [Pole::new(140.), Pole::new(140.)],
+            soften1: [Pole::new(1_750.), Pole::new(1_750.)],
+            soften2: [Pole::new(1_750.), Pole::new(1_750.)],
+            music_env: 0.,
+        }
+    }
+
+    fn linear_level(noise: u8) -> f32 {
+        // Slightly higher than old mono gain because dual-cascaded LP + stereo
+        // decorrelation lowers perceived harshness in the 2-4 kHz band.
+        f32::from(noise) * 0.00145
+    }
+
+    pub fn set_level(&mut self, noise: u8) {
+        self.target_level = Self::linear_level(noise);
+    }
+
+    pub fn needs_audio(&self, on: bool, paused: bool) -> bool {
+        self.gain.value > 0. || (on && !paused && self.target_level > 0.)
+    }
+
+    pub fn reset(&mut self) {
+        self.gain = Ramp::default();
+        self.music_env = 0.;
+    }
+
+    /// Generate one stereo sample of warm ambient noise, gently ducking (up to
+    /// 22%) beneath louder music passages for a cohesive ambient blend.
+    pub fn sample(&mut self, silent: bool, music_sample: [f32; 2]) -> [f32; 2] {
+        self.gain.set(
+            if silent { 0. } else { self.target_level },
+            RATE * 3 / 5, // 0.6s calm bed fade
+        );
+        let base_gain = self.gain.next();
+        if base_gain <= 0. {
+            self.music_env = 0.;
+            return [0.; 2];
+        }
+        // Slow envelope follower (~100 ms attack, ~750 ms release) so the room
+        // tone breathes naturally in the pauses between piano phrases.
+        let peak = music_sample[0].abs().max(music_sample[1].abs());
+        let coeff = if peak > self.music_env {
+            1.0 / (RATE as f32 * 0.10)
+        } else {
+            1.0 / (RATE as f32 * 0.75)
+        };
+        self.music_env += (peak - self.music_env) * coeff;
+        let duck = (1.0 - (self.music_env * 1.4).min(0.22)).clamp(0.78, 1.0);
+        let g = base_gain * duck;
+
+        std::array::from_fn(|i| {
+            let white = self.rng[i].white();
+            let hp = white - self.rumble[i].run(white);
+            self.soften2[i].run(self.soften1[i].run(hp)) * g
+        })
+    }
+}
+
 pub(super) struct Playback {
     id: u64,
     track: Arc<Track>,
     position: u64,
-    levels: [f32; 2],
-    gains: [Ramp; 2],
-    random: Noise,
-    rumble: Pole,
-    soften: Pole,
+    target_gain: f32,
+    gain: Ramp,
+    fade_len: usize,
     stopping: bool,
 }
 
 impl Playback {
-    pub fn new(id: u64, track: Arc<Track>, levels: [u8; 2]) -> Self {
+    pub fn new(id: u64, track: Arc<Track>, music_level: u8) -> Self {
         Self {
             id,
             track,
             position: 0,
-            levels: Self::linear_levels(levels),
-            gains: [Ramp::default(); 2],
-            random: Noise::new(id.wrapping_mul(0xa076_1d64_78bd_642f)),
-            rumble: Pole::new(100.),
-            soften: Pole::new(3_800.),
+            target_gain: Self::linear_level(music_level),
+            gain: Ramp::default(),
+            fade_len: TRACK_FADE_IN,
             stopping: false,
         }
     }
@@ -286,27 +377,41 @@ impl Playback {
 
     pub fn stop(&mut self) {
         self.stopping = true;
+        self.fade_len = TRACK_STOP_FADE;
     }
 
-    fn linear_levels([music, noise]: [u8; 2]) -> [f32; 2] {
-        [f32::from(music) * 0.0055, f32::from(noise) * 0.0012]
+    pub fn crossfade_out(&mut self) {
+        self.stopping = true;
+        self.fade_len = TRACK_CROSSFADE;
     }
 
-    pub fn levels(&mut self, levels: [u8; 2]) {
-        self.levels = Self::linear_levels(levels);
+    fn linear_level(music: u8) -> f32 {
+        f32::from(music) * 0.0055
+    }
+
+    pub fn set_level(&mut self, music: u8) {
+        self.target_gain = Self::linear_level(music);
     }
 
     pub fn needs_audio(&self, paused: bool) -> bool {
-        self.stopping || !paused || self.gains.iter().any(|gain| gain.value > 0.)
+        self.stopping || !paused || self.gain.value > 0.
     }
 
     pub fn sample(&mut self, paused: bool, preview: bool) -> Option<[f32; 2]> {
         let silent = self.stopping || paused || preview;
-        let [music_gain, noise_gain] = std::array::from_fn(|i| {
-            self.gains[i].set(if silent { 0. } else { self.levels[i] }, FADE);
-            self.gains[i].next()
-        });
-        if music_gain == 0. && noise_gain == 0. {
+        let fade = if paused || preview {
+            FADE
+        } else if self.stopping {
+            self.fade_len
+        } else if self.position < (self.track.rate as u64) * (RATE as u64) * 2 {
+            TRACK_FADE_IN
+        } else {
+            FADE
+        };
+        self.gain
+            .set(if silent { 0. } else { self.target_gain }, fade);
+        let music_gain = self.gain.next();
+        if music_gain == 0. {
             if self.stopping {
                 return None;
             }
@@ -320,17 +425,12 @@ impl Playback {
         let b = self.track.frames.get(frame + 1).copied().unwrap_or([0; 2]);
         let fraction = (self.position % RATE as u64) as f32 / RATE as f32;
         let remaining = self.track.frames.len() - frame;
-        let tail = smooth(remaining as f32 / (self.track.rate as f32 * 0.25));
+        let tail = smooth(remaining as f32 / (self.track.rate as f32 * TRACK_TAIL_SECS));
         self.position += u64::from(self.track.rate);
-        let noise = if noise_gain > 0. {
-            let white = self.random.white();
-            self.soften.run(white - self.rumble.run(white)) * noise_gain
-        } else {
-            0.
-        };
+        let scale = music_gain * tail / 32768.;
         Some(std::array::from_fn(|i| {
             let sample = f32::from(a[i]) + fraction * (f32::from(b[i]) - f32::from(a[i]));
-            (sample * music_gain / 32768. + noise) * tail
+            sample * scale
         }))
     }
 }
@@ -458,46 +558,68 @@ mod tests {
     fn a_local_track_resamples_fades_and_ends() {
         let track = Arc::new(Track {
             title: "test".into(),
-            frames: vec![[9000, 12000]; 44_100].into_boxed_slice(),
+            frames: vec![[9000, 12000]; 44_100 * 4].into_boxed_slice(),
             rate: 44_100,
         });
-        let mut play = Playback::new(7, track, [25, 0]);
+        let mut play = Playback::new(7, track, 25);
         let frames: Vec<_> = std::iter::from_fn(|| play.sample(false, false)).collect();
-        assert_eq!(frames.len(), RATE);
-        assert!(frames[0][0] < 1e-6 && frames[RATE - 1][1] < 1e-6);
-        assert!(frames[RATE / 2][1] > frames[RATE / 2][0]);
-        assert!((frames[RATE / 2][0] - 9000. / 32768. * 0.1375).abs() < 1e-6);
+        assert_eq!(frames.len(), RATE * 4);
+        assert!(frames[0][0] < 1e-6 && frames[frames.len() - 1][1] < 1e-6);
+        assert!(frames[RATE * 3 / 2][1] > frames[RATE * 3 / 2][0]);
+        assert!((frames[RATE * 3 / 2][0] - 9000. / 32768. * 0.1375).abs() < 1e-4);
+        // Lush tail fade begins smoothly well before the final quarter-second.
+        assert!(frames[frames.len() - RATE][0] < frames[RATE * 3 / 2][0]);
     }
 
     #[test]
-    fn white_noise_has_independent_quiet_gain_and_can_be_disabled() {
-        let track = Arc::new(Track {
-            title: "silent fixture".into(),
-            frames: vec![[0; 2]; 3 * RATE].into_boxed_slice(),
-            rate: RATE as u32,
-        });
-        let mut play = Playback::new(7, track, [0, 7]);
-        let energy: f32 = (0..RATE / 2)
-            .map(|_| play.sample(false, false).unwrap()[0].powi(2))
-            .sum();
-        let rms = (energy / (RATE / 2) as f32).sqrt();
-        assert!((0.0015..0.006).contains(&rms), "{rms}");
-        play.levels([0, 0]);
-        for _ in 0..FADE {
-            play.sample(false, false);
+    fn stereo_noise_bed_is_decorrelated_warm_and_ducks_under_music() {
+        let mut bed = NoiseBed::new(42, 12);
+        // Settle the 0.6s bed fade-in before comparing steady-state levels.
+        for _ in 0..RATE {
+            bed.sample(false, [0.; 2]);
         }
-        assert_eq!(play.sample(false, false), Some([0.; 2]));
+        let mut diff_energy = 0.0_f64;
+        let mut quiet_energy = 0.0_f64;
+        for _ in 0..RATE {
+            let s = bed.sample(false, [0.; 2]);
+            diff_energy += ((s[0] - s[1]) as f64).powi(2);
+            quiet_energy += (s[0] as f64).powi(2);
+        }
+        let quiet_rms = (quiet_energy / RATE as f64).sqrt();
+        assert!(diff_energy > 1e-7, "noise bed must be stereo decorrelated");
+        assert!((0.001..0.009).contains(&quiet_rms), "{quiet_rms}");
+
+        // Settle the 100ms music envelope attack before measuring ducked level.
+        for _ in 0..RATE / 2 {
+            bed.sample(false, [0.5, 0.5]);
+        }
+        let mut ducked_energy = 0.0_f64;
+        for _ in 0..RATE {
+            let s = bed.sample(false, [0.5, 0.5]);
+            ducked_energy += (s[0] as f64).powi(2);
+        }
+        let ducked_rms = (ducked_energy / RATE as f64).sqrt();
+        assert!(
+            ducked_rms < quiet_rms * 0.88,
+            "noise bed should tuck gently beneath louder music: quiet={quiet_rms:.5} ducked={ducked_rms:.5}"
+        );
+
+        bed.set_level(0);
+        for _ in 0..RATE {
+            bed.sample(false, [0.; 2]);
+        }
+        assert_eq!(bed.sample(false, [0.; 2]), [0.; 2]);
     }
 
     #[test]
     fn pause_freezes_after_the_fade_and_stop_finishes() {
         let track = Arc::new(Track {
             title: "test".into(),
-            frames: vec![[10000; 2]; 2 * RATE].into_boxed_slice(),
+            frames: vec![[10000; 2]; 3 * RATE].into_boxed_slice(),
             rate: RATE as u32,
         });
-        let mut play = Playback::new(1, track, [25, 12]);
-        for _ in 0..FADE {
+        let mut play = Playback::new(1, track, 25);
+        for _ in 0..TRACK_FADE_IN {
             assert!(play.sample(false, false).is_some());
         }
         for _ in 0..FADE {

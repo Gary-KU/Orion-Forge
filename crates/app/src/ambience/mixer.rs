@@ -80,7 +80,9 @@ pub(super) struct Mixer {
     pub(super) focus: Option<usize>,
     hold: bool,
     music: Option<Playback>,
-    music_next: Option<Playback>,
+    music_fading: Option<Playback>,
+    music_bed: super::music::NoiseBed,
+    music_bed_on: bool,
     pub(super) music_done: Option<u64>,
     bird: Option<BirdCue>,
     pub(super) preview_done: bool,
@@ -103,7 +105,9 @@ impl Mixer {
             focus: None,
             hold: false,
             music: None,
-            music_next: None,
+            music_fading: None,
+            music_bed: super::music::NoiseBed::new(seed ^ 0x517c_c1b7_2722_0a95, prefs.music_levels()[1]),
+            music_bed_on: false,
             music_done: None,
             bird: None,
             preview_done: false,
@@ -116,24 +120,38 @@ impl Mixer {
             if !p.audible() {
                 self.bird = None;
             }
-            for playback in [&mut self.music, &mut self.music_next]
+            let [music_lvl, noise_lvl] = p.music_levels();
+            for playback in [&mut self.music, &mut self.music_fading]
                 .into_iter()
                 .flatten()
             {
-                playback.levels(p.music_levels());
+                playback.set_level(music_lvl);
             }
+            self.music_bed.set_level(noise_lvl);
         }
         if let Some(command) = c.music {
-            self.music_next = match command {
+            let [music_lvl, noise_lvl] = self.prefs.music_levels();
+            self.music_bed.set_level(noise_lvl);
+            match command {
                 MusicCommand::Play { id, track } => {
-                    Some(Playback::new(id, track, self.prefs.music_levels()))
+                    // True simultaneous crossfade: keep the outgoing track fading
+                    // smoothly down while the incoming track rises immediately.
+                    if let Some(mut old) = self.music.take() {
+                        old.crossfade_out();
+                        self.music_fading = Some(old);
+                    }
+                    self.music = Some(Playback::new(id, track, music_lvl));
+                    self.music_bed_on = true;
                 }
-                MusicCommand::Stop => None,
-            };
-            if let Some(playback) = &mut self.music {
-                playback.stop();
-            } else {
-                self.music = self.music_next.take();
+                MusicCommand::Stop => {
+                    if let Some(playback) = &mut self.music {
+                        playback.stop();
+                    }
+                    if let Some(fading) = &mut self.music_fading {
+                        fading.stop();
+                    }
+                    self.music_bed_on = false;
+                }
             }
         }
         if let Some(hold) = c.hold {
@@ -205,7 +223,9 @@ impl Mixer {
     pub(super) fn clear_transients(&mut self) {
         self.preview = None;
         self.music = None;
-        self.music_next = None;
+        self.music_fading = None;
+        self.music_bed.reset();
+        self.music_bed_on = false;
         self.bird = None;
         self.cue.clear();
         self.cursor = 0;
@@ -270,6 +290,11 @@ impl Mixer {
                 .music
                 .as_ref()
                 .is_some_and(|p| p.needs_audio(self.hold))
+            || self
+                .music_fading
+                .as_ref()
+                .is_some_and(|p| p.needs_audio(self.hold))
+            || self.music_bed.needs_audio(self.music_bed_on, self.hold)
             || self.bird.is_some()
             || self.preview.is_some()
             || (0..5).any(|i| self.gains[i].value > 0. || self.target(i) > 0.)
@@ -286,16 +311,29 @@ impl Mixer {
             stereo[1] += sample[1] * gain;
         }
         let mut music = [0.; 2];
+        let music_paused = self.hold || self.focus == Some(0);
+        let previewing = self.preview.is_some();
         if let Some(playback) = &mut self.music {
-            if let Some(sample) =
-                playback.sample(self.hold || self.focus == Some(0), self.preview.is_some())
-            {
-                music = sample;
+            if let Some(sample) = playback.sample(music_paused, previewing) {
+                music[0] += sample[0];
+                music[1] += sample[1];
             } else {
                 self.music_done = Some(playback.id());
-                self.music = self.music_next.take();
+                self.music = None;
             }
         }
+        if let Some(fading) = &mut self.music_fading {
+            if let Some(sample) = fading.sample(music_paused, previewing) {
+                music[0] += sample[0];
+                music[1] += sample[1];
+            } else {
+                self.music_fading = None;
+            }
+        }
+        let bed_silent = !self.music_bed_on || music_paused || previewing;
+        let noise = self.music_bed.sample(bed_silent, music);
+        music[0] += noise[0];
+        music[1] += noise[1];
         let mut bed = self.duck.next();
         if let Some((_, n)) = &mut self.preview {
             *n -= 1;
