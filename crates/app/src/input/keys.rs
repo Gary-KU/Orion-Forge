@@ -142,6 +142,28 @@ impl Workspace {
         }
         if route.allows_commands() && m.control && !m.platform && self.interaction.marked.is_empty()
         {
+            // Dedicated global folder collapse-all (`Ctrl+Shift+Alt+E`) works from
+            // any tab (editor, terminal, or graph); `Ctrl+Shift+Alt+[` also collapses
+            // folders outside the editor where `FoldAll` does not apply.
+            let collapse_folders = m.shift
+                && m.alt
+                && (k.eq_ignore_ascii_case("e")
+                    || (!editor && matches!(k, "[" | "{" | "bracketleft")));
+            if collapse_folders && !event.is_held {
+                if self.panels.section == Section::Remote || self.desk_index().is_some() {
+                    if self.panels.section == Section::Project && self.project.has_tree {
+                        self.collapse_all_local(cx);
+                    } else {
+                        self.collapse_all(cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                } else if self.project.has_tree {
+                    self.collapse_all_local(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+            }
             use crate::bindings::Resolution;
             match self.keys.resolve(k, m.shift, m.alt, self.key_context()) {
                 Resolution::Command(id) => {

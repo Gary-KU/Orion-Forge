@@ -101,7 +101,7 @@ const EDITOR_VIEW: Group = &[
 
 // File explorer panel shortcuts (fixed chords handled in panel_keys.rs).
 const EXPLORER: Group = &[
-    ("折叠全部目录", "Ctrl+Shift+Alt+["),
+    ("折叠全部目录", "Ctrl+Shift+Alt+E"),
     ("展开 / 折叠", "← / →"),
     ("打开项", "Enter"),
 ];
@@ -703,7 +703,7 @@ mod tests {
                 .contains(&("从磁盘重载", "Ctrl+Shift+R"))
         );
         assert_eq!(Focus::Local.primary_groups(true)[4].1, EDITOR_FILE_RELOAD);
-        assert!(EXPLORER.contains(&("折叠全部目录", "Ctrl+Shift+Alt+[")));
+        assert!(EXPLORER.contains(&("折叠全部目录", "Ctrl+Shift+Alt+E")));
         assert!(REMOTE.contains(&("查找符号", "Ctrl+T")));
         assert_eq!(Focus::Graph.primary_groups(false)[0].1, GRAPH);
         assert_eq!(Focus::Patch.primary_groups(false)[0].1, PATCH);

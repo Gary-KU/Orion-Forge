@@ -148,7 +148,7 @@ impl Workspace {
                                     ))
                                     .tooltip(move |_, cx| {
                                         cx.new(|_| explorer::Tip {
-                                            text: "全部折叠 (Ctrl+Shift+Alt+[)".into(),
+                                            text: "全部折叠 (Ctrl+Shift+Alt+E)".into(),
                                             palette: skin,
                                         })
                                         .into()
@@ -176,7 +176,7 @@ impl Workspace {
                                     ))
                                     .tooltip(move |_, cx| {
                                         cx.new(|_| explorer::Tip {
-                                            text: "全部折叠（无已展开目录 · Ctrl+Shift+Alt+[）"
+                                            text: "全部折叠（无已展开目录 · Ctrl+Shift+Alt+E）"
                                                 .into(),
                                             palette: skin,
                                         })

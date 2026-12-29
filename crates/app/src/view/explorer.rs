@@ -577,7 +577,7 @@ impl Workspace {
                     "remote-collapse-all",
                     "collapse-all",
                     p.secondary,
-                    "全部折叠 (Ctrl+Shift+Alt+[)",
+                    "全部折叠 (Ctrl+Shift+Alt+E)",
                     p,
                 )
                 .map(|button| {
@@ -609,7 +609,7 @@ impl Workspace {
                     .child(icon("collapse-all", crate::icons::IconSize::Small, p.muted))
                     .tooltip(move |_, cx| {
                         cx.new(|_| Tip {
-                            text: "全部折叠（无已展开目录 · Ctrl+Shift+Alt+[）".into(),
+                            text: "全部折叠（无已展开目录 · Ctrl+Shift+Alt+E）".into(),
                             palette: p,
                         })
                         .into()

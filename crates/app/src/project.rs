@@ -237,9 +237,15 @@ impl Workspace {
     pub(crate) fn collapse_all_local(&mut self, cx: &mut Context<Self>) {
         self.project.loading = None;
         if self.project.collapse_all() {
-            self.status.clear();
-            cx.notify();
+            self.panels
+                .keyboard
+                .tree
+                .scroll_to_item(0, ScrollStrategy::Top);
+            self.status = "已折叠全部目录".into();
+        } else {
+            self.status = "当前没有已展开的目录".into();
         }
+        cx.notify();
     }
 
     pub fn activate_tree(&mut self, index: usize, cx: &mut Context<Self>) {

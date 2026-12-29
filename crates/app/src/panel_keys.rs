@@ -35,7 +35,7 @@ fn is_collapse_all_chord(key: &str, m: Modifiers) -> bool {
         && m.shift
         && m.alt
         && !m.platform
-        && matches!(key, "[" | "{" | "bracketleft")
+        && (key.eq_ignore_ascii_case("e") || matches!(key, "[" | "{" | "bracketleft"))
 }
 
 fn is_result(id: &ElementId) -> bool {
@@ -513,6 +513,8 @@ mod tests {
         assert!(is_collapse_all_chord("[", on));
         assert!(is_collapse_all_chord("{", on));
         assert!(is_collapse_all_chord("bracketleft", on));
+        assert!(is_collapse_all_chord("e", on));
+        assert!(is_collapse_all_chord("E", on));
         assert!(!is_collapse_all_chord("]", on));
         assert!(!is_collapse_all_chord("[", Modifiers { alt: false, ..on }));
         assert!(!is_collapse_all_chord(

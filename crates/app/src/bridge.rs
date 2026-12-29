@@ -281,8 +281,15 @@ impl Workspace {
         };
         if desk.collapse_all() {
             self.interaction.crumb_menu = false;
-            cx.notify();
+            self.panels
+                .keyboard
+                .remote
+                .scroll_to_item(0, ScrollStrategy::Top);
+            self.status = "已折叠全部目录".into();
+        } else {
+            self.status = "当前没有已展开的目录".into();
         }
+        cx.notify();
     }
     fn bind_remote_editor(&mut self, i: usize, link: Option<Weak<()>>) -> bool {
         if let Some(link) = link
