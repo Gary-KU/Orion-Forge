@@ -189,8 +189,6 @@ impl Render for ShortcutList {
         let focus = self.state.focus;
         let mut first = true;
         let mut section = |title: &'static str, rows: Group, literal: bool| {
-            let is_first = first;
-            first = false;
             let items: Vec<_> = rows
                 .iter()
                 .filter_map(|&(action, key)| {
@@ -206,7 +204,7 @@ impl Render for ShortcutList {
                         div()
                             .flex()
                             .flex_none()
-                            .h(px(27.))
+                            .h(px(25.))
                             .items_center()
                             .gap_1()
                             .child(
@@ -220,11 +218,11 @@ impl Render for ShortcutList {
                             .child(
                                 div()
                                     .flex_none()
-                                    .rounded(px(view::R_SM))
+                                    .rounded(px(forge_ui::R_XS))
                                     .bg(rgb(p.elevated))
                                     .px(px(5.))
                                     .py(px(1.))
-                                    .text_size(px(12.))
+                                    .text_size(px(forge_ui::TEXT_META))
                                     .line_height(px(16.))
                                     .child(SharedString::from(label)),
                             ),
@@ -234,24 +232,26 @@ impl Render for ShortcutList {
             if items.is_empty() {
                 return None;
             }
+            let is_first = first;
+            first = false;
             Some(
                 div()
                     .flex()
                     .flex_col()
                     .flex_none()
                     .when(!is_first, |d| {
-                        d.mt(px(6.))
-                            .pt(px(6.))
+                        d.mt(px(forge_ui::SPACE_2))
+                            .pt(px(forge_ui::SPACE_2))
                             .border_t_1()
                             .border_color(rgba(p.edge))
                     })
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(forge_ui::TEXT_CAPTION))
                             .line_height(px(16.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.secondary))
-                            .pb(px(3.))
+                            .pb(px(forge_ui::SPACE_1))
                             .child(title),
                     )
                     .children(items),
@@ -287,6 +287,8 @@ impl Render for ShortcutList {
         div()
             .id(("shortcut-reference", focus as usize))
             .size_full()
+            .px(px(forge_ui::SPACE_3))
+            .pb(px(forge_ui::SPACE_2))
             .track_scroll(&self.scroll)
             .overflow_y_scroll()
             .children(sections)
@@ -553,40 +555,57 @@ impl Workspace {
             .flex_col()
             .overflow_hidden()
             .whitespace_nowrap()
-            .px(px(12.))
-            .py(px(10.))
-            .gap_2()
-            .text_size(px(13.))
+            .text_size(px(forge_ui::TEXT_BODY))
             .line_height(px(19.))
             .text_color(rgb(p.primary))
-            .child(self.right_header(cx))
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(forge_ui::SPACE_3))
+                    .pt(px(10.))
+                    .pb(px(forge_ui::SPACE_2))
+                    .child(self.right_header(cx)),
+            )
             .child(list)
             .child(
                 div()
-                    .id("configure-shortcuts")
                     .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(view::R_MD))
+                    .w_full()
+                    .border_t_1()
+                    .border_color(rgba(p.edge))
+                    .px_3()
                     .py_2()
-                    .cursor_pointer()
-                    .bg(rgba(p.soft))
-                    .text_color(rgb(p.accent))
-                    .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
-                    .child("自定义快捷键")
-                    .map(|button| {
-                        self.panel_button(button, true, cx, |s, _, w, cx| {
-                            if s.prompt.is_none()
-                                && s.picker.is_none()
-                                && s.jobs.operation.is_none()
-                            {
-                                w.focus(&s.focus);
-                                s.open_appearance(cx);
-                                s.style_choice(appearance::Choice::Page(2), cx);
-                            }
-                        })
-                    }),
+                    .child(
+                        div()
+                            .id("configure-shortcuts")
+                            .flex()
+                            .h(px(28.))
+                            .w_full()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(view::R_SM))
+                            .border_1()
+                            .border_color(rgba(p.edge))
+                            .bg(rgb(p.surface))
+                            .text_size(px(forge_ui::TEXT_META))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.primary))
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(rgb(p.hover)))
+                            .child("自定义快捷键")
+                            .map(|button| {
+                                self.panel_button(button, true, cx, |s, _, w, cx| {
+                                    if s.prompt.is_none()
+                                        && s.picker.is_none()
+                                        && s.jobs.operation.is_none()
+                                    {
+                                        w.focus(&s.focus);
+                                        s.open_appearance(cx);
+                                        s.style_choice(appearance::Choice::Page(2), cx);
+                                    }
+                                })
+                            }),
+                    ),
             )
     }
 }

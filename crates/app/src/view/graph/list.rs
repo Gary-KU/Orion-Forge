@@ -119,6 +119,28 @@ fn badge(reference: &str) -> String {
         .replace("HEAD -> ", "HEAD · ")
 }
 
+fn ref_color(reference: &str, p: Palette) -> u32 {
+    if reference.starts_with("HEAD") {
+        p.accent
+    } else if reference.starts_with("tag:") {
+        p.warn
+    } else {
+        p.info
+    }
+}
+
+fn ref_pill(text: String, fg: u32, max_width: f32, pad_x: f32) -> Div {
+    label(text, fg)
+        .flex_none()
+        .text_size(px(forge_ui::TEXT_CAPTION))
+        .line_height(px(14.))
+        .max_w(px(max_width))
+        .bg(rgba((fg << 8) | 0x18))
+        .px(px(pad_x))
+        .py(px(1.))
+        .rounded(px(R_XS))
+}
+
 fn commit_row(
     g: &Rc<Repo>,
     m: &Model,
@@ -139,7 +161,8 @@ fn commit_row(
         .group(row_group.clone())
         .flex()
         .w_full()
-        .h(px(36.))
+        .h(px(28.))
+        .pr_2()
         .items_center()
         .gap_1()
         .overflow_hidden()
@@ -162,23 +185,12 @@ fn commit_row(
         }));
     if room > 280. {
         for r in c.refs.iter().take(if room > 760. { 2 } else { 1 }) {
-            let fg = if r.starts_with("HEAD") {
-                p.accent
-            } else if r.starts_with("tag:") {
-                p.warn
-            } else {
-                p.info
-            };
-            d = d.child(
-                label(badge(r), fg)
-                    .flex_none()
-                    .text_size(px(11.))
-                    .max_w(px((room * 0.18).min(124.)))
-                    .bg(rgba((fg << 8) | 0x1a))
-                    .px_2()
-                    .py(px(2.))
-                    .rounded_full(),
-            );
+            d = d.child(ref_pill(
+                badge(r),
+                ref_color(r, p),
+                (room * 0.16).min(112.),
+                5.,
+            ));
         }
     }
     d = d
@@ -190,7 +202,7 @@ fn commit_row(
         .when(room > 490., |d| {
             d.child(
                 label(c.author.clone(), p.secondary)
-                    .text_size(px(12.))
+                    .text_size(px(forge_ui::TEXT_META))
                     .w(px(104.))
                     .flex_none(),
             )
@@ -203,7 +215,7 @@ fn commit_row(
                 )
                 .w(px(82.))
                 .flex_none()
-                .text_size(px(12.)),
+                .text_size(px(forge_ui::TEXT_META)),
             )
         });
     Some(
@@ -216,11 +228,14 @@ fn commit_row(
                 Op::Copy(c.sha.clone()),
                 cx,
             )
+            .w(px(74.))
             .flex_none()
-            .h(px(24.))
+            .justify_end()
+            .px(px(4.))
+            .h(px(22.))
             .rounded(px(R_SM))
             .font_family(fonts::mono())
-            .text_size(px(12.)),
+            .text_size(px(11.5)),
         ),
     )
 }
@@ -285,10 +300,14 @@ impl Workspace {
             .id(SharedString::from(format!("git-info-{sha}")))
             .track_scroll(&model.info_scroll)
             .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1()
             .flex_1()
             .min_w_0()
             .h_full()
-            .p_3()
+            .px_3()
+            .py_2()
             .text_color(rgb(p.secondary))
             .child(
                 div()
@@ -302,138 +321,182 @@ impl Workspace {
                             .truncate()
                             .text_color(rgb(p.primary))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{author}    ·    {}", local_time(*time))),
+                            .child(format!("{author}  ·  {}", local_time(*time))),
                     )
                     .when(show_fill, |d| {
                         d.child(
-                            control(
-                                "git-fill",
-                                "填入 git show",
-                                p,
-                                g,
-                                Op::Fill(sha.clone()),
-                                cx,
-                            )
-                            .flex_none()
-                            .h(px(26.))
-                            .px(px(10.))
-                            .text_size(px(12.))
-                            .rounded(px(R_SM))
-                            .bg(rgba(p.soft))
-                            .border_1()
-                            .border_color(rgba((p.accent << 8) | 0x44))
-                            .tooltip(move |_, cx| {
-                                cx.new(|_| explorer::Tip {
-                                    text: "仅填入终端命令，不自动执行".into(),
-                                    palette: p,
-                                })
-                                .into()
-                            }),
+                            control("git-fill", "填入 git show", p, g, Op::Fill(sha.clone()), cx)
+                                .flex_none()
+                                .h(px(24.))
+                                .px(px(8.))
+                                .text_size(px(11.5))
+                                .rounded(px(R_SM))
+                                .bg(rgb(p.canvas))
+                                .border_1()
+                                .border_color(rgba(p.edge))
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| explorer::Tip {
+                                        text: "仅填入终端命令，不自动执行".into(),
+                                        palette: p,
+                                    })
+                                    .into()
+                                }),
                         )
                     }),
             )
             .child(
                 div()
                     .font_family(fonts::mono())
-                    .text_size(px(12.))
-                    .mt_1()
+                    .text_size(px(forge_ui::TEXT_META))
                     .text_color(rgb(p.muted))
                     .child(sha.clone()),
             )
             .when(!refs.is_empty(), |d| {
+                let overflow = refs.len().saturating_sub(3);
+                let all_refs = refs.iter().map(|r| badge(r)).collect::<Vec<_>>().join("\n");
                 d.child(
-                    div().text_color(rgb(p.accent)).child(
-                        refs.iter()
-                            .map(|r| badge(r))
-                            .collect::<Vec<_>>()
-                            .join("    "),
-                    ),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .mt_1()
+                        .children(
+                            refs.iter()
+                                .take(3)
+                                .map(|r| ref_pill(badge(r), ref_color(r, p), 200., 6.)),
+                        )
+                        .when(overflow > 0, |row| {
+                            row.child(
+                                div()
+                                    .id(SharedString::from(format!("git-refs-more-{sha}")))
+                                    .flex_none()
+                                    .text_size(px(forge_ui::TEXT_CAPTION))
+                                    .line_height(px(14.))
+                                    .text_color(rgb(p.secondary))
+                                    .bg(rgba((p.secondary << 8) | 0x18))
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded(px(R_XS))
+                                    .cursor_default()
+                                    .child(format!("+{overflow}"))
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| explorer::Tip {
+                                            text: all_refs.clone(),
+                                            palette: p,
+                                        })
+                                        .into()
+                                    }),
+                            )
+                        }),
                 )
             })
             .child(
                 div()
-                    .my_2()
+                    .py_1()
                     .text_color(rgb(p.primary))
                     .child(detail.message.clone()),
             )
             .children(parents.iter().map(|v| {
                 div()
                     .font_family(fonts::mono())
-                    .text_size(px(12.))
+                    .text_size(px(forge_ui::TEXT_META))
+                    .text_color(rgb(p.muted))
                     .child(format!("父提交  {v}"))
             }));
         let files_w = (w * 0.44).clamp(240., 560.).min((w - 180.).max(160.));
+        let row_w = (files_w - 8.).max(180.);
         let dir_chars = (((files_w - 86.).max(80.)) / 6.5) as usize;
         let dir_chars = dir_chars.clamp(16, 58);
-        let files = div()
-            .h_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .w(px(files_w))
-            .min_w_0()
-            .pl_2()
-            .border_l_1()
-            .border_color(rgba(p.edge))
-            .child(
-                div()
-                    .w_full()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_size(px(12.))
-                    .text_color(rgb(p.secondary))
-                    .py_1()
-                    .px_2()
-                    .child(format!("文件 {}", detail.files.len()))
-                    .child(if model.file_cursor.is_some() {
-                        "Enter 查看"
-                    } else {
-                        "Tab"
-                    }),
-            )
-            .child(
-                uniform_list(
-                    SharedString::from(format!("git-files-{sha}")),
-                    detail.files.len(),
-                    cx.processor(move |_, range: Range<usize>, _, cx| {
-                        let m = repo.model.borrow();
-                        let Some(detail) = &m.detail else {
-                            return Vec::new();
-                        };
-                        range
-                            .filter_map(|i| {
-                                Some(
-                                    change(
-                                        detail.files.get(i)?,
-                                        i,
-                                        Some(&detail.commit.sha),
-                                        &repo,
-                                        dir_chars,
-                                        p,
-                                        cx,
-                                    )
-                                    .when(
-                                        m.file_cursor == Some(i),
-                                        |d| {
-                                            d.bg(rgb(p.active)).child(forge_ui::focus_ring(
-                                                div().absolute().inset_0(),
-                                                R_SM,
-                                                p.accent,
-                                            ))
-                                        },
-                                    ),
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                    }),
+        let files =
+            div()
+                .h_full()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .w(px(files_w))
+                .min_w_0()
+                .border_l_1()
+                .border_color(rgba(p.edge))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(28.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px_2()
+                        .border_b_1()
+                        .border_color(rgba(p.edge))
+                        .text_size(px(forge_ui::TEXT_META))
+                        .text_color(rgb(p.secondary))
+                        .child(
+                            label(format!("文件 {}", detail.files.len()), p.secondary)
+                                .font_weight(FontWeight::MEDIUM),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(forge_ui::TEXT_CAPTION))
+                                .text_color(rgb(p.muted))
+                                .child(if model.file_cursor.is_some() {
+                                    "Enter 查看"
+                                } else {
+                                    "Tab"
+                                }),
+                        ),
                 )
-                .track_scroll(model.file_scroll.clone())
-                .w_full()
-                .flex_1()
-                .min_h_0(),
-            );
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex_1()
+                        .min_h_0()
+                        .px_1()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(
+                            uniform_list(
+                                SharedString::from(format!("git-files-{sha}")),
+                                detail.files.len(),
+                                cx.processor(move |_, range: Range<usize>, _, cx| {
+                                    let m = repo.model.borrow();
+                                    let Some(detail) = &m.detail else {
+                                        return Vec::new();
+                                    };
+                                    range
+                                        .filter_map(|i| {
+                                            Some(
+                                                change(
+                                                    detail.files.get(i)?,
+                                                    i,
+                                                    Some(&detail.commit.sha),
+                                                    &repo,
+                                                    (dir_chars, row_w),
+                                                    p,
+                                                    cx,
+                                                )
+                                                .when(m.file_cursor == Some(i), |d| {
+                                                    d.bg(rgb(p.active)).child(forge_ui::focus_ring(
+                                                        div().absolute().inset_0(),
+                                                        R_SM,
+                                                        p.accent,
+                                                    ))
+                                                }),
+                                            )
+                                        })
+                                        .collect::<Vec<_>>()
+                                }),
+                            )
+                            .track_scroll(model.file_scroll.clone())
+                            .w_full()
+                            .min_w_0()
+                            .flex_1()
+                            .min_h_0(),
+                        ),
+                );
         div()
             .flex_none()
             .flex()

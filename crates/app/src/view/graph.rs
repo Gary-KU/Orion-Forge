@@ -60,10 +60,11 @@ fn control_disabled(
         .flex()
         .items_center()
         .justify_center()
-        .h(px(32.))
-        .min_w(px(32.))
-        .rounded(px(R_MD))
-        .px(px(9.))
+        .h(px(forge_ui::metrics::HIT_COMPACT))
+        .min_w(px(forge_ui::metrics::HIT_COMPACT))
+        .rounded(px(R_SM))
+        .px(px(forge_ui::SPACE_2))
+        .text_size(px(forge_ui::TEXT_META))
         .opacity(0.45)
         .child(label(text, p.muted))
 }
@@ -78,14 +79,16 @@ fn control_base(
         .flex()
         .items_center()
         .justify_center()
-        .h(px(32.))
-        .min_w(px(32.))
-        .rounded(px(R_MD))
-        .px(px(9.))
+        .h(px(forge_ui::metrics::HIT_COMPACT))
+        .min_w(px(forge_ui::metrics::HIT_COMPACT))
+        .rounded(px(R_SM))
+        .px(px(forge_ui::SPACE_2))
+        .text_size(px(forge_ui::TEXT_META))
         .cursor_pointer()
         .hover(move |d| d.bg(rgb(p.hover)))
         .child(label(text, p.primary))
 }
+
 fn inspect_control(
     id: &'static str,
     m: &Model,
@@ -100,7 +103,9 @@ fn inspect_control(
     };
     control(id, title, p, repo, action, cx)
         .flex_none()
-        .bg(rgb(p.active))
+        .bg(rgba(p.soft))
+        .border_1()
+        .border_color(rgba((p.accent << 8) | 0x44))
 }
 
 fn status_color(kind: char, p: Palette) -> u32 {
@@ -162,7 +167,7 @@ fn change(
     i: usize,
     sha: Option<&str>,
     repo: &Rc<Repo>,
-    dir_chars: usize,
+    (dir_chars, row_w): (usize, f32),
     p: Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
@@ -172,9 +177,12 @@ fn change(
         format_change_path(&path, row.old_path.as_deref(), dir_chars);
     let repo = repo.clone();
     let action = Op::Patch(sha.map(str::to_owned), path);
+    let stats_w =
+        if row.added.is_some() { 38. } else { 0. } + if row.deleted.is_some() { 34. } else { 0. };
+    let name_w = (row_w - 14. - 14. - 12. - stats_w).max(110.);
     let name_col = div()
-        .flex_1()
-        .min_w_0()
+        .w(px(name_w))
+        .flex_none()
         .flex()
         .flex_col()
         .justify_center()
@@ -182,7 +190,7 @@ fn change(
         .child(
             label(file_name, p.primary)
                 .w_full()
-                .text_size(px(12.))
+                .text_size(px(forge_ui::TEXT_META))
                 .line_height(px(15.))
                 .font_weight(FontWeight::MEDIUM),
         )
@@ -210,34 +218,48 @@ fn change(
         .items_center()
         .gap(px(6.))
         .h(px(34.))
-        .w_full()
-        .min_w_0()
+        .w(px(row_w))
         .overflow_hidden()
         .px(px(7.))
         .rounded(px(R_SM))
         .cursor_pointer()
         .hover(move |d| d.bg(rgb(p.hover)))
         .child(
-            label(tag.to_string(), status_color(tag, p))
+            div()
                 .w(px(14.))
                 .flex_none()
-                .font_weight(FontWeight::SEMIBOLD),
+                .flex()
+                .justify_center()
+                .text_size(px(forge_ui::TEXT_META))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(status_color(tag, p)))
+                .child(tag.to_string()),
         )
         .child(name_col)
         .when_some(row.added, |d, n| {
             d.child(
-                label(format!("+{n}"), p.ok)
+                div()
                     .flex_none()
+                    .flex()
+                    .justify_end()
+                    .min_w(px(32.))
                     .font_family(fonts::mono())
-                    .text_size(px(11.)),
+                    .text_size(px(forge_ui::TEXT_CAPTION))
+                    .text_color(rgb(p.ok))
+                    .child(format!("+{n}")),
             )
         })
         .when_some(row.deleted, |d, n| {
             d.child(
-                label(format!("−{n}"), p.error)
+                div()
                     .flex_none()
+                    .flex()
+                    .justify_end()
+                    .min_w(px(28.))
                     .font_family(fonts::mono())
-                    .text_size(px(11.)),
+                    .text_size(px(forge_ui::TEXT_CAPTION))
+                    .text_color(rgb(p.error))
+                    .child(format!("−{n}")),
             )
         })
         .tooltip(move |_, cx| {
@@ -256,12 +278,22 @@ fn change(
 impl Workspace {
     pub(crate) fn git_side(&self, list: Div, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
-        let mut list = list.px(px(8.)).gap_1().text_size(px(13.));
+        let side_w = (self.rail_width() - ICONS - forge_ui::SPACE_2 * 2.).max(184.);
+        let mut list = list
+            .w_full()
+            .min_w_0()
+            .px(px(forge_ui::SPACE_2))
+            .gap(px(forge_ui::SPACE_1))
+            .text_size(px(forge_ui::TEXT_META));
         let Some(repo) = self.panels.git_drawer.as_ref() else {
             return list
                 .child(
                     div()
-                        .p_2()
+                        .w_full()
+                        .min_w_0()
+                        .px(px(forge_ui::SPACE_1))
+                        .py(px(forge_ui::SPACE_2))
+                        .text_size(px(forge_ui::TEXT_META))
                         .text_color(rgb(p.secondary))
                         .child(self.git_hint()),
                 )
@@ -270,10 +302,17 @@ impl Workspace {
                         .id("git-connect")
                         .flex()
                         .items_center()
-                        .px_2()
-                        .h(px(36.))
-                        .bg(rgb(p.active))
-                        .rounded(px(R_MD))
+                        .justify_center()
+                        .w_full()
+                        .h(px(28.))
+                        .px(px(forge_ui::SPACE_2))
+                        .bg(rgba(p.soft))
+                        .border_1()
+                        .border_color(rgba((p.accent << 8) | 0x44))
+                        .rounded(px(R_SM))
+                        .text_size(px(forge_ui::TEXT_META))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.primary))
                         .cursor_pointer()
                         .hover(move |d| d.bg(rgb(p.hover)))
                         .child("读取当前项目")
@@ -291,92 +330,186 @@ impl Workspace {
         };
         let side_control = |id: &'static str,
                             text: &str,
+                            ink: u32,
                             p: Palette,
                             repo: &Rc<Repo>,
                             op: Op,
                             enabled: bool,
                             cx: &Context<Self>| {
             if !enabled {
-                return control_disabled(id, text.to_owned(), p);
+                return control_disabled(id, text.to_owned(), p).overflow_hidden();
             }
             let repo = repo.clone();
-            self.panel_button(
-                control_base(id, text.to_owned(), p),
-                false,
-                cx,
-                move |s, _, w, cx| {
-                    cx.stop_propagation();
-                    w.focus(&s.focus);
-                    s.git_op(&repo, op.clone(), cx)
-                },
-            )
+            let base = div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(forge_ui::metrics::HIT_COMPACT))
+                .min_w(px(forge_ui::metrics::HIT_COMPACT))
+                .overflow_hidden()
+                .rounded(px(R_SM))
+                .px(px(forge_ui::SPACE_2))
+                .text_size(px(forge_ui::TEXT_META))
+                .cursor_pointer()
+                .hover(move |d| d.bg(rgb(p.hover)))
+                .child(label(text.to_owned(), ink));
+            self.panel_button(base, false, cx, move |s, _, w, cx| {
+                cx.stop_propagation();
+                w.focus(&s.focus);
+                s.git_op(&repo, op.clone(), cx)
+            })
         };
         let m = repo.model.borrow();
         let busy = m.busy();
         let (status_label, status_action) = m.status_action(self.active_git().is_some());
-        let branch = m
-            .status
-            .as_ref()
-            .map_or("正在读取分支…", |v| v.branch.as_str());
-        list = list
+        let branch_label = if m.status_error.is_some() {
+            "读取失败"
+        } else {
+            match m.status.as_ref().map(|v| v.branch.trim()) {
+                None => "正在读取分支…",
+                Some("") => "HEAD",
+                Some(b) => b,
+            }
+        };
+        let branch_tip = branch_label.to_owned();
+        let caption = repo.caption();
+        let show_caption = !caption.trim().is_empty();
+        let mut header = div()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .pb(px(forge_ui::SPACE_2))
+            .border_b_1()
+            .border_color(rgba(p.edge))
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex_none()
                     .flex()
                     .items_center()
-                    .h(px(36.))
-                    .gap_1()
-                    .pl_1()
-                    .child(icon("git", crate::icons::IconSize::Control, p.accent))
+                    .h(px(30.))
+                    .gap(px(6.))
+                    .pl(px(forge_ui::SPACE_1))
                     .child(
-                        label(
-                            if m.status_error.is_some() {
-                                "读取失败"
-                            } else {
-                                branch
-                            }
-                            .to_owned(),
-                            p.primary,
-                        )
-                        .flex_1(),
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon("git", crate::icons::IconSize::Control, p.accent)),
                     )
-                    .child(side_control(
-                        "git-side-refresh",
-                        status_label,
-                        p,
-                        repo,
-                        status_action,
-                        !busy,
-                        cx,
-                    )),
-            )
+                    .child(
+                        div()
+                            .id("git-side-branch")
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .child(
+                                label(branch_label.to_owned(), p.primary)
+                                    .w_full()
+                                    .text_size(px(forge_ui::TEXT_META))
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| explorer::Tip {
+                                    text: branch_tip.clone(),
+                                    palette: p,
+                                })
+                                .into()
+                            }),
+                    )
+                    .child(
+                        side_control(
+                            "git-side-refresh",
+                            status_label,
+                            p.secondary,
+                            p,
+                            repo,
+                            status_action,
+                            !busy,
+                            cx,
+                        )
+                        .flex_none()
+                        .text_size(px(forge_ui::TEXT_CAPTION)),
+                    ),
+            );
+        if show_caption {
+            let caption_tip = caption.clone();
+            header = header.child(
+                div()
+                    .id("git-side-caption")
+                    .w_full()
+                    .min_w_0()
+                    .px(px(forge_ui::SPACE_1))
+                    .child(
+                        label(caption, p.secondary)
+                            .w_full()
+                            .font_family(fonts::mono())
+                            .text_size(px(forge_ui::TEXT_CAPTION)),
+                    )
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| explorer::Tip {
+                            text: caption_tip.clone(),
+                            palette: p,
+                        })
+                        .into()
+                    }),
+            );
+        }
+        let mut actions = div()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(forge_ui::SPACE_1))
+            .py(px(forge_ui::SPACE_2))
+            .border_b_1()
+            .border_color(rgba(p.edge))
             .child(
-                label(repo.caption(), p.secondary)
-                    .flex_none()
-                    .text_size(px(11.))
-                    .px_1(),
-            )
-            .child(
-                side_control("git-card", "打开 Git Graph", p, repo, Op::Open, !busy, cx)
-                    .my_2()
-                    .flex_none()
-                    .bg(rgba(p.soft))
-                    .h(px(42.))
-                    .rounded(px(R_LG)),
+                side_control(
+                    "git-card",
+                    "打开 Git Graph",
+                    p.primary,
+                    p,
+                    repo,
+                    Op::Open,
+                    !busy,
+                    cx,
+                )
+                .flex_none()
+                .w_full()
+                .h(px(28.))
+                .rounded(px(R_SM))
+                .bg(rgba(p.soft))
+                .border_1()
+                .border_color(rgba((p.accent << 8) | 0x44))
+                .font_weight(FontWeight::MEDIUM),
             );
         if m.blocked {
-            list = list.child({
+            actions = actions.child({
                 let (title, op) = if m.inspecting() {
                     ("正在核对… 取消", Op::CancelInspect)
                 } else {
                     ("核对此仓库", Op::InspectLink)
                 };
-                side_control("git-side-check", title, p, repo, op, true, cx)
+                side_control("git-side-check", title, p.primary, p, repo, op, true, cx)
                     .flex_none()
-                    .bg(rgb(p.active))
+                    .w_full()
+                    .h(px(28.))
+                    .rounded(px(R_SM))
+                    .bg(rgba(p.soft))
+                    .border_1()
+                    .border_color(rgba((p.accent << 8) | 0x44))
             });
         } else if repo.remote() {
-            list = list.child(
+            actions = actions.child(
                 side_control(
                     "git-untracked",
                     if m.tracked_only {
@@ -384,30 +517,74 @@ impl Workspace {
                     } else {
                         "含未跟踪 · 仅看已跟踪"
                     },
+                    p.secondary,
                     p,
                     repo,
                     Op::IncludeUntracked,
                     !busy,
                     cx,
                 )
-                .flex_none(),
+                .flex_none()
+                .w_full()
+                .h(px(28.))
+                .rounded(px(R_SM))
+                .bg(rgb(p.surface))
+                .border_1()
+                .border_color(rgba(p.edge)),
             );
         }
+        list = list.child(header).child(actions);
         if let Some(e) = &m.status_error {
-            return list.child(div().text_color(rgb(p.warn)).p_2().child(e.clone()));
+            return list.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .px(px(forge_ui::SPACE_1))
+                    .py(px(forge_ui::SPACE_2))
+                    .text_size(px(forge_ui::TEXT_META))
+                    .text_color(rgb(p.warn))
+                    .child(e.clone()),
+            );
         }
         if let Some(status) = &m.status {
             list = list.child(
-                label(format!("可见更改    {}", status.files.len()), p.secondary)
+                div()
+                    .w_full()
+                    .min_w_0()
                     .flex_none()
-                    .px_1()
-                    .py_1()
-                    .text_size(px(12.)),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(forge_ui::SPACE_1))
+                    .px(px(forge_ui::SPACE_1))
+                    .pt(px(forge_ui::SPACE_2))
+                    .pb(px(forge_ui::SPACE_1))
+                    .child(
+                        label("可见更改", p.secondary)
+                            .text_size(px(forge_ui::TEXT_CAPTION))
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(forge_ui::R_XS))
+                            .bg(rgba(p.soft))
+                            .font_family(fonts::mono())
+                            .text_size(px(forge_ui::TEXT_CAPTION))
+                            .text_color(rgb(p.secondary))
+                            .child(status.files.len().to_string()),
+                    ),
             );
             if status.files.is_empty() {
                 return list.child(
                     div()
-                        .px_1()
+                        .w_full()
+                        .min_w_0()
+                        .px(px(forge_ui::SPACE_1))
+                        .py(px(forge_ui::SPACE_2))
+                        .text_size(px(forge_ui::TEXT_META))
                         .text_color(rgb(p.secondary))
                         .child("无可显示的变更。已过滤隐藏和受限路径。"),
                 );
@@ -415,7 +592,7 @@ impl Workspace {
             // Avoid constructing thousands of elements for a large Android tree.
             // Fill the sidebar viewport so only the virtualized list scrolls (no nested dual scroll).
             let repo = repo.clone();
-            let dir_chars = (((self.rail_width() - ICONS - 72.).max(96.)) / 6.5) as usize;
+            let dir_chars = (((side_w - 72.).max(96.)) / 6.5) as usize;
             let dir_chars = dir_chars.clamp(16, 40);
             let target = repo.clone();
             self.panel_list(status.files.len(), move |s, i, _, cx| {
@@ -444,7 +621,7 @@ impl Workspace {
                                         i,
                                         None,
                                         &repo,
-                                        dir_chars,
+                                        (dir_chars, side_w),
                                         p,
                                         cx,
                                     ),
@@ -537,13 +714,15 @@ impl Workspace {
         let mut bar = div()
             .id("git-toolbar")
             .overflow_x_scroll()
-            .h(px(40.))
+            .h(px(36.))
             .flex_none()
-            .px_1()
+            .px(px(forge_ui::SPACE_2))
             .flex()
             .items_center()
-            .gap_1()
+            .gap(px(forge_ui::SPACE_1))
             .bg(rgb(p.surface))
+            .border_b_1()
+            .border_color(rgba(p.edge))
             .child(
                 control_enabled(
                     "git-branch",
@@ -653,12 +832,14 @@ impl Workspace {
         }
         let mut footer = div()
             .flex()
-            .h(px(32.))
-            .px_2()
+            .h(px(28.))
+            .px(px(forge_ui::SPACE_2))
             .flex_none()
             .items_center()
             .justify_between()
-            .text_size(px(12.))
+            .border_t_1()
+            .border_color(rgba(p.edge))
+            .text_size(px(forge_ui::TEXT_META))
             .child(label(m.footer(), p.secondary));
         if let Some((title, action)) = m.page_action() {
             footer = footer.child(control("git-more", title, p, g, action, cx))
