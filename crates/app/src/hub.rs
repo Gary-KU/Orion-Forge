@@ -60,7 +60,9 @@ impl Hub {
                         | Menu::Host(_)
                         | Menu::Device(_, _)
                         | Menu::RemoteFolder { .. }
+                        | Menu::RemoteFile { .. }
                         | Menu::LocalFolder { .. }
+                        | Menu::LocalFile { .. }
                         | Menu::Tab(_),
                     ..
                 }
@@ -108,8 +110,19 @@ pub(crate) enum Menu {
         path: String,
         name: String,
     },
+    RemoteFile {
+        host: String,
+        path: String,
+        parent: String,
+        name: String,
+    },
     LocalFolder {
         relative: PathBuf,
+        name: String,
+    },
+    LocalFile {
+        relative: PathBuf,
+        parent: PathBuf,
         name: String,
     },
     Tab(usize),
@@ -168,6 +181,8 @@ pub(crate) enum Op {
     SetLocalRoot(PathBuf),
     NewLocalEntry { dir: PathBuf, is_dir: bool },
     CopyPath(String),
+    CopyRelPath(String),
+    CopyName(String),
     RevealTab(usize),
     CloseTab(usize),
 }
@@ -789,6 +804,16 @@ impl Workspace {
                 self.close_hub();
                 cx.write_to_clipboard(ClipboardItem::new_string(path));
                 self.status = "已复制路径".into();
+            }
+            Op::CopyRelPath(path) => {
+                self.close_hub();
+                cx.write_to_clipboard(ClipboardItem::new_string(path));
+                self.status = "已复制相对路径".into();
+            }
+            Op::CopyName(name) => {
+                self.close_hub();
+                cx.write_to_clipboard(ClipboardItem::new_string(name));
+                self.status = "已复制文件名".into();
             }
             Op::RevealTab(index) => {
                 self.close_hub();

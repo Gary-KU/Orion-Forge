@@ -104,13 +104,13 @@ const TREE_ROW: f32 = 22.;
 const TREE_INDENT: f32 = 13.;
 const TREE_PAD: f32 = 10.;
 
-fn tree_guides(row: &TreeRow, p: Palette) -> Div {
+fn tree_guides(row: &TreeRow, p: Palette, row_h: f32, indent: f32) -> Div {
     let depth = row.depth.min(GUIDE_LEVELS);
     let mut guides = div().absolute().top_0().left_0().w_full().h_full();
     for column in 0..depth {
         let elbow = column + 1 == depth;
         if elbow || row.rails & (1 << column) != 0 {
-            let x = TREE_PAD + 5. + column as f32 * TREE_INDENT;
+            let x = TREE_PAD + 5. + column as f32 * indent;
             guides = guides.child(
                 div()
                     .absolute()
@@ -118,9 +118,9 @@ fn tree_guides(row: &TreeRow, p: Palette) -> Div {
                     .left(px(x))
                     .w(px(1.))
                     .h(px(if elbow && row.last {
-                        TREE_ROW / 2.
+                        row_h / 2.
                     } else {
-                        TREE_ROW
+                        row_h
                     }))
                     .bg(rgb(p.muted))
                     .opacity(0.50),
@@ -129,10 +129,10 @@ fn tree_guides(row: &TreeRow, p: Palette) -> Div {
                 guides = guides.child(
                     div()
                         .absolute()
-                        .top(px(TREE_ROW / 2.))
+                        .top(px(row_h / 2.))
                         .left(px(x))
                         .h(px(1.))
-                        .w(px(TREE_INDENT - 4.))
+                        .w(px((indent - 4.).max(4.)))
                         .bg(rgb(p.muted))
                         .opacity(0.58),
                 );
@@ -143,6 +143,11 @@ fn tree_guides(row: &TreeRow, p: Palette) -> Div {
 }
 
 impl Workspace {
+    pub(super) fn sidebar_zoom(&self) -> f32 {
+        let base = f32::from(appearance::Face::for_pane(true).size).max(1.);
+        (f32::from(self.prefs.ty.editor.size) / base).clamp(0.75, 1.85)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn compact_remote_action(
         &self,
@@ -999,6 +1004,11 @@ impl Workspace {
                 s.open_tree_row(&keyboard, i, w.modifiers().shift, false, cx)
             });
             let owner_host = d.host.clone();
+            let zoom = self.sidebar_zoom();
+            let row_h = (TREE_ROW * zoom).round();
+            let indent = TREE_INDENT * zoom;
+            let text_px = (13.0 * zoom).round();
+            let badge_px = (18. * zoom).clamp(14., 26.);
             panel = panel.child(
                 uniform_list(
                     key,
@@ -1028,6 +1038,14 @@ impl Workspace {
                                 });
                                 let dir_ctx = is_dir
                                     .then(|| (owner_host.clone(), path.clone(), item.name.clone()));
+                                let file_ctx = (!is_dir).then(|| {
+                                    let parent = match path.rsplit_once('/') {
+                                        Some(("", _)) => "/".to_owned(),
+                                        Some((p, _)) if !p.is_empty() => p.to_owned(),
+                                        _ => ".".to_owned(),
+                                    };
+                                    (owner_host.clone(), path.clone(), parent, item.name.clone())
+                                });
                                 div()
                                     .id(ElementId::Name(path.into()))
                                     .when_some(
@@ -1053,24 +1071,43 @@ impl Workspace {
                                             }),
                                         )
                                     })
+                                    .when_some(file_ctx, |d, (host, path, parent, name)| {
+                                        d.on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                                                cx.stop_propagation();
+                                                s.interaction.crumb_menu = false;
+                                                w.focus(&s.focus);
+                                                s.open_menu(
+                                                    hub::Menu::RemoteFile {
+                                                        host: host.clone(),
+                                                        path: path.clone(),
+                                                        parent: parent.clone(),
+                                                        name: name.clone(),
+                                                    },
+                                                    e.position,
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                    })
                                     .map(|d| s.panel_row(d, idx, cx))
                                     .relative()
                                     .w_full()
                                     .min_w_0()
                                     .overflow_hidden()
-                                    .h(px(TREE_ROW))
-                                    .pl(px(
-                                        TREE_PAD + TREE_INDENT * row.depth.min(GUIDE_LEVELS) as f32
-                                    ))
+                                    .h(px(row_h))
+                                    .pl(px(TREE_PAD + indent * row.depth.min(GUIDE_LEVELS) as f32))
                                     .pr(px(8.))
                                     .flex()
                                     .items_center()
                                     .gap(px(4.))
+                                    .text_size(px(text_px))
                                     .cursor_pointer()
                                     .rounded(px(R_SM))
                                     .when(current, |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
                                     .hover(move |d| d.bg(rgb(p.hover)))
-                                    .child(tree_guides(row, p))
+                                    .child(tree_guides(row, p, row_h, indent))
                                     .child(
                                         div()
                                             .w(px(12.))
@@ -1097,7 +1134,7 @@ impl Workspace {
                                         } else if let Some(badge) =
                                             file_icons::badge_for_palette(&item.name, p)
                                         {
-                                            d.child(file_icons::render_badge(badge, 18.))
+                                            d.child(file_icons::render_badge(badge, badge_px))
                                         } else {
                                             d.child(icon(
                                                 "file",

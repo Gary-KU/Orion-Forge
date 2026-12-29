@@ -139,6 +139,22 @@ impl Workspace {
         }
     }
 
+    fn remote_copy_relative(&self, host: &str, path: &str) -> Option<String> {
+        let desk = self.desk().filter(|d| d.host == host)?;
+        let root = desk.folder.as_ref()?.path.trim_end_matches('/');
+        if root.is_empty() || root == "." {
+            let trimmed = path.trim_start_matches("./");
+            return (trimmed != path || !path.starts_with('/')).then(|| trimmed.to_owned());
+        }
+        if path == root {
+            return None;
+        }
+        path.strip_prefix(root)
+            .and_then(|s| s.strip_prefix('/'))
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    }
+
     pub(crate) fn open_menu(&mut self, kind: Menu, at: Point<Pixels>, cx: &mut Context<Self>) {
         let first = self
             .menu_rows(&kind)
@@ -402,83 +418,182 @@ impl Workspace {
                     .when(self.can_edit_device())
                     .destructive(),
             ],
-            Menu::RemoteFolder { host, path, .. } => vec![
-                I::new(
-                    "以此目录作为根目录",
-                    "folder",
-                    Op::SetRemoteRoot {
-                        host: host.clone(),
-                        path: path.clone(),
-                    },
-                ),
-                I::new(
-                    "新建文件…",
-                    "file-plus",
-                    Op::NewRemoteEntry {
-                        dir: path.clone(),
-                        is_dir: false,
-                    },
-                )
-                .line(),
-                I::new(
-                    "新建文件夹…",
+            Menu::RemoteFolder {
+                host, path, name, ..
+            } => {
+                let mut rows = vec![
+                    I::new(
+                        "以此目录作为根目录",
+                        "folder",
+                        Op::SetRemoteRoot {
+                            host: host.clone(),
+                            path: path.clone(),
+                        },
+                    ),
+                    I::new(
+                        "新建文件…",
+                        "file-plus",
+                        Op::NewRemoteEntry {
+                            dir: path.clone(),
+                            is_dir: false,
+                        },
+                    )
+                    .line(),
+                    I::new(
+                        "新建文件夹…",
+                        "folder-plus",
+                        Op::NewRemoteEntry {
+                            dir: path.clone(),
+                            is_dir: true,
+                        },
+                    ),
+                    I::new("复制路径", "copy", Op::CopyPath(path.clone())).line(),
+                ];
+                if let Some(rel) = self.remote_copy_relative(host, path) {
+                    rows.push(I::new("复制相对路径", "copy", Op::CopyRelPath(rel)));
+                }
+                rows.push(I::new("复制文件名", "copy", Op::CopyName(name.clone())));
+                rows
+            }
+            Menu::RemoteFile {
+                host,
+                path,
+                parent,
+                name,
+            } => {
+                let mut rows = vec![I::new("复制路径", "copy", Op::CopyPath(path.clone()))];
+                if let Some(rel) = self.remote_copy_relative(host, path) {
+                    rows.push(I::new("复制相对路径", "copy", Op::CopyRelPath(rel)));
+                }
+                rows.push(I::new("复制文件名", "copy", Op::CopyName(name.clone())));
+                rows.push(
+                    I::new(
+                        "在此目录新建文件…",
+                        "file-plus",
+                        Op::NewRemoteEntry {
+                            dir: parent.clone(),
+                            is_dir: false,
+                        },
+                    )
+                    .line(),
+                );
+                rows.push(I::new(
+                    "在此目录新建文件夹…",
                     "folder-plus",
                     Op::NewRemoteEntry {
-                        dir: path.clone(),
+                        dir: parent.clone(),
                         is_dir: true,
                     },
-                ),
-                I::new("复制路径", "copy", Op::CopyPath(path.clone())).line(),
-            ],
-            Menu::LocalFolder { relative, .. } => vec![
-                I::new(
-                    "以此目录作为根目录",
-                    "folder",
-                    Op::SetLocalRoot(relative.clone()),
-                ),
-                I::new(
-                    "新建文件…",
-                    "file-plus",
-                    Op::NewLocalEntry {
-                        dir: relative.clone(),
-                        is_dir: false,
-                    },
-                )
-                .line(),
-                I::new(
-                    "新建文件夹…",
-                    "folder-plus",
-                    Op::NewLocalEntry {
-                        dir: relative.clone(),
-                        is_dir: true,
-                    },
-                ),
-                I::new(
-                    "复制路径",
-                    "copy",
-                    Op::CopyPath(self.cwd.join(relative).to_string_lossy().into_owned()),
-                )
-                .line(),
-            ],
+                ));
+                rows
+            }
+            Menu::LocalFolder { relative, name } => {
+                let rel = relative.to_string_lossy().replace('\\', "/");
+                vec![
+                    I::new(
+                        "以此目录作为根目录",
+                        "folder",
+                        Op::SetLocalRoot(relative.clone()),
+                    ),
+                    I::new(
+                        "新建文件…",
+                        "file-plus",
+                        Op::NewLocalEntry {
+                            dir: relative.clone(),
+                            is_dir: false,
+                        },
+                    )
+                    .line(),
+                    I::new(
+                        "新建文件夹…",
+                        "folder-plus",
+                        Op::NewLocalEntry {
+                            dir: relative.clone(),
+                            is_dir: true,
+                        },
+                    ),
+                    I::new(
+                        "复制路径",
+                        "copy",
+                        Op::CopyPath(self.cwd.join(relative).to_string_lossy().into_owned()),
+                    )
+                    .line(),
+                    I::new("复制相对路径", "copy", Op::CopyRelPath(rel)),
+                    I::new("复制文件名", "copy", Op::CopyName(name.clone())),
+                ]
+            }
+            Menu::LocalFile {
+                relative,
+                parent,
+                name,
+            } => {
+                let rel = relative.to_string_lossy().replace('\\', "/");
+                vec![
+                    I::new(
+                        "复制路径",
+                        "copy",
+                        Op::CopyPath(self.cwd.join(relative).to_string_lossy().into_owned()),
+                    ),
+                    I::new("复制相对路径", "copy", Op::CopyRelPath(rel)),
+                    I::new("复制文件名", "copy", Op::CopyName(name.clone())),
+                    I::new(
+                        "在此目录新建文件…",
+                        "file-plus",
+                        Op::NewLocalEntry {
+                            dir: parent.clone(),
+                            is_dir: false,
+                        },
+                    )
+                    .line(),
+                    I::new(
+                        "在此目录新建文件夹…",
+                        "folder-plus",
+                        Op::NewLocalEntry {
+                            dir: parent.clone(),
+                            is_dir: true,
+                        },
+                    ),
+                ]
+            }
             Menu::Tab(index) => {
                 let Some(tab) = self.tabs.get(*index) else {
                     return Vec::new();
                 };
                 let mut rows = Vec::new();
-                let copy_path = match &tab.content {
+                let copy_info = match &tab.content {
                     Content::Code(ed) => match &ed.origin {
                         Origin::Remote { file, .. } | Origin::Log { file, .. } => {
-                            Some(file.path.clone())
+                            let rel = self.remote_copy_relative(&file.host, &file.path);
+                            let name = file
+                                .path
+                                .rsplit('/')
+                                .next()
+                                .unwrap_or(&file.path)
+                                .to_owned();
+                            Some((file.path.clone(), rel, name))
                         }
-                        Origin::Local(path) => Some(path.to_string_lossy().into_owned()),
+                        Origin::Local(path) => {
+                            let abs = path.to_string_lossy().into_owned();
+                            let rel = crate::project::local_rel_path(&self.cwd, path)
+                                .map(|r| r.to_string_lossy().replace('\\', "/"));
+                            let name = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| abs.clone());
+                            Some((abs, rel, name))
+                        }
                     },
                     _ => None,
                 };
-                if copy_path.is_some() {
+                if copy_info.is_some() {
                     rows.push(I::new("在文件栏中定位", "folder", Op::RevealTab(*index)));
                 }
-                if let Some(path) = copy_path {
+                if let Some((path, rel, name)) = copy_info {
                     rows.push(I::new("复制路径", "copy", Op::CopyPath(path)));
+                    if let Some(rel) = rel {
+                        rows.push(I::new("复制相对路径", "copy", Op::CopyRelPath(rel)));
+                    }
+                    rows.push(I::new("复制文件名", "copy", Op::CopyName(name)));
                 }
                 rows.push(I::new("关闭标签", "close", Op::CloseTab(*index)).line());
                 rows
@@ -740,7 +855,9 @@ impl Workspace {
             Menu::Host(_)
                 | Menu::Device(..)
                 | Menu::RemoteFolder { .. }
+                | Menu::RemoteFile { .. }
                 | Menu::LocalFolder { .. }
+                | Menu::LocalFile { .. }
                 | Menu::Tab(_)
         );
         let bar = match kind {
@@ -895,7 +1012,8 @@ impl Workspace {
                     ),
             );
         }
-        if let Menu::RemoteFolder { path, name, .. } = kind {
+        if let Menu::RemoteFolder { path, name, .. } | Menu::RemoteFile { path, name, .. } = kind
+        {
             header = header.child(
                 div()
                     .px_3()
@@ -918,7 +1036,9 @@ impl Workspace {
                     ),
             );
         }
-        if let Menu::LocalFolder { relative, name } = kind {
+        if let Menu::LocalFolder { relative, name } | Menu::LocalFile { relative, name, .. } =
+            kind
+        {
             header = header.child(
                 div()
                     .px_3()

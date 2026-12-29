@@ -247,6 +247,11 @@ impl Workspace {
             self.panel_list(self.project.rows.len(), |s, i, _, cx| {
                 s.activate_tree(i, cx)
             });
+            let zoom = self.sidebar_zoom();
+            let row_h = (26. * zoom).round();
+            let indent = 12. * zoom;
+            let text_px = (13.0 * zoom).round();
+            let badge_px = (18. * zoom).clamp(14., 26.);
             panel = panel.child(
                 uniform_list(
                     "project-rows",
@@ -284,6 +289,13 @@ impl Workspace {
                             };
                             let dir_group = is_dir.then(|| SharedString::from(format!("ldir-{i}")));
                             let dir_ctx = is_dir.then(|| (relative.clone(), title.clone()));
+                            let file_ctx = (!is_dir).then(|| {
+                                let parent = relative
+                                    .parent()
+                                    .map(std::path::Path::to_path_buf)
+                                    .unwrap_or_default();
+                                (relative.clone(), parent, title.clone())
+                            });
                             let dir_hover = dir_group.clone().map(|group_name| {
                                 div()
                                     .flex()
@@ -335,13 +347,32 @@ impl Workspace {
                                             }),
                                         )
                                     })
+                                    .when_some(file_ctx, |d, (rel, parent, name)| {
+                                        d.on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                                                cx.stop_propagation();
+                                                w.focus(&s.focus);
+                                                s.open_menu(
+                                                    hub::Menu::LocalFile {
+                                                        relative: rel.clone(),
+                                                        parent: parent.clone(),
+                                                        name: name.clone(),
+                                                    },
+                                                    e.position,
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                    })
                                     .w_full()
                                     .flex()
                                     .items_center()
                                     .gap(px(4.))
-                                    .pl(px(10. + 12. * row.depth.min(7) as f32))
+                                    .pl(px(10. + indent * row.depth.min(7) as f32))
                                     .pr(px(8.))
-                                    .h(px(26.))
+                                    .h(px(row_h))
+                                    .text_size(px(text_px))
                                     .rounded(px(R_SM))
                                     .cursor_pointer()
                                     .when(current, |d| {
@@ -381,7 +412,7 @@ impl Workspace {
                                         } else if let Some(badge) =
                                             file_icons::badge_for_palette(&title, skin)
                                         {
-                                            d.child(file_icons::render_badge(badge, 18.))
+                                            d.child(file_icons::render_badge(badge, badge_px))
                                         } else {
                                             d.child(crate::icons::icon(
                                                 "file",
