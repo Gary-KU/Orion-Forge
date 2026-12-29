@@ -1,6 +1,6 @@
 # `forge-remote-agent`
 
-**v0.10.7** · On-demand, stdio-only remote companion binary for ForgeTerm (`edition = "2024"`, static musl Linux `x86_64` binary ~4.9 MB).
+**v0.10.10** · On-demand, stdio-only remote companion binary for ForgeTerm (`edition = "2024"`, static-pie musl Linux `x86_64` binary ~5.0 MB).
 
 `forge-remote-agent` executes one capability per non-interactive SSH `exec` channel over framed stdin/stdout. It opens **no listening sockets**, installs **no background daemons or services**, and performs **no shell interpolation**.
 
@@ -36,7 +36,7 @@ There is no `--version` flag, daemon mode, or interactive CLI.
 - **Bounded budgets & cancellation** —
   - Text search: 256-byte query, 1 MiB/file, 100 hits max, 20 s scan deadline (30 s client timeout).
   - Atomic save: 1 MiB UTF-8 max per payload, no NUL bytes or private-key markers, strict ownership/mode checks, collaborative `flock`.
-  - Document snapshots & ctags: 1 MiB max document/source, 128 MiB max ctags index, 100 hits max, cooperative deadline/cancel checks.
+  - Document snapshots & ctags: 1 MiB max document/source (4 MiB for zero-build Java/Kotlin source reads to cover large AOSP files such as `View.java`), 128 MiB max ctags index, 100 hits max, cooperative deadline/cancel checks.
   - Sanitized compdb output: capped at 60,000 entries (2,500 when module-scoped; 8 s / 12 s build budgets).
 
 > Run only under a dedicated unprivileged account on trusted repositories. Path checks and compiler-flag allowlists do not turn `clangd` or source parsing into a full OS sandbox.
@@ -48,12 +48,14 @@ There is no `--version` flag, daemon mode, or interactive CLI.
   - Synthesizes a bounded, module-scoped compile database in the private scratch directory when no real `compile_commands.json` is present (`src/intel/clang/database/synthesize.rs`).
   - Borrows same-language flags from nearby translation units for headers/uncompiled sources, and falls back to lightweight source scanning when LSP results are unavailable (`src/intel/fallback.rs`, `src/intel/impl_fallback.rs`).
 - **Android Java / Kotlin**
-  - **Zero-build fast jump** — Import resolution, syntax parsing, source-root discovery, and bounded fallback (`src/intel/java/{imports,syntax,roots,fallback}.rs`).
+  - **Zero-build fast jump** — Import/package resolution, syntax parsing, AOSP source-root discovery (including `frameworks/base/{core,graphics,services,telephony,media,location,wifi,nfc,opengl}`), and bounded fallback (`src/intel/java/{imports,syntax,roots,fallback}.rs`).
+  - **Inheritance, receiver & chained-call resolution** — Bounded 3-hop superclass/interface chain fallback (cycle-guarded, max 24 reads), Java/Kotlin receiver-type inference for parameters/fields/locals/static calls (`view.setSelected()`, `painting.clear()`, `View.generateViewId()`, `super`/`this`), and multi-line fluent chained call return-type resolution (`bar.animate().translationY(...).withEndAction(...)` -> `ViewPropertyAnimator.java`, capped at 6 hops).
   - **AIDL / HIDL source penetration** — Resolves generated stub references (`Stub`, `Proxy`, `Default`, `asInterface`) back to real `.aidl` / `.hal` source definitions instead of `out/soong/.intermediates/` (`src/intel/java/aidl.rs`).
-  - **Bidirectional JNI** — Jumps between Java/Kotlin `native` declarations and C/C++ implementations in both directions (`src/intel/java/{jni_to_cpp,cpp_to_jni,dispatch}.rs`).
-  - **JDT LS / Soong** — Optional full semantic server with classpath discovery, offline Gradle/Maven flags, capped JVM heap (`-Xmx1024m`), and Landlock ABI ≥ 3 write confinement (`src/intel/java/{classpath,jvm_tune}.rs`).
+  - **Bidirectional JNI** — Jumps between Java/Kotlin `native` declarations and C/C++ implementations in both directions, including `JNINativeMethod` table rows (`src/intel/java/{jni_to_cpp,cpp_to_jni,dispatch}.rs`).
+  - **JDT LS / Soong** — Optional full semantic server with classpath discovery, offline Gradle/Maven flags, memory-tuned JVM heap (`-Xmx1024m`), and Landlock ABI ≥ 3 write confinement (`src/intel/java/{classpath,jvm_tune}.rs`).
+  - **Honest error reporting** — Preserves `Provider::Jdtls` when Java fast-path returns 0 hits, reports `ErrorCode::CompileEntryMissing` when a valid compdb exists without an entry, returns `ErrorCode::Other` on cancelled/corrupt ctags, and sanitizes/truncates all returned messages to ≤1,024 printable UTF-8 bytes.
 - **Universal Ctags**
-  - Bounded per-project symbol index stored under the user's cache directory, accepting numeric line addresses (patterns treated strictly as display text; ex addresses are never executed).
+  - Bounded per-project symbol index stored under the user's cache directory, accepting numeric line addresses (patterns treated strictly as display text; ex addresses are never executed), capturing bounded `stderr` for loader errors (e.g. `GLIBC_`), and removing stale module entries when a rebuild yields 0 symbols.
 
 ## Dependencies
 

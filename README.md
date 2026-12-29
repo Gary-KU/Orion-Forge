@@ -1,6 +1,6 @@
 # ForgeTerm
 
-**Windows x64 · 0.14.13 开发版**　[可拖动代码缩略图 Minimap](docs/phases/14-13-minimap-drag.md) · [编辑器代码缩略图 Minimap](docs/phases/14-12-minimap.md) · [远程项目快开与路径面包屑](docs/phases/14-11-navigation.md) · [认证重试、ft 目录与色盘](docs/phases/14-10-auth-picker.md) · [项目根目录授权与上级仓库发现](docs/phases/14-9-project-roots.md) · [Git 元数据兼容修复](docs/phases/14-8-git-paths.md) · [全终端实时时间戳](docs/phases/14-7-timestamps.md) · [编辑器与终端行号](docs/phases/14-6-line-numbers.md) · [0.14.5 字体与选区颜色](docs/phases/14-5-fonts.md) · [0.14.4 Diff、临时滚动条与自动运行库](docs/phases/14-4-scroll.md) · [0.14.3 SSH Git Graph](docs/phases/14-3-ssh.md) · 下方公开下载仍为 0.14.2，不含这些新版功能。
+**Windows x64 · 0.14.58 开发版（内嵌 `forge-remote-agent v0.10.10`）**　[Java / Android 索引指南](docs/guides/java-android-indexing.md) · [远端代理说明](crates/remote-agent/README.md) · [协议参考](docs/architecture/remote-agent-protocol.md) · [可拖动代码缩略图 Minimap](docs/phases/14-13-minimap-drag.md) · [编辑器代码缩略图 Minimap](docs/phases/14-12-minimap.md) · [远程项目快开与路径面包屑](docs/phases/14-11-navigation.md) · [0.14.3 SSH Git Graph](docs/phases/14-3-ssh.md) · 下方公开下载仍为 0.14.2，不含这些新版功能。
 
 在同一个工作区里连接 SSH、打开远端源码、跟踪编译错误和查看开发板串口。ForgeTerm 使用 Rust、GPUI 和 Alacritty 终端内核，安装后无需 Python、Qt 或 Rust 环境。
 
@@ -81,7 +81,8 @@ Windows 串口列表在打开期间自动刷新，在线端口靠前。历史设
 | 多标签与分屏 | **Ctrl+Shift+P** 按名称、主机或路径筛选标签，输入 `#12` 定位第 12 项。**Ctrl+Shift+J** 切换窗格焦点 |
 | 编辑 | **Ctrl+P** 快开文件，**Ctrl+F** 查找，**Ctrl+H** 替换，**Ctrl+G** 跳行，**Ctrl+Shift+F** 搜索项目 |
 | 行号显示 | **Ctrl+Shift+N** 切换当前窗格行号；编辑器控制左侧代码行号，终端控制滚动缓冲行号栏 |
-| 代码导航 | **Ctrl+单击** 或 **F12** 跳定义，**Alt+← / →** 后退或前进。索引能力取决于项目与语言工具 |
+| 代码导航 | **Ctrl+单击** 或 **F12** 跳定义，**Alt+← / →** 后退或前进。支持 C/C++ `clangd`/免编译库推断、Java/Kotlin/AIDL/JNI 免 JDT LS 快速定位与跨行链式调用跳转 |
+| 折叠全部目录 | **Ctrl+Shift+Alt+E**（全局可用，自动定位到当前侧栏本地/远端文件树） |
 | Git Graph | **Ctrl+Shift+G** 打开只读提交图，**Ctrl+F** 查提交消息、作者或 SHA。编辑器右键可查看当前文件历史 |
 | 远端开发工具 | **Ctrl+Shift+I** 打开工具管理；与查看 Git 提交图无关 |
 | 设置 | **Ctrl+,** 打开设置，**Ctrl+F** 搜索主题、背景、字体、缩进、动效或快捷键。偏好自动保存，**Esc** 关闭，**Ctrl+Z** 在面板内撤销修改 |
@@ -99,6 +100,14 @@ Windows 串口列表在打开期间自动刷新，在线端口靠前。历史设
 **用文本管理偏好**。在设置中打开配置目录，复制 [forgeterm.toml 示例](examples/forgeterm.toml)，按需保留主题、字体、光标和缩进等字段。保存后自动重载。[配置说明](docs/architecture/forgeterm-toml.md) · [Linux 构建](docs/architecture/linux-run.md) · [Windows 终端基线](docs/performance/terminal-comparison.md)
 
 [进阶操作](docs/guides/productivity.md) · [工作台与设置](docs/phases/14-1-ergonomic.md) · [代码导航和 Git Graph](docs/phases/14-1-graph.md) · [远端 clangd 配置](crates/remote-agent/CLANGD.md)
+
+## 0.14.58 近期重要更新
+
+- **Android / AOSP 全栈零编译导航（`forge-remote-agent v0.10.10`）**：在无 `compile_commands.json` 或无 `.classpath` 的纯 `Android.bp` 模块中，Java/Kotlin 文件按 **F12** 支持当前文件、同包/`import`、3 层父类/接口链、变量/字段接收者类型推断（如 `view.setSelected()`、`painting.clear()`）、以及**跨行链式调用返回类型推导**（如 `bar.animate().translationY(...).withEndAction(...)`），并将源码读取上限提高至 **4 MiB** 以完整覆盖 `View.java` 等框架文件；同时支持 AIDL/HIDL 源码穿透（跳过 `out/` 生成桩）与 Java ⇄ C/C++ 双向 JNI 跳转。详见[Java / Android 索引指南](docs/guides/java-android-indexing.md)。
+- **远端开发工具与索引协同**：修正内核目录相对路径识别、`jdtls` 离线包导入与原子缓存替换；复制 AOSP/内核编译命令后保持面板展开以衔接「执行完点重新检查」；「快速索引此模块」失败或重查 0 命中不再死循环复活；`ctags` 透出受限 `stderr`（不再吞掉 `GLIBC_` 错误）并在空索引时清理旧条目；Java 0 命中不再误报 `compile_commands.json` 或触发无关的 AOSP 重绑提示。
+- **工作区、浮层与稳定性（20-Agent 彻查修复）**：顶栏新增 `←`/`→` 导航与左/底/右面板一键切换，修正窄窗口按钮裁切与标签拖拽偏移；Hover 卡片在 `Esc`、滚动、光标移动和切标签时自动消失，右上角浮层不再重叠；关闭标签时清理并重映射诊断与 `term_search`（不再影响 Code 标签 IME）；切换第二个 SSH 标签不再误撤销既有 Git Graph；修复删除主机确认失焦、番茄钟休息期自然噪声泄漏、串口「停止记录」过期点击重启录制，以及 `Ctrl+Alt+M` 静音切换持久化丢失等问题。
+- **Minecraft 氛围音效与白噪声打磨**：切歌改为真正的双轨 **1.6s** 交叉淡化（**1.2s** 淡入、**2.2s** S 曲线曲尾）；白噪声拆为混音器常驻的立体声去相关暖色 `NoiseBed`（`140 Hz` 高通 + 双级 `1,750 Hz` 低通），并随钢琴包络轻度退让（最多 22%），曲间与加载时不断流。默认曲库按 `FORGETERM_MUSIC_DIR` → `%USERPROFILE%\Music` → `D:\Music`（Windows）回退扫描。
+- **本机诊断与 MCP 控制桥（`forgeterm-ctl`）**：随工作区提供 `forgeterm-ctl` CLI 与 MCP stdio JSON-RPC 2.0 服务（`ping`、`state`、`editor`、`f12-trace`、`events`、`layout`、`screenshot` 等），Windows 命名管道已补齐超时保护，操作权限受设置内 `allow_control` 开关控制。
 
 ## 权限与数据
 
@@ -118,6 +127,18 @@ cargo test --locked --offline --workspace
 cargo clippy --locked --offline --workspace --tests --no-deps -- -D warnings
 ```
 
-默认产物为 `target/release/forgeterm.exe`。指定 `CARGO_TARGET_DIR` 时请改用对应目录。运行 `forgeterm.exe --smoke-test` 可在本机检查启动和终端工作流。安装包构建另需 Inno Setup。
+默认产物为 `target/release/forgeterm.exe`。若要将静态 Linux `forge-remote-agent` 一并内嵌，先在 Linux 或 WSL（需 `musl-tools`）构建并设置 `FORGETERM_LINUX_AGENT`：
+
+```bash
+cargo build --release --locked --target x86_64-unknown-linux-musl -p forge-remote-agent
+strip target/x86_64-unknown-linux-musl/release/forge-remote-agent
+```
+
+```powershell
+$env:FORGETERM_LINUX_AGENT = 'path\to\forge-remote-agent'
+cargo build --release --locked -p forgeterm
+```
+
+指定 `CARGO_TARGET_DIR` 时请改用对应目录。运行 `forgeterm.exe --smoke-test` 可在本机检查启动和终端工作流。安装包构建另需 Inno Setup。
 
 [阶段文档](docs/phases/README.md) · [工作区回归记录](docs/phases/14-1-checks.md) · [终端基准](docs/terminal-bench.md) · [差分测试](fuzz/README.md) · [依赖与安全记录](docs/security.md)
