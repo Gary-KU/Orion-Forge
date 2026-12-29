@@ -769,3 +769,42 @@ fn dispatch_resolves_nested_aosp_root_like_operation_alps() {
     assert_eq!(hit_svc.items[0].path, svc_path);
     assert_eq!(hit_svc.items[0].line, 3);
 }
+
+#[test]
+fn dispatch_does_not_match_top_level_call_site_as_nested_member() {
+    use super::dispatch::try_fast_navigate;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let io_dir = root.join("libcore/ojluni/src/main/java/java/io");
+    std::fs::create_dir_all(&io_dir).unwrap();
+
+    let fs_path = "libcore/ojluni/src/main/java/java/io/FileSystem.java";
+    std::fs::write(
+        root.join(fs_path),
+        concat!(
+            "package java.io;\n",
+            "abstract class FileSystem {\n",
+            "    public abstract boolean createDirectory(File f);\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+
+    let file_path = "libcore/ojluni/src/main/java/java/io/File.java";
+    let file_src = concat!(
+        "package java.io;\n",
+        "public class File {\n",
+        "    private static final FileSystem fs = null;\n",
+        "    public boolean mkdir() {\n",
+        "        return fs.createDirectory(this);\n",
+        "    }\n",
+        "}\n",
+    );
+    std::fs::write(root.join(file_path), file_src).unwrap();
+
+    let hit =
+        try_fast_navigate(root, file_path, file_src, 4, 22, "createDirectory", &|| false).unwrap();
+    assert_eq!(hit.items[0].path, fs_path);
+    assert_eq!(hit.items[0].line, 3);
+}

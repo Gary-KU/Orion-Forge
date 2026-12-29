@@ -182,6 +182,16 @@ fn find_nested_type_member(
             {
                 continue;
             }
+            // Only match genuinely nested types (brace depth >= 1), never the
+            // file's own top-level class (e.g. `public class File` in `File.java`).
+            let outer_depth = cleaned[..abs].bytes().fold(0usize, |d, b| match b {
+                b'{' => d + 1,
+                b'}' => d.saturating_sub(1),
+                _ => d,
+            });
+            if outer_depth == 0 {
+                continue;
+            }
             // Locate the opening `{` for this nested type declaration.
             let Some(open_rel) = cleaned[after..].find('{') else {
                 continue;
@@ -211,9 +221,11 @@ fn find_nested_type_member(
             if let Some(hit) = fallback::find_same_file_match(body, symbol, file_path) {
                 return Some(hit.line + start_line_offset as u32);
             }
-            // Also check Java interface abstract method declarations (`void foo(...);`).
+            // Also check Java interface abstract method declarations (`void foo(...);`),
+            // rejecting call sites such as `fs.createDirectory(this)` or `foo(x)`.
             let body_clean = &cleaned[open_abs..close_abs];
-            for (i, line) in body_clean.split('\n').enumerate() {
+            let body_lines: Vec<&str> = body_clean.split('\n').collect();
+            for (i, line) in body_lines.iter().enumerate() {
                 let bytes = line.as_bytes();
                 let sym = symbol.as_bytes();
                 let mut pos_from = 0usize;
@@ -230,8 +242,31 @@ fn find_nested_type_member(
                     if !left_ok || !right_ok {
                         continue;
                     }
-                    let rest = line[e..].trim_start();
-                    if rest.starts_with('(') {
+                    let prefix = line[..p].trim_end();
+                    if prefix.ends_with('.') || prefix.ends_with("::") {
+                        continue;
+                    }
+                    let mut open_paren = e;
+                    while open_paren < bytes.len() && matches!(bytes[open_paren], b' ' | b'\t') {
+                        open_paren += 1;
+                    }
+                    if bytes.get(open_paren).copied() != Some(b'(') {
+                        continue;
+                    }
+                    if !has_java_method_terminator(&body_lines, i, open_paren) {
+                        continue;
+                    }
+                    let has_void_ret = prefix
+                        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$')))
+                        .find(|tok| !tok.is_empty())
+                        .is_some_and(|tok| {
+                            matches!(
+                                tok,
+                                "void" | "boolean" | "byte" | "short" | "int" | "long" | "float"
+                                    | "double" | "char"
+                            )
+                        });
+                    if has_void_ret || extract_type_before_ident(line, p).is_some() {
                         return Some((start_line_offset + i + 1) as u32);
                     }
                 }
