@@ -9,7 +9,7 @@ use std::{
 };
 
 const HOLD: Duration = Duration::from_secs(5);
-const STRIP: f32 = 13.;
+const STRIP: f32 = 9.;
 const MIN_THUMB: f32 = 36.;
 // The sidebar resize grip extends 4 px into the pane; split handles take 3 px.
 const ENDS: f32 = 5.;
@@ -356,7 +356,7 @@ impl Track {
         (p.along(self.axis) - self.bounds.origin.along(self.axis)).into()
     }
     fn paint(self, hot: bool, p: Palette, window: &mut Window) {
-        let inset = if hot { 1.5 } else { 3. };
+        let inset = if hot { 1.5 } else { 2.5 };
         let width = STRIP - 2. * inset;
         let (x, y) = (f32::from(self.bounds.left()), f32::from(self.bounds.top()));
         let thumb = match self.axis {
@@ -364,11 +364,16 @@ impl Track {
             Axis::Horizontal => box_at(x + self.thumb, y + inset, self.length, width),
         };
         let ink = if hot {
-            (p.accent << 8) | 0xed
+            (p.accent << 8) | 0xc8
         } else {
-            (p.secondary << 8) | 0xb4
+            (p.secondary << 8) | 0x80
         };
-        window.paint_quad(fill(self.bounds, rgba((p.secondary << 8) | 0x19)).corner_radii(px(6.)));
+        let track = if hot {
+            (p.secondary << 8) | 0x16
+        } else {
+            (p.secondary << 8) | 0x0a
+        };
+        window.paint_quad(fill(self.bounds, rgba(track)).corner_radii(px(STRIP * 0.5)));
         window.paint_quad(fill(thumb, rgba(ink)).corner_radii(px(width * 0.5)));
     }
     fn grab(self, point: Point<Pixels>) -> Grab {

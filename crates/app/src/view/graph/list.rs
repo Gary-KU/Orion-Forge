@@ -162,7 +162,7 @@ fn commit_row(
         .flex()
         .w_full()
         .h(px(28.))
-        .pr_2()
+        .pr(px(20.))
         .items_center()
         .gap_1()
         .overflow_hidden()
@@ -405,8 +405,8 @@ impl Workspace {
                     .child(format!("父提交  {v}"))
             }));
         let files_w = (w * 0.44).clamp(240., 560.).min((w - 180.).max(160.));
-        let row_w = (files_w - 8.).max(180.);
-        let dir_chars = (((files_w - 86.).max(80.)) / 6.5) as usize;
+        let row_w = (files_w - 18.).max(180.);
+        let dir_chars = (((row_w - 92.).max(80.)) / 6.5) as usize;
         let dir_chars = dir_chars.clamp(16, 58);
         let files =
             div()
@@ -426,7 +426,8 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .px_2()
+                        .pl_2()
+                        .pr(px(14.))
                         .border_b_1()
                         .border_color(rgba(p.edge))
                         .text_size(px(forge_ui::TEXT_META))
@@ -453,7 +454,8 @@ impl Workspace {
                         .min_w_0()
                         .flex_1()
                         .min_h_0()
-                        .px_1()
+                        .pl_1()
+                        .pr(px(10.))
                         .flex()
                         .flex_col()
                         .overflow_hidden()

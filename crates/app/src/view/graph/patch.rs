@@ -8,21 +8,129 @@ impl Workspace {
     ) -> Div {
         let p = self.theme.palette();
         let count = patch.hunks.len();
-        let mut bar = div()
-            .h(px(40.))
+        let path_tip = patch.path.clone();
+        let back_repo = g.clone();
+        let back_btn = div()
+            .id("git-back")
+            .flex()
             .flex_none()
-            .px_1()
+            .items_center()
+            .gap(px(6.))
+            .h(px(26.))
+            .px(px(8.))
+            .rounded(px(R_SM))
+            .bg(rgba(p.soft))
+            .border_1()
+            .border_color(rgba((p.accent << 8) | 0x44))
+            .text_size(px(forge_ui::TEXT_META))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(p.primary))
+            .cursor_pointer()
+            .hover(move |d| d.bg(rgb(p.hover)))
+            .child(icon("arrow-left", crate::icons::IconSize::Control, p.accent))
+            .child("返回")
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(4.))
+                    .py(px(1.))
+                    .rounded(px(R_XS))
+                    .bg(rgb(p.canvas))
+                    .border_1()
+                    .border_color(rgba(p.edge))
+                    .font_family(fonts::mono())
+                    .text_size(px(10.5))
+                    .line_height(px(12.))
+                    .text_color(rgb(p.secondary))
+                    .child("Esc"),
+            )
+            .tooltip(move |_, cx| {
+                cx.new(|_| explorer::Tip {
+                    text: "返回提交列表 (Esc / Alt+← / 鼠标返回键)".into(),
+                    palette: p,
+                })
+                .into()
+            })
+            .on_click(cx.listener(move |s, _, w, cx| {
+                cx.stop_propagation();
+                w.focus(&s.focus);
+                s.git_op(&back_repo, Op::Back, cx)
+            }));
+        let mut bar = div()
+            .h(px(36.))
+            .flex_none()
+            .px(px(forge_ui::SPACE_2))
             .flex()
             .items_center()
-            .gap_1()
+            .gap(px(forge_ui::SPACE_2))
             .bg(rgb(p.surface))
-            .child(control("git-back", "返回", p, g, Op::Back, cx).flex_none())
-            .child(label(patch.path.clone(), p.primary).flex_1());
+            .border_b_1()
+            .border_color(rgba(p.edge))
+            .child(back_btn)
+            .child(
+                div()
+                    .id("git-patch-path")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .font_family(fonts::mono())
+                            .text_size(px(forge_ui::TEXT_META))
+                            .text_color(rgb(p.primary))
+                            .child(patch.path.clone()),
+                    )
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| explorer::Tip {
+                            text: path_tip.clone(),
+                            palette: p,
+                        })
+                        .into()
+                    }),
+            );
         if count > 0 {
             bar = bar
-                .child(control("git-prev", "↑", p, g, Op::Hunk(false), cx).flex_none())
-                .child(label(format!("{} / {count}", patch.current + 1), p.secondary).flex_none())
-                .child(control("git-next", "↓", p, g, Op::Hunk(true), cx).flex_none());
+                .child(
+                    control("git-prev", "↑", p, g, Op::Hunk(false), cx)
+                        .flex_none()
+                        .h(px(24.))
+                        .bg(rgb(p.canvas))
+                        .border_1()
+                        .border_color(rgba(p.edge))
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| explorer::Tip {
+                                text: "上一处变更 (Shift+F7)".into(),
+                                palette: p,
+                            })
+                            .into()
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(fonts::mono())
+                        .text_size(px(forge_ui::TEXT_CAPTION))
+                        .text_color(rgb(p.secondary))
+                        .child(format!("{} / {count}", patch.current + 1)),
+                )
+                .child(
+                    control("git-next", "↓", p, g, Op::Hunk(true), cx)
+                        .flex_none()
+                        .h(px(24.))
+                        .bg(rgb(p.canvas))
+                        .border_1()
+                        .border_color(rgba(p.edge))
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| explorer::Tip {
+                                text: "下一处变更 (F7)".into(),
+                                palette: p,
+                            })
+                            .into()
+                        }),
+                );
         }
         let d = div().size_full().min_w_0().flex().flex_col().child(bar);
         if patch.lines.is_empty() {

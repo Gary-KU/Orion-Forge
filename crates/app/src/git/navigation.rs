@@ -79,11 +79,23 @@ impl Workspace {
         let Some(repo) = self.active_git() else {
             return false;
         };
-        if m.alt || m.platform {
+        if m.platform {
             return false;
         }
         let mut model = repo.model.borrow_mut();
         if model.revoked {
+            return false;
+        }
+        if m.alt {
+            if !m.control
+                && !m.shift
+                && k == "left"
+                && (model.patch.is_some() || model.jobs[DIFF].0.is_some())
+            {
+                drop(model);
+                self.git_op(&repo, Op::Back, cx);
+                return true;
+            }
             return false;
         }
         if held

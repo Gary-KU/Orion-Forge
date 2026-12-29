@@ -183,8 +183,11 @@ impl Workspace {
                 Resolution::Pass => {}
             }
         }
-        if route.allows_commands() && !m.platform && self.interaction.marked.is_empty() && !m.alt {
-            if m.control && m.shift && (k == "g" || (k == "i" && self.tool_desk_index().is_some()))
+        if route.allows_commands() && !m.platform && self.interaction.marked.is_empty() {
+            if !m.alt
+                && m.control
+                && m.shift
+                && (k == "g" || (k == "i" && self.tool_desk_index().is_some()))
             {
                 if !event.is_held {
                     self.act(

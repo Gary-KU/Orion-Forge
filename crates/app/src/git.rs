@@ -289,6 +289,9 @@ const LOG: usize = 1;
 const DETAIL: usize = 2;
 const DIFF: usize = 3;
 impl Model {
+    pub(crate) fn can_back(&self) -> bool {
+        !self.revoked && (self.patch.is_some() || self.jobs[DIFF].0.is_some())
+    }
     fn bind_repo(
         &mut self,
         dir: String,

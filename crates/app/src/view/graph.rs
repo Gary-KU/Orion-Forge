@@ -180,27 +180,39 @@ fn change(
     let stats_w =
         if row.added.is_some() { 38. } else { 0. } + if row.deleted.is_some() { 34. } else { 0. };
     let name_w = (row_w - 14. - 14. - 12. - stats_w).max(110.);
+    let name_chars = ((name_w / 7.2) as usize).max(16);
+    let shown_name = middle_ellipsis(&file_name, name_chars);
     let name_col = div()
-        .w(px(name_w))
-        .flex_none()
+        .flex_1()
+        .min_w_0()
         .flex()
         .flex_col()
         .justify_center()
         .overflow_hidden()
         .child(
-            label(file_name, p.primary)
+            div()
                 .w_full()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_color(rgb(p.primary))
                 .text_size(px(forge_ui::TEXT_META))
                 .line_height(px(15.))
-                .font_weight(FontWeight::MEDIUM),
+                .font_weight(FontWeight::MEDIUM)
+                .child(shown_name),
         )
         .when_some(dir_hint, |d, dir| {
             d.child(
-                label(dir, p.secondary)
+                div()
                     .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_color(rgb(p.secondary))
                     .font_family(fonts::mono())
                     .text_size(px(forge_ui::TEXT_CAPTION))
-                    .line_height(px(13.)),
+                    .line_height(px(14.))
+                    .child(dir),
             )
         });
     div()
@@ -217,8 +229,9 @@ fn change(
         .flex_none()
         .items_center()
         .gap(px(6.))
-        .h(px(34.))
-        .w(px(row_w))
+        .h(px(36.))
+        .w_full()
+        .min_w_0()
         .overflow_hidden()
         .px(px(7.))
         .rounded(px(R_SM))
@@ -446,12 +459,18 @@ impl Workspace {
                     .id("git-side-caption")
                     .w_full()
                     .min_w_0()
+                    .overflow_hidden()
                     .px(px(forge_ui::SPACE_1))
                     .child(
-                        label(caption, p.secondary)
+                        div()
                             .w_full()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
                             .font_family(fonts::mono())
-                            .text_size(px(forge_ui::TEXT_CAPTION)),
+                            .text_size(px(forge_ui::TEXT_CAPTION))
+                            .text_color(rgb(p.secondary))
+                            .child(middle_ellipsis(&caption, ((side_w / 6.8) as usize).max(16))),
                     )
                     .tooltip(move |_, cx| {
                         cx.new(|_| explorer::Tip {

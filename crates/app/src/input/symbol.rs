@@ -197,6 +197,21 @@ impl Workspace {
         let Some(forward) = history_direction(e.button) else {
             return;
         };
+        if !forward
+            && self.prompt.is_none()
+            && self.picker.is_none()
+            && !self.drawer_focused()
+            && self.interaction.marked.is_empty()
+            && let Some(repo) = self.active_git()
+        {
+            let can_back = repo.model.borrow().can_back();
+            if can_back {
+                self.git_op(&repo, crate::git::Op::Back, cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+        }
         if self.prompt.is_none()
             && self.picker.is_none()
             && !self.drawer_focused()
