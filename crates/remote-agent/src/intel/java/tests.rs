@@ -486,3 +486,109 @@ fn dispatch_resolves_multiline_fluent_chained_calls() {
     assert_eq!(hit.items[0].line, 6);
     assert!(hit.note.contains("ViewPropertyAnimator.withEndAction"));
 }
+
+#[test]
+fn dispatch_resolves_nested_interface_and_aosp_manager_service() {
+    use super::dispatch::try_fast_navigate;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let app_dir = root.join("frameworks/base/core/java/android/app");
+    let am_svc_dir = root.join("frameworks/base/services/core/java/com/android/server/am");
+    let pac_dir = root.join("packages/apps/PacProcessor/src/com/android/pacprocessor");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    std::fs::create_dir_all(&am_svc_dir).unwrap();
+    std::fs::create_dir_all(&pac_dir).unwrap();
+
+    let am_path = "frameworks/base/core/java/android/app/ActivityManager.java";
+    let am_src = concat!(
+        "package android.app;\n",
+        "public class ActivityManager {\n",
+        "    public interface OnUidImportanceListener {\n",
+        "        void onUidImportance(int uid, int importance);\n",
+        "    }\n",
+        "    public static IActivityManager getService() { return null; }\n",
+        "    static final class UidObserver {\n",
+        "        final OnUidImportanceListener mListener;\n",
+        "        public void onUidStateChanged(int uid) {\n",
+        "            mListener.onUidImportance(uid, 100);\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+    );
+    std::fs::write(root.join(am_path), am_src).unwrap();
+
+    let am_svc_path =
+        "frameworks/base/services/core/java/com/android/server/am/ActivityManagerService.java";
+    std::fs::write(
+        root.join(am_svc_path),
+        concat!(
+            "package com.android.server.am;\n",
+            "public class ActivityManagerService {\n",
+            "    public boolean stopServiceToken(int token) { return true; }\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+
+    let pac_path = "packages/apps/PacProcessor/src/com/android/pacprocessor/PacService.java";
+    let pac_src = concat!(
+        "package com.android.pacprocessor;\n",
+        "import android.app.ActivityManager;\n",
+        "import android.app.IActivityManager;\n",
+        "public class PacService {\n",
+        "    private IActivityManager mService;\n",
+        "    void done() {\n",
+        "        ActivityManager.getService().stopServiceToken(1);\n",
+        "        mService.stopServiceToken(2);\n",
+        "    }\n",
+        "}\n",
+    );
+    std::fs::write(root.join(pac_path), pac_src).unwrap();
+
+    // 1. Same-file nested interface member (`mListener.onUidImportance`).
+    let hit_nested =
+        try_fast_navigate(root, am_path, am_src, 9, 25, "onUidImportance", &|| false).unwrap();
+    assert_eq!(hit_nested.items[0].path, am_path);
+    assert_eq!(hit_nested.items[0].line, 4);
+    assert!(hit_nested.note.contains("OnUidImportanceListener"));
+
+    // 2. Chained `ActivityManager.getService().stopServiceToken(...)` -> ActivityManagerService.java
+    let hit_chain =
+        try_fast_navigate(root, pac_path, pac_src, 6, 40, "stopServiceToken", &|| false).unwrap();
+    assert_eq!(hit_chain.items[0].path, am_svc_path);
+    assert_eq!(hit_chain.items[0].line, 3);
+    assert!(hit_chain.note.contains("ActivityManagerService"));
+
+    // 3. Field `IActivityManager mService; mService.stopServiceToken(...)` -> ActivityManagerService.java
+    let hit_field =
+        try_fast_navigate(root, pac_path, pac_src, 7, 20, "stopServiceToken", &|| false).unwrap();
+    assert_eq!(hit_field.items[0].path, am_svc_path);
+    assert_eq!(hit_field.items[0].line, 3);
+
+    // 4. AIDL fallback when Service file does not implement the symbol.
+    let aidl_path = "frameworks/base/core/java/android/app/IActivityManager.aidl";
+    std::fs::write(
+        root.join(aidl_path),
+        concat!(
+            "package android.app;\n",
+            "interface IActivityManager {\n",
+            "    void aidlOnlyMethod();\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    let pac_src2 = concat!(
+        "package com.android.pacprocessor;\n",
+        "import android.app.IActivityManager;\n",
+        "public class PacService {\n",
+        "    private IActivityManager mService;\n",
+        "    void call() { mService.aidlOnlyMethod(); }\n",
+        "}\n",
+    );
+    let hit_aidl =
+        try_fast_navigate(root, pac_path, pac_src2, 4, 28, "aidlOnlyMethod", &|| false).unwrap();
+    assert_eq!(hit_aidl.items[0].path, aidl_path);
+    assert_eq!(hit_aidl.items[0].line, 3);
+    assert!(hit_aidl.note.contains("AIDL"));
+}

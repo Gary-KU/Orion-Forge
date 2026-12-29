@@ -1311,6 +1311,14 @@ impl Workspace {
                 state.record_module(&module);
                 state.module = module;
                 state.source = Some(Provider::Ctags);
+                // Clear any stale "请先等待当前远端操作结束" hint left over from
+                // an F12 pressed while this ctags build was running.
+                if self.interaction.jump_hint.as_ref().is_some_and(|h| {
+                    h.message.contains("请先等待当前远端操作结束")
+                        || h.message.contains("远端操作中")
+                }) {
+                    self.interaction.jump_hint = None;
+                }
                 if follow_up
                     && self.prompt.is_none()
                     && let Some(symbol) = &key.retry_definition
@@ -1320,7 +1328,7 @@ impl Workspace {
                     self.ask_index(Op::Definition, cx);
                     return;
                 }
-                summary
+                format!("{summary} · 可重试 F12")
             }
             Ok(Output::Rename(plan)) => {
                 if !visible

@@ -25,6 +25,329 @@ const MAX_SIG_LOOKAHEAD_LINES: usize = 8;
 const MAX_REVERSE_JNI_FILES: usize = 48;
 const REVERSE_JNI_SKIP_DIRS: &[&str] = &["out", ".git", "prebuilts", "node_modules"];
 
+/// Well-known AOSP system manager/interface -> server implementation mappings
+/// relative to `root`, checked when resolving `I<X>Manager` / `getService()` /
+/// `mService` calls across `frameworks/base/core/java` -> `services/core/java`.
+const AOSP_MANAGER_SERVICES: &[(&str, &str)] = &[
+    (
+        "ActivityManager",
+        "frameworks/base/services/core/java/com/android/server/am/ActivityManagerService.java",
+    ),
+    (
+        "ActivityTaskManager",
+        "frameworks/base/services/core/java/com/android/server/wm/ActivityTaskManagerService.java",
+    ),
+    (
+        "WindowManager",
+        "frameworks/base/services/core/java/com/android/server/wm/WindowManagerService.java",
+    ),
+    (
+        "PackageManager",
+        "frameworks/base/services/core/java/com/android/server/pm/PackageManagerService.java",
+    ),
+    (
+        "PowerManager",
+        "frameworks/base/services/core/java/com/android/server/power/PowerManagerService.java",
+    ),
+    (
+        "NotificationManager",
+        "frameworks/base/services/core/java/com/android/server/notification/NotificationManagerService.java",
+    ),
+    (
+        "AlarmManager",
+        "frameworks/base/services/core/java/com/android/server/alarm/AlarmManagerService.java",
+    ),
+    (
+        "AudioService",
+        "frameworks/base/services/core/java/com/android/server/audio/AudioService.java",
+    ),
+    (
+        "AudioManager",
+        "frameworks/base/services/core/java/com/android/server/audio/AudioService.java",
+    ),
+    (
+        "InputManager",
+        "frameworks/base/services/core/java/com/android/server/input/InputManagerService.java",
+    ),
+    (
+        "DisplayManager",
+        "frameworks/base/services/core/java/com/android/server/display/DisplayManagerService.java",
+    ),
+    (
+        "ConnectivityManager",
+        "frameworks/base/services/core/java/com/android/server/ConnectivityService.java",
+    ),
+    (
+        "WifiManager",
+        "frameworks/base/services/core/java/com/android/server/wifi/WifiServiceImpl.java",
+    ),
+    (
+        "LocationManager",
+        "frameworks/base/services/core/java/com/android/server/location/LocationManagerService.java",
+    ),
+    (
+        "BluetoothManager",
+        "frameworks/base/services/core/java/com/android/server/bluetooth/BluetoothManagerService.java",
+    ),
+    (
+        "StorageManager",
+        "frameworks/base/services/core/java/com/android/server/StorageManagerService.java",
+    ),
+    (
+        "StatusBarManager",
+        "frameworks/base/services/core/java/com/android/server/statusbar/StatusBarManagerService.java",
+    ),
+    (
+        "StatusBar",
+        "frameworks/base/services/core/java/com/android/server/statusbar/StatusBarManagerService.java",
+    ),
+    (
+        "MediaSessionManager",
+        "frameworks/base/services/core/java/com/android/server/media/MediaSessionService.java",
+    ),
+    (
+        "UsbManager",
+        "frameworks/base/services/core/java/com/android/server/usb/UsbService.java",
+    ),
+    (
+        "VibratorManager",
+        "frameworks/base/services/core/java/com/android/server/vibrator/VibratorManagerService.java",
+    ),
+    (
+        "BiometricService",
+        "frameworks/base/services/core/java/com/android/server/biometrics/BiometricService.java",
+    ),
+    (
+        "MountService",
+        "frameworks/base/services/core/java/com/android/server/StorageManagerService.java",
+    ),
+    (
+        "UserManager",
+        "frameworks/base/services/core/java/com/android/server/pm/UserManagerService.java",
+    ),
+    (
+        "DevicePolicyManager",
+        "frameworks/base/services/core/java/com/android/server/devicepolicy/DevicePolicyManagerService.java",
+    ),
+    (
+        "JobScheduler",
+        "frameworks/base/services/core/java/com/android/server/job/JobSchedulerService.java",
+    ),
+    (
+        "UsageStatsManager",
+        "frameworks/base/services/core/java/com/android/server/usage/UsageStatsService.java",
+    ),
+    (
+        "AppOpsManager",
+        "frameworks/base/services/core/java/com/android/server/appop/AppOpsService.java",
+    ),
+];
+
+fn normalize_manager_key(type_name: &str) -> &str {
+    let simple = type_name.rsplit('.').next().unwrap_or(type_name);
+    if let Some(rest) = simple.strip_prefix('I')
+        && rest.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+    {
+        rest
+    } else {
+        simple
+    }
+}
+
+fn find_nested_type_member(
+    source: &str,
+    type_name: &str,
+    symbol: &str,
+    file_path: &Path,
+) -> Option<u32> {
+    let simple = type_name.rsplit('.').next().unwrap_or(type_name);
+    if simple.is_empty() || symbol.is_empty() {
+        return None;
+    }
+    let cleaned = strip_comments_and_strings(source);
+    for kw in ["interface ", "class ", "object ", "enum "] {
+        let pat = format!("{kw}{simple}");
+        let mut from = 0usize;
+        while let Some(rel) = cleaned[from..].find(&pat) {
+            let abs = from + rel;
+            let after = abs + pat.len();
+            from = after;
+            if abs > 0 && is_java_ident_byte(cleaned.as_bytes()[abs - 1]) {
+                continue;
+            }
+            if cleaned
+                .as_bytes()
+                .get(after)
+                .is_some_and(|b| is_java_ident_byte(*b))
+            {
+                continue;
+            }
+            // Locate the opening `{` for this nested type declaration.
+            let Some(open_rel) = cleaned[after..].find('{') else {
+                continue;
+            };
+            let open_abs = after + open_rel;
+            // Ensure no `;` appeared before `{` (forward ref / import / field).
+            if cleaned[after..open_abs].contains(';') {
+                continue;
+            }
+            let start_line_offset = cleaned[..open_abs].bytes().filter(|&b| b == b'\n').count();
+            let mut depth = 0usize;
+            let mut close_abs = cleaned.len();
+            for (idx, b) in cleaned[open_abs..].bytes().enumerate() {
+                match b {
+                    b'{' => depth += 1,
+                    b'}' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            close_abs = open_abs + idx + 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let body = &source[open_abs..close_abs];
+            if let Some(hit) = fallback::find_same_file_match(body, symbol, file_path) {
+                return Some(hit.line + start_line_offset as u32);
+            }
+            // Also check Java interface abstract method declarations (`void foo(...);`).
+            let body_clean = &cleaned[open_abs..close_abs];
+            for (i, line) in body_clean.split('\n').enumerate() {
+                let bytes = line.as_bytes();
+                let sym = symbol.as_bytes();
+                let mut pos_from = 0usize;
+                while pos_from + sym.len() <= bytes.len() {
+                    let Some(m) = bytes[pos_from..].windows(sym.len()).position(|w| w == sym)
+                    else {
+                        break;
+                    };
+                    let p = pos_from + m;
+                    let e = p + sym.len();
+                    pos_from = p + 1;
+                    let left_ok = p == 0 || !is_java_ident_byte(bytes[p - 1]);
+                    let right_ok = e == bytes.len() || !is_java_ident_byte(bytes[e]);
+                    if !left_ok || !right_ok {
+                        continue;
+                    }
+                    let rest = line[e..].trim_start();
+                    if rest.starts_with('(') {
+                        return Some((start_line_offset + i + 1) as u32);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn try_aosp_service_or_aidl(
+    root: &Path,
+    source_roots: &[PathBuf],
+    parsed: &imports::JavaImports,
+    type_name: &str,
+    symbol: &str,
+    cancel: &dyn Fn() -> bool,
+) -> Option<Matches> {
+    if cancel() {
+        return None;
+    }
+    let key = normalize_manager_key(type_name);
+    let simple = type_name.rsplit('.').next().unwrap_or(type_name);
+
+    // 1. Check matching AOSP System Server implementation (`services/core/java/.../*Service.java`).
+    for &(mgr_key, svc_rel) in AOSP_MANAGER_SERVICES {
+        if cancel() {
+            return None;
+        }
+        if mgr_key != key {
+            continue;
+        }
+        let svc_path = root.join(svc_rel);
+        let Some(src) = read_safe_text(root, &svc_path) else {
+            continue;
+        };
+        if let Some(hit) = fallback::find_same_file_match(&src, symbol, &svc_path) {
+            let mut items = Vec::new();
+            push_symbol(&mut items, root, &svc_path, hit.line, symbol, &src);
+            if !items.is_empty() {
+                let svc_name = svc_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(svc_rel);
+                return Some(Matches {
+                    source: Provider::Jdtls,
+                    fallback: None,
+                    note: format!("AOSP Manager → Service 跨层定位（{svc_name}.{symbol}）"),
+                    items,
+                });
+            }
+        }
+    }
+
+    // 2. Check corresponding `.aidl` interface file (e.g. `IActivityManager.aidl`).
+    let is_iface = simple.starts_with('I')
+        && simple
+            .as_bytes()
+            .get(1)
+            .is_some_and(u8::is_ascii_uppercase);
+    if is_iface {
+        let mut aidl_rels = Vec::new();
+        for java_rel in imports::candidate_relative_paths(type_name, parsed) {
+            if let Some(stem) = java_rel.strip_suffix(".java") {
+                let r = format!("{stem}.aidl");
+                if !aidl_rels.contains(&r) {
+                    aidl_rels.push(r);
+                }
+            }
+        }
+        // Fallback standard AOSP AIDL packages when not explicitly imported.
+        for pkg in [
+            "android/app",
+            "android/os",
+            "android/view",
+            "android/content/pm",
+            "android/media",
+            "android/net",
+            "android/hardware",
+        ] {
+            let r = format!("{pkg}/{simple}.aidl");
+            if !aidl_rels.contains(&r) {
+                aidl_rels.push(r);
+            }
+        }
+        for base in source_roots {
+            for rel in &aidl_rels {
+                if cancel() {
+                    return None;
+                }
+                let cand = base.join(rel);
+                if aidl::is_generated_stub_path(&cand) {
+                    continue;
+                }
+                let Some(src) = read_safe_text(root, &cand) else {
+                    continue;
+                };
+                if let Some((line, _col)) =
+                    aidl::find_declaration_in_interface(&src, simple, Some(symbol))
+                {
+                    let mut items = Vec::new();
+                    push_symbol(&mut items, root, &cand, line, symbol, &src);
+                    if !items.is_empty() {
+                        return Some(Matches {
+                            source: Provider::Jdtls,
+                            fallback: None,
+                            note: format!("AOSP Manager → AIDL 接口定位（{simple}.aidl）"),
+                            items,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn is_java_or_kotlin(file: &str) -> bool {
     matches!(
         file.rsplit_once('.')
@@ -1479,6 +1802,11 @@ fn try_receiver_chain(
                 });
             }
         }
+        if let Some(svc_res) =
+            try_aosp_service_or_aidl(root, source_roots, &cur_imports, &cur_type, symbol, cancel)
+        {
+            return Some(svc_res);
+        }
     }
     let _ = file_path;
     None
@@ -1524,6 +1852,21 @@ fn try_receiver_member(
     for type_name in type_candidates {
         if cancel() || reads >= MAX_SUPERTYPE_READS {
             return None;
+        }
+        // Check same-file nested type (`OnUidImportanceListener mListener; mListener.onUidImportance()`).
+        if let Some(line) = find_nested_type_member(text, &type_name, symbol, file_path) {
+            let mut items = Vec::new();
+            push_symbol(&mut items, root, file_path, line, symbol, text);
+            if !items.is_empty() {
+                return Some(Matches {
+                    source: Provider::Jdtls,
+                    fallback: None,
+                    note: format!(
+                        "Java/Kotlin 嵌套类型成员定位（{type_name}.{symbol}，免 JDT LS）"
+                    ),
+                    items,
+                });
+            }
         }
         let rel_paths = imports::candidate_relative_paths(&type_name, parsed);
         for base in source_roots {
@@ -1581,6 +1924,12 @@ fn try_receiver_member(
                     return Some(inherited);
                 }
             }
+        }
+        // Cross-layer AOSP Manager -> Service / `.aidl` resolution.
+        if let Some(svc_res) =
+            try_aosp_service_or_aidl(root, source_roots, parsed, &type_name, symbol, cancel)
+        {
+            return Some(svc_res);
         }
     }
     None
