@@ -257,3 +257,143 @@ fn dispatch_resolves_inherited_kotlin_and_java_methods_via_supertype_chain() {
     // Non-existent method terminates cleanly even with Drawable <-> BaseDraw cycle.
     assert!(try_fast_navigate(root, kt_path, kt_src, 4, 0, "noSuchMethod", &|| false).is_none());
 }
+
+#[test]
+fn dispatch_resolves_receiver_member_calls_for_java_and_kotlin() {
+    use super::dispatch::{extract_receiver_at, infer_receiver_types, try_fast_navigate};
+
+    assert_eq!(extract_receiver_at("    view.setSelected(true);", 12), Some("view"));
+    assert_eq!(extract_receiver_at("    view?.setSelected(true);", 13), Some("view"));
+    assert_eq!(extract_receiver_at("    this.helper();", 10), Some("this"));
+    assert_eq!(extract_receiver_at("    super.onCreate(null);", 12), Some("super"));
+    assert_eq!(extract_receiver_at("    getView().setSelected(true);", 18), None);
+    assert_eq!(extract_receiver_at("    setSelected(true);", 6), None);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let view_dir = root.join("frameworks/base/core/java/android/view");
+    let widget_dir = root.join("frameworks/base/core/java/android/widget");
+    let app_dir = root.join("packages/EasterEgg/src/com/android/egg/paint");
+    std::fs::create_dir_all(&view_dir).unwrap();
+    std::fs::create_dir_all(&widget_dir).unwrap();
+    std::fs::create_dir_all(&app_dir).unwrap();
+
+    // Make View.java > 1 MiB to verify large AOSP framework files stay readable.
+    let view_path = "frameworks/base/core/java/android/view/View.java";
+    let mut view_src = String::from(concat!(
+        "package android.view;\n",
+        "public class View {\n",
+        "    public void setSelected(boolean selected) {}\n",
+        "    public static int generateViewId() { return 1; }\n",
+    ));
+    for _ in 0..24_000 {
+        view_src.push_str("    // padding line to simulate full AOSP View.java size\n");
+    }
+    view_src.push_str("}\n");
+    assert!(view_src.len() > 1024 * 1024);
+    std::fs::write(root.join(view_path), &view_src).unwrap();
+
+    std::fs::write(
+        root.join("frameworks/base/core/java/android/view/ViewGroup.java"),
+        concat!(
+            "package android.view;\n",
+            "public abstract class ViewGroup extends View {}\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("frameworks/base/core/java/android/widget/LinearLayout.java"),
+        concat!(
+            "package android.widget;\n",
+            "import android.view.ViewGroup;\n",
+            "public class LinearLayout extends ViewGroup {}\n",
+        ),
+    )
+    .unwrap();
+    let painting_path = "packages/EasterEgg/src/com/android/egg/paint/Painting.kt";
+    std::fs::write(
+        root.join(painting_path),
+        concat!(
+            "package com.android.egg.paint\n",
+            "class Painting {\n",
+            "    fun clear() {}\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+
+    let act_path = "packages/EasterEgg/src/com/android/egg/paint/PaintActivity.java";
+    let act_src = concat!(
+        "package com.android.egg.paint;\n",
+        "import android.view.View;\n",
+        "import android.widget.LinearLayout;\n",
+        "public class PaintActivity {\n",
+        "    private Painting painting = null;\n",
+        "    private LinearLayout brushes = null;\n",
+        "    public void onClick(View view) {\n",
+        "        view.setSelected(true);\n",
+        "        painting.clear();\n",
+        "        brushes.setSelected(true);\n",
+        "        View.generateViewId();\n",
+        "    }\n",
+        "    private void helper() {}\n",
+        "    public void callHelper() { this.helper(); }\n",
+        "}\n",
+    );
+    std::fs::write(root.join(act_path), act_src).unwrap();
+
+    assert_eq!(infer_receiver_types(act_src, "view", 7, false), vec!["View"]);
+    assert_eq!(infer_receiver_types(act_src, "painting", 8, false), vec!["Painting"]);
+
+    // 1. Parameter receiver `view.setSelected(true)` -> >1 MiB View.java
+    let hit = try_fast_navigate(root, act_path, act_src, 7, 16, "setSelected", &|| false).unwrap();
+    assert_eq!(hit.items[0].path, view_path);
+    assert_eq!(hit.items[0].line, 3);
+    assert!(hit.note.contains("View.setSelected"));
+
+    // 2. Field receiver `painting.clear()` -> same-package Kotlin class
+    let hit_field = try_fast_navigate(root, act_path, act_src, 8, 19, "clear", &|| false).unwrap();
+    assert_eq!(hit_field.items[0].path, painting_path);
+    assert_eq!(hit_field.items[0].line, 3);
+
+    // 3. Inherited receiver `brushes.setSelected(true)` -> LinearLayout -> ViewGroup -> View
+    let hit_inh = try_fast_navigate(root, act_path, act_src, 9, 18, "setSelected", &|| false).unwrap();
+    assert_eq!(hit_inh.items[0].path, view_path);
+    assert_eq!(hit_inh.items[0].line, 3);
+    assert!(hit_inh.note.contains("LinearLayout"));
+
+    // 4. Static type call `View.generateViewId()`
+    let hit_static = try_fast_navigate(root, act_path, act_src, 10, 16, "generateViewId", &|| false).unwrap();
+    assert_eq!(hit_static.items[0].path, view_path);
+    assert_eq!(hit_static.items[0].line, 4);
+
+    // 5. `this.helper()` stays same-file
+    let hit_this = try_fast_navigate(root, act_path, act_src, 13, 36, "helper", &|| false).unwrap();
+    assert_eq!(hit_this.items[0].path, act_path);
+    assert_eq!(hit_this.items[0].line, 13);
+
+    // 6. Kotlin safe-call parameter + constructor initializer inference
+    let kt_path = "packages/EasterEgg/src/com/android/egg/paint/Helper.kt";
+    let kt_src = concat!(
+        "package com.android.egg.paint\n",
+        "import android.view.View\n",
+        "class Helper {\n",
+        "    fun setup(view: View?) {\n",
+        "        view?.setSelected(true)\n",
+        "        val p = Painting()\n",
+        "        p.clear()\n",
+        "    }\n",
+        "}\n",
+    );
+    std::fs::write(root.join(kt_path), kt_src).unwrap();
+    assert_eq!(infer_receiver_types(kt_src, "view", 4, true), vec!["View"]);
+    assert_eq!(infer_receiver_types(kt_src, "p", 6, true), vec!["Painting"]);
+
+    let kt_hit = try_fast_navigate(root, kt_path, kt_src, 4, 16, "setSelected", &|| false).unwrap();
+    assert_eq!(kt_hit.items[0].path, view_path);
+    assert_eq!(kt_hit.items[0].line, 3);
+
+    let kt_p = try_fast_navigate(root, kt_path, kt_src, 6, 12, "clear", &|| false).unwrap();
+    assert_eq!(kt_p.items[0].path, painting_path);
+    assert_eq!(kt_p.items[0].line, 3);
+}

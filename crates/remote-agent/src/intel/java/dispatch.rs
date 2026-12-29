@@ -11,12 +11,13 @@ use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const MAX_READ_BYTES: u64 = 1024 * 1024;
+const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_HITS: usize = 20;
 const MAX_JNI_FILES: usize = 128;
 const MAX_SUPERTYPE_DEPTH: usize = 3;
 const MAX_SUPERTYPE_READS: usize = 24;
 const MAX_DIRECT_SUPERTYPES: usize = 8;
+const MAX_RECEIVER_TYPE_CANDIDATES: usize = 4;
 const MAX_REVERSE_JNI_FILES: usize = 48;
 const REVERSE_JNI_SKIP_DIRS: &[&str] = &["out", ".git", "prebuilts", "node_modules"];
 
@@ -505,6 +506,475 @@ fn try_supertype_chain(
     None
 }
 
+fn is_java_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$')
+}
+
+fn is_java_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || matches!(b, b'_' | b'$')
+}
+
+fn is_non_type_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "abstract"
+            | "as"
+            | "assert"
+            | "boolean"
+            | "break"
+            | "by"
+            | "byte"
+            | "case"
+            | "catch"
+            | "char"
+            | "class"
+            | "const"
+            | "continue"
+            | "default"
+            | "do"
+            | "double"
+            | "else"
+            | "enum"
+            | "extends"
+            | "false"
+            | "final"
+            | "finally"
+            | "float"
+            | "for"
+            | "fun"
+            | "goto"
+            | "if"
+            | "implements"
+            | "import"
+            | "in"
+            | "instanceof"
+            | "int"
+            | "interface"
+            | "is"
+            | "lateinit"
+            | "long"
+            | "native"
+            | "new"
+            | "null"
+            | "object"
+            | "open"
+            | "override"
+            | "package"
+            | "private"
+            | "protected"
+            | "public"
+            | "record"
+            | "return"
+            | "sealed"
+            | "short"
+            | "static"
+            | "strictfp"
+            | "super"
+            | "switch"
+            | "synchronized"
+            | "this"
+            | "throw"
+            | "throws"
+            | "transient"
+            | "true"
+            | "try"
+            | "val"
+            | "var"
+            | "void"
+            | "volatile"
+            | "when"
+            | "while"
+            | "yield"
+    )
+}
+
+/// Extract the receiver identifier immediately preceding `.` or Kotlin `?.`
+/// for the identifier containing `byte_col`.
+pub(super) fn extract_receiver_at(line: &str, byte_col: usize) -> Option<&str> {
+    let bytes = line.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut start = byte_col.min(bytes.len());
+    if start == bytes.len() || !is_java_ident_byte(bytes[start]) {
+        if start > 0 && is_java_ident_byte(bytes[start - 1]) {
+            start -= 1;
+        } else {
+            return None;
+        }
+    }
+    while start > 0 && is_java_ident_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    let mut i = start;
+    while i > 0 && matches!(bytes[i - 1], b' ' | b'\t') {
+        i -= 1;
+    }
+    if i == 0 || bytes[i - 1] != b'.' {
+        return None;
+    }
+    i -= 1;
+    // Allow Kotlin safe-call `?.`.
+    if i > 0 && bytes[i - 1] == b'?' {
+        i -= 1;
+    }
+    while i > 0 && matches!(bytes[i - 1], b' ' | b'\t') {
+        i -= 1;
+    }
+    let recv_end = i;
+    while i > 0 && is_java_ident_byte(bytes[i - 1]) {
+        i -= 1;
+    }
+    if i == recv_end || !is_java_ident_start(bytes[i]) {
+        return None;
+    }
+    line.get(i..recv_end)
+}
+
+fn clean_declared_type_token(raw: &str) -> Option<String> {
+    let cutoff = raw.find(['<', '[', '?']).unwrap_or(raw.len());
+    let name = raw[..cutoff].trim();
+    if name.is_empty()
+        || is_non_type_keyword(name)
+        || matches!(name, "Any" | "Object")
+        || !name
+            .bytes()
+            .all(|b| is_java_ident_byte(b) || b == b'.')
+    {
+        return None;
+    }
+    let last = name.rsplit('.').next().unwrap_or(name);
+    if last.is_empty() || is_non_type_keyword(last) || !is_java_ident_start(last.as_bytes()[0]) {
+        return None;
+    }
+    Some(name.to_owned())
+}
+
+fn extract_type_before_ident(line: &str, ident_start: usize) -> Option<String> {
+    let bytes = line.as_bytes();
+    let mut i = ident_start;
+    while i > 0 && matches!(bytes[i - 1], b' ' | b'\t') {
+        i -= 1;
+    }
+    if i == 0 {
+        return None;
+    }
+    // Skip trailing array brackets `[]` and varargs `...`.
+    loop {
+        if i >= 3 && &bytes[i - 3..i] == b"..." {
+            i -= 3;
+        } else if i >= 2 && bytes[i - 2] == b'[' && bytes[i - 1] == b']' {
+            i -= 2;
+        } else {
+            break;
+        }
+        while i > 0 && matches!(bytes[i - 1], b' ' | b'\t') {
+            i -= 1;
+        }
+    }
+    // Skip balanced generic arguments `<...>` (and Kotlin nullable `?`).
+    if i > 0 && bytes[i - 1] == b'?' {
+        i -= 1;
+    }
+    if i > 0 && bytes[i - 1] == b'>' {
+        let mut depth = 0usize;
+        while i > 0 {
+            i -= 1;
+            match bytes[i] {
+                b'>' => depth += 1,
+                b'<' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if depth != 0 {
+            return None;
+        }
+        while i > 0 && matches!(bytes[i - 1], b' ' | b'\t') {
+            i -= 1;
+        }
+    }
+    let type_end = i;
+    while i > 0 && (is_java_ident_byte(bytes[i - 1]) || bytes[i - 1] == b'.') {
+        i -= 1;
+    }
+    if i == type_end {
+        return None;
+    }
+    let raw = line.get(i..type_end)?;
+    if raw == "var" || raw == "val" {
+        return None;
+    }
+    // Reject member chains where `raw` is preceded by `.` or looks like `return foo`.
+    clean_declared_type_token(raw)
+}
+
+fn extract_initializer_type(after_eq: &str) -> Option<String> {
+    let mut s = after_eq.trim_start();
+    if let Some(rest) = s.strip_prefix("new ") {
+        s = rest.trim_start();
+    }
+    let mut end = 0usize;
+    for (idx, ch) in s.char_indices() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$' | '.') {
+            end = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if end == 0 {
+        return None;
+    }
+    let tok = &s[..end];
+    let tail = s[end..].trim_start();
+    // Require constructor call `(` or generic constructor `<...>` so plain
+    // variable copies (`val a = b`) don't look like types.
+    if !tail.starts_with('(') && !tail.starts_with('<') {
+        return None;
+    }
+    let last = tok.rsplit('.').next().unwrap_or(tok);
+    if !last.bytes().next().is_some_and(|b| b.is_ascii_uppercase()) {
+        return None;
+    }
+    clean_declared_type_token(tok)
+}
+
+fn extract_kotlin_annotated_type(after_colon: &str) -> Option<String> {
+    let s = after_colon.trim_start();
+    let mut end = 0usize;
+    for (idx, ch) in s.char_indices() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$' | '.') {
+            end = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if end == 0 {
+        return None;
+    }
+    clean_declared_type_token(&s[..end])
+}
+
+/// Infer candidate declared type names for `receiver` inside `source`,
+/// prioritizing declarations closest before `cursor_row` (0-based).
+pub(super) fn infer_receiver_types(
+    source: &str,
+    receiver: &str,
+    cursor_row: usize,
+    is_kotlin: bool,
+) -> Vec<String> {
+    if receiver.is_empty() || is_non_type_keyword(receiver) {
+        return Vec::new();
+    }
+    let cleaned = strip_comments_and_strings(source);
+    let mut hits: Vec<(bool, usize, String)> = Vec::new();
+
+    for (line_idx, line) in cleaned.split('\n').enumerate() {
+        let bytes = line.as_bytes();
+        let recv = receiver.as_bytes();
+        let mut from = 0usize;
+        while from + recv.len() <= bytes.len() {
+            let Some(rel) = bytes[from..]
+                .windows(recv.len())
+                .position(|w| w == recv)
+            else {
+                break;
+            };
+            let pos = from + rel;
+            let end = pos + recv.len();
+            from = pos + 1;
+
+            let left_ok = pos == 0 || !is_java_ident_byte(bytes[pos - 1]);
+            let right_ok = end == bytes.len() || !is_java_ident_byte(bytes[end]);
+            if !left_ok || !right_ok {
+                continue;
+            }
+            // Skip member accesses (`this.view`, `obj.view`).
+            let mut prev_ws = pos;
+            while prev_ws > 0 && matches!(bytes[prev_ws - 1], b' ' | b'\t') {
+                prev_ws -= 1;
+            }
+            if prev_ws > 0 && bytes[prev_ws - 1] == b'.' {
+                continue;
+            }
+
+            let mut next_ws = end;
+            while next_ws < bytes.len() && matches!(bytes[next_ws], b' ' | b'\t') {
+                next_ws += 1;
+            }
+            let next_byte = bytes.get(next_ws).copied();
+
+            // Skip method declarations (`View view(...)`) and calls (`view.foo()`).
+            if matches!(next_byte, Some(b'(' | b'.' | b'?')) {
+                continue;
+            }
+
+            let mut found_type: Option<String> = None;
+
+            // Kotlin typed declaration: `view: View`, `val painting: Painting? = null`.
+            if is_kotlin
+                && next_byte == Some(b':')
+                && bytes.get(next_ws + 1).copied() != Some(b':')
+                && let Some(after) = line.get(next_ws + 1..)
+            {
+                found_type = extract_kotlin_annotated_type(after);
+            }
+
+            // Java typed declaration: `View view`, `private Painting painting = null;`,
+            // `for (View v : children)`, `catch (IOException e)`.
+            if found_type.is_none()
+                && matches!(
+                    next_byte,
+                    None | Some(b'=' | b';' | b',' | b')' | b':')
+                )
+            {
+                found_type = extract_type_before_ident(line, pos);
+            }
+
+            // Java `var x = new Foo(...)` / Kotlin `val x = Foo(...)`.
+            if found_type.is_none()
+                && next_byte == Some(b'=')
+                && bytes.get(next_ws + 1).copied() != Some(b'=')
+                && let Some(after) = line.get(next_ws + 1..)
+                && let Some(init_ty) = extract_initializer_type(after)
+            {
+                // Require `var`/`val` right before receiver so plain reassignments
+                // (`view = new Button()`) still work as a lower-confidence fallback.
+                let prefix = line[..pos].trim_end();
+                let has_var_kw = prefix.ends_with("var") || prefix.ends_with("val");
+                if has_var_kw || found_type.is_none() {
+                    found_type = Some(init_ty);
+                }
+            }
+
+            if let Some(ty) = found_type {
+                let before_or_at = line_idx <= cursor_row;
+                let dist = cursor_row.abs_diff(line_idx);
+                hits.push((before_or_at, dist, ty));
+            }
+        }
+    }
+
+    // Declarations at/before cursor beat declarations after cursor; closer wins.
+    hits.sort_by_key(|(before, dist, _)| (!*before, *dist));
+    let mut out = Vec::new();
+    for (_, _, ty) in hits {
+        if out.len() >= MAX_RECEIVER_TYPE_CANDIDATES {
+            break;
+        }
+        if !out.contains(&ty) {
+            out.push(ty);
+        }
+    }
+    out
+}
+
+fn try_receiver_member(
+    root: &Path,
+    (file_path, text, is_kotlin): (&Path, &str, bool),
+    parsed: &imports::JavaImports,
+    source_roots: &[PathBuf],
+    (receiver, symbol, row): (&str, &str, usize),
+    cancel: &dyn Fn() -> bool,
+) -> Option<Matches> {
+    if receiver == "this" || cancel() {
+        return None;
+    }
+    if receiver == "super" {
+        return try_supertype_chain(
+            root,
+            (file_path, text, is_kotlin),
+            parsed,
+            source_roots,
+            symbol,
+            cancel,
+        );
+    }
+
+    let mut type_candidates = infer_receiver_types(text, receiver, row, is_kotlin);
+    if type_candidates.is_empty()
+        && receiver
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_uppercase)
+    {
+        type_candidates.push(receiver.to_owned());
+    }
+    if type_candidates.is_empty() {
+        return None;
+    }
+
+    let mut visited = HashSet::new();
+    let mut reads = 0usize;
+    for type_name in type_candidates {
+        if cancel() || reads >= MAX_SUPERTYPE_READS {
+            return None;
+        }
+        let rel_paths = imports::candidate_relative_paths(&type_name, parsed);
+        for base in source_roots {
+            for rel in &rel_paths {
+                if cancel() || reads >= MAX_SUPERTYPE_READS {
+                    return None;
+                }
+                let cand = base.join(rel);
+                if !cand.starts_with(root) || !cand.is_file() {
+                    continue;
+                }
+                let Ok(canon) = fs::canonicalize(&cand) else {
+                    continue;
+                };
+                if !visited.insert(canon) {
+                    continue;
+                }
+                reads += 1;
+                let Some(src) = read_safe_text(root, &cand) else {
+                    continue;
+                };
+                if let Some(hit) = fallback::find_same_file_match(&src, symbol, &cand) {
+                    let mut items = Vec::new();
+                    push_symbol(&mut items, root, &cand, hit.line, symbol, &src);
+                    if !items.is_empty() {
+                        return Some(Matches {
+                            source: Provider::Jdtls,
+                            fallback: None,
+                            note: format!(
+                                "Java/Kotlin 成员方法定位（{type_name}.{symbol}，免 JDT LS）"
+                            ),
+                            items,
+                        });
+                    }
+                }
+                let target_kt = cand.extension().is_some_and(|e| {
+                    e.eq_ignore_ascii_case("kt") || e.eq_ignore_ascii_case("kts")
+                });
+                let target_imports = imports::parse_imports(&src);
+                if let Some(mut inherited) = try_supertype_chain(
+                    root,
+                    (&cand, &src, target_kt),
+                    &target_imports,
+                    source_roots,
+                    symbol,
+                    cancel,
+                ) {
+                    inherited.note = format!(
+                        "Java/Kotlin 成员方法定位（{type_name} → {}）",
+                        inherited
+                            .note
+                            .trim_start_matches("Java/Kotlin 父类/接口链定位（")
+                            .trim_end_matches('）')
+                    );
+                    return Some(inherited);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn try_java_file(
     root: &Path,
     file: &str,
@@ -555,7 +1025,23 @@ fn try_java_file(
         return Some(aidl_res);
     }
 
-    // 3. Instant same-file declaration lookup.
+    let source_roots = roots::candidate_source_roots(&file_path, root);
+
+    // 3. Receiver member resolution (`view.setSelected()`, `painting.clear()`, `super.foo()`, `View.bar()`).
+    if let Some(receiver) = extract_receiver_at(line_str, byte_col)
+        && let Some(recv_res) = try_receiver_member(
+            root,
+            (&file_path, text, is_kotlin),
+            &parsed,
+            &source_roots,
+            (receiver, symbol, row),
+            cancel,
+        )
+    {
+        return Some(recv_res);
+    }
+
+    // 4. Instant same-file declaration lookup.
     if let Some(hit) = fallback::find_same_file_match(text, symbol, &file_path) {
         let mut items = Vec::new();
         push_symbol(&mut items, root, &file_path, hit.line, symbol, text);
@@ -569,9 +1055,8 @@ fn try_java_file(
         }
     }
 
-    // 4. Cross-file import / package / AOSP root lookup (bounded 64 file reads).
+    // 5. Cross-file import / package / AOSP root lookup (bounded 64 file reads).
     let rel_paths = imports::candidate_relative_paths(symbol, &parsed);
-    let source_roots = roots::candidate_source_roots(&file_path, root);
     if !rel_paths.is_empty() && !source_roots.is_empty() {
         let hits = fallback::resolve_via_candidates(
             symbol,
