@@ -25,11 +25,16 @@ pub const SKIP_DIRS: &[&str] = &[
 /// project root.
 pub const AOSP_JAVA_ROOTS: &[&str] = &[
     "frameworks/base/core/java",
+    "frameworks/base/graphics/java",
     "frameworks/base/services/core/java",
     "frameworks/base/services/java",
     "frameworks/base/packages/SystemUI/src",
     "frameworks/base/telephony/java",
     "frameworks/base/media/java",
+    "frameworks/base/location/java",
+    "frameworks/base/wifi/java",
+    "frameworks/base/nfc/java",
+    "frameworks/base/opengl/java",
     "libcore/ojluni/src/main/java",
     "libcore/luni/src/main/java",
 ];

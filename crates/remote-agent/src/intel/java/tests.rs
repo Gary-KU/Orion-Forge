@@ -192,3 +192,68 @@ fn dispatch_handles_java_same_file_import_aidl_and_bidirectional_jni() {
     assert_eq!(jni_back.items[0].path, cfg_path);
     assert_eq!(jni_back.items[0].line, 5);
 }
+
+#[test]
+fn dispatch_resolves_inherited_kotlin_and_java_methods_via_supertype_chain() {
+    use super::dispatch::{extract_supertypes, try_fast_navigate};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let drawable_dir = root.join("frameworks/base/graphics/java/android/graphics/drawable");
+    let app_dir = root.join("packages/apps/Egg/src/egg/paint");
+    std::fs::create_dir_all(&drawable_dir).unwrap();
+    std::fs::create_dir_all(&app_dir).unwrap();
+
+    let drawable_path = "frameworks/base/graphics/java/android/graphics/drawable/Drawable.java";
+    std::fs::write(
+        root.join(drawable_path),
+        concat!(
+            "package android.graphics.drawable;\n",
+            "public abstract class Drawable extends BaseDraw {\n",
+            "    public void invalidateSelf() {}\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    // BaseDraw cycles back to Drawable to verify cycle protection.
+    let base_path = "frameworks/base/graphics/java/android/graphics/drawable/BaseDraw.java";
+    std::fs::write(
+        root.join(base_path),
+        concat!(
+            "package android.graphics.drawable;\n",
+            "public abstract class BaseDraw extends Drawable {\n",
+            "    public void baseOnlyHelper() {}\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+
+    let kt_path = "packages/apps/Egg/src/egg/paint/BrushPropertyDrawable.kt";
+    let kt_src = concat!(
+        "package egg.paint\n",
+        "import android.graphics.drawable.Drawable\n",
+        "class BrushPropertyDrawable : Drawable() {\n",
+        "    fun bump() {\n",
+        "        invalidateSelf()\n",
+        "        baseOnlyHelper()\n",
+        "    }\n",
+        "}\n",
+    );
+    std::fs::write(root.join(kt_path), kt_src).unwrap();
+
+    assert_eq!(extract_supertypes(kt_src, true), vec!["Drawable"]);
+
+    // 1-hop Kotlin `: Drawable()` -> Java `Drawable.invalidateSelf()`
+    let hit = try_fast_navigate(root, kt_path, kt_src, 4, 10, "invalidateSelf", &|| false).unwrap();
+    assert_eq!(hit.items[0].path, drawable_path);
+    assert_eq!(hit.items[0].line, 3);
+    assert!(hit.note.contains("Drawable"));
+
+    // 2-hop Kotlin -> Drawable -> BaseDraw.baseOnlyHelper()
+    let hit2 = try_fast_navigate(root, kt_path, kt_src, 5, 10, "baseOnlyHelper", &|| false).unwrap();
+    assert_eq!(hit2.items[0].path, base_path);
+    assert_eq!(hit2.items[0].line, 3);
+
+    // Non-existent method terminates cleanly even with Drawable <-> BaseDraw cycle.
+    assert!(try_fast_navigate(root, kt_path, kt_src, 4, 0, "noSuchMethod", &|| false).is_none());
+}

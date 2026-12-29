@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 const MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_HITS: usize = 20;
 const MAX_JNI_FILES: usize = 128;
+const MAX_SUPERTYPE_DEPTH: usize = 3;
+const MAX_SUPERTYPE_READS: usize = 24;
+const MAX_DIRECT_SUPERTYPES: usize = 8;
 const MAX_REVERSE_JNI_FILES: usize = 48;
 const REVERSE_JNI_SKIP_DIRS: &[&str] = &["out", ".git", "prebuilts", "node_modules"];
 
@@ -244,6 +247,264 @@ fn try_jni_java_to_cpp(
     })
 }
 
+fn strip_comments_and_strings(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = String::with_capacity(source.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            out.push(' ');
+            continue;
+        }
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let quote = bytes[i];
+            i += 1;
+            while i < bytes.len() && bytes[i] != quote {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+            i = (i + 1).min(bytes.len());
+            out.push(' ');
+            continue;
+        }
+        let ch = source[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn clean_supertype_token(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    if let Some((before_by, _)) = s.split_once(" by ") {
+        s = before_by.trim();
+    }
+    // Drop Kotlin constructor args `( ... )` and generic args `< ... >`.
+    let cutoff = s.find(['(', '<']).unwrap_or(s.len());
+    let name = s[..cutoff].trim().trim_end_matches('?').trim();
+    if name.is_empty()
+        || matches!(name, "Any" | "Object" | "Enum" | "Record" | "Throwable")
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'.'))
+    {
+        return None;
+    }
+    let starts_ok = name
+        .as_bytes()
+        .first()
+        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_' || *b == b'$');
+    starts_ok.then(|| name.to_owned())
+}
+
+fn split_top_level_commas(list: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut angle = 0usize;
+    let mut paren = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in list.char_indices() {
+        match ch {
+            '<' => angle += 1,
+            '>' => angle = angle.saturating_sub(1),
+            '(' => paren += 1,
+            ')' => paren = paren.saturating_sub(1),
+            ',' if angle == 0 && paren == 0 => {
+                parts.push(&list[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&list[start..]);
+    parts
+}
+
+fn extract_header_end(text: &str) -> &str {
+    // Stop at body open `{` (not inside `(...)` or `<...>`) or Kotlin `where `.
+    let mut angle = 0usize;
+    let mut paren = 0usize;
+    for (idx, ch) in text.char_indices() {
+        match ch {
+            '<' => angle += 1,
+            '>' => angle = angle.saturating_sub(1),
+            '(' => paren += 1,
+            ')' => paren = paren.saturating_sub(1),
+            '{' if angle == 0 && paren == 0 => return &text[..idx],
+            _ => {}
+        }
+    }
+    text
+}
+
+fn push_supertype(out: &mut Vec<String>, raw: &str) {
+    if out.len() >= MAX_DIRECT_SUPERTYPES {
+        return;
+    }
+    if let Some(name) = clean_supertype_token(raw)
+        && !out.contains(&name)
+    {
+        out.push(name);
+    }
+}
+
+/// Extract direct superclass and interface names from Java (`extends`/`implements`)
+/// or Kotlin (`: Super(), Iface`) type declarations.
+pub(super) fn extract_supertypes(source: &str, is_kotlin: bool) -> Vec<String> {
+    let cleaned = strip_comments_and_strings(source);
+    let mut out = Vec::new();
+    for kw in ["class ", "interface ", "object "] {
+        let mut search_from = 0;
+        while let Some(pos) = cleaned[search_from..].find(kw) {
+            let abs = search_from + pos;
+            search_from = abs + kw.len();
+            if abs > 0
+                && cleaned.as_bytes()[abs - 1]
+                    .is_ascii_alphanumeric()
+            {
+                continue;
+            }
+            let header = extract_header_end(&cleaned[search_from..]);
+            if is_kotlin {
+                // Find the top-level `:` separating class header from supertypes.
+                let mut angle = 0usize;
+                let mut paren = 0usize;
+                let mut colon = None;
+                for (idx, ch) in header.char_indices() {
+                    match ch {
+                        '<' => angle += 1,
+                        '>' => angle = angle.saturating_sub(1),
+                        '(' => paren += 1,
+                        ')' => paren = paren.saturating_sub(1),
+                        ':' if angle == 0 && paren == 0 => {
+                            colon = Some(idx);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(c) = colon {
+                    let list = header[c + 1..]
+                        .split(" where ")
+                        .next()
+                        .unwrap_or_default();
+                    for item in split_top_level_commas(list) {
+                        push_supertype(&mut out, item);
+                    }
+                }
+            } else {
+                for clause in ["extends ", "implements "] {
+                    let mut cpos = 0;
+                    while let Some(found) = header[cpos..].find(clause) {
+                        let start = cpos + found + clause.len();
+                        let tail = &header[start..];
+                        let end = tail
+                            .find("implements ")
+                            .or_else(|| tail.find("permits "))
+                            .unwrap_or(tail.len());
+                        for item in split_top_level_commas(&tail[..end]) {
+                            push_supertype(&mut out, item);
+                        }
+                        cpos = start + end;
+                    }
+                }
+            }
+            if out.len() >= MAX_DIRECT_SUPERTYPES {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+fn try_supertype_chain(
+    root: &Path,
+    (file_path, text, is_kotlin): (&Path, &str, bool),
+    parsed: &imports::JavaImports,
+    source_roots: &[PathBuf],
+    symbol: &str,
+    cancel: &dyn Fn() -> bool,
+) -> Option<Matches> {
+    use std::collections::{HashSet, VecDeque};
+    let mut visited = HashSet::new();
+    if let Ok(canon) = fs::canonicalize(file_path) {
+        visited.insert(canon);
+    }
+    let mut queue = VecDeque::new();
+    for sup in extract_supertypes(text, is_kotlin) {
+        queue.push_back((1usize, sup, parsed.clone()));
+    }
+    let mut reads = 0usize;
+    while let Some((depth, sup, owner_imports)) = queue.pop_front() {
+        if cancel() || reads >= MAX_SUPERTYPE_READS {
+            return None;
+        }
+        let rel_paths = imports::candidate_relative_paths(&sup, &owner_imports);
+        for base in source_roots {
+            for rel in &rel_paths {
+                if cancel() || reads >= MAX_SUPERTYPE_READS {
+                    return None;
+                }
+                let cand = base.join(rel);
+                if !cand.starts_with(root) || !cand.is_file() {
+                    continue;
+                }
+                let Ok(canon) = fs::canonicalize(&cand) else {
+                    continue;
+                };
+                if !visited.insert(canon) {
+                    continue;
+                }
+                reads += 1;
+                let Some(src) = read_safe_text(root, &cand) else {
+                    continue;
+                };
+                if let Some(hit) = fallback::find_same_file_match(&src, symbol, &cand) {
+                    let mut items = Vec::new();
+                    push_symbol(&mut items, root, &cand, hit.line, symbol, &src);
+                    if !items.is_empty() {
+                        return Some(Matches {
+                            source: Provider::Jdtls,
+                            fallback: None,
+                            note: format!("Java/Kotlin 父类/接口链定位（{sup}，免 JDT LS）"),
+                            items,
+                        });
+                    }
+                }
+                if depth < MAX_SUPERTYPE_DEPTH {
+                    let next_kt = cand.extension().is_some_and(|e| {
+                        e.eq_ignore_ascii_case("kt") || e.eq_ignore_ascii_case("kts")
+                    });
+                    let next_imports = imports::parse_imports(&src);
+                    for next_sup in extract_supertypes(&src, next_kt) {
+                        queue.push_back((depth + 1, next_sup, next_imports.clone()));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn try_java_file(
     root: &Path,
     file: &str,
@@ -333,6 +594,20 @@ fn try_java_file(
                 items,
             });
         }
+    }
+
+    // 5. Bounded superclass / interface chain fallback (e.g. Kotlin `: Drawable()` -> `invalidateSelf`).
+    if !source_roots.is_empty()
+        && let Some(super_res) = try_supertype_chain(
+            root,
+            (&file_path, text, is_kotlin),
+            &parsed,
+            &source_roots,
+            symbol,
+            cancel,
+        )
+    {
+        return Some(super_res);
     }
     None
 }
