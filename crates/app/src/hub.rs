@@ -193,6 +193,7 @@ pub(crate) enum Op {
     CopyName(String),
     Git(Rc<git::Repo>, git::Op),
     OpenGitFile(Rc<git::Repo>, String),
+    PlatformHints,
     RevealTab(usize),
     CloseTab(usize),
 }
@@ -835,6 +836,16 @@ impl Workspace {
             Op::OpenGitFile(repo, path) => {
                 self.close_hub();
                 self.open_git_file(&repo, &path, cx);
+            }
+            Op::PlatformHints => {
+                self.close_hub();
+                self.prefs.platform_hints = !self.prefs.platform_hints;
+                self.persist_options_toggle(cx);
+                self.status = if self.prefs.platform_hints {
+                    "已开启 AOSP / MTK / RK 路径提示（Ctrl+K 或设置可随时关闭）".into()
+                } else {
+                    "已关闭 AOSP / MTK / RK 路径提示".into()
+                };
             }
             Op::RevealTab(index) => {
                 self.close_hub();

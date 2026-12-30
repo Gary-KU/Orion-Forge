@@ -747,6 +747,15 @@ impl Workspace {
                 sidebar(),
                 minimap(),
                 command(Cmd::Timestamps),
+                I::new(
+                    if self.prefs.platform_hints {
+                        "隐藏 AOSP / MTK / RK 路径提示"
+                    } else {
+                        "显示 AOSP / MTK / RK 路径提示"
+                    },
+                    "info",
+                    Op::PlatformHints,
+                ),
                 command(Cmd::SwitchTab),
                 command(Cmd::SwitchPeer).when(self.peer_index().is_some()),
                 command(Cmd::Theme).line(),

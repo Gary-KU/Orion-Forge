@@ -282,11 +282,17 @@ impl Workspace {
                             let tint = if current { skin.accent } else { skin.secondary };
                             let is_dir = row.entry.is_dir;
                             let loading = s.project.loading(&relative);
-                            let tip = if loading {
+                            let tip_base = if loading {
                                 format!("{full_rel} · 正在读取…")
                             } else {
                                 full_rel
                             };
+                            let tip_path = s.cwd.join(&relative).to_string_lossy().into_owned();
+                            let tip = crate::platform_atlas::append_hint(
+                                tip_base,
+                                &tip_path,
+                                s.prefs.platform_hints,
+                            );
                             let dir_group = is_dir.then(|| SharedString::from(format!("ldir-{i}")));
                             let dir_ctx = is_dir.then(|| (relative.clone(), title.clone()));
                             let file_ctx = (!is_dir).then(|| {

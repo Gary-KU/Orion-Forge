@@ -427,6 +427,61 @@ impl Render for Workspace {
                         .gap(px(8.))
                         .text_color(rgb(skin.secondary))
                         .when_some(index_chip, |d, chip| d.child(chip))
+                        .when_some(
+                            self.prefs.platform_hints.then(|| {
+                                let tab = self.tabs.get(self.active);
+                                let path = tab
+                                    .and_then(Tab::remote_file)
+                                    .map(|f| f.path.clone())
+                                    .or_else(|| {
+                                        tab.and_then(|t| match &t.content {
+                                            Content::Code(e) => match &e.origin {
+                                                Origin::Local(p) => {
+                                                    Some(p.to_string_lossy().into_owned())
+                                                }
+                                                _ => None,
+                                            },
+                                            Content::Graph(g) => Some(g.caption()),
+                                            _ => None,
+                                        })
+                                    })
+                                    .or_else(|| {
+                                        self.desk()
+                                            .and_then(|d| d.folder.as_ref().map(|f| f.path.clone()))
+                                    })?;
+                                crate::platform_atlas::describe_path(&path)
+                            }).flatten(),
+                            |d, hint| {
+                                let full_tip = format!(
+                                    "{} · {}\n{}\n（可在 Ctrl+K 或设置中关闭）",
+                                    hint.platform, hint.badge, hint.summary
+                                );
+                                d.child(
+                                    div()
+                                        .id("status-platform-hint")
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .rounded(px(R_SM))
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .bg(rgba(skin.soft))
+                                        .text_size(px(forge_ui::TEXT_CAPTION))
+                                        .text_color(rgb(skin.accent))
+                                        .cursor_default()
+                                        .tooltip(move |_, cx| {
+                                            cx.new(|_| StatusTip {
+                                                text: full_tip.clone(),
+                                                palette: skin,
+                                            })
+                                            .into()
+                                        })
+                                        .child(hint.chip_text()),
+                                )
+                                .child(div().flex_none().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
+                            },
+                        )
                         .when_some(self.completion_chip(cx), |d, chip| {
                             d.child(chip)
                                 .child(div().flex_none().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))

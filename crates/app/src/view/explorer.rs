@@ -701,7 +701,11 @@ impl Workspace {
         let menu_open = self.interaction.crumb_menu && has_hidden;
         let scope_root = d.scope.as_ref().map(|s| s.root().to_owned());
         let host = d.host.clone();
-        let tip_path = display.clone();
+        let tip_path = crate::platform_atlas::append_hint(
+            display.clone(),
+            &display,
+            self.prefs.platform_hints,
+        );
         let mut crumb_row = div()
             .id("remote-path")
             .w_full()
@@ -1020,11 +1024,16 @@ impl Workspace {
                                 let row = &rows[idx];
                                 let item = row.entry();
                                 let path = row.path();
-                                let tip = if row.loading {
+                                let tip_base = if row.loading {
                                     format!("{path} · 正在读取…")
                                 } else {
                                     path.clone()
                                 };
+                                let tip = crate::platform_atlas::append_hint(
+                                    tip_base,
+                                    &path,
+                                    s.prefs.platform_hints,
+                                );
                                 let current =
                                     active.is_some_and(|a| a.host == owner_host && a.path == path);
                                 let snapshot = rows.clone();

@@ -243,6 +243,9 @@ impl Options {
             if self.auto_reveal != 1 {
                 record.push_str(&format!("auto-reveal\t{}\n", self.auto_reveal));
             }
+            if self.platform_hints {
+                record.push_str("platform-hints\t1\n");
+            }
         }
         record
     }
@@ -359,6 +362,14 @@ impl Options {
             {
                 let [auto_reveal] = fields(&mut lines, "auto-reveal")?;
                 prefs.auto_reveal = number(auto_reveal)?;
+            }
+            if lines
+                .clone()
+                .next()
+                .is_some_and(|line| line.starts_with("platform-hints\t"))
+            {
+                let [platform_hints] = fields(&mut lines, "platform-hints")?;
+                prefs.platform_hints = flag(platform_hints)?;
             }
         }
         if (prefs.rich_motion && prefs.reduce_motion)

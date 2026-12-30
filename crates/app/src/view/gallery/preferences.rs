@@ -404,6 +404,14 @@ impl Workspace {
                 }
                 auto_reveal
             })
+            .child(self.setting_toggle(
+                h,
+                "AOSP / MTK / RK 路径提示",
+                "默认关闭；开启后在状态栏和文件栏悬停提示目录层级职责",
+                self.prefs.platform_hints,
+                Choice::PlatformHints,
+                cx,
+            ))
     }
 
     pub(super) fn remote_preferences(

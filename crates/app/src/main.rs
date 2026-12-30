@@ -43,6 +43,7 @@ mod log_view;
 mod motion;
 mod panel_keys;
 mod picker;
+mod platform_atlas;
 mod profile_tree;
 mod project;
 mod project_grants;
