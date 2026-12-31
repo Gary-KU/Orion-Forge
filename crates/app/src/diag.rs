@@ -219,6 +219,22 @@ impl Workspace {
                 Ok(info) => Response::ok(id, info),
                 Err(e) => Response::err(id, e),
             },
+            "terminal_read" => match self.diag_terminal_read(&req.params) {
+                Ok(val) => Response::ok(id, val),
+                Err(e) => Response::err(id, e),
+            },
+            "editor_read" => match self.diag_editor_read(&req.params) {
+                Ok(val) => Response::ok(id, val),
+                Err(e) => Response::err(id, e),
+            },
+            "remote_list" => match self.diag_remote_list(&req.params) {
+                Ok(val) => Response::ok(id, val),
+                Err(e) => Response::err(id, e),
+            },
+            "atlas_lookup" => match self.diag_atlas_lookup(&req.params) {
+                Ok(val) => Response::ok(id, val),
+                Err(e) => Response::err(id, e),
+            },
             "select_tab" | "open_settings" | "close_settings" | "execute_command" | "set_pref"
             | "send_key" | "send_text" | "click" | "trigger_f12" | "toggle_follow"
             | "set_remote_root" => {

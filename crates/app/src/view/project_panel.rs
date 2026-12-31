@@ -1,15 +1,130 @@
 use super::*;
 
-fn inline_entry_slot(project: &crate::project::Project, dir: &std::path::Path) -> (usize, usize) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InlineEntrySlot {
+    /// Target directory is visible in `project.rows` (or creating at project root at index 0).
+    InTree { index: usize, depth: usize },
+    /// Target directory is non-empty and not currently present in `project.rows` (collapsed/missing).
+    Pinned,
+}
+
+fn inline_entry_slot(project: &crate::project::Project, dir: &std::path::Path) -> InlineEntrySlot {
     if dir.as_os_str().is_empty() {
-        return (0, 0);
+        return InlineEntrySlot::InTree { index: 0, depth: 0 };
     }
     match project
         .tree_index(dir)
         .and_then(|i| project.rows.get(i).map(|r| (i, r.depth)))
     {
-        Some((parent_idx, parent_depth)) => (parent_idx + 1, parent_depth + 1),
-        None => (0, 0),
+        Some((parent_idx, parent_depth)) => InlineEntrySlot::InTree {
+            index: parent_idx + 1,
+            depth: parent_depth + 1,
+        },
+        None => InlineEntrySlot::Pinned,
+    }
+}
+
+/// Returns the target vertical scroll offset (`<= 0.0`, matching GPUI `ScrollHandle::offset().y`)
+/// that keeps `target_idx` visible without resetting the list to `y = 0`.
+fn inline_entry_scroll_y(
+    target_idx: usize,
+    row_h: f32,
+    viewport_h: f32,
+    current_y: f32,
+    total_rows: usize,
+) -> f32 {
+    if total_rows == 0 || row_h <= 0.0 || viewport_h <= 0.0 {
+        return 0.0;
+    }
+    let content_h = row_h * total_rows as f32;
+    let max_scroll = (content_h - viewport_h).max(0.0);
+    let min_y = -max_scroll;
+    let clamped_current = current_y.clamp(min_y, 0.0);
+    let item_top = row_h * target_idx as f32;
+    let item_bottom = item_top + row_h;
+    let view_top = -clamped_current;
+    let view_bottom = view_top + viewport_h;
+    if item_top >= view_top && item_bottom <= view_bottom {
+        return clamped_current;
+    }
+    let desired_top = item_top - ((viewport_h - row_h) * 0.5).max(0.0);
+    (-desired_top).clamp(min_y, 0.0)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InlineScrollSession {
+    cwd: PathBuf,
+    dir: PathBuf,
+    is_dir: bool,
+    in_tree: bool,
+}
+
+thread_local! {
+    static INLINE_SCROLL_SESSIONS: std::cell::RefCell<
+        std::collections::HashMap<EntityId, InlineScrollSession>
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+struct InlineScrollTarget {
+    index: usize,
+    total_rows: usize,
+    row_h: f32,
+}
+
+fn ensure_inline_entry_scrolled(
+    entity_id: EntityId,
+    handle: &UniformListScrollHandle,
+    session: Option<(InlineScrollSession, Option<InlineScrollTarget>)>,
+) {
+    INLINE_SCROLL_SESSIONS.with(|sessions| {
+        let mut sessions = sessions.borrow_mut();
+        let Some((next, target)) = session else {
+            sessions.remove(&entity_id);
+            return;
+        };
+        if sessions.get(&entity_id) == Some(&next) {
+            return;
+        }
+        sessions.insert(entity_id, next);
+        let Some(InlineScrollTarget {
+            index: target_idx,
+            total_rows,
+            row_h,
+        }) = target
+        else {
+            return;
+        };
+        if total_rows == 0 {
+            return;
+        }
+        let target_idx = target_idx.min(total_rows - 1);
+        let Ok(state) = handle.0.try_borrow() else {
+            return;
+        };
+        let viewport_h = f32::from(state.base_handle.bounds().size.height);
+        if viewport_h > 0.0 && row_h > 0.0 {
+            let current = state.base_handle.offset();
+            let current_y = f32::from(current.y);
+            let next_y =
+                inline_entry_scroll_y(target_idx, row_h, viewport_h, current_y, total_rows);
+            if (next_y - current_y).abs() > 0.5 {
+                state.base_handle.set_offset(point(current.x, px(next_y)));
+            }
+            drop(state);
+        } else {
+            drop(state);
+            handle.scroll_to_item(target_idx, ScrollStrategy::Center);
+        }
+    });
+}
+
+fn inline_target_badge(cwd: &std::path::Path, dir: &std::path::Path) -> String {
+    let rel = dir.strip_prefix(cwd).unwrap_or(dir);
+    let text = rel.to_string_lossy().replace('\\', "/");
+    if text.is_empty() || text == "." {
+        inline_dir_label(cwd, dir)
+    } else {
+        text
     }
 }
 
@@ -135,6 +250,7 @@ impl Workspace {
         entry: (&std::path::Path, bool, &str),
         depth: usize,
         metrics: (f32, f32, f32, f32),
+        target_badge: Option<String>,
         skin: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -207,6 +323,7 @@ impl Workspace {
 
         div()
             .id("project-inline-new")
+            .flex_none()
             .w_full()
             .min_w_0()
             .overflow_hidden()
@@ -219,6 +336,9 @@ impl Workspace {
             .text_size(px(text_px))
             .rounded(px(R_SM))
             .bg(rgba(row_bg))
+            .when(target_badge.is_some(), |d| {
+                d.border_b_1().border_color(rgba(skin.hairline))
+            })
             .child(
                 div()
                     .w(px(12.))
@@ -240,6 +360,32 @@ impl Workspace {
                 crate::icons::IconSize::Control,
                 accent,
             ))
+            .when_some(target_badge, |d, badge| {
+                let badge_h = (input_h - 4.).max(14.);
+                d.child(
+                    div()
+                        .flex_none()
+                        .max_w(px((116. * zoom).round().max(72.)))
+                        .h(px(badge_h))
+                        .px(px(5.))
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
+                        .rounded(px(R_XS))
+                        .bg(rgb(skin.canvas))
+                        .border_1()
+                        .border_color(rgba(skin.hairline))
+                        .text_size(px((text_px - 2.).max(9.5)))
+                        .text_color(rgb(skin.secondary))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .line_height(px(badge_h))
+                                .truncate()
+                                .child(badge),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -498,6 +644,12 @@ impl Workspace {
             )
             .child(self.button(31, "全文搜索".into(), "Ctrl+Shift+F", Action::Search, cx));
 
+        let zoom = self.sidebar_zoom();
+        let row_h = (26. * zoom).round();
+        let line_h = (22. * zoom).round();
+        let indent = 12. * zoom;
+        let text_px = (13.0 * zoom).round();
+        let badge_px = (18. * zoom).clamp(14., 26.);
         let inline_new = match self.prompt.as_ref() {
             Some(Prompt {
                 mode: Mode::NewLocalEntry { dir, is_dir },
@@ -508,20 +660,50 @@ impl Workspace {
         let inline_slot = inline_new
             .as_ref()
             .map(|(dir, _, _)| inline_entry_slot(&self.project, dir));
+        let in_tree_slot = match inline_slot {
+            Some(InlineEntrySlot::InTree { index, depth }) => Some((index, depth)),
+            _ => None,
+        };
+        let pinned_inline = matches!(inline_slot, Some(InlineEntrySlot::Pinned));
+        let total_rows = self.project.rows.len() + usize::from(in_tree_slot.is_some());
 
-        if self.project.rows.is_empty() && inline_slot.is_none() {
+        ensure_inline_entry_scrolled(
+            cx.entity_id(),
+            &self.panels.keyboard.tree,
+            inline_new.as_ref().map(|(dir, is_dir, _)| {
+                (
+                    InlineScrollSession {
+                        cwd: self.cwd.clone(),
+                        dir: dir.clone(),
+                        is_dir: *is_dir,
+                        in_tree: in_tree_slot.is_some(),
+                    },
+                    in_tree_slot.map(|(index, _)| InlineScrollTarget {
+                        index,
+                        total_rows,
+                        row_h,
+                    }),
+                )
+            }),
+        );
+
+        if pinned_inline && let Some((dir, is_dir, value)) = inline_new.as_ref() {
+            panel = panel.child(self.render_inline_entry_row(
+                (dir, *is_dir, value),
+                0,
+                (row_h, indent, text_px, zoom),
+                Some(inline_target_badge(&self.cwd, dir)),
+                skin,
+                cx,
+            ));
+        }
+
+        if self.project.rows.is_empty() && in_tree_slot.is_none() {
             panel = panel.child(div().flex_1().child(self.header("没有可见文件")));
         } else {
             self.panel_list(self.project.rows.len(), |s, i, _, cx| {
                 s.activate_tree(i, cx)
             });
-            let zoom = self.sidebar_zoom();
-            let row_h = (26. * zoom).round();
-            let line_h = (22. * zoom).round();
-            let indent = 12. * zoom;
-            let text_px = (13.0 * zoom).round();
-            let badge_px = (18. * zoom).clamp(14., 26.);
-            let total_rows = self.project.rows.len() + usize::from(inline_slot.is_some());
             panel = panel.child(
                 uniform_list(
                     "project-rows",
@@ -534,16 +716,21 @@ impl Workspace {
                             },
                             _ => None,
                         });
-                        let inline = match s.prompt.as_ref() {
-                            Some(Prompt {
+                        let inline = s.prompt.as_ref().and_then(|prompt| {
+                            let Prompt {
                                 mode: Mode::NewLocalEntry { dir, is_dir },
                                 value,
-                            }) => {
-                                let (at, depth) = inline_entry_slot(&s.project, dir);
-                                Some((at, depth, dir.clone(), *is_dir, value.clone()))
+                            } = prompt
+                            else {
+                                return None;
+                            };
+                            match inline_entry_slot(&s.project, dir) {
+                                InlineEntrySlot::InTree { index: at, depth } => {
+                                    Some((at, depth, dir.clone(), *is_dir, value.clone()))
+                                }
+                                InlineEntrySlot::Pinned => None,
                             }
-                            _ => None,
-                        };
+                        });
                         let mut items = Vec::new();
                         for list_i in range {
                             if let Some((at, depth, ref dir, is_dir, ref value)) = inline
@@ -553,6 +740,7 @@ impl Workspace {
                                     (dir, is_dir, value),
                                     depth,
                                     (row_h, indent, text_px, zoom),
+                                    None,
                                     skin,
                                     cx,
                                 ));
@@ -767,13 +955,14 @@ impl Workspace {
                         items
                     }),
                 )
-                .track_scroll(self.panels.keyboard.tree.clone()).w_full()
+                .track_scroll(self.panels.keyboard.tree.clone())
+                .w_full()
                 .flex_1()
                 .min_h_0(),
             );
-            if let Some((dir, _, value)) = inline_new.as_ref() {
-                panel = panel.child(self.inline_entry_hint_bar(dir, value, skin));
-            }
+        }
+        if let Some((dir, _, value)) = inline_new.as_ref() {
+            panel = panel.child(self.inline_entry_hint_bar(dir, value, skin));
         }
         if let Some(Content::Code(ed)) = self.tabs.get(self.active).map(|t| &t.content) {
             panel = panel
@@ -849,5 +1038,51 @@ impl Workspace {
             }
         }
         panel
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{InlineEntrySlot, inline_entry_scroll_y, inline_entry_slot};
+    use std::path::Path;
+
+    #[test]
+    fn inline_entry_scroll_y_keeps_visible_row_and_centers_offscreen_row() {
+        // Already visible: keep current offset unchanged.
+        assert_eq!(inline_entry_scroll_y(12, 26.0, 260.0, -260.0, 100), -260.0);
+        // Below viewport: center row instead of resetting to y = 0.
+        assert_eq!(inline_entry_scroll_y(50, 26.0, 260.0, 0.0, 100), -1183.0);
+        // Above viewport: scroll up and clamp to <= 0.
+        assert_eq!(inline_entry_scroll_y(2, 26.0, 260.0, -1000.0, 100), 0.0);
+        // Near bottom: clamp to -max_scroll.
+        assert_eq!(inline_entry_scroll_y(99, 26.0, 260.0, 0.0, 100), -2340.0);
+        // Everything fits in viewport: stays at 0.
+        assert_eq!(inline_entry_scroll_y(4, 26.0, 400.0, 0.0, 5), 0.0);
+        assert_eq!(inline_entry_scroll_y(0, 26.0, 400.0, 0.0, 0), 0.0);
+    }
+
+    #[test]
+    fn inline_entry_slot_pins_missing_target_directory() {
+        let mut project = crate::project::Project::default();
+        project.rows.push(crate::project::Row {
+            entry: forge_project::tree::Entry {
+                relative: std::path::PathBuf::from("src"),
+                is_dir: true,
+            },
+            depth: 1,
+            expanded: true,
+        });
+        assert_eq!(
+            inline_entry_slot(&project, Path::new("")),
+            InlineEntrySlot::InTree { index: 0, depth: 0 }
+        );
+        assert_eq!(
+            inline_entry_slot(&project, Path::new("src")),
+            InlineEntrySlot::InTree { index: 1, depth: 2 }
+        );
+        assert_eq!(
+            inline_entry_slot(&project, Path::new("collapsed/dir")),
+            InlineEntrySlot::Pinned
+        );
     }
 }

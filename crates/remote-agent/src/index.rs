@@ -110,8 +110,19 @@ pub(crate) fn relative(s: &str) -> bool {
 }
 pub fn valid_module(s: &str) -> bool {
     relative(s)
-        && s.split('/')
-            .all(|seg| !matches!(seg, "out" | "build" | "prebuilts" | "node_modules"))
+        && s.split('/').all(|seg| {
+            !matches!(
+                seg,
+                "out"
+                    | "out_sys"
+                    | "out_vnd"
+                    | "out_hal"
+                    | "out_krn"
+                    | "build"
+                    | "prebuilts"
+                    | "node_modules"
+            )
+        })
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

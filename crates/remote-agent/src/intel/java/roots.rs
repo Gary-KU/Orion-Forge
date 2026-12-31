@@ -11,6 +11,9 @@ use std::path::{Component, Path, PathBuf};
 pub const SKIP_DIRS: &[&str] = &[
     "out",
     "out_krn",
+    "out_sys",
+    "out_vnd",
+    "out_hal",
     "prebuilts",
     ".git",
     ".repo",
@@ -342,6 +345,9 @@ mod tests {
         for dir in [
             "out",
             "out_krn",
+            "out_sys",
+            "out_vnd",
+            "out_hal",
             "prebuilts",
             ".git",
             ".repo",
@@ -513,6 +519,21 @@ mod tests {
         assert!(!roots.iter().any(|p| p == &join_rel(outer.path(), "java")));
         assert!(!roots.iter().any(|p| p == &join_rel(&proj, "out/soong/src")));
         assert!(!roots.iter().any(|p| p == &join_rel(&proj, "build/src")));
+    }
+
+    #[test]
+    fn candidate_source_roots_skips_mtk_split_out_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path();
+        let real_src = make_dir(proj, "src");
+
+        for dir in ["out_sys", "out_vnd", "out_hal"] {
+            let skipped_src = make_dir(proj, &format!("{dir}/mod/src"));
+            let file = make_file(proj, &format!("{dir}/mod/Foo.java"));
+            let roots = candidate_source_roots(&file, proj);
+            assert!(!roots.contains(&skipped_src), "{dir} src must be skipped");
+            assert_eq!(roots, vec![real_src.clone()]);
+        }
     }
 
     #[test]

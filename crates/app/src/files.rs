@@ -310,6 +310,19 @@ fn validate_base_dir(dir: &str) -> Reply<String> {
     Ok(format!("{prefix}{rest}"))
 }
 
+fn normalize_remote_target_dir(dir: &str) -> String {
+    if dir == "/" {
+        "/".to_owned()
+    } else {
+        let trimmed = dir.trim_end_matches('/');
+        if trimmed.is_empty() && dir.starts_with('/') {
+            "/".to_owned()
+        } else {
+            trimmed.to_owned()
+        }
+    }
+}
+
 fn remote_entry_path(dir: &str, raw: &str) -> Reply<String> {
     let base = validate_base_dir(dir)?;
     let rel = validate_nested_relative_path(raw)?;
@@ -558,31 +571,33 @@ impl Workspace {
             return;
         };
         self.status.clear();
-        let target_dir = if dir == "/" {
-            "/".to_owned()
-        } else {
-            dir.trim_end_matches('/').to_owned()
-        };
-        let collapsed = self.desk().and_then(|d| {
+        let target_dir = normalize_remote_target_dir(&dir);
+        let to_expand = self.desk().and_then(|d| {
             let is_root = d
                 .folder
                 .as_ref()
-                .is_some_and(|f| f.path == target_dir || f.path == dir);
+                .is_some_and(|f| normalize_remote_target_dir(&f.path) == target_dir);
             if is_root {
                 return None;
             }
             d.tree_rows().and_then(|rows| {
-                rows.iter()
-                    .position(|r| r.entry().is_dir && r.path() == target_dir && !r.expanded)
-                    .map(|idx| (rows, idx))
+                let idx = rows.iter().position(|r| {
+                    r.entry().is_dir && normalize_remote_target_dir(&r.path()) == target_dir
+                })?;
+                let row = rows.get(idx)?;
+                (!row.expanded && !row.loading).then_some((rows, idx))
             })
         });
-        if let Some((rows, idx)) = collapsed {
+        if let Some((rows, idx)) = to_expand {
             self.open_tree_row(&rows, idx, false, false, cx);
         }
         self.interaction.crumb_menu = false;
         self.prompt = Some(Prompt {
-            mode: Mode::NewRemoteEntry { host, dir, is_dir },
+            mode: Mode::NewRemoteEntry {
+                host,
+                dir: target_dir,
+                is_dir,
+            },
             value: String::new(),
         });
         cx.notify();
@@ -614,11 +629,7 @@ impl Workspace {
             cx.notify();
             return;
         };
-        let dir_clean = if dir == "/" {
-            "/".to_owned()
-        } else {
-            dir.trim_end_matches('/').to_owned()
-        };
+        let dir_clean = normalize_remote_target_dir(&dir);
         let progress = if is_dir {
             "正在新建远程文件夹…  Esc 仅隐藏进度"
         } else {
@@ -664,7 +675,10 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{BUSY, Choices, Entry, Picker, Sort, Worker, new_path, remote_entry_path};
+    use super::{
+        BUSY, Choices, Entry, Picker, Sort, Worker, new_path, normalize_remote_target_dir,
+        remote_entry_path,
+    };
     use std::{
         sync::{Arc, mpsc},
         time::Duration,
@@ -734,6 +748,20 @@ mod tests {
             new_path("./dir", "新目录", &entries).unwrap(),
             "./dir/新目录"
         );
+    }
+
+    #[test]
+    fn normalize_remote_target_dir_preserves_root_and_strips_trailing_slashes() {
+        assert_eq!(normalize_remote_target_dir("/"), "/");
+        assert_eq!(normalize_remote_target_dir("///"), "/");
+        assert_eq!(normalize_remote_target_dir("/srv/app"), "/srv/app");
+        assert_eq!(normalize_remote_target_dir("/srv/app/"), "/srv/app");
+        assert_eq!(normalize_remote_target_dir("/srv/app///"), "/srv/app");
+        assert_eq!(normalize_remote_target_dir("."), ".");
+        assert_eq!(normalize_remote_target_dir("./"), ".");
+        assert_eq!(normalize_remote_target_dir("./src/"), "./src");
+        assert_eq!(normalize_remote_target_dir("./src//"), "./src");
+        assert_eq!(normalize_remote_target_dir(""), "");
     }
 
     #[test]

@@ -46,9 +46,9 @@ impl Rail {
         // Keep a non-overlapping entry even when the footer is disabled.
         // Only a deliberate click can trade a narrow drawer for the other.
         let right = if tools && self.wide {
-            (baseline * 0.21).clamp(204., 292.)
+            (baseline * 0.21).clamp(232., 292.)
         } else if tools && self.explicit {
-            (viewport - ICONS - MIN_WORK).clamp(186., 204.)
+            (viewport - ICONS - MIN_WORK).clamp(186., 232.)
         } else {
             TAB
         };

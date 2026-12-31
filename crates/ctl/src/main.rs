@@ -3,7 +3,7 @@ mod client;
 mod mcp;
 
 use client::Client;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
     env,
     io::{self, Write},
@@ -24,7 +24,13 @@ fn usage() -> &'static str {
   ping                         检查 ForgeTerm 诊断通道状态\n\
   state                        查看工作区状态摘要\n\
   terminal                     查看当前终端快照\n\
+  terminal-read [lines] [tab_index]\n\
+                               读取终端输出行（可选行数与标签页索引）\n\
   editor                       查看当前编辑器快照\n\
+  editor-read [start_line] [end_line] [tab_index]\n\
+                               读取编辑器指定行范围（可选标签页索引）\n\
+  remote-list [filter]         列出当前远程目录/展开树（可选过滤条件）\n\
+  atlas [query]                查询 Atlas 知识图谱（多个参数自动拼接）\n\
   prefs                        查看当前偏好设置\n\
   f12-trace                    查看 F12 跳转追踪记录\n\
   events                       查看近期诊断事件\n\
@@ -87,7 +93,71 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Option<String>,
         "ping" => no_extra_args(&positional, "ping")?,
         "state" => no_extra_args(&positional, "state")?,
         "terminal" => no_extra_args(&positional, "terminal")?,
+        "terminal-read" => {
+            if positional.len() > 3 {
+                return Err("用法：forgeterm-ctl terminal-read [lines] [tab_index]".to_string());
+            }
+            let mut map = Map::new();
+            if let Some(lines) = parse_optional_usize(&positional, 1, "lines")? {
+                map.insert("lines".to_string(), json!(lines));
+            }
+            if let Some(tab_index) = parse_optional_usize(&positional, 2, "tab_index")? {
+                map.insert("tab_index".to_string(), json!(tab_index));
+            }
+            Command::Call {
+                method: "terminal_read".to_string(),
+                params: Value::Object(map),
+            }
+        }
         "editor" => no_extra_args(&positional, "editor")?,
+        "editor-read" => {
+            if positional.len() > 4 {
+                return Err(
+                    "用法：forgeterm-ctl editor-read [start_line] [end_line] [tab_index]"
+                        .to_string(),
+                );
+            }
+            let mut map = Map::new();
+            if let Some(start_line) = parse_optional_usize(&positional, 1, "start_line")? {
+                map.insert("start_line".to_string(), json!(start_line));
+            }
+            if let Some(end_line) = parse_optional_usize(&positional, 2, "end_line")? {
+                map.insert("end_line".to_string(), json!(end_line));
+            }
+            if let Some(tab_index) = parse_optional_usize(&positional, 3, "tab_index")? {
+                map.insert("tab_index".to_string(), json!(tab_index));
+            }
+            Command::Call {
+                method: "editor_read".to_string(),
+                params: Value::Object(map),
+            }
+        }
+        "remote-list" => {
+            if positional.len() > 2 {
+                return Err("用法：forgeterm-ctl remote-list [filter]".to_string());
+            }
+            let mut map = Map::new();
+            if let Some(filter) = positional.get(1).filter(|s| !s.trim().is_empty()) {
+                map.insert("filter".to_string(), json!(filter));
+            }
+            Command::Call {
+                method: "remote_list".to_string(),
+                params: Value::Object(map),
+            }
+        }
+        "atlas" => {
+            let mut map = Map::new();
+            if positional.len() > 1 {
+                let query = positional[1..].join(" ");
+                if !query.trim().is_empty() {
+                    map.insert("query".to_string(), json!(query));
+                }
+            }
+            Command::Call {
+                method: "atlas_lookup".to_string(),
+                params: Value::Object(map),
+            }
+        }
         "prefs" => no_extra_args(&positional, "prefs")?,
         "f12-trace" => no_extra_args_mapped(&positional, "f12-trace", "f12_trace")?,
         "events" => no_extra_args(&positional, "events")?,
@@ -117,6 +187,20 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Option<String>,
     };
 
     Ok((pipe, command))
+}
+
+fn parse_optional_usize(
+    positional: &[String],
+    index: usize,
+    name: &str,
+) -> Result<Option<usize>, String> {
+    positional
+        .get(index)
+        .map(|raw| {
+            raw.parse::<usize>()
+                .map_err(|_| format!("参数 {name} 必须是非负整数：{raw}"))
+        })
+        .transpose()
 }
 
 fn no_extra_args(positional: &[String], name: &'static str) -> Result<Command, String> {

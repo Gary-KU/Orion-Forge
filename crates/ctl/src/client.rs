@@ -94,36 +94,46 @@ pub struct Client {
 impl Client {
     pub fn new(endpoint_override: Option<String>) -> Self {
         Self {
-            endpoint_override: endpoint_override.filter(|s| !s.trim().is_empty()),
+            endpoint_override: endpoint_override
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
         }
     }
 
     pub fn resolve_endpoint(&self) -> Result<String, String> {
-        if let Some(ep) = &self.endpoint_override {
-            return Ok(ep.clone());
-        }
-        let path = discovery_path()?;
-        let meta = fs::metadata(&path).map_err(|_| {
-            format!(
-                "未发现正在运行的 ForgeTerm 诊断通道（{} 不存在）。请确认 ForgeTerm 已启动并开启诊断模式。",
-                path.display()
-            )
-        })?;
-        if meta.len() > MAX_DISCOVERY_BYTES as u64 {
-            return Err(format!("诊断发现文件超出大小限制：{}", path.display()));
-        }
-        let raw = fs::read_to_string(&path)
-            .map_err(|e| format!("无法读取诊断发现文件 {}：{e}", path.display()))?;
-        let disc: Discovery = serde_json::from_str(&raw)
-            .map_err(|e| format!("诊断发现文件格式无效（{}）：{e}", path.display()))?;
-        let endpoint = disc.endpoint.trim();
-        if endpoint.is_empty() {
-            return Err(format!(
-                "诊断发现文件缺少有效的 endpoint：{}",
-                path.display()
-            ));
-        }
-        Ok(endpoint.to_string())
+        let endpoint = if let Some(ep) = &self.endpoint_override {
+            ep.clone()
+        } else {
+            let path = discovery_path()?;
+            let meta = fs::metadata(&path).map_err(|e| {
+                if e.kind() == io::ErrorKind::NotFound {
+                    format!(
+                        "未发现正在运行的 ForgeTerm 诊断通道（{} 不存在）。请确认 ForgeTerm 已启动并开启诊断模式。",
+                        path.display()
+                    )
+                } else {
+                    format!("无法访问诊断发现文件 {}：{e}", path.display())
+                }
+            })?;
+            if meta.len() > MAX_DISCOVERY_BYTES as u64 {
+                return Err(format!("诊断发现文件超出大小限制：{}", path.display()));
+            }
+            let raw = fs::read_to_string(&path)
+                .map_err(|e| format!("无法读取诊断发现文件 {}：{e}", path.display()))?;
+            let raw_no_bom = raw.strip_prefix('\u{feff}').unwrap_or(raw.as_str());
+            let disc: Discovery = serde_json::from_str(raw_no_bom)
+                .map_err(|e| format!("诊断发现文件格式无效（{}）：{e}", path.display()))?;
+            let endpoint = disc.endpoint.trim();
+            if endpoint.is_empty() {
+                return Err(format!(
+                    "诊断发现文件缺少有效的 endpoint：{}",
+                    path.display()
+                ));
+            }
+            endpoint.to_string()
+        };
+        validate_endpoint(&endpoint)?;
+        Ok(endpoint)
     }
 
     pub fn call_response(&self, method: &str, params: Value) -> Result<Response, String> {
@@ -140,7 +150,7 @@ impl Client {
         payload.push(b'\n');
 
         let stream = connect(&endpoint)?;
-        exchange(stream, &payload)
+        exchange(stream, &endpoint, &payload)
     }
 
     pub fn call(&self, method: &str, params: Value) -> Result<Value, String> {
@@ -153,31 +163,66 @@ impl Client {
     }
 }
 
-fn exchange<S: Read + Write>(mut stream: S, request_line: &[u8]) -> Result<Response, String> {
+#[cfg(any(windows, test))]
+fn validate_windows_pipe_endpoint(endpoint: &str) -> Result<(), String> {
+    const PREFIX: &str = r"\\.\pipe\";
+    let has_prefix = endpoint
+        .get(..PREFIX.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(PREFIX));
+    let rest = if has_prefix {
+        &endpoint[PREFIX.len()..]
+    } else {
+        ""
+    };
+    if !has_prefix || rest.is_empty() {
+        return Err(format!(
+            "无效的本地诊断管道地址 {endpoint}：必须以 {PREFIX} 开头且包含管道名称"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_endpoint(endpoint: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        validate_windows_pipe_endpoint(endpoint)?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = endpoint;
+    }
+    Ok(())
+}
+
+fn exchange<S: Read + Write>(
+    mut stream: S,
+    endpoint: &str,
+    request_line: &[u8],
+) -> Result<Response, String> {
     stream
         .write_all(request_line)
         .and_then(|_| stream.flush())
-        .map_err(|e| format!("发送诊断请求失败：{e}"))?;
+        .map_err(|e| format!("发送诊断请求到 {endpoint} 失败（写入阶段）：{e}"))?;
 
-    let mut line = String::new();
+    let mut buf = Vec::new();
     // Allow up to MAX_RESP_BYTES of JSON body plus a trailing `\n` or `\r\n`.
     let mut reader = BufReader::new(&mut stream).take((MAX_RESP_BYTES + 2) as u64);
     let read = reader
-        .read_line(&mut line)
-        .map_err(|e| format!("读取诊断响应失败：{e}"))?;
+        .read_until(b'\n', &mut buf)
+        .map_err(|e| format!("读取诊断响应失败（{endpoint}，读取阶段）：{e}"))?;
     if read == 0 {
-        return Err("诊断通道已关闭，未收到响应".to_string());
+        return Err(format!("诊断通道 {endpoint} 已关闭，未收到响应"));
     }
-    let body = line
-        .strip_suffix('\n')
-        .map(|s| s.strip_suffix('\r').unwrap_or(s))
-        .unwrap_or(line.as_str());
+    let body = buf
+        .strip_suffix(b"\n")
+        .map(|s| s.strip_suffix(b"\r").unwrap_or(s))
+        .unwrap_or(buf.as_slice());
     if body.len() > MAX_RESP_BYTES {
-        return Err("诊断响应超出 4 MiB 大小限制".to_string());
+        return Err(format!("诊断响应超出 4 MiB 大小限制（{endpoint}）"));
     }
 
-    serde_json::from_str::<Response>(body)
-        .map_err(|e| format!("解析诊断响应失败：{e}"))
+    serde_json::from_slice::<Response>(body)
+        .map_err(|e| format!("解析诊断响应失败（{endpoint}，解析阶段）：{e}"))
 }
 
 #[cfg(windows)]
@@ -264,16 +309,22 @@ mod win_pipe {
     pub(super) struct PipeStream {
         handle: OwnedHandle,
         event: OwnedHandle,
+        endpoint: String,
         deadline: Instant,
+        io_timeout: Duration,
     }
 
     impl PipeStream {
-        fn remaining_ms(&self) -> io::Result<u32> {
+        fn remaining_ms(&self, phase: &str) -> io::Result<u32> {
             let remaining = self.deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "命名管道 I/O 超时",
+                    format!(
+                        "命名管道 {} {phase}超时（超过 {} ms）",
+                        self.endpoint,
+                        self.io_timeout.as_millis()
+                    ),
                 ));
             }
             Ok(remaining.as_millis().clamp(1, (u32::MAX - 1) as u128) as u32)
@@ -295,7 +346,12 @@ mod win_pipe {
             })
         }
 
-        fn finish_overlapped(&self, overlapped: &mut Overlapped, start_err: u32) -> io::Result<u32> {
+        fn finish_overlapped(
+            &self,
+            overlapped: &mut Overlapped,
+            start_err: u32,
+            phase: &str,
+        ) -> io::Result<u32> {
             if start_err != ERROR_IO_PENDING && start_err != ERROR_MORE_DATA {
                 return Err(io::Error::from_raw_os_error(start_err as i32));
             }
@@ -312,7 +368,7 @@ mod win_pipe {
                 };
             }
 
-            let wait_ms = match self.remaining_ms() {
+            let wait_ms = match self.remaining_ms(phase) {
                 Ok(ms) => ms,
                 Err(err) => {
                     self.cancel_and_drain(overlapped);
@@ -340,7 +396,11 @@ mod win_pipe {
                     self.cancel_and_drain(overlapped);
                     Err(io::Error::new(
                         io::ErrorKind::TimedOut,
-                        "命名管道 I/O 超时",
+                        format!(
+                            "命名管道 {} {phase}超时（超过 {} ms）",
+                            self.endpoint,
+                            self.io_timeout.as_millis()
+                        ),
                     ))
                 }
                 _ => {
@@ -367,7 +427,7 @@ mod win_pipe {
             if buf.is_empty() {
                 return Ok(0);
             }
-            let _ = self.remaining_ms()?;
+            let _ = self.remaining_ms("读取")?;
             let mut overlapped = self.new_overlapped()?;
             let len = buf.len().min(u32::MAX as usize) as u32;
             let mut read = 0u32;
@@ -383,7 +443,7 @@ mod win_pipe {
             let result = if ok != 0 {
                 Ok(read)
             } else {
-                self.finish_overlapped(&mut overlapped, unsafe { GetLastError() })
+                self.finish_overlapped(&mut overlapped, unsafe { GetLastError() }, "读取")
             };
             match result {
                 Ok(n) => Ok(n as usize),
@@ -407,7 +467,7 @@ mod win_pipe {
             if buf.is_empty() {
                 return Ok(0);
             }
-            let _ = self.remaining_ms()?;
+            let _ = self.remaining_ms("写入")?;
             let mut overlapped = self.new_overlapped()?;
             let len = buf.len().min(u32::MAX as usize) as u32;
             let mut written = 0u32;
@@ -423,7 +483,7 @@ mod win_pipe {
             let result = if ok != 0 {
                 Ok(written)
             } else {
-                self.finish_overlapped(&mut overlapped, unsafe { GetLastError() })
+                self.finish_overlapped(&mut overlapped, unsafe { GetLastError() }, "写入")
             };
             result.map(|n| n as usize)
         }
@@ -440,6 +500,7 @@ mod win_pipe {
         connect_timeout: Duration,
         io_timeout: Duration,
     ) -> Result<PipeStream, String> {
+        validate_windows_pipe_endpoint(endpoint)?;
         let wide: Vec<u16> = std::ffi::OsStr::new(endpoint)
             .encode_wide()
             .chain(std::iter::once(0))
@@ -463,12 +524,14 @@ mod win_pipe {
                 let handle = OwnedHandle(handle);
                 if event.is_null() {
                     let err = io::Error::from_raw_os_error(unsafe { GetLastError() as i32 });
-                    return Err(format!("无法创建诊断管道事件：{err}"));
+                    return Err(format!("无法创建诊断管道 {endpoint} 事件（连接阶段）：{err}"));
                 }
                 return Ok(PipeStream {
                     handle,
                     event: OwnedHandle(event),
+                    endpoint: endpoint.to_string(),
                     deadline: Instant::now() + io_timeout,
+                    io_timeout,
                 });
             }
 
@@ -480,12 +543,15 @@ mod win_pipe {
             }
             if code != ERROR_PIPE_BUSY {
                 let err = io::Error::from_raw_os_error(code as i32);
-                return Err(format!("无法连接诊断管道 {endpoint}：{err}"));
+                return Err(format!("无法连接诊断管道 {endpoint}（连接阶段）：{err}"));
             }
 
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(format!("无法连接诊断管道 {endpoint}（连接超时）"));
+                return Err(format!(
+                    "无法连接诊断管道 {endpoint}（连接超时，超过 {} ms）",
+                    connect_timeout.as_millis()
+                ));
             }
             let wait_ms = remaining.as_millis().clamp(1, (u32::MAX - 1) as u128) as u32;
             let waited = unsafe { WaitNamedPipeW(wide.as_ptr(), wait_ms) };
@@ -497,10 +563,13 @@ mod win_pipe {
                     ));
                 }
                 if wait_code == ERROR_SEM_TIMEOUT || Instant::now() >= deadline {
-                    return Err(format!("无法连接诊断管道 {endpoint}（等待繁忙管道超时）"));
+                    return Err(format!(
+                        "无法连接诊断管道 {endpoint}（等待繁忙管道超时，超过 {} ms）",
+                        connect_timeout.as_millis()
+                    ));
                 }
                 let err = io::Error::from_raw_os_error(wait_code as i32);
-                return Err(format!("无法连接诊断管道 {endpoint}：{err}"));
+                return Err(format!("无法连接诊断管道 {endpoint}（连接阶段）：{err}"));
             }
         }
     }
@@ -516,8 +585,13 @@ fn connect(endpoint: &str) -> Result<std::os::unix::net::UnixStream, String> {
     let stream = std::os::unix::net::UnixStream::connect(endpoint).map_err(|err| {
         if err.kind() == io::ErrorKind::NotFound || err.kind() == io::ErrorKind::ConnectionRefused {
             format!("无法连接诊断套接字 {endpoint}：ForgeTerm 未运行或未开启诊断模式。")
+        } else if err.kind() == io::ErrorKind::TimedOut {
+            format!(
+                "无法连接诊断套接字 {endpoint}（连接超时，超过 {} ms）：{err}",
+                SOCKET_TIMEOUT.as_millis()
+            )
         } else {
-            format!("无法连接诊断套接字 {endpoint}：{err}")
+            format!("无法连接诊断套接字 {endpoint}（连接阶段）：{err}")
         }
     })?;
     let _ = stream.set_read_timeout(Some(SOCKET_TIMEOUT));
@@ -527,8 +601,10 @@ fn connect(endpoint: &str) -> Result<std::os::unix::net::UnixStream, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_RESP_BYTES, exchange};
+    use super::{MAX_RESP_BYTES, exchange, validate_windows_pipe_endpoint};
     use std::io::{self, Cursor, Read, Write};
+
+    const TEST_ENDPOINT: &str = r"\\.\pipe\forgeterm-ctl-unit-test";
 
     struct MockStream {
         input: Cursor<Vec<u8>>,
@@ -577,12 +653,14 @@ mod tests {
     fn exchange_accepts_exact_max_response_with_newline_and_crlf() {
         let mut lf = padded_ok_response(MAX_RESP_BYTES);
         lf.push(b'\n');
-        let resp = exchange(MockStream::new(lf), b"{}\n").expect("exact MAX_RESP_BYTES + LF");
+        let resp =
+            exchange(MockStream::new(lf), TEST_ENDPOINT, b"{}\n").expect("exact MAX_RESP_BYTES + LF");
         assert!(resp.ok);
 
         let mut crlf = padded_ok_response(MAX_RESP_BYTES);
         crlf.extend_from_slice(b"\r\n");
-        let resp = exchange(MockStream::new(crlf), b"{}\n").expect("exact MAX_RESP_BYTES + CRLF");
+        let resp = exchange(MockStream::new(crlf), TEST_ENDPOINT, b"{}\n")
+            .expect("exact MAX_RESP_BYTES + CRLF");
         assert!(resp.ok);
     }
 
@@ -590,12 +668,50 @@ mod tests {
     fn exchange_rejects_response_over_max_bytes() {
         let mut over = padded_ok_response(MAX_RESP_BYTES + 1);
         over.push(b'\n');
-        let err = exchange(MockStream::new(over), b"{}\n").unwrap_err();
+        let err = exchange(MockStream::new(over), TEST_ENDPOINT, b"{}\n").unwrap_err();
         assert!(err.contains("4 MiB"), "{err}");
+        assert!(err.contains(TEST_ENDPOINT), "{err}");
 
         let no_nl = padded_ok_response(MAX_RESP_BYTES + 2);
-        let err = exchange(MockStream::new(no_nl), b"{}\n").unwrap_err();
+        let err = exchange(MockStream::new(no_nl), TEST_ENDPOINT, b"{}\n").unwrap_err();
         assert!(err.contains("4 MiB"), "{err}");
+        assert!(err.contains(TEST_ENDPOINT), "{err}");
+    }
+
+    #[test]
+    fn exchange_rejects_oversized_multibyte_utf8_with_size_limit() {
+        // Place a 3-byte UTF-8 character ('中') so the `take(MAX_RESP_BYTES + 2)` cap
+        // slices right through the middle of the character.
+        let prefix = b"{\"id\":1,\"ok\":true,\"result\":\"";
+        let mut payload = Vec::with_capacity(MAX_RESP_BYTES + 8);
+        payload.extend_from_slice(prefix);
+        payload.resize(MAX_RESP_BYTES + 1, b'a');
+        payload.extend_from_slice("中\"}\n".as_bytes());
+        assert_eq!(payload[MAX_RESP_BYTES + 1], 0xE4);
+
+        let err = exchange(MockStream::new(payload), TEST_ENDPOINT, b"{}\n").unwrap_err();
+        assert!(err.contains("诊断响应超出 4 MiB 大小限制"), "{err}");
+        assert!(err.contains(TEST_ENDPOINT), "{err}");
+        assert!(!err.to_ascii_lowercase().contains("utf-8"), "{err}");
+    }
+
+    #[test]
+    fn windows_pipe_endpoint_validation() {
+        assert!(validate_windows_pipe_endpoint(r"\\.\pipe\forgeterm-diag-1").is_ok());
+        assert!(validate_windows_pipe_endpoint(r"\\.\PIPE\forgeterm-diag-2").is_ok());
+
+        for bad in [
+            r"\\remote-host\pipe\forgeterm-diag-1",
+            r"\\?\pipe\forgeterm-diag-1",
+            r"C:\Temp\forgeterm.sock",
+            r"\\.\pipe\",
+            r"/tmp/forgeterm.sock",
+            "",
+            "测试测试测试",
+        ] {
+            let err = validate_windows_pipe_endpoint(bad).unwrap_err();
+            assert!(err.contains(r"\\.\pipe\"), "{bad}: {err}");
+        }
     }
 
     #[cfg(windows)]
@@ -659,12 +775,15 @@ mod tests {
             Duration::from_millis(120),
         )
         .expect("connect to test pipe");
-        let err = exchange(stream, b"{}\n").unwrap_err();
+        let err = exchange(stream, &name, b"{}\n").unwrap_err();
         let elapsed = start.elapsed();
         let _ = done_tx.send(());
         let _ = server.join();
 
         assert!(err.contains("超时"), "{err}");
+        assert!(err.contains(&name), "{err}");
+        assert!(err.contains("120 ms"), "{err}");
+        assert!(err.contains("读取阶段"), "{err}");
         assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
     }
 }

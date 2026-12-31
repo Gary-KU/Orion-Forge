@@ -40,13 +40,16 @@ pub(crate) fn build_search_command(
         "cd '{root}' || exit 1\n\
 if command -v rg >/dev/null 2>&1; then\n\
   rg -n --no-heading --color=never --max-filesize 2M \
--g '!.git' -g '!out' -g '!build' -g '!prebuilts' -g '!node_modules' \
+-g '!.git' -g '!.repo' -g '!out' -g '!out_sys' -g '!out_vnd' -g '!out_hal' -g '!out_krn' \
+-g '!build' -g '!prebuilts' -g '!node_modules' \
 -g '*.c' -g '*.cc' -g '*.cpp' -g '*.cxx' -g '*.h' -g '*.hh' -g '*.hpp' \
 -g '*.rs' -g '*.go' -g '*.java' -g '*.py' \
 -- '{pattern}' . 2>/dev/null | head -n 200\n\
 else\n\
   grep -rnE --binary-files=without-match \
---exclude-dir=.git --exclude-dir=out --exclude-dir=build --exclude-dir=prebuilts --exclude-dir=node_modules \
+--exclude-dir=.git --exclude-dir=.repo --exclude-dir=out --exclude-dir=out_sys \
+--exclude-dir=out_vnd --exclude-dir=out_hal --exclude-dir=out_krn \
+--exclude-dir=build --exclude-dir=prebuilts --exclude-dir=node_modules \
 --include='*.c' --include='*.cc' --include='*.cpp' --include='*.cxx' \
 --include='*.h' --include='*.hh' --include='*.hpp' \
 --include='*.rs' --include='*.go' --include='*.java' --include='*.py' \
@@ -206,6 +209,32 @@ mod tests {
         assert!(cmd.contains("rg -n"));
         assert!(cmd.contains("grep -rnE"));
         assert!(cmd.contains("param_set_int"));
+    }
+
+    #[test]
+    fn search_command_excludes_default_aosp_and_vcs_dirs() {
+        let cmd = build_search_command("/mnt/alps", "param_set_int").unwrap();
+        for dir in [
+            "out",
+            "out_sys",
+            "out_vnd",
+            "out_hal",
+            "out_krn",
+            ".repo",
+            ".git",
+            "build",
+            "prebuilts",
+            "node_modules",
+        ] {
+            assert!(
+                cmd.contains(&format!("-g '!{dir}'")),
+                "rg missing exclude for {dir}"
+            );
+            assert!(
+                cmd.contains(&format!("--exclude-dir={dir}")),
+                "grep missing exclude for {dir}"
+            );
+        }
     }
 
     #[test]

@@ -305,16 +305,20 @@ impl Workspace {
         )
     }
     fn inline_entry_prompt(&self, p: &Prompt) -> bool {
+        if self.panels.sidebar_hidden || self.panels.rail.folded_left {
+            return false;
+        }
         match &p.mode {
-            Mode::NewRemoteEntry { .. } => {
-                !self.panels.sidebar_hidden
-                    && self.panels.section == Section::Remote
-                    && self.desk().is_some()
+            Mode::NewRemoteEntry { host, .. } => {
+                self.panels.section == Section::Remote
+                    && self
+                        .desk()
+                        .is_some_and(|d| d.folder.is_some() && &d.host == host)
             }
             Mode::NewLocalEntry { .. } => {
-                !self.panels.sidebar_hidden
-                    && self.panels.section == Section::Project
+                self.panels.section == Section::Project
                     && self.project.has_tree
+                    && self.project.show_tree
             }
             _ => false,
         }

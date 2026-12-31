@@ -4,6 +4,82 @@ use std::path::Path;
 
 const MAX_STATUS_CHARS: usize = 512;
 const MAX_TAB_NAME_CHARS: usize = 128;
+const DEFAULT_REMOTE_LIST_MAX: usize = 200;
+const MAX_REMOTE_LIST_ENTRIES: usize = 500;
+const DEFAULT_ATLAS_LIMIT: usize = 8;
+const MAX_ATLAS_LIMIT: usize = 20;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RemoteListEntry {
+    name: String,
+    path: String,
+    is_dir: bool,
+    size: u64,
+    expanded: bool,
+}
+
+fn parse_bounded_usize(
+    params: &Value,
+    key: &str,
+    default: usize,
+    min: usize,
+    max: usize,
+) -> Result<usize, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(value) => {
+            let n = value
+                .as_u64()
+                .ok_or_else(|| format!("参数 {key} 必须为整数"))?;
+            let min_u64 = min as u64;
+            let max_u64 = max as u64;
+            if !(min_u64..=max_u64).contains(&n) {
+                return Err(format!("参数 {key} 超出范围（{min}..={max}）：{n}"));
+            }
+            Ok(n as usize)
+        }
+    }
+}
+
+fn parse_optional_str<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err(format!("参数 {key} 必须为字符串")),
+    }
+}
+
+fn filter_and_truncate_entries(
+    entries: impl IntoIterator<Item = RemoteListEntry>,
+    filter: Option<&str>,
+    max_entries: usize,
+) -> (Vec<Value>, usize, bool) {
+    let needle = filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+    let mut total = 0usize;
+    let mut selected = Vec::new();
+    for entry in entries {
+        if let Some(ref needle) = needle
+            && !entry.name.to_lowercase().contains(needle)
+        {
+            continue;
+        }
+        total += 1;
+        if selected.len() < max_entries {
+            selected.push(serde_json::json!({
+                "name": entry.name,
+                "path": entry.path,
+                "is_dir": entry.is_dir,
+                "size": entry.size,
+                "expanded": entry.expanded,
+            }));
+        }
+    }
+    let truncated = total > selected.len();
+    (selected, total, truncated)
+}
 
 fn truncate_chars(input: &str, max: usize) -> String {
     match input.char_indices().nth(max) {
@@ -41,7 +117,7 @@ fn route_name(route: crate::focus::Route) -> &'static str {
 }
 
 fn active_tab_index(tab_count: usize, active: usize) -> Option<usize> {
-    (tab_count > 0).then_some(active)
+    (active < tab_count).then_some(active)
 }
 
 fn prompt_kind(mode: &Mode) -> &'static str {
@@ -235,6 +311,102 @@ impl Workspace {
             "minimap_hidden": self.minimap.hidden,
         })
     }
+
+    pub(crate) fn diag_remote_list(&self, params: &Value) -> Result<Value, String> {
+        let Some((sh, desk)) = self
+            .desk_index()
+            .and_then(|idx| self.tabs.get(idx))
+            .and_then(|tab| match &tab.content {
+                Content::Shell(sh) => sh.desk.as_deref().map(|desk| (sh.as_ref(), desk)),
+                _ => None,
+            })
+        else {
+            return Err("当前没有已打开的远程项目/目录".to_owned());
+        };
+        let exited = sh.term.exited();
+        let connected = match sh.term.serial_state() {
+            Some(state) => !exited && state != forge_terminal::SerialState::Disconnected,
+            None => !exited,
+        };
+        let max_entries = parse_bounded_usize(
+            params,
+            "max_entries",
+            DEFAULT_REMOTE_LIST_MAX,
+            1,
+            MAX_REMOTE_LIST_ENTRIES,
+        )?;
+        let filter = parse_optional_str(params, "filter")?;
+        let dir = desk.folder.as_ref().map(|f| f.path.as_str()).unwrap_or("");
+        let scope_root = desk.scope.as_ref().map(|s| s.root().to_owned());
+        let (entries, total, truncated) = match desk.tree_rows() {
+            Some(rows) => filter_and_truncate_entries(
+                rows.iter().map(|row| {
+                    let entry = row.entry();
+                    RemoteListEntry {
+                        name: entry.name.clone(),
+                        path: row.path(),
+                        is_dir: entry.is_dir,
+                        size: entry.size,
+                        expanded: row.expanded,
+                    }
+                }),
+                filter,
+                max_entries,
+            ),
+            None => (Vec::new(), 0, false),
+        };
+        let returned = entries.len();
+        let mut out = serde_json::json!({
+            "host": desk.host,
+            "connected": connected,
+            "exited": exited,
+            "dir": dir,
+            "scope_root": scope_root,
+            "total": total,
+            "returned": returned,
+            "truncated": truncated,
+            "entries": entries,
+        });
+        if let Some(hint) = crate::platform_atlas::describe_path(dir) {
+            out["platform_hint"] = serde_json::json!({
+                "platform": hint.platform,
+                "badge": hint.badge,
+                "summary": hint.summary,
+            });
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn diag_atlas_lookup(&self, params: &Value) -> Result<Value, String> {
+        let query = parse_optional_str(params, "query")?.unwrap_or("");
+        let limit = parse_bounded_usize(params, "limit", DEFAULT_ATLAS_LIMIT, 1, MAX_ATLAS_LIMIT)?;
+        let matches = crate::platform_atlas::search_resources(query);
+        let total = matches.len();
+        let results: Vec<Value> = matches
+            .into_iter()
+            .take(limit)
+            .map(|r| {
+                serde_json::json!({
+                    "id": r.id,
+                    "category": r.category,
+                    "title": r.title,
+                    "keywords": r.keywords,
+                    "mtk_paths": r.mtk_paths,
+                    "rk_paths": r.rk_paths,
+                    "aosp_paths": r.aosp_paths,
+                    "config_keys": r.config_keys,
+                    "search_hint": r.search_hint,
+                    "notes": r.notes,
+                })
+            })
+            .collect();
+        Ok(serde_json::json!({
+            "query": query,
+            "safe_grep_prefix": crate::platform_atlas::SAFE_GREP_TEMPLATE,
+            "total": total,
+            "results": results,
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -344,5 +516,115 @@ mod tests {
         assert_eq!(route_name(Route::TerminalSearch), "TerminalSearch");
         assert_eq!(route_name(Route::Hub), "Hub");
         assert_eq!(route_name(Route::Preview), "Preview");
+    }
+
+    #[test]
+    fn remote_list_filter_and_truncation() {
+        use super::{RemoteListEntry, filter_and_truncate_entries};
+
+        let sample = vec![
+            RemoteListEntry {
+                name: "Audio".into(),
+                path: "/alps/Audio".into(),
+                is_dir: true,
+                size: 0,
+                expanded: true,
+            },
+            RemoteListEntry {
+                name: "audio_policy.conf".into(),
+                path: "/alps/Audio/audio_policy.conf".into(),
+                is_dir: false,
+                size: 128,
+                expanded: false,
+            },
+            RemoteListEntry {
+                name: "Makefile".into(),
+                path: "/alps/Makefile".into(),
+                is_dir: false,
+                size: 64,
+                expanded: false,
+            },
+            RemoteListEntry {
+                name: "AUDIO_HAL.cpp".into(),
+                path: "/alps/Audio/AUDIO_HAL.cpp".into(),
+                is_dir: false,
+                size: 512,
+                expanded: false,
+            },
+        ];
+
+        // No filter, no truncation
+        let (rows, total, truncated) = filter_and_truncate_entries(sample.clone(), None, 10);
+        assert_eq!(total, 4);
+        assert_eq!(rows.len(), 4);
+        assert!(!truncated);
+        assert_eq!(rows[0]["expanded"], true);
+
+        // Blank filter behaves like no filter and truncates to max_entries
+        let (rows, total, truncated) = filter_and_truncate_entries(sample.clone(), Some("   "), 2);
+        assert_eq!(total, 4);
+        assert_eq!(rows.len(), 2);
+        assert!(truncated);
+        assert_eq!(rows[0]["name"], "Audio");
+        assert_eq!(rows[1]["name"], "audio_policy.conf");
+
+        // Case-insensitive substring filter + truncation
+        let (rows, total, truncated) =
+            filter_and_truncate_entries(sample.clone(), Some("  AuDiO "), 2);
+        assert_eq!(total, 3);
+        assert_eq!(rows.len(), 2);
+        assert!(truncated);
+        assert_eq!(rows[0]["name"], "Audio");
+        assert_eq!(rows[1]["name"], "audio_policy.conf");
+
+        // Unmatched filter
+        let (rows, total, truncated) = filter_and_truncate_entries(sample, Some("nonexistent"), 10);
+        assert_eq!(total, 0);
+        assert!(rows.is_empty());
+        assert!(!truncated);
+    }
+
+    #[test]
+    fn param_parsers_validate_defaults_types_and_bounds() {
+        use super::{parse_bounded_usize, parse_optional_str};
+        use serde_json::json;
+
+        assert_eq!(
+            parse_bounded_usize(&json!({}), "max_entries", 200, 1, 500),
+            Ok(200)
+        );
+        assert_eq!(
+            parse_bounded_usize(&json!({"max_entries": null}), "max_entries", 200, 1, 500),
+            Ok(200)
+        );
+        assert_eq!(
+            parse_bounded_usize(&json!({"max_entries": 1}), "max_entries", 200, 1, 500),
+            Ok(1)
+        );
+        assert_eq!(
+            parse_bounded_usize(&json!({"max_entries": 500}), "max_entries", 200, 1, 500),
+            Ok(500)
+        );
+        assert!(parse_bounded_usize(&json!({"max_entries": 0}), "max_entries", 200, 1, 500).is_err());
+        assert!(
+            parse_bounded_usize(&json!({"max_entries": 501}), "max_entries", 200, 1, 500).is_err()
+        );
+        assert!(
+            parse_bounded_usize(&json!({"max_entries": "10"}), "max_entries", 200, 1, 500).is_err()
+        );
+        assert!(
+            parse_bounded_usize(&json!({"max_entries": -1}), "max_entries", 200, 1, 500).is_err()
+        );
+
+        assert_eq!(parse_optional_str(&json!({}), "filter"), Ok(None));
+        assert_eq!(
+            parse_optional_str(&json!({"filter": null}), "filter"),
+            Ok(None)
+        );
+        assert_eq!(
+            parse_optional_str(&json!({"filter": "audio"}), "filter"),
+            Ok(Some("audio"))
+        );
+        assert!(parse_optional_str(&json!({"filter": 42}), "filter").is_err());
     }
 }

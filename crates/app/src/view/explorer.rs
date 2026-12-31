@@ -111,6 +111,58 @@ const TREE_ROW: f32 = 26.;
 const TREE_INDENT: f32 = 14.;
 const TREE_PAD: f32 = 10.;
 const MAX_INLINE_ROWS: usize = 300;
+const INLINE_BANNER_H: f32 = 22.;
+
+type InlineScrollKey = (String, String, bool, usize, usize);
+
+struct InlineScrollState {
+    handle: ScrollHandle,
+    key: Option<InlineScrollKey>,
+}
+
+thread_local! {
+    static INLINE_SCROLL: std::cell::RefCell<InlineScrollState> =
+        std::cell::RefCell::new(InlineScrollState {
+            handle: ScrollHandle::new(),
+            key: None,
+        });
+}
+
+fn dir_label(path: &str) -> String {
+    let key = normalize_dir_key(path);
+    if key == "/" || key == "." {
+        key.to_owned()
+    } else {
+        let base = key
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(key);
+        format!("{base}/")
+    }
+}
+
+fn inline_scroll_target_y(
+    anchor_row: usize,
+    row_h: f32,
+    viewport_h: f32,
+    top_banner_h: f32,
+    total_rows: usize,
+) -> f32 {
+    if total_rows == 0 || row_h <= 0. {
+        return 0.;
+    }
+    let row_top = top_banner_h + anchor_row as f32 * row_h;
+    let content_h = top_banner_h + total_rows as f32 * row_h;
+    let view_h = viewport_h.max(0.);
+    let max_scroll = (content_h - view_h).max(0.);
+    let centered = if view_h > 0. {
+        row_top + row_h * 0.5 - view_h * 0.5
+    } else {
+        row_top
+    };
+    centered.clamp(0., max_scroll)
+}
 
 struct InlineCreate {
     dir: String,
@@ -122,13 +174,27 @@ struct InlineCreate {
 }
 
 fn normalize_dir_key(path: &str) -> &str {
+    let path = path.trim();
     if path.is_empty() {
         "."
-    } else if path == "/" {
-        "/"
     } else {
-        path.trim_end_matches('/')
+        let trimmed = path.trim_end_matches('/');
+        if trimmed.is_empty() && path.starts_with('/') {
+            "/"
+        } else {
+            trimmed
+        }
     }
+}
+
+fn is_inline_entry_error(status: &str) -> bool {
+    !status.is_empty()
+        && !status.starts_with("正在")
+        && !status.starts_with("已创建")
+        && !status.starts_with("已保存")
+        && !status.starts_with("已复制")
+        && !status.starts_with("已折叠")
+        && !status.starts_with("已取消")
 }
 
 fn child_guide_state(parent_depth: usize, parent_rails: u16, parent_last: bool) -> (usize, u16) {
@@ -324,13 +390,14 @@ impl Workspace {
         inline: &InlineCreate,
         depth: usize,
         rails: u16,
+        parent_badge: Option<String>,
         p: Palette,
         row_h: f32,
         indent: f32,
         zoom: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let has_error = !inline.status.is_empty();
+        let has_error = is_inline_entry_error(&inline.status);
         let border_color = if has_error { p.error } else { p.accent };
         let caret_color = if has_error { p.error } else { p.accent };
         let icon_glyph = if inline.is_dir {
@@ -350,9 +417,41 @@ impl Workspace {
             format!("{}{}", inline.value, inline.marked)
         };
         let text_px = (13.0 * zoom).round();
-        let line_h = px(18. * zoom);
-        let box_h = px((22. * zoom).round());
-        let caret_h = px((14. * zoom).round());
+        let box_h_val = (22. * zoom).round().max(18.);
+        let box_h = px(box_h_val);
+        let input_px = text_px.max(11.);
+        let caret_h = (input_px + 2.).min((box_h_val - 4.).max(8.));
+        let focus = self.focus.clone();
+        let entity = cx.entity();
+        let field = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let run = TextRun {
+                    len: input_text.len(),
+                    font: font(fonts::ui()),
+                    color: rgb(if is_empty { p.muted } else { p.primary }).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = window
+                    .text_system()
+                    .shape_line(input_text.into(), px(input_px), &[run], None);
+                let advance = if is_empty { px(0.) } else { line.width };
+                let inset = (advance + px(2.) - bounds.size.width).max(px(0.));
+                let x = bounds.left() - inset;
+                let caret_top = bounds.top() + (bounds.size.height - px(caret_h)) * 0.5;
+                let caret = Bounds::new(point(x + advance, caret_top), size(px(1.5), px(caret_h)));
+                let origin = point(if is_empty { x + px(1.) } else { x }, bounds.top());
+                let paint_h = bounds.size.height.max(px(14.));
+                let _ = line.paint(origin, paint_h, window, cx);
+                window.paint_quad(fill(caret, rgb(caret_color)));
+                entity.update(cx, |s, _| s.interaction.ime = caret);
+                window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+            },
+        )
+        .w_full()
+        .h_full();
         let pad_left = TREE_PAD + indent * depth.min(GUIDE_LEVELS) as f32;
         let row_bg = if has_error {
             rgba((p.error << 8) | 0x14)
@@ -380,6 +479,31 @@ impl Workspace {
                 crate::icons::IconSize::Control,
                 border_color,
             ))
+            .when_some(parent_badge, |d, badge| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .max_w(px((132. * zoom).round()))
+                        .px(px(5.))
+                        .h(px((18. * zoom).round()))
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
+                        .rounded(px(forge_ui::R_XS))
+                        .bg(rgba((p.accent << 8) | 0x1c))
+                        .border_1()
+                        .border_color(rgba((p.accent << 8) | 0x44))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .line_height(px((14. * zoom).round()))
+                                .text_size(px((10.5 * zoom).round()))
+                                .text_color(rgb(p.accent))
+                                .truncate()
+                                .child(badge),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -388,7 +512,7 @@ impl Workspace {
                     .px(px(6.))
                     .flex()
                     .items_center()
-                    .gap(px(4.))
+                    .overflow_hidden()
                     .rounded(px(3.))
                     .bg(rgb(p.canvas))
                     .border_1()
@@ -407,59 +531,12 @@ impl Workspace {
                             cx.stop_propagation();
                         }),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .text_size(px(text_px))
-                            .whitespace_nowrap()
-                            .map(|d| {
-                                if is_empty {
-                                    d.child(
-                                        div()
-                                            .flex_none()
-                                            .w(px(1.5))
-                                            .h(caret_h)
-                                            .mr(px(2.))
-                                            .bg(rgb(caret_color)),
-                                    )
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .line_height(line_h)
-                                            .truncate()
-                                            .text_color(rgb(p.muted))
-                                            .child(input_text),
-                                    )
-                                } else {
-                                    d.child(
-                                        div()
-                                            .min_w_0()
-                                            .line_height(line_h)
-                                            .truncate()
-                                            .text_color(rgb(p.primary))
-                                            .child(input_text),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .w(px(1.5))
-                                            .h(caret_h)
-                                            .ml(px(2.))
-                                            .bg(rgb(caret_color)),
-                                    )
-                                }
-                            }),
-                    ),
+                    .child(field),
             )
     }
 
     fn render_inline_create_helper(&self, inline: &InlineCreate, p: Palette) -> Stateful<Div> {
-        let has_error = !inline.status.is_empty();
+        let has_error = is_inline_entry_error(&inline.status);
         let (msg, msg_color) = if has_error && inline.has_slash {
             (
                 format!("{} · 将自动创建多级目录", inline.status),
@@ -527,6 +604,7 @@ impl Workspace {
         text_px: f32,
         badge_px: f32,
         highlight_keyboard: bool,
+        inline_target: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let row = &rows[idx];
@@ -617,6 +695,12 @@ impl Workspace {
             .cursor_pointer()
             .rounded(px(R_SM))
             .when(current, |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
+            .when(inline_target, |d| {
+                d.bg(rgba((p.accent << 8) | 0x18))
+                    .border_1()
+                    .border_color(rgba((p.accent << 8) | 0x4a))
+                    .text_color(rgb(p.primary))
+            })
             .hover(move |d| d.bg(rgb(p.hover)))
             .child(tree_guides(row, p, row_h, indent))
             .child(
@@ -1552,6 +1636,11 @@ impl Workspace {
             .as_ref()
             .is_some_and(|item| normalize_dir_key(&item.dir) == normalize_dir_key(&folder.path));
         if count == 0 {
+            INLINE_SCROLL.with(|cell| {
+                if cell.borrow().key.is_some() {
+                    cell.borrow_mut().key = None;
+                }
+            });
             let mut empty = div()
                 .w_full()
                 .min_w_0()
@@ -1559,10 +1648,23 @@ impl Workspace {
                 .flex_1()
                 .flex()
                 .flex_col();
-            if inline_at_root && let Some(item) = inline.as_ref() {
-                empty = empty.child(
-                    self.render_inline_create_row(item, 0, 0, p, row_h, indent, zoom, cx),
-                );
+            if let Some(item) = inline.as_ref() {
+                let badge = if inline_at_root {
+                    dir_label(&folder.path)
+                } else {
+                    format!("新建于 {}", dir_label(&item.dir))
+                };
+                empty = empty.child(self.render_inline_create_row(
+                    item,
+                    0,
+                    0,
+                    Some(badge),
+                    p,
+                    row_h,
+                    indent,
+                    zoom,
+                    cx,
+                ));
             }
             panel = panel.child(
                 empty.child(
@@ -1575,6 +1677,31 @@ impl Workspace {
             );
         } else {
             let Some(rows) = d.tree_rows() else {
+                INLINE_SCROLL.with(|cell| {
+                    if cell.borrow().key.is_some() {
+                        cell.borrow_mut().key = None;
+                    }
+                });
+                if let Some(item) = inline.as_ref() {
+                    let badge = if inline_at_root {
+                        dir_label(&folder.path)
+                    } else {
+                        format!("新建于 {}", dir_label(&item.dir))
+                    };
+                    panel = panel
+                        .child(self.render_inline_create_row(
+                            item,
+                            0,
+                            0,
+                            Some(badge),
+                            p,
+                            row_h,
+                            indent,
+                            zoom,
+                            cx,
+                        ))
+                        .child(self.render_inline_create_helper(item, p));
+                }
                 return panel;
             };
             let visible = rows.len();
@@ -1600,8 +1727,50 @@ impl Workspace {
                 };
                 let (win_start, win_end) =
                     inline_window_bounds(rows.len(), parent_idx, MAX_INLINE_ROWS);
+                let top_banner_h = if win_start > 0 { INLINE_BANNER_H } else { 0. };
+                let anchor_row = parent_idx + 1 - win_start;
+                let total_rows = (win_end - win_start) + 1;
+                let session_key: InlineScrollKey = (
+                    owner_host.clone(),
+                    normalize_dir_key(&item.dir).to_owned(),
+                    item.is_dir,
+                    parent_idx,
+                    win_start,
+                );
+                let fallback_vh = f32::from(
+                    self.panels
+                        .keyboard
+                        .remote
+                        .0
+                        .borrow()
+                        .base_handle
+                        .bounds()
+                        .size
+                        .height,
+                );
+                let scroll_handle = INLINE_SCROLL.with(|cell| {
+                    let mut state = cell.borrow_mut();
+                    let handle = state.handle.clone();
+                    if state.key.as_ref() != Some(&session_key) {
+                        let own_vh = f32::from(handle.bounds().size.height);
+                        let viewport_h = if own_vh > 1. { own_vh } else { fallback_vh };
+                        let target_y = inline_scroll_target_y(
+                            anchor_row,
+                            row_h,
+                            viewport_h,
+                            top_banner_h,
+                            total_rows,
+                        );
+                        handle.set_offset(point(px(0.), px(-target_y)));
+                        if viewport_h > 1. {
+                            state.key = Some(session_key);
+                        }
+                    }
+                    handle
+                });
                 let mut list = div()
                     .id("remote-entries-inline-scroll")
+                    .track_scroll(&scroll_handle)
                     .w_full()
                     .min_w_0()
                     .flex_1()
@@ -1613,8 +1782,10 @@ impl Workspace {
                     list = list.child(
                         div()
                             .flex_none()
+                            .h(px(INLINE_BANNER_H))
                             .px_3()
-                            .py_1()
+                            .flex()
+                            .items_center()
                             .text_size(px(10.5))
                             .text_color(rgb(p.muted))
                             .child(format!("… 上方已折叠 {win_start} 项")),
@@ -1633,6 +1804,7 @@ impl Workspace {
                         text_px,
                         badge_px,
                         false,
+                        idx == parent_idx,
                         cx,
                     ));
                 }
@@ -1640,6 +1812,7 @@ impl Workspace {
                     item,
                     child_depth,
                     child_rails,
+                    None,
                     p,
                     row_h,
                     indent,
@@ -1659,6 +1832,7 @@ impl Workspace {
                         text_px,
                         badge_px,
                         false,
+                        false,
                         cx,
                     ));
                 }
@@ -1666,8 +1840,10 @@ impl Workspace {
                     list = list.child(
                         div()
                             .flex_none()
+                            .h(px(INLINE_BANNER_H))
                             .px_3()
-                            .py_1()
+                            .flex()
+                            .items_center()
                             .text_size(px(10.5))
                             .text_color(rgb(p.muted))
                             .child(format!("… 下方已折叠 {} 项", rows.len() - win_end)),
@@ -1675,10 +1851,28 @@ impl Workspace {
                 }
                 panel = panel.child(list);
             } else {
-                if inline_at_root && let Some(item) = inline.as_ref() {
-                    panel = panel.child(
-                        self.render_inline_create_row(item, 0, 0, p, row_h, indent, zoom, cx),
-                    );
+                INLINE_SCROLL.with(|cell| {
+                    if cell.borrow().key.is_some() {
+                        cell.borrow_mut().key = None;
+                    }
+                });
+                if let Some(item) = inline.as_ref() {
+                    let badge = if inline_at_root {
+                        dir_label(&folder.path)
+                    } else {
+                        format!("新建于 {}", dir_label(&item.dir))
+                    };
+                    panel = panel.child(self.render_inline_create_row(
+                        item,
+                        0,
+                        0,
+                        Some(badge),
+                        p,
+                        row_h,
+                        indent,
+                        zoom,
+                        cx,
+                    ));
                 }
                 let key = ElementId::NamedInteger(
                     format!("remote-entries:{}", folder.path).into(),
@@ -1717,6 +1911,7 @@ impl Workspace {
                                         text_px,
                                         badge_px,
                                         highlight_keyboard,
+                                        false,
                                         cx,
                                     )
                                 })
@@ -1874,5 +2069,24 @@ mod tests {
         assert_eq!(inline_window_bounds(1000, 500, 300), (350, 650));
         assert_eq!(inline_window_bounds(1000, 10, 300), (0, 300));
         assert_eq!(inline_window_bounds(1000, 995, 300), (700, 1000));
+    }
+
+    #[test]
+    fn dir_label_formats_basename_and_roots() {
+        assert_eq!(dir_label("/"), "/");
+        assert_eq!(dir_label(""), ".");
+        assert_eq!(dir_label("./"), ".");
+        assert_eq!(dir_label("/mnt/proj/alps/"), "alps/");
+        assert_eq!(dir_label("./rar_path"), "rar_path/");
+    }
+
+    #[test]
+    fn inline_scroll_target_y_centers_and_clamps() {
+        assert_eq!(inline_scroll_target_y(0, 26., 260., 0., 0), 0.);
+        assert_eq!(inline_scroll_target_y(2, 26., 260., 0., 40), 0.);
+        assert_eq!(inline_scroll_target_y(20, 26., 260., 0., 40), 403.);
+        assert_eq!(inline_scroll_target_y(20, 26., 260., 22., 40), 425.);
+        assert_eq!(inline_scroll_target_y(39, 26., 260., 0., 40), 780.);
+        assert_eq!(inline_scroll_target_y(10, 26., 0., 22., 40), 282.);
     }
 }

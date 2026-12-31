@@ -5,7 +5,7 @@ use crate::appearance::Choice;
 use crate::bindings::{CommandId, Resolution};
 use crate::focus::Route;
 
-const MAX_SEND_TEXT_BYTES: usize = 256;
+const MAX_SEND_TEXT_BYTES: usize = 4096;
 const MAX_KEY_BYTES: usize = 32;
 const MAX_PATH_BYTES: usize = 1024;
 
@@ -66,6 +66,9 @@ fn validate_send_text(text: &str) -> Result<(), String> {
     }
     if text.len() > MAX_SEND_TEXT_BYTES {
         return Err(format!("参数 text 超过 {MAX_SEND_TEXT_BYTES} 字节限制"));
+    }
+    if text.contains('\0') {
+        return Err("参数 text 不能包含空字符".into());
     }
     if text.chars().any(char::is_control) {
         return Err("参数 text 不能包含控制字符".into());
@@ -187,7 +190,7 @@ impl Workspace {
             }
             "execute_command" => self.diag_execute_command(params, cx),
             "set_pref" => self.diag_set_pref(params, cx),
-            "send_text" => self.diag_send_text(params),
+            "send_text" => self.diag_send_text(params, cx),
             "send_key" => self.diag_send_key(params, cx),
             "click" => self.diag_click(params, cx),
             "trigger_f12" => {
@@ -324,14 +327,26 @@ impl Workspace {
         }))
     }
 
-    fn diag_send_text(&mut self, params: &Value) -> Result<Value, String> {
+    fn diag_send_text(&mut self, params: &Value, cx: &mut Context<Self>) -> Result<Value, String> {
         let text = params
             .get("text")
             .and_then(Value::as_str)
             .ok_or_else(|| "缺少字符串参数 text".to_owned())?;
+        let append_enter = match params.get("append_enter") {
+            None | Some(Value::Null) => false,
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| "参数 append_enter 必须为布尔值".to_owned())?,
+        };
         validate_send_text(text)?;
         self.insert(text);
-        Ok(serde_json::json!({ "sent": text.len() }))
+        if append_enter {
+            self.diag_send_key(&serde_json::json!({ "key": "enter" }), cx)?;
+        }
+        Ok(serde_json::json!({
+            "sent": text.len(),
+            "append_enter": append_enter,
+        }))
     }
 
     fn diag_send_key(&mut self, params: &Value, cx: &mut Context<Self>) -> Result<Value, String> {
@@ -909,6 +924,7 @@ mod tests {
 
     #[test]
     fn send_text_validation_rejects_empty_long_and_control() {
+        assert_eq!(MAX_SEND_TEXT_BYTES, 4096);
         assert!(validate_send_text("echo hello").is_ok());
         assert!(validate_send_text("你好").is_ok());
         assert!(validate_send_text("").is_err());

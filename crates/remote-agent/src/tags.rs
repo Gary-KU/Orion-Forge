@@ -67,20 +67,41 @@ impl<'a> Budget<'a> {
 }
 
 fn relative(s: &str) -> bool {
-    s.len() <= 1024
-        && s.split('/').enumerate().all(|(n, part)| {
-            n < 48
-                && !part.is_empty()
-                && !part.starts_with(['.', '~'])
-                && part.len() <= 255
-                && part.trim() == part
-                && !matches!(part, "out" | "build" | "prebuilts" | "node_modules")
-                && !part.contains([
-                    ':', '\\', '*', '?', '[', ']', '{', '}', '\'', '"', '\u{fffd}',
-                ])
-                && printable(part)
-                && forge_project::public_name(part)
-        })
+    if s.len() > 1024 {
+        return false;
+    }
+    let mut parts = s.split('/').peekable();
+    let mut n = 0;
+    while let Some(part) = parts.next() {
+        let is_dir = parts.peek().is_some();
+        if !(n < 48
+            && !part.is_empty()
+            && !part.starts_with(['.', '~'])
+            && part.len() <= 255
+            && part.trim() == part
+            && !matches!(
+                part,
+                "out"
+                    | "out_sys"
+                    | "out_vnd"
+                    | "out_hal"
+                    | "out_krn"
+                    | "build"
+                    | "prebuilts"
+                    | "node_modules"
+            )
+            && !(part.starts_with("out_") && (is_dir || !part.contains('.')))
+            && !part.contains([
+                ':', '\\', '*', '?', '[', ']', '{', '}', '\'', '"', '\u{fffd}',
+            ])
+            && printable(part)
+            && forge_project::public_name(part))
+        {
+            return false;
+        }
+        n += 1;
+    }
+    true
 }
 
 fn belongs(module: &str, path: &str) -> bool {
@@ -343,4 +364,34 @@ pub fn build(
     let raw = generate::index(root, module, ctags, &dir, &budget)?;
     let count = cache::publish(&dir, module, raw, &budget)?;
     Ok(format!("ctags 模块索引已完成 · {count} 个符号"))
+}
+
+#[cfg(test)]
+mod relative_tests {
+    use super::relative;
+
+    #[test]
+    fn skips_mtk_split_build_out_dirs_without_blocking_out_prefixed_files() {
+        for skipped in [
+            "out_sys",
+            "out_vnd",
+            "out_hal",
+            "out_krn",
+            "app/out_sys",
+            "app/out_vnd/obj/foo.c",
+            "app/out_hal/gen/bar.h",
+            "app/out_krn/kernel/baz.c",
+            "app/out_custom",
+            "app/out_k5.15/foo.c",
+        ] {
+            assert!(!relative(skipped), "{skipped}");
+        }
+        for allowed in [
+            "app/out_buf.c",
+            "drivers/net/out_queue.h",
+            "app/output/main.c",
+        ] {
+            assert!(relative(allowed), "{allowed}");
+        }
+    }
 }

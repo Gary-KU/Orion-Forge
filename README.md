@@ -107,7 +107,7 @@ Windows 串口列表在打开期间自动刷新，在线端口靠前。历史设
 - **远端开发工具与索引协同**：修正内核目录相对路径识别、`jdtls` 离线包导入与原子缓存替换；复制 AOSP/内核编译命令后保持面板展开以衔接「执行完点重新检查」；「快速索引此模块」失败或重查 0 命中不再死循环复活；`ctags` 透出受限 `stderr`（不再吞掉 `GLIBC_` 错误）并在空索引时清理旧条目；Java 0 命中不再误报 `compile_commands.json` 或触发无关的 AOSP 重绑提示。
 - **工作区、浮层与稳定性（20-Agent 彻查修复）**：顶栏新增 `←`/`→` 导航与左/底/右面板一键切换，修正窄窗口按钮裁切与标签拖拽偏移；Hover 卡片在 `Esc`、滚动、光标移动和切标签时自动消失，右上角浮层不再重叠；关闭标签时清理并重映射诊断与 `term_search`（不再影响 Code 标签 IME）；切换第二个 SSH 标签不再误撤销既有 Git Graph；修复删除主机确认失焦、番茄钟休息期自然噪声泄漏、串口「停止记录」过期点击重启录制，以及 `Ctrl+Alt+M` 静音切换持久化丢失等问题。
 - **Minecraft 氛围音效与白噪声打磨**：切歌改为真正的双轨 **1.6s** 交叉淡化（**1.2s** 淡入、**2.2s** S 曲线曲尾）；白噪声拆为混音器常驻的立体声去相关暖色 `NoiseBed`（`140 Hz` 高通 + 双级 `1,750 Hz` 低通），并随钢琴包络轻度退让（最多 22%），曲间与加载时不断流。默认曲库按 `FORGETERM_MUSIC_DIR` → `%USERPROFILE%\Music` → `D:\Music`（Windows）回退扫描。
-- **本机诊断与 MCP 控制桥（`forgeterm-ctl`）**：随工作区提供 `forgeterm-ctl` CLI 与 MCP stdio JSON-RPC 2.0 服务（`ping`、`state`、`editor`、`f12-trace`、`events`、`layout`、`screenshot` 等），Windows 命名管道已补齐超时保护，操作权限受设置内 `allow_control` 开关控制。
+- **本机诊断与 MCP 控制桥（`forgeterm-ctl`）**：随工作区提供 `forgeterm-ctl` CLI 与 MCP stdio JSON-RPC 2.0 服务（`ping`、`state`、`editor`、`f12-trace`、`events`、`layout`、`screenshot` 及 MCP v2 只读工具 `terminal_read`、`editor_read`、`remote_list`、`atlas_lookup`）；内置 AOSP/MTK/RK 资源图谱（如 `forgeterm-ctl atlas 壁纸`），用于在大型 Android 源码树中快速解决「找不到文件」。Windows 命名管道已补齐超时保护，操作权限受设置内 `allow_control` 开关控制。详见[开发者诊断与 MCP 指南](docs/guides/diagnostics-mcp.md)。
 
 ## 权限与数据
 
@@ -123,6 +123,7 @@ Windows 串口列表在打开期间自动刷新，在线端口靠前。历史设
 
 ```powershell
 cargo build --locked --offline --release -p forgeterm
+cargo build --locked --offline --release -p forgeterm-ctl
 cargo test --locked --offline --workspace
 cargo clippy --locked --offline --workspace --tests --no-deps -- -D warnings
 ```

@@ -12,7 +12,18 @@ use std::{
 };
 
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
-const SKIP_DIRS: &[&str] = &["out", ".git", "prebuilts", "node_modules"];
+const SKIP_DIRS: &[&str] = &[
+    "out",
+    "out_sys",
+    "out_vnd",
+    "out_hal",
+    "out_krn",
+    ".git",
+    ".repo",
+    "prebuilts",
+    "node_modules",
+    "build",
+];
 const CPP_EXTENSIONS: &[&str] = &["c", "cc", "cpp", "cxx", "h", "hpp"];
 
 const MAKE_JNI_MACROS: &[&str] = &[

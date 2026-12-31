@@ -23,7 +23,18 @@ const MAX_CHAIN_SCAN_BYTES: usize = 8 * 1024;
 const MAX_CHAIN_SCAN_LINES: usize = 128;
 const MAX_SIG_LOOKAHEAD_LINES: usize = 8;
 const MAX_REVERSE_JNI_FILES: usize = 48;
-const REVERSE_JNI_SKIP_DIRS: &[&str] = &["out", ".git", "prebuilts", "node_modules"];
+const REVERSE_JNI_SKIP_DIRS: &[&str] = &[
+    "out",
+    "out_sys",
+    "out_vnd",
+    "out_hal",
+    "out_krn",
+    ".git",
+    ".repo",
+    "prebuilts",
+    "build",
+    "node_modules",
+];
 
 /// Well-known AOSP system manager/interface -> server implementation mappings
 /// relative to `root`, checked when resolving `I<X>Manager` / `getService()` /
