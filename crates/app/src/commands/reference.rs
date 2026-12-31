@@ -195,11 +195,7 @@ impl Render for ShortcutList {
                     if !literal && key == CommandId::Theme.default_label() && self.state.managed {
                         return None;
                     }
-                    let label = if literal {
-                        std::borrow::Cow::Borrowed(key)
-                    } else {
-                        self.keys.visible_hint(key, self.state.context)?
-                    };
+                    let label = reference_label(&self.keys, key, self.state.context, literal)?;
                     Some(
                         div()
                             .flex()
@@ -352,6 +348,22 @@ impl Focus {
     }
 }
 
+fn reference_label(
+    keys: &Bindings,
+    key: &'static str,
+    context: crate::bindings::KeyContext,
+    literal: bool,
+) -> Option<std::borrow::Cow<'static, str>> {
+    if literal {
+        Some(std::borrow::Cow::Borrowed(key))
+    } else if matches!(key, "F8" | "Shift+F8") {
+        // Keep diagnostic entries visible via Bindings::hint, including "未设置" when unbound.
+        Some(keys.hint(key))
+    } else {
+        keys.visible_hint(key, context)
+    }
+}
+
 #[cfg(test)]
 fn resolved(
     keys: &Bindings,
@@ -359,13 +371,15 @@ fn resolved(
     editor: bool,
 ) -> Option<std::borrow::Cow<'static, str>> {
     use crate::bindings::KeyContext;
-    keys.visible_hint(
+    reference_label(
+        keys,
         default,
         if editor {
             KeyContext::Editor
         } else {
             KeyContext::Terminal
         },
+        false,
     )
 }
 
@@ -636,6 +650,7 @@ mod tests {
                     TERM_CLIPBOARD,
                     TERM_COMMAND,
                     SSH,
+                    BUILD,
                     EDITOR_NAV,
                     EDITOR_EDIT,
                     EDITOR_FOLD,
@@ -759,6 +774,14 @@ mod tests {
         assert!(!PATCH.iter().any(|(_, k)| *k == "↑ / ↓"));
         assert!(WORKSPACE_OPEN.contains(&("Git Graph", "Ctrl+Shift+G")));
         assert!(WORKSPACE_VIEW.contains(&("切换全局静音", "Ctrl+Alt+M")));
+        assert_eq!(
+            resolved(&Bindings::default(), "F8", true).as_deref(),
+            Some("F8")
+        );
+        assert_eq!(
+            resolved(&Bindings::default(), "Shift+F8", false).as_deref(),
+            Some("Shift+F8")
+        );
         assert!(!Focus::Graph.editor());
     }
 }

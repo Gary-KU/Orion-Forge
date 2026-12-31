@@ -248,6 +248,8 @@ impl Workspace {
             Cmd::Goto => "arrow",
             Cmd::Minimap => "panel",
             Cmd::Timestamps => "clock",
+            Cmd::NextDiagnostic => "down",
+            Cmd::PrevDiagnostic => "up",
         };
         Item::new(id.title(), glyph, Op::Command(id))
             .key(self.keys.command_hint(id))

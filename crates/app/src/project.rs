@@ -218,6 +218,10 @@ pub(crate) fn local_rel_eq(a: &Path, b: &Path) -> bool {
     local_rel_key(a) == local_rel_key(b)
 }
 
+fn is_app_install_dir(path: &Path, exe_dir: Option<&Path>) -> bool {
+    exe_dir.is_some_and(|dir| crate::layout::local_key(path) == crate::layout::local_key(dir))
+}
+
 #[derive(Default)]
 pub struct Project {
     pub hits: Vec<Arc<SearchHit>>,
@@ -604,9 +608,14 @@ impl Workspace {
                     // Commit a new root only after validation succeeds. The previous
                     // project and open tabs remain usable on a failed directory read.
                     if result.is_ok() {
+                        let exe_dir = std::env::current_exe()
+                            .ok()
+                            .and_then(|p| p.parent().map(Path::to_path_buf));
                         s.jobs.language_worker = Default::default();
                         s.navigation.set_root(root.clone());
-                        s.recents.project(&root);
+                        if !is_app_install_dir(&root, exe_dir.as_deref()) {
+                            s.recents.project(&root);
+                        }
                         s.cwd = root.clone();
                         s.project = Project::default();
                         s.reveal_section(Section::Project);
@@ -738,8 +747,9 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        Entry, Loading, MAX_ROWS, Project, SearchHit, create_local_entry_on_disk, local_rel_eq,
-        local_rel_path, resolve_local_entry_target, validate_local_entry_name,
+        Entry, Loading, MAX_ROWS, Project, SearchHit, create_local_entry_on_disk,
+        is_app_install_dir, local_rel_eq, local_rel_path, resolve_local_entry_target,
+        validate_local_entry_name,
     };
     use std::{
         path::{Path, PathBuf},
@@ -1006,6 +1016,38 @@ mod tests {
             let rel = local_rel_path(root, file).unwrap();
             assert!(local_rel_eq(&rel, Path::new("src/main.rs")));
             assert!(local_rel_path(root, root).is_none());
+        }
+    }
+
+    #[test]
+    fn is_app_install_dir_matches_exe_dir_and_rejects_others() {
+        let default_project = Project::default();
+        assert!(!default_project.has_tree);
+        assert!(!default_project.show_tree);
+
+        assert!(!is_app_install_dir(Path::new("/opt/forgeterm"), None));
+        assert!(is_app_install_dir(
+            Path::new("/opt/forgeterm"),
+            Some(Path::new("/opt/forgeterm"))
+        ));
+        assert!(!is_app_install_dir(
+            Path::new("/home/user/repo"),
+            Some(Path::new("/opt/forgeterm"))
+        ));
+        #[cfg(windows)]
+        {
+            assert!(is_app_install_dir(
+                Path::new(r"\\?\D:\App\ForgeTerm"),
+                Some(Path::new(r"d:/app/forgeterm/"))
+            ));
+            assert!(!is_app_install_dir(
+                Path::new(r"D:\App\ForgeTerm\docs"),
+                Some(Path::new(r"D:\App\ForgeTerm"))
+            ));
+            assert!(!is_app_install_dir(
+                Path::new(r"D:\App\ForgeTerm2"),
+                Some(Path::new(r"D:\App\ForgeTerm"))
+            ));
         }
     }
 }

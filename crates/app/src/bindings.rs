@@ -41,8 +41,11 @@ impl Navigation {
     }
 }
 
-const FILE: &str = "shortcuts-v5";
-const MAGIC: &str = "ForgeTerm/Shortcuts/5\n";
+const FILE: &str = "shortcuts-v6";
+const MAGIC: &str = "ForgeTerm/Shortcuts/6\n";
+const V5_FILE: &str = "shortcuts-v5";
+const V5_MAGIC: &str = "ForgeTerm/Shortcuts/5\n";
+const V5_COUNT: usize = 25;
 const V4_FILE: &str = "shortcuts-v4";
 const V4_MAGIC: &str = "ForgeTerm/Shortcuts/4\n";
 const V4_COUNT: usize = 21;
@@ -61,6 +64,7 @@ const UNKNOWN: &str = "找不到要设置的操作";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Chord {
     key: &'static str,
+    ctrl: bool,
     shift: bool,
     alt: bool,
 }
@@ -89,10 +93,10 @@ enum Scope {
     Terminal,
 }
 
-// Append-only for the on-disk v1–v5 record order. Titles, default labels,
+// Append-only for the on-disk v1–v6 record order. Titles, default labels,
 // command IDs and the binding editor project the same declaration.
 macro_rules! commands {
-    ($(($variant:ident, $scope:ident, $name:literal, $id:literal, $key:literal, $shift:literal, $alt:literal, $label:literal)),+ $(,)?) => {
+    ($(($variant:ident, $scope:ident, $name:literal, $id:literal, $ctrl:literal, $key:literal, $shift:literal, $alt:literal, $label:literal)),+ $(,)?) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[repr(u8)]
         pub(crate) enum CommandId { $($variant),+ }
@@ -122,42 +126,48 @@ macro_rules! commands {
         const IDS: [&str; COMMANDS.len()] = [$($id),+];
         const SCOPES: [Scope; COMMANDS.len()] = [$(Scope::$scope),+];
         const DEFAULTS: [Chord; COMMANDS.len()] =
-            [$(Chord { key: $key, shift: $shift, alt: $alt }),+];
+            [$(Chord { key: $key, ctrl: $ctrl, shift: $shift, alt: $alt }),+];
     };
 }
 
 #[rustfmt::skip]
 commands![
-    (NewTerminal, Global, "新建终端", "terminal", "t", true, false, "Ctrl+Shift+T"),
-    (Open, Global, "打开文件", "open", "o", false, false, "Ctrl+O"),
-    (OpenRemote, Global, "打开远程项目", "remote", "e", true, false, "Ctrl+Shift+E"),
-    (SwitchPeer, Global, "终端与代码", "peer", "j", true, false, "Ctrl+Shift+J"),
-    (SwitchTab, Global, "快速切换标签", "switch", "p", true, false, "Ctrl+Shift+P"),
-    (Sidebar, Global, "显示或隐藏侧栏", "sidebar", "b", true, false, "Ctrl+Shift+B"),
-    (Theme, Global, "切换主题", "theme", "l", true, false, "Ctrl+Shift+L"),
-    (Search, Global, "全文搜索", "search", "f", true, false, "Ctrl+Shift+F"),
-    (Close, Global, "关闭标签", "close", "w", true, false, "Ctrl+Shift+W"),
-    (Save, Editor, "保存", "save", "s", false, false, "Ctrl+S"),
-    (SaveCopy, Editor, "另存副本", "save-copy", "s", true, false, "Ctrl+Shift+S"),
-    (NextTab, Global, "下一个标签", "next", "tab", false, false, "Ctrl+Tab"),
-    (Settings, Global, "设置", "settings", ",", false, false, "Ctrl+,"),
-    (Goto, Editor, "跳转到行", "goto", "g", false, false, "Ctrl+G"),
-    (Replace, Editor, "查找并替换", "replace", "h", false, false, "Ctrl+H"),
-    (Comment, Editor, "切换行注释", "comment", "/", false, false, "Ctrl+/"),
-    (ZoomIn, Global, "放大字号", "zoom-in", "=", false, false, "Ctrl++"),
-    (ZoomOut, Global, "缩小字号", "zoom-out", "-", false, false, "Ctrl+-"),
-    (ZoomReset, Global, "还原字号", "zoom-reset", "0", false, false, "Ctrl+0"),
-    (Minimap, Global, "代码缩略图", "minimap", "m", true, false, "Ctrl+Shift+M"),
-    (Timestamps, Terminal, "显示或隐藏时间戳", "timestamps", "h", true, false, "Ctrl+Shift+H"),
-    (Fold, Editor, "折叠代码块", "fold", "[", true, false, "Ctrl+Shift+["),
-    (Unfold, Editor, "展开代码块", "unfold", "]", true, false, "Ctrl+Shift+]"),
-    (FoldAll, Editor, "全部折叠", "fold-all", "[", true, true, "Ctrl+Shift+Alt+["),
-    (UnfoldAll, Editor, "全部展开", "unfold-all", "]", true, true, "Ctrl+Shift+Alt+]"),
+    (NewTerminal, Global, "新建终端", "terminal", true, "t", true, false, "Ctrl+Shift+T"),
+    (Open, Global, "打开文件", "open", true, "o", false, false, "Ctrl+O"),
+    (OpenRemote, Global, "打开远程项目", "remote", true, "e", true, false, "Ctrl+Shift+E"),
+    (SwitchPeer, Global, "终端与代码", "peer", true, "j", true, false, "Ctrl+Shift+J"),
+    (SwitchTab, Global, "快速切换标签", "switch", true, "p", true, false, "Ctrl+Shift+P"),
+    (Sidebar, Global, "显示或隐藏侧栏", "sidebar", true, "b", true, false, "Ctrl+Shift+B"),
+    (Theme, Global, "切换主题", "theme", true, "l", true, false, "Ctrl+Shift+L"),
+    (Search, Global, "全文搜索", "search", true, "f", true, false, "Ctrl+Shift+F"),
+    (Close, Global, "关闭标签", "close", true, "w", true, false, "Ctrl+Shift+W"),
+    (Save, Editor, "保存", "save", true, "s", false, false, "Ctrl+S"),
+    (SaveCopy, Editor, "另存副本", "save-copy", true, "s", true, false, "Ctrl+Shift+S"),
+    (NextTab, Global, "下一个标签", "next", true, "tab", false, false, "Ctrl+Tab"),
+    (Settings, Global, "设置", "settings", true, ",", false, false, "Ctrl+,"),
+    (Goto, Editor, "跳转到行", "goto", true, "g", false, false, "Ctrl+G"),
+    (Replace, Editor, "查找并替换", "replace", true, "h", false, false, "Ctrl+H"),
+    (Comment, Editor, "切换行注释", "comment", true, "/", false, false, "Ctrl+/"),
+    (ZoomIn, Global, "放大字号", "zoom-in", true, "=", false, false, "Ctrl++"),
+    (ZoomOut, Global, "缩小字号", "zoom-out", true, "-", false, false, "Ctrl+-"),
+    (ZoomReset, Global, "还原字号", "zoom-reset", true, "0", false, false, "Ctrl+0"),
+    (Minimap, Global, "代码缩略图", "minimap", true, "m", true, false, "Ctrl+Shift+M"),
+    (Timestamps, Terminal, "显示或隐藏时间戳", "timestamps", true, "h", true, false, "Ctrl+Shift+H"),
+    (Fold, Editor, "折叠代码块", "fold", true, "[", true, false, "Ctrl+Shift+["),
+    (Unfold, Editor, "展开代码块", "unfold", true, "]", true, false, "Ctrl+Shift+]"),
+    (FoldAll, Editor, "全部折叠", "fold-all", true, "[", true, true, "Ctrl+Shift+Alt+["),
+    (UnfoldAll, Editor, "全部展开", "unfold-all", true, "]", true, true, "Ctrl+Shift+Alt+]"),
+    (NextDiagnostic, Global, "下个报错", "next-error", false, "f8", false, false, "F8"),
+    (PrevDiagnostic, Global, "上个报错", "prev-error", false, "f8", true, false, "Shift+F8"),
 ];
 
 pub(crate) const GROUPS: &[(&str, &[usize])] = {
     use CommandId::*;
     &[
+        (
+            "诊断与报错",
+            &[NextDiagnostic as usize, PrevDiagnostic as usize],
+        ),
         (
             "导航与查找",
             &[Search as usize, Goto as usize, Replace as usize],
@@ -206,10 +216,11 @@ pub(crate) const GROUPS: &[(&str, &[usize])] = {
     ]
 };
 
-// 26 letters, 10 digits, seven punctuation/Tab keys, four modifier pairs.
-// Compile this table only when preferences change. No string hashing,
-// allocation, scanning the command list or dispatch by synthetic keystroke.
-const SLOT_COUNT: usize = 43 * 4;
+// 26 letters, 10 digits, 7 punctuation/Tab keys, 12 function keys (F1–F12),
+// and 8 (ctrl, shift, alt) modifier triples. Compile this table only when
+// preferences change. No string hashing, allocation, scanning the command list
+// or dispatch by synthetic keystroke.
+const SLOT_COUNT: usize = 55 * 8;
 type Lookup = [Option<CommandId>; SLOT_COUNT];
 const fn lookup(chords: [Option<Chord>; COMMANDS.len()]) -> Lookup {
     let mut table = [None; SLOT_COUNT];
@@ -232,6 +243,60 @@ const DEFAULT_LOOKUP: Lookup = {
     lookup(keys)
 };
 
+fn normalize_fn_key(key: &str) -> Option<&'static str> {
+    if key.eq_ignore_ascii_case("f1") {
+        Some("f1")
+    } else if key.eq_ignore_ascii_case("f2") {
+        Some("f2")
+    } else if key.eq_ignore_ascii_case("f3") {
+        Some("f3")
+    } else if key.eq_ignore_ascii_case("f4") {
+        Some("f4")
+    } else if key.eq_ignore_ascii_case("f5") {
+        Some("f5")
+    } else if key.eq_ignore_ascii_case("f6") {
+        Some("f6")
+    } else if key.eq_ignore_ascii_case("f7") {
+        Some("f7")
+    } else if key.eq_ignore_ascii_case("f8") {
+        Some("f8")
+    } else if key.eq_ignore_ascii_case("f9") {
+        Some("f9")
+    } else if key.eq_ignore_ascii_case("f10") {
+        Some("f10")
+    } else if key.eq_ignore_ascii_case("f11") {
+        Some("f11")
+    } else if key.eq_ignore_ascii_case("f12") {
+        Some("f12")
+    } else {
+        None
+    }
+}
+
+fn is_fn_key(key: &str) -> bool {
+    matches!(
+        key,
+        "f1" | "f2" | "f3" | "f4" | "f5" | "f6" | "f7" | "f8" | "f9" | "f10" | "f11" | "f12"
+    )
+}
+
+fn parse_chord(value: &str, require_ctrl: bool) -> Option<Chord> {
+    let (ctrl, rest) = match value.strip_prefix("Ctrl+") {
+        Some(rest) => (true, rest),
+        None if !require_ctrl => (false, value),
+        None => return None,
+    };
+    let (shift, rest) = match rest.strip_prefix("Shift+") {
+        Some(rest) => (true, rest),
+        None => (false, rest),
+    };
+    let (alt, key) = match rest.strip_prefix("Alt+") {
+        Some(rest) => (true, rest),
+        None => (false, rest),
+    };
+    Chord::new(key, ctrl, shift, alt)
+}
+
 impl Chord {
     const fn slot(self) -> usize {
         let index = match self.key.as_bytes() {
@@ -244,18 +309,44 @@ impl Chord {
             b"tab" => 40,
             b"[" => 41,
             b"]" => 42,
+            b"f1" => 43,
+            b"f2" => 44,
+            b"f3" => 45,
+            b"f4" => 46,
+            b"f5" => 47,
+            b"f6" => 48,
+            b"f7" => 49,
+            b"f8" => 50,
+            b"f9" => 51,
+            b"f10" => 52,
+            b"f11" => 53,
+            b"f12" => 54,
             _ => panic!("invalid normalized chord"),
         };
-        index * 4 + self.shift as usize * 2 + self.alt as usize
+        index * 8 + self.ctrl as usize * 4 + self.shift as usize * 2 + self.alt as usize
     }
 
-    fn new(key: &str, shift: bool, alt: bool) -> Option<Self> {
+    fn new(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Self> {
+        // Function keys F1–F12 allow any combination of (ctrl, shift, alt).
+        if let Some(fn_key) = normalize_fn_key(key) {
+            return Some(Self {
+                key: fn_key,
+                ctrl,
+                shift,
+                alt,
+            });
+        }
+        // Letters, digits, punctuation, and Tab still require Ctrl.
+        if !ctrl {
+            return None;
+        }
         // Normalize GPUI aliases, but never keep a slice of user input.
         const ASCII: &str = "abcdefghijklmnopqrstuvwxyz0123456789,";
         // Ctrl++ can arrive as Ctrl+Shift+= or an already translated '+'.
         if matches!(key, "=" | "+" | "plus" | "equal" | "equals" | "add") {
             return Some(Self {
                 key: "=",
+                ctrl: true,
                 shift: false,
                 alt,
             });
@@ -264,6 +355,7 @@ impl Chord {
         if matches!(key, "{" | "braceleft") {
             return Some(Self {
                 key: "[",
+                ctrl: true,
                 shift: true,
                 alt,
             });
@@ -271,6 +363,7 @@ impl Chord {
         if matches!(key, "}" | "braceright") {
             return Some(Self {
                 key: "]",
+                ctrl: true,
                 shift: true,
                 alt,
             });
@@ -293,11 +386,19 @@ impl Chord {
         } else {
             return None;
         };
-        Some(Self { key, shift, alt })
+        Some(Self {
+            key,
+            ctrl: true,
+            shift,
+            alt,
+        })
     }
 
     fn label(self) -> String {
-        let mut s = String::from("Ctrl+");
+        let mut s = String::new();
+        if self.ctrl {
+            s.push_str("Ctrl+");
+        }
         if self.shift {
             s.push_str("Shift+");
         }
@@ -308,6 +409,9 @@ impl Chord {
             s.push_str("Tab");
         } else if self.key == "=" {
             s.push('+');
+        } else if is_fn_key(self.key) {
+            s.push('F');
+            s.push_str(&self.key[1..]);
         } else {
             s.push(self.key.as_bytes()[0].to_ascii_uppercase() as char);
         }
@@ -315,23 +419,32 @@ impl Chord {
     }
 
     fn reserved(self) -> Option<&'static str> {
-        match (self.key, self.shift, self.alt) {
-            ("tab" | "t" | "l" | "d", _, true) => Some("系统快捷键"),
-            ("s", false, true) => Some("同步输入"),
-            ("f", false, true) => Some("查找终端输出"),
-            ("m", false, true) => Some("切换全局静音"),
-            ("p", false, false) => Some("快速打开"),
-            ("i", true, false) => Some("远端开发工具"),
-            ("tab", true, _) => Some("反向切换"),
-            ("c" | "v" | "z" | "y", _, _) => Some("复制、粘贴、撤销或重做"),
-            ("a" | "x" | "f", false, false) => Some("编辑器操作"),
-            ("d" | "u" | "r", false, false) => Some("终端或输入框操作"),
-            ("[" | "]", false, false) => Some("终端控制键"),
-            ("[" | "]", false, true) => Some("调整分屏宽度"),
-            ("n", true, false) => Some("显示或隐藏行号"),
-            (key, false, false) if matches!(key.as_bytes(), [b'1'..=b'9']) => {
+        match (self.ctrl, self.key, self.shift, self.alt) {
+            (_, "f4", false, true) => Some("系统快捷键"),
+            (true, "tab" | "t" | "l" | "d", _, true) => Some("系统快捷键"),
+            (true, "s", false, true) => Some("同步输入"),
+            (true, "f", false, true) => Some("查找终端输出"),
+            (true, "m", false, true) => Some("切换全局静音"),
+            (true, "p", false, false) => Some("快速打开"),
+            (true, "i", true, false) => Some("远端开发工具"),
+            (true, "tab", true, _) => Some("反向切换"),
+            (true, "c" | "v" | "z" | "y", _, _) => Some("复制、粘贴、撤销或重做"),
+            (true, "a" | "x" | "f", false, false) => Some("编辑器操作"),
+            (true, "d" | "u" | "r", false, false) => Some("终端或输入框操作"),
+            (true, "[" | "]", false, false) => Some("终端控制键"),
+            (true, "[" | "]", false, true) => Some("调整分屏宽度"),
+            (true, "n", true, false) => Some("显示或隐藏行号"),
+            (true, "f6", _, false) => Some("切换区域"),
+            (true, key, false, false) if matches!(key.as_bytes(), [b'1'..=b'9']) => {
                 Some("切换到指定标签")
             }
+            (false, "f12", false, false) => Some("跳转定义"),
+            (false, "f12", true, false) => Some("查找引用"),
+            (false, "f12", false, true) => Some("预览定义"),
+            (false, "f2", false, false) => Some("重命名符号"),
+            (false, "f5", false, false) => Some("运行或调试"),
+            (false, "f9", false, false) => Some("切换断点"),
+            (false, "f10", false, false) => Some("单步跳过"),
             _ => None,
         }
     }
@@ -339,6 +452,9 @@ impl Chord {
     fn reserved_for(self, scope: Scope) -> Option<&'static str> {
         if let Some(action) = self.reserved() {
             return Some(action);
+        }
+        if !self.ctrl {
+            return None;
         }
         // Prevent global/terminal commands from silently swallowing core fixed
         // workspace chords while keeping editor-only overrides compatible with
@@ -406,6 +522,23 @@ impl Bindings {
         Ok(())
     }
 
+    pub fn assign_chord(
+        &mut self,
+        index: usize,
+        key: &str,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+    ) -> Result<(), String> {
+        DEFAULTS.get(index).ok_or(UNKNOWN)?;
+        let chord = Chord::new(key, ctrl, shift, alt)
+            .ok_or("请按 F1–F12 或 Ctrl 加字母、数字、Tab、逗号、斜杠、加号、减号或方括号")?;
+        self.check(index, chord)?;
+        self.chords[index] = Some(chord);
+        self.by_chord = lookup(self.chords);
+        Ok(())
+    }
+
     /// The caller handles only keydown events with Ctrl already pressed.
     pub fn assign(
         &mut self,
@@ -414,11 +547,12 @@ impl Bindings {
         shift: bool,
         alt: bool,
     ) -> Result<(), String> {
-        DEFAULTS.get(index).ok_or(UNKNOWN)?;
-        let chord = Chord::new(key, shift, alt)
-            .ok_or("请按 Ctrl 加字母、数字、Tab、逗号、斜杠、加号、减号或方括号")?;
-        self.check(index, chord)?;
-        self.chords[index] = Some(chord);
+        self.assign_chord(index, key, true, shift, alt)
+    }
+
+    pub fn clear(&mut self, index: usize) -> Result<(), String> {
+        let slot = self.chords.get_mut(index).ok_or(UNKNOWN)?;
+        *slot = None;
         self.by_chord = lookup(self.chords);
         Ok(())
     }
@@ -431,6 +565,27 @@ impl Bindings {
         Ok(())
     }
 
+    pub(crate) fn resolve_chord(
+        &self,
+        key: &str,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        context: KeyContext,
+    ) -> Resolution {
+        let Some(chord) = Chord::new(key, ctrl, shift, alt) else {
+            return Resolution::Pass;
+        };
+        let slot = chord.slot();
+        if let Some(id) = self.by_chord[slot].filter(|id| id.applies(context)) {
+            Resolution::Command(id)
+        } else if chord.ctrl && DEFAULT_LOOKUP[slot].is_some_and(|id| id.applies(context)) {
+            Resolution::Suppress
+        } else {
+            Resolution::Pass
+        }
+    }
+
     pub(crate) fn resolve(
         &self,
         key: &str,
@@ -438,17 +593,7 @@ impl Bindings {
         alt: bool,
         context: KeyContext,
     ) -> Resolution {
-        let Some(chord) = Chord::new(key, shift, alt) else {
-            return Resolution::Pass;
-        };
-        let slot = chord.slot();
-        if let Some(id) = self.by_chord[slot].filter(|id| id.applies(context)) {
-            Resolution::Command(id)
-        } else if DEFAULT_LOOKUP[slot].is_some_and(|id| id.applies(context)) {
-            Resolution::Suppress
-        } else {
-            Resolution::Pass
-        }
+        self.resolve_chord(key, true, shift, alt, context)
     }
 
     pub(crate) fn command_hint(&self, command: CommandId) -> std::borrow::Cow<'static, str> {
@@ -478,14 +623,11 @@ impl Bindings {
         default: &'static str,
         context: KeyContext,
     ) -> Option<std::borrow::Cow<'static, str>> {
-        if let Some(key) = default.strip_prefix("Ctrl+") {
-            let shift = key.starts_with("Shift+");
-            let key = key.strip_prefix("Shift+").unwrap_or(key);
-            let alt = key.starts_with("Alt+");
-            let key = key.strip_prefix("Alt+").unwrap_or(key);
-            if self.resolve(key, shift, alt, context) != Resolution::Pass {
-                return None;
-            }
+        if let Some(chord) = parse_chord(default, false)
+            && self.resolve_chord(chord.key, chord.ctrl, chord.shift, chord.alt, context)
+                != Resolution::Pass
+        {
+            return None;
         }
         Some(default.into())
     }
@@ -545,6 +687,8 @@ impl Bindings {
         let text = std::str::from_utf8(bytes).map_err(|_| INVALID)?;
         let mut result = Self::default();
         let mut lines = text.strip_prefix(magic).ok_or(INVALID)?.lines();
+        let allow_any_clear = count == COMMANDS.len();
+        let require_ctrl = count < COMMANDS.len();
         for (i, id) in IDS.iter().enumerate().take(count) {
             let (name, value) = lines
                 .next()
@@ -553,16 +697,11 @@ impl Bindings {
             if name != *id {
                 return Err(INVALID.into());
             }
-            if value == "-" && i >= LEGACY_COUNT {
+            if value == "-" && !legacy_v1 && (allow_any_clear || i >= LEGACY_COUNT) {
                 result.chords[i] = None;
                 continue;
             }
-            let key = value.strip_prefix("Ctrl+").ok_or(INVALID)?;
-            let shift = key.starts_with("Shift+");
-            let key = key.strip_prefix("Shift+").unwrap_or(key);
-            let alt = key.starts_with("Alt+");
-            let key = key.strip_prefix("Alt+").unwrap_or(key);
-            let chord = Chord::new(key, shift, alt).ok_or(INVALID)?;
+            let chord = parse_chord(value, require_ctrl).ok_or(INVALID)?;
             if legacy_v1 && matches!(chord.key, "=" | "-" | "/") {
                 return Err(INVALID.into());
             }
@@ -595,6 +734,11 @@ impl Bindings {
         layout::inspect(&path, true, true)?;
         if let Some(bytes) = layout::read_bytes(&path)? {
             return Self::decode(&bytes);
+        }
+        let v5 = dir.join(V5_FILE);
+        layout::inspect(&v5, true, true)?;
+        if let Some(bytes) = layout::read_bytes(&v5)? {
+            return Self::decode_map(&bytes, V5_MAGIC, V5_COUNT, false);
         }
         let v4 = dir.join(V4_FILE);
         layout::inspect(&v4, true, true)?;
@@ -658,7 +802,7 @@ mod tests {
             assert!(slots.insert(chord.slot()));
             assert_eq!(chord.label(), id.default_label());
             for context in [KeyContext::Editor, KeyContext::Terminal, KeyContext::Other] {
-                let result = keys.resolve(chord.key, chord.shift, chord.alt, context);
+                let result = keys.resolve_chord(chord.key, chord.ctrl, chord.shift, chord.alt, context);
                 let visible = keys.visible_hint(id.default_label(), context);
                 if id.applies(context) {
                     assert_eq!(result, Resolution::Command(id));
@@ -1100,5 +1244,118 @@ mod tests {
             assert!(b.assign(target, "k", true, false).is_err());
         }
         assert_eq!(b, Bindings::default());
+    }
+
+    #[test]
+    fn diagnostic_fn_keys_rebind_clear_and_migrate_from_v5() {
+        use KeyContext::*;
+        use Resolution::*;
+        let next = CommandId::NextDiagnostic as usize;
+        let prev = CommandId::PrevDiagnostic as usize;
+        let mut b = Bindings::default();
+
+        assert_eq!(b.label(next), "F8");
+        assert_eq!(b.label(prev), "Shift+F8");
+        assert_eq!(GROUPS[0].0, "诊断与报错");
+        assert_eq!(GROUPS[0].1, &[next, prev]);
+        for ctx in [Editor, Terminal, Other] {
+            assert_eq!(
+                b.resolve_chord("f8", false, false, false, ctx),
+                Command(CommandId::NextDiagnostic)
+            );
+            assert_eq!(
+                b.resolve_chord("f8", false, true, false, ctx),
+                Command(CommandId::PrevDiagnostic)
+            );
+        }
+
+        // Rebind PrevDiagnostic to Alt+F8, then Ctrl+Shift+F7.
+        b.assign_chord(prev, "f8", false, false, true).unwrap();
+        assert_eq!(b.label(prev), "Alt+F8");
+        assert_eq!(
+            b.resolve_chord("f8", false, false, true, Editor),
+            Command(CommandId::PrevDiagnostic)
+        );
+        // Moving away from non-Ctrl Shift+F8 returns Pass, not Suppress.
+        assert_eq!(b.resolve_chord("f8", false, true, false, Editor), Pass);
+        assert_eq!(b.resolve_chord("f8", false, true, false, Terminal), Pass);
+        assert_eq!(Bindings::decode(b.encode().as_bytes()).unwrap(), b);
+
+        b.assign_chord(prev, "F7", true, true, false).unwrap();
+        assert_eq!(b.label(prev), "Ctrl+Shift+F7");
+        assert_eq!(
+            b.resolve_chord("f7", true, true, false, Editor),
+            Command(CommandId::PrevDiagnostic)
+        );
+        assert_eq!(b.resolve_chord("f8", false, false, true, Editor), Pass);
+        assert_eq!(Bindings::decode(b.encode().as_bytes()).unwrap(), b);
+
+        // Clearing PrevDiagnostic sets label to "未设置" and passes Shift+F8 through.
+        b.clear(prev).unwrap();
+        assert_eq!(b.label(prev), "未设置");
+        assert_eq!(b.resolve_chord("f8", false, true, false, Editor), Pass);
+        assert!(b.visible_hint("Shift+F8", Editor).is_none());
+        assert_eq!(b.hint("Shift+F8"), "未设置");
+        assert_eq!(Bindings::decode(b.encode().as_bytes()).unwrap(), b);
+        assert!(b.clear(usize::MAX).is_err());
+
+        // Clearing a Ctrl command also round-trips cleanly in v6.
+        let open = CommandId::Open as usize;
+        b.clear(open).unwrap();
+        assert_eq!(b.label(open), "未设置");
+        assert_eq!(Bindings::decode(b.encode().as_bytes()).unwrap(), b);
+
+        // Non-Fn keys still require Ctrl.
+        for key in ["a", "1", "tab", ",", "[", "/", "=", "-"] {
+            assert!(
+                b.assign_chord(0, key, false, false, false).is_err(),
+                "{key}"
+            );
+        }
+        // Reserved function keys cannot be reassigned.
+        for (key, ctrl, shift, alt) in [
+            ("f12", false, false, false),
+            ("f12", false, true, false),
+            ("f12", false, false, true),
+            ("f2", false, false, false),
+            ("f5", false, false, false),
+            ("f9", false, false, false),
+            ("f10", false, false, false),
+            ("f4", false, false, true),
+            ("f4", true, false, true),
+            ("f6", true, false, false),
+            ("f6", true, true, false),
+        ] {
+            assert!(
+                b.assign_chord(prev, key, ctrl, shift, alt).is_err(),
+                "{key} ctrl={ctrl} shift={shift} alt={alt}"
+            );
+        }
+
+        // Invalid non-canonical v6 encodings are rejected.
+        let encoded = b.encode();
+        for bad in [
+            encoded.replace("\tF8\n", "\tf8\n"),
+            encoded.replace("\tF8\n", "\tctrl+f8\n"),
+            encoded.replace("\tCtrl+Shift+T\n", "\tShift+T\n"),
+        ] {
+            assert!(Bindings::decode(bad.as_bytes()).is_err(), "{bad}");
+        }
+
+        // v5 migration preserves custom bindings and appends F8 / Shift+F8.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        #[cfg(target_os = "macos")]
+        let root = root.canonicalize().unwrap();
+        let v5_data = Bindings::default()
+            .encode_map(V5_MAGIC, V5_COUNT)
+            .replace("Ctrl+Shift+T", "Ctrl+Alt+N");
+        fs::write(root.join(V5_FILE), &v5_data).unwrap();
+        let migrated = Bindings::read_at(&root).unwrap();
+        assert_eq!(migrated.label(0), "Ctrl+Alt+N");
+        assert_eq!(migrated.label(next), "F8");
+        assert_eq!(migrated.label(prev), "Shift+F8");
+        assert!(!root.join(FILE).exists());
+        assert_eq!(fs::read_to_string(root.join(V5_FILE)).unwrap(), v5_data);
     }
 }

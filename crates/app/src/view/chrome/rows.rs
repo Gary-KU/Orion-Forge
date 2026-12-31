@@ -415,14 +415,52 @@ impl Workspace {
     }
     pub(super) fn project_rows(&self, mut side: Div, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
-        side = side
-            .child(self.header("文件与目录"))
-            .child(self.button(54, "打开项目".into(), "", Action::Folder, cx))
-            .child(self.button(55, "打开文件".into(), "Ctrl+O", Action::Open, cx))
-            .child(self.button(56, "全文搜索".into(), "Ctrl+Shift+F", Action::Search, cx))
-            .child(self.button(57, "Git 状态".into(), "", Action::Git, cx));
+        side = side.child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(2.))
+                .child(self.header("文件与目录"))
+                .child(self.button(54, "打开项目".into(), "", Action::Folder, cx))
+                .child(self.button(55, "打开文件".into(), "Ctrl+O", Action::Open, cx))
+                .child(self.button(56, "全文搜索".into(), "Ctrl+Shift+F", Action::Search, cx))
+                .child(self.button(57, "Git 状态".into(), "", Action::Git, cx)),
+        );
         if self.project.has_tree {
-            side = side.child(self.tree_switch("返回文件树", cx));
+            side = side.child(
+                div()
+                    .flex_none()
+                    .pt(px(8.))
+                    .child(self.tree_switch("返回文件树", cx)),
+            );
+        } else if self.project.hits.is_empty() && !self.project.searched {
+            side = side.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .mx(px(16.))
+                    .mt(px(14.))
+                    .pt(px(12.))
+                    .gap(px(4.))
+                    .border_t_1()
+                    .border_color(rgba(p.hairline))
+                    .child(
+                        div()
+                            .text_size(px(forge_ui::TEXT_META))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.secondary))
+                            .child("尚未打开本地项目"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(forge_ui::TEXT_CAPTION))
+                            .line_height(px(17.))
+                            .text_color(rgb(p.secondary))
+                            .child("打开文件夹后可在此浏览文件树与搜索结果"),
+                    ),
+            );
         }
         if !self.project.hits.is_empty() || self.project.searched {
             // The worker caps results at 100; say so instead of implying an exact total.
@@ -430,41 +468,51 @@ impl Workspace {
                 n if n >= 100 => "100+".to_owned(),
                 n => n.to_string(),
             };
-            side = side.child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_between()
-                    .px(px(16.))
-                    .h(px(34.))
-                    .text_size(px(12.))
-                    .text_color(rgb(p.secondary))
-                    .child(format!("搜索结果  ·  {count}"))
-                    .child(
-                        div()
-                            .id("clear-hits")
-                            .min_w(px(CONTROL))
-                            .h(px(forge_ui::metrics::HIT_COMPACT))
-                            .px_2()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(R_SM))
-                            .cursor_pointer()
-                            .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
-                            .active(move |d| d.bg(rgb(p.active)))
-                            .child("清除")
-                            .map(|button| {
-                                self.panel_button(button, false, cx, |s, _, w, cx| {
-                                    w.focus(&s.focus);
-                                    s.project.hits.clear();
-                                    s.project.searched = false;
-                                    cx.notify();
-                                })
-                            }),
-                    ),
-            );
+            side = side
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(1.))
+                        .mx(px(16.))
+                        .mt(px(10.))
+                        .mb(px(4.))
+                        .bg(rgba(p.hairline)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_between()
+                        .px(px(16.))
+                        .h(px(34.))
+                        .text_size(px(forge_ui::TEXT_META))
+                        .text_color(rgb(p.secondary))
+                        .child(format!("搜索结果  ·  {count}"))
+                        .child(
+                            div()
+                                .id("clear-hits")
+                                .min_w(px(CONTROL))
+                                .h(px(forge_ui::metrics::HIT_COMPACT))
+                                .px_2()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(R_SM))
+                                .cursor_pointer()
+                                .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                                .active(move |d| d.bg(rgb(p.active)))
+                                .child("清除")
+                                .map(|button| {
+                                    self.panel_button(button, false, cx, |s, _, w, cx| {
+                                        w.focus(&s.focus);
+                                        s.project.hits.clear();
+                                        s.project.searched = false;
+                                        cx.notify();
+                                    })
+                                }),
+                        ),
+                );
             if self.project.hits.is_empty() {
                 side = side.child(
                     div()
@@ -493,15 +541,20 @@ impl Workspace {
             .flex()
             .flex_none()
             .mx(px(8.))
-            .px(px(8.))
-            .h(px(36.))
-            .gap_2()
+            .px(px(10.))
+            .h(px(32.))
+            .gap(px(8.))
             .items_center()
             .rounded(px(R_SM))
+            .border_1()
+            .border_color(rgba(p.hairline))
+            .text_size(px(forge_ui::TEXT_META))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(p.secondary))
             .cursor_pointer()
-            .hover(move |d| d.bg(rgb(p.hover)))
+            .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
             .active(move |d| d.bg(rgb(p.active)))
-            .child(icon("panel", crate::icons::IconSize::Control, p.secondary))
+            .child(icon("panel", crate::icons::IconSize::Small, p.secondary))
             .child(title)
             .map(|button| {
                 self.panel_button(button, false, cx, |s, _, w, cx| {

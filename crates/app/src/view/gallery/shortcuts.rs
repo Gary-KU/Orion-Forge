@@ -51,6 +51,8 @@ fn matches_shortcut_command(query: &str, name: &str, binding: &str, aliases: &st
 fn command_aliases(title: &str) -> &'static str {
     if title.contains("字号") {
         "缩放 zoom"
+    } else if title.contains("报错") {
+        "错误 diagnostic error 跳转 冲突 f8 shift+f8"
     } else {
         ""
     }
@@ -129,6 +131,14 @@ mod tests {
         assert!(shortcut_matches(&keys, "快捷键").is_empty());
         assert!(!shortcut_matches(&keys, "快捷键 保存").is_empty());
         assert!(shortcut_matches(&keys, "无此设置").is_empty());
+        let diagnostics = shortcut_matches(&keys, "报错");
+        assert!(diagnostics.iter().any(|(name, _)| *name == "下个报错"));
+        assert!(diagnostics.iter().any(|(name, _)| *name == "上个报错"));
+        assert!(
+            shortcut_matches(&keys, "shift+f8")
+                .iter()
+                .any(|(name, _)| *name == "上个报错")
+        );
     }
 
     #[test]

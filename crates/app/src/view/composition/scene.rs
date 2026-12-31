@@ -155,8 +155,14 @@ impl Workspace {
                     });
                 }
                 if let Some((page, n)) = ed.doc.page() {
+                    let f8 = self.keys.hint("F8");
+                    let err_hint = if f8 == "未设置" {
+                        String::new()
+                    } else {
+                        format!("    {f8} 错误")
+                    };
                     label = format!(
-                        "{} {}/{}  ·  Ctrl PgUp / PgDn    F4 追踪    Ctrl F 查找    F8 错误",
+                        "{} {}/{}  ·  Ctrl PgUp / PgDn    F4 追踪    Ctrl F 查找{err_hint}",
                         if ed.log.following() {
                             "追踪中"
                         } else if ed.log.paused() {

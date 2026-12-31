@@ -36,6 +36,8 @@ fn command_from_id(id: &str) -> Option<CommandId> {
         "zoom_reset" => CommandId::ZoomReset,
         "minimap" => CommandId::Minimap,
         "timestamps" => CommandId::Timestamps,
+        "next_error" => CommandId::NextDiagnostic,
+        "prev_error" => CommandId::PrevDiagnostic,
         _ => return None,
     })
 }
@@ -893,10 +895,12 @@ mod tests {
             ("zoom_reset", CommandId::ZoomReset),
             ("minimap", CommandId::Minimap),
             ("timestamps", CommandId::Timestamps),
+            ("next_error", CommandId::NextDiagnostic),
+            ("prev_error", CommandId::PrevDiagnostic),
         ] {
             assert_eq!(command_from_id(raw), Some(expected), "{raw}");
         }
-        assert_eq!(CommandId::ALL.len(), 25);
+        assert_eq!(CommandId::ALL.len(), 27);
         assert_eq!(command_from_id("unknown"), None);
     }
 

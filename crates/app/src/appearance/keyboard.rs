@@ -44,6 +44,62 @@ enum PreeditAction {
     PassToIme,
 }
 
+const CAPTURE_HINT: &str =
+    "请按 F1–F12（可选 Shift/Alt/Ctrl），或 Ctrl 加字母/数字/标点；按 Backspace 解绑";
+
+fn is_function_key(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    if bytes.len() < 2 || bytes.len() > 3 || !bytes[0].eq_ignore_ascii_case(&b'f') {
+        return false;
+    }
+    matches!(&bytes[1..], [b'1'..=b'9'] | [b'1', b'0'..=b'2'])
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptureAction {
+    Ignore,
+    Cancel,
+    Clear,
+    Assign { ctrl: bool, shift: bool, alt: bool },
+    InvalidHint,
+}
+
+fn resolve_capture_key(key: &str, m: Modifiers, is_held: bool) -> CaptureAction {
+    if key == "escape" && !m.modified() {
+        if is_held {
+            CaptureAction::Ignore
+        } else {
+            CaptureAction::Cancel
+        }
+    } else if matches!(key, "backspace" | "delete") && !m.modified() {
+        if is_held {
+            CaptureAction::Ignore
+        } else {
+            CaptureAction::Clear
+        }
+    } else if is_held || matches!(key, "control" | "alt" | "shift" | "meta") {
+        CaptureAction::Ignore
+    } else if is_function_key(key) {
+        if m.platform {
+            CaptureAction::InvalidHint
+        } else {
+            CaptureAction::Assign {
+                ctrl: m.control,
+                shift: m.shift,
+                alt: m.alt,
+            }
+        }
+    } else if !m.control || m.platform {
+        CaptureAction::InvalidHint
+    } else {
+        CaptureAction::Assign {
+            ctrl: true,
+            shift: m.shift,
+            alt: m.alt,
+        }
+    }
+}
+
 /// While an IME composition is active, bare `Esc` clears preedit without
 /// closing the settings sheet, and every other key stays with the IME.
 fn resolve_preedit(marked: &str, key: &str, modifiers: Modifiers) -> PreeditAction {
@@ -186,22 +242,38 @@ impl Workspace {
         }
         let ctrl = m.control && !m.shift && !m.alt && !m.platform;
         if let Some(index) = self.appearance.recording {
-            if k == "escape" {
-                if !event.is_held {
+            match resolve_capture_key(k, m, event.is_held) {
+                CaptureAction::Ignore => {}
+                CaptureAction::Cancel => {
                     self.appearance.recording = None;
                     self.appearance.error.clear();
                 }
-            } else if event.is_held || matches!(k, "control" | "alt" | "shift" | "meta") {
-            } else if !m.control || m.platform {
-                self.appearance.error = "请按 Ctrl 加上新按键".into();
-            } else {
-                match self.keys.assign(index, k, m.shift, m.alt) {
+                CaptureAction::Clear => match self.keys.clear(index) {
                     Ok(()) => {
+                        let name = crate::bindings::COMMANDS
+                            .get(index)
+                            .map_or("", |&(name, _)| name);
                         self.appearance.recording = None;
                         self.appearance.error.clear();
+                        self.appearance.notice =
+                            format!("已清除「{name}」快捷键（可按还原恢复默认）");
                         self.save_settings(cx);
                     }
                     Err(e) => self.appearance.error = e,
+                },
+                CaptureAction::InvalidHint => {
+                    self.appearance.error = CAPTURE_HINT.into();
+                }
+                CaptureAction::Assign { ctrl, shift, alt } => {
+                    match self.keys.assign_chord(index, k, ctrl, shift, alt) {
+                        Ok(()) => {
+                            self.appearance.recording = None;
+                            self.appearance.error.clear();
+                            self.appearance.notice.clear();
+                            self.save_settings(cx);
+                        }
+                        Err(e) => self.appearance.error = e,
+                    }
                 }
             }
         } else if k == "tab" && m.control && !m.alt && !m.platform {
@@ -289,8 +361,9 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        EscapeAction, KeyContext, Modifiers, PAGE_ORDER, PreeditAction, blocks_global_undo,
-        next_page, resolve_escape, resolve_preedit,
+        CaptureAction, EscapeAction, KeyContext, Modifiers, PAGE_ORDER, PreeditAction,
+        blocks_global_undo, is_function_key, next_page, resolve_capture_key, resolve_escape,
+        resolve_preedit,
     };
 
     fn idle_ctx() -> KeyContext {
@@ -493,6 +566,140 @@ mod tests {
         assert_eq!(
             resolve_preedit("", "backspace", bare),
             PreeditAction::Proceed
+        );
+    }
+
+    #[test]
+    fn capture_accepts_fn_chords_clear_keys_and_rejects_unmodified_non_fn() {
+        let bare = Modifiers::default();
+        let ctrl = Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let alt = Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        let all = Modifiers {
+            control: true,
+            shift: true,
+            alt: true,
+            ..Default::default()
+        };
+        let platform = Modifiers {
+            platform: true,
+            ..Default::default()
+        };
+
+        for f in [
+            "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "F1", "F12",
+        ] {
+            assert!(is_function_key(f), "{f}");
+            assert_eq!(
+                resolve_capture_key(f, bare, false),
+                CaptureAction::Assign {
+                    ctrl: false,
+                    shift: false,
+                    alt: false,
+                }
+            );
+            assert_eq!(
+                resolve_capture_key(f, shift, false),
+                CaptureAction::Assign {
+                    ctrl: false,
+                    shift: true,
+                    alt: false,
+                }
+            );
+            assert_eq!(
+                resolve_capture_key(f, alt, false),
+                CaptureAction::Assign {
+                    ctrl: false,
+                    shift: false,
+                    alt: true,
+                }
+            );
+            assert_eq!(
+                resolve_capture_key(f, all, false),
+                CaptureAction::Assign {
+                    ctrl: true,
+                    shift: true,
+                    alt: true,
+                }
+            );
+            assert_eq!(
+                resolve_capture_key(f, platform, false),
+                CaptureAction::InvalidHint
+            );
+            assert_eq!(resolve_capture_key(f, bare, true), CaptureAction::Ignore);
+        }
+        for bad in ["f0", "f13", "f100", "f", "k"] {
+            assert!(!is_function_key(bad), "{bad}");
+        }
+
+        assert_eq!(
+            resolve_capture_key("escape", bare, false),
+            CaptureAction::Cancel
+        );
+        assert_eq!(
+            resolve_capture_key("escape", bare, true),
+            CaptureAction::Ignore
+        );
+        assert_eq!(
+            resolve_capture_key("escape", shift, false),
+            CaptureAction::InvalidHint
+        );
+
+        for clear in ["backspace", "delete"] {
+            assert_eq!(
+                resolve_capture_key(clear, bare, false),
+                CaptureAction::Clear
+            );
+            assert_eq!(
+                resolve_capture_key(clear, bare, true),
+                CaptureAction::Ignore
+            );
+            assert_eq!(
+                resolve_capture_key(clear, shift, false),
+                CaptureAction::InvalidHint
+            );
+        }
+
+        assert_eq!(
+            resolve_capture_key("k", bare, false),
+            CaptureAction::InvalidHint
+        );
+        assert_eq!(
+            resolve_capture_key("k", ctrl, false),
+            CaptureAction::Assign {
+                ctrl: true,
+                shift: false,
+                alt: false,
+            }
+        );
+        assert_eq!(
+            resolve_capture_key("k", all, false),
+            CaptureAction::Assign {
+                ctrl: true,
+                shift: true,
+                alt: true,
+            }
+        );
+        assert_eq!(
+            resolve_capture_key(
+                "k",
+                Modifiers {
+                    control: true,
+                    platform: true,
+                    ..Default::default()
+                },
+                false
+            ),
+            CaptureAction::InvalidHint
         );
     }
 }

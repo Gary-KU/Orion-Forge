@@ -103,7 +103,11 @@ impl Workspace {
     pub(super) fn settings_heading(&self, cx: &mut Context<Self>) -> Div {
         let p = self.theme.palette();
         let a = &self.appearance;
-        let hint = "搜索设置";
+        let hint = if a.page == 2 {
+            "搜索其他设置分类…"
+        } else {
+            "搜索设置"
+        };
         let field = if a.search_focused {
             let prompt = Prompt {
                 mode: Mode::Appearance,
@@ -116,7 +120,11 @@ impl Workspace {
                 .items_center()
                 .bg(rgb(p.canvas))
                 .border_1()
-                .border_color(rgba(p.edge))
+                .border_color(rgba(if a.page == 2 && a.search.is_empty() {
+                    p.hairline
+                } else {
+                    p.edge
+                }))
                 .cursor_text()
                 .text_color(rgb(if a.search.is_empty() {
                     p.secondary
@@ -243,7 +251,7 @@ impl Workspace {
             }
         } else {
             match page {
-                2 if !searching => "点击录制，Esc 取消",
+                2 if !searching => "点击录制 · Backspace 解绑 · Esc 取消",
                 3 if self.appearance.log_editor && !searching => "日志仅记录输出，可能包含敏感信息",
                 7 if !searching => "最多两种声景，最小化或锁屏时暂停",
                 _ => "自动保存，Ctrl+Z 撤销",

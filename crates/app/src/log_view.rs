@@ -275,7 +275,13 @@ impl Workspace {
                             })),
                         });
                         s.select(s.tabs.len() - 1);
-                        s.status = "只读日志 · Ctrl+F 跨块查找 · F4 追踪 · F8 错误".into();
+                        let f8 = s.keys.hint("F8");
+                        let err_hint = if f8 == "未设置" {
+                            String::new()
+                        } else {
+                            format!(" · {f8} 错误")
+                        };
+                        s.status = format!("只读日志 · Ctrl+F 跨块查找 · F4 追踪{err_hint}");
                     }
                     Err(err) => s.status = err,
                 }
@@ -529,7 +535,13 @@ impl Workspace {
                 self.paint.bars.reset_grid(self.active);
                 if !read.follow {
                     self.status = if read.scan.is_some() {
-                        "F3 下一项 · Shift+F3 上一项 · F8 错误".into()
+                        let f8 = self.keys.hint("F8");
+                        let err_hint = if f8 == "未设置" {
+                            String::new()
+                        } else {
+                            format!(" · {f8} 错误")
+                        };
+                        format!("F3 下一项 · Shift+F3 上一项{err_hint}")
                     } else {
                         String::new()
                     };

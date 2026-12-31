@@ -168,6 +168,22 @@ fn merge(tabs: &mut Vec<Tab>, snapshot: Loaded) -> (Option<usize>, Option<Tree>,
     (active, split, mapped.iter().flatten().count())
 }
 
+fn is_same_dir(a: &Path, b: &Path) -> bool {
+    layout::local_key(a) == layout::local_key(b)
+}
+
+fn should_restore_project(cwd: &Path, file_count: usize, automatic: bool, exe_dir: Option<&Path>) -> bool {
+    if !cwd.is_dir() {
+        return false;
+    }
+    if let Some(app_dir) = exe_dir
+        && is_same_dir(cwd, app_dir)
+    {
+        return false;
+    }
+    !automatic || file_count > 0
+}
+
 impl Workspace {
     pub(crate) fn save_resume(&self) -> Result<(), String> {
         layout::save_resume(&capture(
@@ -192,7 +208,14 @@ impl Workspace {
                 s.status.clear();
                 match result {
                     Ok(Some(state)) if s.tabs.is_empty() && s.prompt.is_none() => {
-                        s.restore_layout(state, cx)
+                        let exe_dir = std::env::current_exe()
+                            .ok()
+                            .and_then(|p| p.parent().map(Path::to_path_buf));
+                        if !state.files.is_empty()
+                            || should_restore_project(&state.cwd, 0, true, exe_dir.as_deref())
+                        {
+                            s.restore_layout_inner(state, true, cx);
+                        }
                     }
                     Err(e) => s.status = e,
                     _ => {}
@@ -271,6 +294,10 @@ impl Workspace {
         .detach();
     }
     pub fn restore_layout(&mut self, state: Layout, cx: &mut Context<Self>) {
+        self.restore_layout_inner(state, false, cx);
+    }
+
+    fn restore_layout_inner(&mut self, state: Layout, automatic: bool, cx: &mut Context<Self>) {
         let ticket = self.ticket("正在恢复工作区…   Esc 取消");
         let existing = self.tabs.iter().filter_map(Tab::local_key).collect();
         self.layout.restoring = true;
@@ -293,9 +320,16 @@ impl Workspace {
                         s.jobs.language_worker = Default::default();
                         s.navigation = Default::default();
                         let cwd = loaded.layout.cwd.clone();
-                        s.cwd = cwd.clone();
-                        s.project = project::Project::default();
                         let total = loaded.layout.files.len();
+                        let exe_dir = std::env::current_exe()
+                            .ok()
+                            .and_then(|p| p.parent().map(Path::to_path_buf));
+                        let open_tree =
+                            should_restore_project(&cwd, total, automatic, exe_dir.as_deref());
+                        if open_tree || !automatic {
+                            s.cwd = cwd.clone();
+                            s.project = project::Project::default();
+                        }
                         let (active, split, count) = merge(&mut s.tabs, loaded);
                         if let Some(i) = active {
                             s.single();
@@ -303,13 +337,22 @@ impl Workspace {
                             s.split = split;
                             s.layout.reveal_layout = true;
                         }
-                        if cwd.is_dir() {
+                        if open_tree {
                             s.open_project(cwd, cx);
                         }
-                        s.status = format!(
-                            "已恢复目录和 {count} 个文件  ·  跳过 {} 个  ·  已保留原有标签",
-                            total - count
-                        );
+                        if open_tree {
+                            s.status = format!(
+                                "已恢复目录和 {count} 个文件  ·  跳过 {} 个  ·  已保留原有标签",
+                                total - count
+                            );
+                        } else if !automatic || count > 0 {
+                            s.status = format!(
+                                "已恢复 {count} 个文件  ·  跳过 {} 个  ·  已保留原有标签",
+                                total - count
+                            );
+                        } else {
+                            s.status.clear();
+                        }
                     }
                     Err(err) => s.status = err,
                 }
@@ -415,5 +458,43 @@ mod tests {
             (1, Some(Tree::pair(1, 0, false, 50)))
         );
         assert_eq!(layout.files[0].path, Path::new("a.rs"));
+    }
+
+    #[test]
+    fn auto_restore_keeps_project_panel_clean_without_files_or_for_exe_dir() {
+        let dir = std::env::temp_dir();
+        // Auto-restore with 0 files never opens the implicit launch folder.
+        assert!(!super::should_restore_project(&dir, 0, true, None));
+        // Auto-restore never opens the ForgeTerm installation directory even with files.
+        assert!(!super::should_restore_project(&dir, 2, true, Some(&dir)));
+        // Manual restore also skips the app install directory.
+        assert!(!super::should_restore_project(&dir, 0, false, Some(&dir)));
+        // Auto-restore with real project files outside the exe dir still opens the tree.
+        assert!(super::should_restore_project(&dir, 1, true, None));
+        // Manual restore of a non-exe folder still opens it.
+        assert!(super::should_restore_project(&dir, 0, false, None));
+        #[cfg(windows)]
+        {
+            assert!(super::is_same_dir(
+                Path::new(r"\\?\D:\App\ForgeTerm"),
+                Path::new(r"d:/app/forgeterm/")
+            ));
+            assert!(!super::is_same_dir(
+                Path::new(r"D:\App\ForgeTerm"),
+                Path::new(r"D:\App\ForgeTerm2")
+            ));
+            if let Some(raw) = dir.to_str()
+                && !raw.starts_with(r"\\?\")
+                && raw.as_bytes().get(1) == Some(&b':')
+            {
+                let verbatim = std::path::PathBuf::from(format!(r"\\?\{raw}"));
+                assert!(!super::should_restore_project(
+                    &dir,
+                    2,
+                    true,
+                    Some(&verbatim)
+                ));
+            }
+        }
     }
 }

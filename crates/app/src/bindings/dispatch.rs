@@ -251,6 +251,12 @@ impl Workspace {
             ZoomReset => self.zoom_pane(self.active, 0, true),
             Minimap => self.toggle_minimap(cx),
             Timestamps => self.toggle_timestamps(cx),
+            NextDiagnostic | PrevDiagnostic => {
+                let moved = self.diagnostic(id == PrevDiagnostic, cx);
+                if moved {
+                    self.dismiss_hover_if_unpinned();
+                }
+            }
         }
         cx.notify();
     }

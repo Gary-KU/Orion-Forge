@@ -47,6 +47,19 @@ impl Workspace {
         }
     }
 
+    fn step_diagnostic(&mut self, reverse: bool, cx: &mut Context<Self>) -> bool {
+        if self.paged() {
+            self.log_key("f8", reverse, cx);
+            true
+        } else {
+            let moved = self.diagnostic(reverse, cx);
+            if moved {
+                self.dismiss_hover_if_unpinned();
+            }
+            moved
+        }
+    }
+
     pub(super) fn route_key(
         &mut self,
         route: Route,
@@ -140,35 +153,68 @@ impl Workspace {
             self.settings_key(event, cx);
             return;
         }
-        if route.allows_commands() && m.control && !m.platform && self.interaction.marked.is_empty()
+        let is_fn = matches!(
+            k,
+            "f1" | "f2"
+                | "f3"
+                | "f4"
+                | "f5"
+                | "f6"
+                | "f7"
+                | "f8"
+                | "f9"
+                | "f10"
+                | "f11"
+                | "f12"
+        );
+        if route.allows_commands()
+            && (m.control || is_fn)
+            && !m.platform
+            && self.interaction.marked.is_empty()
         {
-            // Dedicated global folder collapse-all (`Ctrl+Shift+Alt+E`) works from
-            // any tab (editor, terminal, or graph); `Ctrl+Shift+Alt+[` also collapses
-            // folders outside the editor where `FoldAll` does not apply.
-            let collapse_folders = m.shift
-                && m.alt
-                && (k.eq_ignore_ascii_case("e")
-                    || (!editor && matches!(k, "[" | "{" | "bracketleft")));
-            if collapse_folders && !event.is_held {
-                if self.panels.section == Section::Remote || self.desk_index().is_some() {
-                    if self.panels.section == Section::Project
-                        && self.project.show_tree
-                        && self.project.has_tree
-                    {
+            if m.control {
+                // Dedicated global folder collapse-all (`Ctrl+Shift+Alt+E`) works from
+                // any tab (editor, terminal, or graph); `Ctrl+Shift+Alt+[` also collapses
+                // folders outside the editor where `FoldAll` does not apply.
+                let collapse_folders = m.shift
+                    && m.alt
+                    && (k.eq_ignore_ascii_case("e")
+                        || (!editor && matches!(k, "[" | "{" | "bracketleft")));
+                if collapse_folders && !event.is_held {
+                    if self.panels.section == Section::Remote || self.desk_index().is_some() {
+                        if self.panels.section == Section::Project
+                            && self.project.show_tree
+                            && self.project.has_tree
+                        {
+                            self.collapse_all_local(cx);
+                        } else {
+                            self.collapse_all(cx);
+                        }
+                        cx.stop_propagation();
+                        return;
+                    } else if self.project.show_tree && self.project.has_tree {
                         self.collapse_all_local(cx);
-                    } else {
-                        self.collapse_all(cx);
+                        cx.stop_propagation();
+                        return;
                     }
-                    cx.stop_propagation();
-                    return;
-                } else if self.project.show_tree && self.project.has_tree {
-                    self.collapse_all_local(cx);
-                    cx.stop_propagation();
-                    return;
                 }
             }
-            use crate::bindings::Resolution;
-            match self.keys.resolve(k, m.shift, m.alt, self.key_context()) {
+            use crate::bindings::{CommandId, Resolution};
+            match self
+                .keys
+                .resolve_chord(k, m.control, m.shift, m.alt, self.key_context())
+            {
+                Resolution::Command(
+                    id @ (CommandId::NextDiagnostic | CommandId::PrevDiagnostic),
+                ) => {
+                    if route == Route::Workspace
+                        && self.step_diagnostic(id == CommandId::PrevDiagnostic, cx)
+                    {
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 Resolution::Command(id) => {
                     if !event.is_held || id.repeatable() {
                         self.execute_command(id, cx);
@@ -509,16 +555,9 @@ impl Workspace {
                         }
                         true
                     }
-                    ("f3" | "f4" | "f8", false, false, reverse) if self.paged() => {
+                    ("f3" | "f4", false, false, reverse) if self.paged() => {
                         self.log_key(k, reverse, cx);
                         true
-                    }
-                    ("f8", false, false, reverse) => {
-                        let moved = self.diagnostic(reverse, cx);
-                        if moved {
-                            self.dismiss_hover_if_unpinned();
-                        }
-                        moved
                     }
                     ("l", true, true, false) if self.can_session_log() => {
                         self.open_serial_log();

@@ -18,8 +18,6 @@ const FIXED_SHORTCUTS: &[(&str, &str)] = &[
     ("返回上一位置", "Alt+←"),
     ("前进到下一位置", "Alt+→"),
     ("头/源互切", "Alt+O"),
-    ("下个报错", "F8"),
-    ("上个报错", "Shift+F8"),
     ("重命名符号", "F2"),
     ("符号大纲", "Ctrl+Shift+O"),
     ("搜索符号", "Ctrl+T"),
@@ -39,6 +37,8 @@ const FIXED_SHORTCUTS: &[(&str, &str)] = &[
 fn command_aliases(name: &str) -> &'static str {
     if name.contains("字号") {
         "缩放 zoom"
+    } else if name.contains("报错") || name.contains("错误") {
+        "diagnostic error f8 报错 错误 截图 冲突"
     } else {
         ""
     }
@@ -102,7 +102,28 @@ fn keycap(key: &str, p: Palette, compact: bool) -> Div {
         .child(key.to_owned())
 }
 
+fn unbound_pill(p: Palette, compact: bool) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .justify_center()
+        .items_center()
+        .h(px(if compact { 21. } else { 24. }))
+        .px(px(8.))
+        .rounded(px(forge_ui::R_XS))
+        .bg(rgba((p.warn << 8) | 0x22))
+        .border_1()
+        .border_color(rgba((p.warn << 8) | 0x44))
+        .text_size(px(forge_ui::TEXT_CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(p.warn))
+        .child("未设置")
+}
+
 fn shortcut(label: &str, p: Palette, compact: bool) -> Div {
+    if label == "未设置" {
+        return unbound_pill(p, compact);
+    }
     let mut keys = div().flex().items_center().flex_none().gap(px(4.));
     for key in label.split('+').filter(|k| !k.is_empty()) {
         keys = keys.child(keycap(key.trim(), p, compact));
@@ -155,8 +176,9 @@ impl Workspace {
                         .child(
                             div()
                                 .flex_none()
+                                .whitespace_nowrap()
                                 .text_color(rgb(p.accent))
-                                .child("按下 Ctrl + 新按键（Esc 取消）"),
+                                .child("按新键 / Backspace 解绑 / Esc 取消"),
                         )
                         .child(
                             div()
@@ -293,6 +315,7 @@ impl Workspace {
         let recording = current == Some(i);
 
         let changed = label != default;
+        let unbound = label == "未设置";
         let body = div()
             .id(("shortcut-row", i))
             .flex()
@@ -313,7 +336,13 @@ impl Workspace {
                     .w(px(2.))
                     .h(px(14.))
                     .rounded_full()
-                    .when(changed || recording, |d| d.bg(rgb(p.accent))),
+                    .when(changed || recording, |d| {
+                        d.bg(rgb(if unbound && !recording {
+                            p.warn
+                        } else {
+                            p.accent
+                        }))
+                    }),
             )
             .child(
                 div()
@@ -339,9 +368,11 @@ impl Workspace {
             .when(recording, |d| {
                 d.child(
                     div()
+                        .flex_none()
+                        .whitespace_nowrap()
                         .text_color(rgb(p.accent))
-                        .text_size(px(12.))
-                        .child("等待输入…"),
+                        .text_size(px(forge_ui::TEXT_CAPTION))
+                        .child("按新键 / Backspace 解绑 / Esc 取消"),
                 )
             })
             .when(!recording, |d| d.child(shortcut(label, p, compact)))
@@ -467,29 +498,8 @@ impl Workspace {
                 .child(div().flex_none().w(px(46.)))
                 .into_any_element()
         };
-        // Navigation and core fixed shortcuts are routed outside editable
-        // bindings. Show the same keycaps without capture or reset actions so
-        // this page works as a one-stop key lookup center.
-        for &(title, tag, items) in &[
-            (
-                "固定导航 · 只读",
-                "固定导航 只读",
-                crate::bindings::Navigation::FIXED,
-            ),
-            ("固定快捷键 · 只读", "固定快捷键 只读", FIXED_SHORTCUTS),
-        ] {
-            let mut section_rows = Vec::new();
-            for &(name, label) in items {
-                if matches_query(&query, &format!("{tag} {name}"), label) {
-                    section_rows.push(fixed_row(name, label));
-                }
-            }
-            if !section_rows.is_empty() {
-                count += section_rows.len();
-                children.push(heading(title, children.is_empty()));
-                children.extend(section_rows);
-            }
-        }
+        // Editable bindings appear first so users can rebind or unbind keys
+        // immediately when opening Settings -> Shortcuts.
         for &(group, indices) in GROUPS {
             let mut section_rows = Vec::new();
             for &i in indices {
@@ -510,6 +520,29 @@ impl Workspace {
                 }
             }
         }
+        // Navigation and core fixed shortcuts are routed outside editable
+        // bindings. Show the same keycaps below editable groups as a read-only
+        // lookup reference without capture or reset actions.
+        for &(title, tag, items) in &[
+            (
+                "固定导航 · 只读",
+                "固定导航 只读",
+                crate::bindings::Navigation::FIXED,
+            ),
+            ("固定快捷键 · 只读", "固定快捷键 只读", FIXED_SHORTCUTS),
+        ] {
+            let mut section_rows = Vec::new();
+            for &(name, label) in items {
+                if matches_query(&query, &format!("{tag} {name}"), label) {
+                    section_rows.push(fixed_row(name, label));
+                }
+            }
+            if !section_rows.is_empty() {
+                count += section_rows.len();
+                children.push(heading(title, children.is_empty()));
+                children.extend(section_rows);
+            }
+        }
         let toolbar = self.shortcut_toolbar(prompt, compact, custom, cx);
         panel = panel.child(toolbar).child(
             div()
@@ -527,7 +560,7 @@ impl Workspace {
                     format!("{count} 项命令   ·   已自定义 {custom} 项")
                 })
                 .child(div().flex_none().mr(px(54.)).child(if current.is_some() {
-                    "Ctrl + 按键"
+                    "等待按键"
                 } else {
                     "当前快捷键"
                 })),
@@ -572,9 +605,19 @@ mod tests {
     #[test]
     fn fixed_shortcuts_can_be_found_by_name_or_chord() {
         for &(name, chord) in super::FIXED_SHORTCUTS {
+            assert_ne!(name, "下个报错");
+            assert_ne!(name, "上个报错");
             assert!(matches_query(&name.to_ascii_lowercase(), name, chord));
             assert!(matches_query(&chord.to_ascii_lowercase(), name, chord));
         }
+    }
+    #[test]
+    fn diagnostic_aliases_match_even_when_unbound() {
+        for query in ["diagnostic", "error", "f8", "报错", "错误", "截图", "冲突"] {
+            assert!(matches_query(query, "下个报错", "未设置"));
+            assert!(matches_query(query, "上个报错", "未设置"));
+        }
+        assert!(!matches_query("diagnostic", "打开文件", "Ctrl+O"));
     }
     #[test]
     fn filter_matches_tokens_in_any_order_without_confusing_modifiers() {
