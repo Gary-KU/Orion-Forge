@@ -667,6 +667,7 @@ impl Workspace {
                                             }),
                                         )
                                     })
+                                    .flex_none()
                                     .w_full()
                                     .min_w_0()
                                     .overflow_hidden()
