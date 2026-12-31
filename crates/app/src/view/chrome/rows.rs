@@ -43,7 +43,44 @@ impl Workspace {
             let t = &self.tabs[i];
             let active = i == self.active;
             let mark = &self.paint.tab_names.marks.rows[i];
-            let exited = matches!(&t.content, Content::Shell(s) if s.term.exited());
+            let (disconnected, waiting, quick_action) = match &t.content {
+                Content::Shell(sh) => {
+                    let is_serial = sh.term.serial_config().is_some();
+                    let disconnected = sh.term.serial_state()
+                        == Some(forge_terminal::SerialState::Disconnected)
+                        || (!is_serial && sh.term.exited());
+                    let waiting = sh.term.serial_reconnecting();
+                    let reconnectable = if is_serial {
+                        !sh.term.exited()
+                    } else {
+                        sh.reconnect.is_some()
+                    };
+                    let action = if disconnected && reconnectable {
+                        Some(("open-tab-reconnect", "session-reconnect", "重新连接会话", true))
+                    } else if !disconnected && !waiting {
+                        Some(("open-tab-disconnect", "session-disconnect", "断开会话", false))
+                    } else {
+                        None
+                    };
+                    (disconnected, waiting, action)
+                }
+                _ => (false, false, None),
+            };
+            let has_quick_action = quick_action.is_some();
+            let status_badge = if disconnected {
+                Some(("已断开", p.muted))
+            } else if waiting {
+                Some(("重连中", p.warn))
+            } else {
+                None
+            };
+            let show_protocol = status_badge.is_none();
+            let show_split = i != self.active && self.visible().contains(&Some(i));
+            let has_meta = (show_protocol && mark.serial.is_some())
+                || show_split
+                || status_badge.is_some()
+                || t.dirty();
+            let group_name: SharedString = format!("open-tab-row-{i}").into();
             let name = &self.paint.tab_names.side[i];
             let title = match &mark.serial {
                 Some(port) if *name == port.name => port.side.clone(),
@@ -52,6 +89,7 @@ impl Workspace {
             side = side.child(
                 div()
                     .id(("open-tab", i))
+                    .group(group_name.clone())
                     .when(self.paint.tab_names.groups.group(i).is_some(), |d| {
                         d.on_drag(self.tab_drag(i, true), tab_groups::Preview::start)
                     })
@@ -125,27 +163,103 @@ impl Workspace {
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .overflow_hidden()
-                            .text_color(rgb(if exited { p.secondary } else { p.primary }))
+                            .text_color(rgb(if disconnected { p.secondary } else { p.primary }))
                             .child(title),
                     )
-                    .when_some(mark.serial.as_ref(), |d, port| {
+                    .when(has_meta, |d| {
                         d.child(
                             div()
+                                .flex()
                                 .flex_none()
-                                .text_color(rgb(p.secondary))
-                                .text_size(px(11.))
-                                .child(port.protocol.clone()),
+                                .items_center()
+                                .gap(px(8.))
+                                .when(has_quick_action, |d| {
+                                    d.group_hover(group_name.clone(), |d| d.opacity(0.))
+                                })
+                                .when_some(
+                                    mark.serial.as_ref().filter(|_| show_protocol),
+                                    |d, port| {
+                                        d.child(
+                                            div()
+                                                .flex_none()
+                                                .text_color(rgb(p.secondary))
+                                                .text_size(px(11.))
+                                                .child(port.protocol.clone()),
+                                        )
+                                    },
+                                )
+                                .when(show_split, |d| {
+                                    d.child(icon(
+                                        "split",
+                                        crate::icons::IconSize::Control,
+                                        p.secondary,
+                                    ))
+                                })
+                                .when_some(status_badge, |d, (label, color)| {
+                                    d.child(
+                                        div()
+                                            .flex()
+                                            .flex_none()
+                                            .items_center()
+                                            .gap(px(4.))
+                                            .child(div().size(px(5.)).rounded_full().bg(rgb(color)))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(rgb(color))
+                                                    .whitespace_nowrap()
+                                                    .child(label),
+                                            ),
+                                    )
+                                })
+                                .when(status_badge.is_none() && t.dirty(), |d| {
+                                    d.child(div().size(px(5.)).rounded_full().bg(rgb(p.warn)))
+                                }),
                         )
                     })
-                    .when(i != self.active && self.visible().contains(&Some(i)), |d| {
-                        d.child(icon("split", crate::icons::IconSize::Control, p.secondary))
-                    })
-                    .when(exited || t.dirty(), |d| {
-                        d.child(div().size(px(5.)).rounded_full().bg(rgb(if exited {
-                            p.muted
-                        } else {
-                            p.warn
-                        })))
+                    .when_some(quick_action, |d, (id, glyph, tip, reconnect)| {
+                        d.child(
+                            div()
+                                .id((id, i))
+                                .absolute()
+                                .right(px(6.))
+                                .top(px((SESSION_ROW - 20.) * 0.5))
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .size(px(20.))
+                                .rounded(px(forge_ui::R_XS))
+                                .cursor_pointer()
+                                .opacity(0.)
+                                .group_hover(group_name.clone(), |d| d.opacity(1.))
+                                .hover(move |d| d.bg(rgb(p.active)))
+                                .child(icon(glyph, crate::icons::IconSize::Marker, p.secondary))
+                                .when(self.prompt.is_none() && self.picker.is_none(), |d| {
+                                    d.tooltip(move |_, cx| {
+                                        cx.new(|_| FindHint {
+                                            text: tip.into(),
+                                            palette: p,
+                                        })
+                                        .into()
+                                    })
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|_, _, _, cx| {
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    w.focus(&s.focus);
+                                    if reconnect {
+                                        s.reconnect_session(i, cx);
+                                    } else {
+                                        s.disconnect_session(i, cx);
+                                    }
+                                })),
+                        )
                     })
                     .map(|button| {
                         self.panel_button(button, false, cx, move |s, _, w, cx| {

@@ -39,8 +39,8 @@ impl Sheet<'_> {
                 let row = strip()
                     .w_full()
                     .h(px(PICKER_ROW))
-                    .px_2()
-                    .rounded(px(R_SM))
+                    .px(px(6.))
+                    .rounded(px(forge_ui::R_XS))
                     .when(chosen, |d| d.bg(rgba(p.soft)))
                     .child(icon(
                         if chosen { "check" } else { "folder" },
@@ -52,7 +52,13 @@ impl Sheet<'_> {
                     } else {
                         group.to_owned()
                     }));
-                Some(ui.action(row, ("ssh-group", i), Intent::Group(group.to_owned()), cx))
+                Some(ui.action_with_radius(
+                    row,
+                    ("ssh-group", i),
+                    Intent::Group(group.to_owned()),
+                    Some(forge_ui::R_XS),
+                    cx,
+                ))
             },
         )
     }
@@ -68,8 +74,8 @@ impl Sheet<'_> {
         let row = strip()
             .w_full()
             .h(px(PICKER_ROW))
-            .px_2()
-            .rounded(px(R_SM))
+            .px(px(6.))
+            .rounded(px(forge_ui::R_XS))
             .when(active, |d| d.bg(rgba(p.soft)))
             .child(icon(
                 if active { "check" } else { "server" },
@@ -81,10 +87,11 @@ impl Sheet<'_> {
             .when(host.label != host.destination, |d| {
                 d.child(caption(host.destination.clone(), p).min_w_0().truncate())
             });
-        self.action(
+        self.action_with_radius(
             row,
             SharedString::from(format!("ssh-{}", host.id)),
             Intent::Alias(host.destination.clone()),
+            Some(forge_ui::R_XS),
             cx,
         )
     }
@@ -109,7 +116,7 @@ impl Sheet<'_> {
         self.options(
             "超时",
             "connect-timeout",
-            &[(5, "5 秒"), (10, "10 秒"), (30, "30 秒"), (60, "60 秒")]
+            &[(5, "5s"), (10, "10s"), (30, "30s"), (60, "60s")]
                 .map(|(n, label)| (label, seconds == n, Intent::Timeout(n))),
             cx,
         )
@@ -124,8 +131,8 @@ impl Sheet<'_> {
         };
         let mut details = strip()
             .flex_wrap()
-            .gap_x(px(16.))
-            .gap_y(px(3.))
+            .gap_x(px(12.))
+            .gap_y(px(2.))
             .child(caption(format!("数据  {mode}"), p))
             .child(caption("字符集  UTF-8", p));
         if self.f.kind == Kind::Ssh {
@@ -138,7 +145,7 @@ impl Sheet<'_> {
         let p = self.p;
         let address = self.f.display(Field::Address, self.current);
         let matches = matching_hosts(&self.ws.hub.entries, address);
-        let mut body = stack().gap(px(7.)).child(strip().child(self.field(
+        let mut body = stack().gap(px(6.)).child(strip().child(self.field(
             Field::Address,
             "主机或 SSH 别名",
             "别名或 user@host:port",
@@ -168,7 +175,7 @@ impl Sheet<'_> {
         let keepalive = self.options(
             "保活",
             "ssh-keepalive",
-            &[(0, "关闭"), (15, "15 秒"), (30, "30 秒"), (60, "60 秒")]
+            &[(0, "关闭"), (15, "15s"), (30, "30s"), (60, "60s")]
                 .map(|(n, label)| (label, settings.keepalive == n, Intent::Keepalive(n))),
             cx,
         );
@@ -177,7 +184,7 @@ impl Sheet<'_> {
                 .child(self.field(Field::User, "登录用户", "跟随 OpenSSH", cx))
                 .child(
                     self.field(Field::SshPort, "端口", "跟随 OpenSSH", cx)
-                        .max_w(px(172.)),
+                        .max_w(px(136.)),
                 ),
         )
         .child(self.pair(timeout, keepalive))
@@ -202,10 +209,13 @@ impl Sheet<'_> {
         }
         let browse = strip()
             .flex_none()
-            .px_3()
-            .h(px(38.))
-            .rounded(px(R_MD))
+            .px(px(10.))
+            .h(px(30.))
+            .rounded(px(R_SM))
+            .border_1()
+            .border_color(rgba(p.hairline))
             .bg(rgb(p.surface))
+            .text_size(px(12.))
             .child(icon("folder", crate::icons::IconSize::Small, p.secondary))
             .when(!self.small, |d| d.child("浏览"));
         let workspace = self.f.display(Field::Directory, self.current).is_empty();

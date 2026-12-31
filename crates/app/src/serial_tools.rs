@@ -1,14 +1,26 @@
 //! Session-scoped serial controls. UI callbacks carry a weak identity, never
 //! a COM name or tab index, so a recycled tab cannot receive an old click.
 use super::*;
-use crate::view::{R_LG, R_MD, R_SM, R_XL};
+use crate::view::{R_MD, R_SM, R_XL};
 use forge_terminal::{FlowControl, LineEnding, SerialConfig, SerialControl, SerialState};
 use std::rc::Weak;
 
 mod hex;
 pub(super) use hex::History;
-pub(super) const HEIGHT: f32 = 36.;
+pub(super) const HEIGHT: f32 = 28.;
 const GUTTER: u16 = 15; // "[HH:MM:SS.mmm] "
+
+/// Canonical serial baud presets (kept in sync with `crates/terminal/src/serial.rs`).
+const BAUD_PRESETS: &[(u32, Option<&str>)] = &[
+    (9600, None),
+    (115200, None),
+    (460800, None),
+    (921600, Some("MTK")),
+    (1000000, None),
+    (1500000, Some("RK")),
+    (2000000, None),
+    (3000000, None),
+];
 
 fn split_width(cols: u16, enabled: bool) -> (u16, u16) {
     if enabled && cols >= GUTTER + 2 {
@@ -21,6 +33,7 @@ fn split_width(cols: u16, enabled: bool) -> (u16, u16) {
 #[derive(Clone)]
 pub(super) struct Tools {
     owner: Weak<()>,
+    baud_menu: bool,
     actions: std::cell::RefCell<Vec<Tool>>,
     selected: Option<Tool>,
 }
@@ -29,8 +42,17 @@ impl Tools {
     pub(super) fn new(owner: Weak<()>) -> Self {
         Self {
             owner,
+            baud_menu: false,
             actions: Default::default(),
             selected: None,
+        }
+    }
+    fn baud_menu(owner: Weak<()>, current: Option<u32>) -> Self {
+        Self {
+            owner,
+            baud_menu: true,
+            actions: Default::default(),
+            selected: current.map(Tool::Baud),
         }
     }
     fn step(&mut self, back: bool) {
@@ -54,6 +76,9 @@ impl Tools {
 #[derive(Clone, Copy, PartialEq)]
 enum Tool {
     Wire(SerialControl),
+    Baud(u32),
+    BaudMenu,
+    CustomBaud,
     Hex,
     Time(bool),
     Record,
@@ -97,15 +122,16 @@ impl Controls {
         cx: &mut Context<Workspace>,
     ) -> Div {
         let panel = navigation.is_some();
-        if let Some(nav) = navigation {
-            nav.actions.borrow_mut().clear();
-        }
+        // In the `更多` sheet, `baud_section` populates the leading baud actions
+        // before `actions` runs, so only clear here when rendering the footer.
         let mut group = div()
             .flex()
             .items_center()
             .gap(px(4.))
+            .text_size(px(11.5))
             .when(panel, |d| d.flex_wrap())
             .when(!panel, |d| d.flex_none());
+        let connected = self.state == SerialState::Connected;
         let mut index = 0usize;
         let mut button =
             |title: &str, action: Tool, active: bool, enabled: bool, dot: Option<u32>| {
@@ -116,20 +142,25 @@ impl Controls {
                     });
                 let owner = self.owner.clone();
                 let is_port = index == 0;
-                let radius = if is_port { R_LG } else { R_SM };
+                let radius = forge_ui::R_XS;
                 let id = (if panel { "uart-menu" } else { "uart-foot" }, index);
                 index += 1;
                 div()
                     .id(id)
-                    .h(px(32.))
-                    .min_w(px(32.))
+                    .h(px(22.))
+                    .min_w(px(24.))
                     .flex_none()
-                    .px(px(8.))
-                    .gap(px(6.))
+                    .px(px(6.))
+                    .gap(px(4.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(is_port, |d| d.max_w(px((room - 76.).clamp(52., 240.))))
+                    .text_size(px(11.5))
+                    .when(is_port, |d| {
+                        d.max_w(px((room - 76.).clamp(52., 240.)))
+                            .border_1()
+                            .border_color(rgba(p.hairline))
+                    })
                     .rounded(px(radius))
                     .bg(rgb(if active {
                         p.active
@@ -149,7 +180,7 @@ impl Controls {
                         p.secondary
                     }))
                     .when_some(dot, |d, color| {
-                        d.child(div().flex_none().size(px(7.)).rounded_full().bg(rgb(color)))
+                        d.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(color)))
                     })
                     .child(
                         div()
@@ -159,6 +190,13 @@ impl Controls {
                             .text_ellipsis()
                             .child(title.to_owned()),
                     )
+                    .when(is_port && connected && !panel, |d| {
+                        d.child(crate::icons::icon(
+                            "down",
+                            crate::icons::IconSize::Marker,
+                            p.secondary,
+                        ))
+                    })
                     .when(focused, |d| {
                         d.relative().child(forge_ui::focus_ring(
                             div().absolute().inset_0(),
@@ -180,14 +218,13 @@ impl Controls {
                     })
             };
         let cfg = &self.cfg;
-        let connected = self.state == SerialState::Connected;
         let (dot, action, suffix) = match self.state {
             SerialState::Connected => (
                 p.ok,
                 if panel {
                     Tool::Wire(SerialControl::Disconnect)
                 } else {
-                    Tool::More
+                    Tool::BaudMenu
                 },
                 if panel { " · 断开" } else { "" },
             ),
@@ -204,6 +241,16 @@ impl Controls {
         };
         let port = format!("{} · {} · {}{suffix}", cfg.port, cfg.baud, cfg.protocol());
         group = group.child(button(&port, action, false, true, Some(dot)));
+        if !panel {
+            group = group.child(
+                div()
+                    .flex_none()
+                    .w(px(1.))
+                    .h(px(14.))
+                    .mx(px(2.))
+                    .bg(rgba(p.hairline)),
+            );
+        }
         if panel && self.state == SerialState::Waiting {
             group = group.child(button(
                 "停止重试",
@@ -270,8 +317,8 @@ impl Controls {
                     div()
                         .flex_none()
                         .w(px(1.))
-                        .h(px(18.))
-                        .mx(px(8.))
+                        .h(px(14.))
+                        .mx(px(4.))
                         .bg(rgba(p.hairline)),
                 )
                 .child(button(
@@ -306,6 +353,350 @@ impl Controls {
                 (room < 486. && self.recording).then_some(p.error),
             ))
         }
+    }
+
+    fn baud_section(
+        &self,
+        nav: &Tools,
+        p: theme::Palette,
+        cx: &mut Context<Workspace>,
+    ) -> Div {
+        let enabled = !self.exited;
+        let current = self.cfg.baud;
+        let is_preset = BAUD_PRESETS.iter().any(|&(b, _)| b == current);
+        let mut row = div().flex().flex_wrap().items_center().gap(px(4.));
+        for (i, &(baud, tag)) in BAUD_PRESETS.iter().enumerate() {
+            let active = baud == current;
+            let action = Tool::Baud(baud);
+            let focused = enabled && {
+                nav.actions.borrow_mut().push(action);
+                nav.selected == Some(action)
+            };
+            let owner = self.owner.clone();
+            let radius = forge_ui::R_XS;
+            let chip = div()
+                .id(("uart-baud-chip", i))
+                .h(px(22.))
+                .px(px(6.))
+                .gap(px(4.))
+                .flex()
+                .items_center()
+                .rounded(px(radius))
+                .border_1()
+                .border_color(rgba(if active {
+                    (p.accent << 8) | 0x66
+                } else {
+                    p.hairline
+                }))
+                .bg(rgb(if active { p.active } else { p.canvas }))
+                .text_size(px(11.5))
+                .text_color(rgb(if !enabled {
+                    p.muted
+                } else if active {
+                    p.accent
+                } else {
+                    p.secondary
+                }))
+                .when(active, |d| {
+                    d.child(crate::icons::icon(
+                        "check",
+                        crate::icons::IconSize::Marker,
+                        p.accent,
+                    ))
+                })
+                .child(div().font_family(fonts::mono()).child(baud.to_string()))
+                .when_some(tag, |d, label| {
+                    d.child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(rgb(if active { p.accent } else { p.muted }))
+                            .child(format!("· {label}")),
+                    )
+                })
+                .when(focused, |d| {
+                    d.relative().child(forge_ui::focus_ring(
+                        div().absolute().inset_0(),
+                        radius,
+                        p.accent,
+                    ))
+                })
+                .when(enabled, |d| {
+                    d.cursor_pointer()
+                        .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                        .on_click(cx.listener(move |s, click: &ClickEvent, w, cx| {
+                            cx.stop_propagation();
+                            if click.click_count() != 1 {
+                                return;
+                            }
+                            w.focus(&s.focus);
+                            s.serial_action(&owner, true, action, cx);
+                        }))
+                });
+            row = row.child(chip);
+        }
+        let custom_action = Tool::CustomBaud;
+        let custom_focused = enabled && {
+            nav.actions.borrow_mut().push(custom_action);
+            nav.selected == Some(custom_action)
+        };
+        let owner = self.owner.clone();
+        let radius = forge_ui::R_XS;
+        row = row.child(
+            div()
+                .id("uart-baud-custom")
+                .h(px(22.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .rounded(px(radius))
+                .border_1()
+                .border_color(rgba(if !is_preset {
+                    (p.accent << 8) | 0x66
+                } else {
+                    p.hairline
+                }))
+                .bg(rgb(if !is_preset { p.active } else { p.canvas }))
+                .text_size(px(11.5))
+                .text_color(rgb(if !enabled {
+                    p.muted
+                } else if !is_preset {
+                    p.accent
+                } else {
+                    p.secondary
+                }))
+                .when(custom_focused, |d| {
+                    d.relative().child(forge_ui::focus_ring(
+                        div().absolute().inset_0(),
+                        radius,
+                        p.accent,
+                    ))
+                })
+                .when(enabled, |d| {
+                    d.cursor_pointer()
+                        .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                        .on_click(cx.listener(move |s, click: &ClickEvent, w, cx| {
+                            cx.stop_propagation();
+                            if click.click_count() != 1 {
+                                return;
+                            }
+                            w.focus(&s.focus);
+                            s.serial_action(&owner, true, custom_action, cx);
+                        }))
+                })
+                .child("自定义…"),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(11.5))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.primary))
+                                    .child("波特率"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(fonts::mono())
+                                    .text_color(rgb(if is_preset { p.secondary } else { p.accent }))
+                                    .child(format!("{current} bps")),
+                            ),
+                    )
+                    .child(div().text_color(rgb(p.muted)).child("即时切换")),
+            )
+            .child(row)
+    }
+
+    fn baud_popover(
+        &self,
+        nav: &Tools,
+        max_h: f32,
+        p: theme::Palette,
+        cx: &mut Context<Workspace>,
+    ) -> Div {
+        let current = self.cfg.baud;
+        let enabled = !self.exited;
+        let is_preset = BAUD_PRESETS.iter().any(|&(b, _)| b == current);
+        let mut list = div()
+            .id("uart-baud-list")
+            .max_h(px(max_h))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(1.));
+        for (i, &(baud, tag)) in BAUD_PRESETS.iter().enumerate() {
+            let active = baud == current;
+            let action = Tool::Baud(baud);
+            let focused = enabled && {
+                nav.actions.borrow_mut().push(action);
+                nav.selected == Some(action)
+            };
+            let owner = self.owner.clone();
+            let radius = forge_ui::R_XS;
+            list = list.child(
+                div()
+                    .id(("uart-baud-item", i))
+                    .h(px(26.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .rounded(px(radius))
+                    .bg(rgb(if active { p.active } else { p.elevated }))
+                    .text_color(rgb(if !enabled {
+                        p.muted
+                    } else if active {
+                        p.accent
+                    } else {
+                        p.primary
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .font_family(fonts::mono())
+                                    .text_size(px(12.))
+                                    .child(baud.to_string()),
+                            )
+                            .when_some(tag, |d, label| {
+                                d.child(
+                                    div()
+                                        .px(px(4.))
+                                        .py(px(1.))
+                                        .rounded(px(forge_ui::R_XS))
+                                        .bg(rgb(if active { p.canvas } else { p.surface }))
+                                        .text_size(px(10.))
+                                        .text_color(rgb(if active { p.accent } else { p.secondary }))
+                                        .child(label),
+                                )
+                            }),
+                    )
+                    .when(active, |d| {
+                        d.child(crate::icons::icon(
+                            "check",
+                            crate::icons::IconSize::Marker,
+                            p.accent,
+                        ))
+                    })
+                    .when(focused, |d| {
+                        d.relative().child(forge_ui::focus_ring(
+                            div().absolute().inset_0(),
+                            radius,
+                            p.accent,
+                        ))
+                    })
+                    .when(enabled, |d| {
+                        d.cursor_pointer()
+                            .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                            .on_click(cx.listener(move |s, click: &ClickEvent, w, cx| {
+                                cx.stop_propagation();
+                                if click.click_count() != 1 {
+                                    return;
+                                }
+                                w.focus(&s.focus);
+                                s.serial_action(&owner, true, action, cx);
+                            }))
+                    }),
+            );
+        }
+        let custom_action = Tool::CustomBaud;
+        let custom_focused = enabled && {
+            nav.actions.borrow_mut().push(custom_action);
+            nav.selected == Some(custom_action)
+        };
+        let owner = self.owner.clone();
+        let radius = forge_ui::R_XS;
+        div()
+            .w(px(236.))
+            .occlude()
+            .rounded(px(R_MD))
+            .bg(rgb(p.elevated))
+            .border_1()
+            .border_color(rgba(p.hairline))
+            .p(px(6.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .text_size(px(12.))
+            .child(
+                div()
+                    .px(px(8.))
+                    .py(px(3.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(11.))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.primary))
+                            .child(format!("{} · 波特率", self.cfg.port)),
+                    )
+                    .child(
+                        div()
+                            .font_family(fonts::mono())
+                            .text_color(rgb(if is_preset { p.muted } else { p.accent }))
+                            .child(if is_preset {
+                                self.cfg.protocol()
+                            } else {
+                                format!("当前 {current}")
+                            }),
+                    ),
+            )
+            .child(div().h(px(1.)).bg(rgba(p.hairline)))
+            .child(list)
+            .child(div().h(px(1.)).my(px(2.)).bg(rgba(p.hairline)))
+            .child(
+                div()
+                    .id("uart-baud-pop-custom")
+                    .h(px(26.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .rounded(px(radius))
+                    .text_size(px(12.))
+                    .text_color(rgb(if !enabled { p.muted } else { p.secondary }))
+                    .child("自定义波特率…")
+                    .child(crate::icons::icon(
+                        "chevron",
+                        crate::icons::IconSize::Marker,
+                        p.muted,
+                    ))
+                    .when(custom_focused, |d| {
+                        d.relative().child(forge_ui::focus_ring(
+                            div().absolute().inset_0(),
+                            radius,
+                            p.accent,
+                        ))
+                    })
+                    .when(enabled, |d| {
+                        d.cursor_pointer()
+                            .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                            .on_click(cx.listener(move |s, click: &ClickEvent, w, cx| {
+                                cx.stop_propagation();
+                                if click.click_count() != 1 {
+                                    return;
+                                }
+                                w.focus(&s.focus);
+                                s.serial_action(&owner, true, custom_action, cx);
+                            }))
+                    }),
+            )
     }
 }
 
@@ -360,6 +751,61 @@ impl Workspace {
         let prefix = cell * f32::from(number_cols);
         let pixels = cell * f32::from(number_cols + timestamps);
         ((cols, full.1), pixels, prefix)
+    }
+
+    pub(crate) fn serial_baud_active(&self) -> Option<(Weak<()>, SerialConfig)> {
+        let sh = self.serial_session()?;
+        let cfg = sh.term.serial_config()?;
+        Some((Rc::downgrade(&sh.id), cfg))
+    }
+
+    pub(crate) fn set_serial_baud(&mut self, owner: &Weak<()>, baud: u32, cx: &mut Context<Self>) {
+        let Some(sh) = self.serial_session() else {
+            return;
+        };
+        if !owner.ptr_eq(&Rc::downgrade(&sh.id)) {
+            return;
+        }
+        let port = sh
+            .term
+            .serial_config()
+            .map(|c| c.port)
+            .unwrap_or_default();
+        match sh.term.serial_control(SerialControl::Baud(baud)) {
+            Ok(()) => {
+                self.status = if port.is_empty() {
+                    format!("已切换波特率：{baud}")
+                } else {
+                    format!("已切换波特率：{port} · {baud}")
+                };
+                if matches!(
+                    &self.prompt,
+                    Some(Prompt {
+                        mode: Mode::SerialTools(_),
+                        ..
+                    })
+                ) {
+                    self.prompt = None;
+                }
+            }
+            Err(err) => {
+                self.status = err;
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn prompt_serial_baud(&mut self, cx: &mut Context<Self>) {
+        let Some((owner, cfg)) = self.serial_baud_active() else {
+            return;
+        };
+        // Hook `Mode::SerialBaud` directly so custom baud changes keep Weak<()>.
+        self.ask(Mode::SerialBaud {
+            owner,
+            port: cfg.port,
+            current: cfg.baud,
+        });
+        cx.notify();
     }
 
     pub(crate) fn open_serial_tools(&mut self) {
@@ -432,6 +878,32 @@ impl Workspace {
                 }
                 self.status = sh.term.serial_control(control).err().unwrap_or_default();
             }
+            Tool::Baud(baud) => {
+                self.set_serial_baud(owner, baud, cx);
+                return;
+            }
+            Tool::BaudMenu => {
+                let already_open = matches!(
+                    &self.prompt,
+                    Some(Prompt {
+                        mode: Mode::SerialTools(id),
+                        ..
+                    }) if id.baud_menu && owner.ptr_eq(&id.owner)
+                );
+                if already_open {
+                    self.prompt = None;
+                } else {
+                    let current = sh.term.serial_config().map(|c| c.baud);
+                    self.ask(Mode::SerialTools(Box::new(Tools::baud_menu(
+                        owner.clone(),
+                        current,
+                    ))));
+                }
+            }
+            Tool::CustomBaud => {
+                self.prompt_serial_baud(cx);
+                return;
+            }
             Tool::Time(_) => self.toggle_timestamps(cx),
             Tool::Record => {
                 let timestamps = self.logging.prefs.timestamps;
@@ -468,10 +940,12 @@ impl Workspace {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(4.))
             .overflow_hidden()
-            .text_size(px(12.))
+            .text_size(px(11.5))
             .bg(rgb(p.surface))
+            .border_t_1()
+            .border_color(rgba(p.hairline))
             .when_some(controls, |d, c| d.child(c.actions(None, room, p, cx)))
             .child(
                 div()
@@ -497,6 +971,42 @@ impl Workspace {
             .serial_session()
             .and_then(Controls::from_session)
             .filter(|c| nav.owner.ptr_eq(&c.owner));
+        nav.actions.borrow_mut().clear();
+        if nav.baud_menu {
+            let left = (self.rail_width() + 6.).clamp(6., (room - 242.).max(6.));
+            let max_h = (height - HEIGHT - 96.).max(80.);
+            return div()
+                .absolute()
+                .inset_0()
+                .child(
+                    div()
+                        .id("uart-baud-dismiss")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            if matches!(
+                                &s.prompt,
+                                Some(Prompt {
+                                    mode: Mode::SerialTools(id),
+                                    ..
+                                }) if id.baud_menu
+                            ) {
+                                s.prompt = None;
+                                cx.notify();
+                            }
+                        })),
+                )
+                .when_some(controls, |d, c| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(px(HEIGHT + 6.))
+                            .left(px(left))
+                            .child(c.baud_popover(nav, max_h, p, cx)),
+                    )
+                });
+        }
         let panel = div().rounded(px(R_XL)).bg(rgb(p.elevated)).p_3().child(
             div()
                 .id("uart-scroll")
@@ -526,6 +1036,13 @@ impl Workspace {
                     d.child(div().text_color(rgb(p.secondary)).child(format!(
                         "{state}    ·    回车 {ending}    ·    HEX 原样发送"
                     )))
+                    .child(
+                        div()
+                            .bg(rgb(p.surface))
+                            .rounded(px(R_MD))
+                            .p_2()
+                            .child(c.baud_section(nav, p, cx)),
+                    )
                     .child(c.actions(Some(nav), room, p, cx))
                     .child(
                         div()
@@ -550,7 +1067,17 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Tool, Tools, Weak, split_width};
+    use super::{BAUD_PRESETS, HEIGHT, Tool, Tools, Weak, split_width};
+
+    #[test]
+    fn serial_bar_is_compact_and_includes_mtk_and_rk_bauds() {
+        assert_eq!(HEIGHT, 28.);
+        assert!(BAUD_PRESETS.contains(&(921600, Some("MTK"))));
+        assert!(BAUD_PRESETS.contains(&(1500000, Some("RK"))));
+        for pair in BAUD_PRESETS.windows(2) {
+            assert!(pair[0].0 < pair[1].0);
+        }
+    }
 
     #[test]
     fn serial_navigation_keeps_the_action_when_device_state_changes() {

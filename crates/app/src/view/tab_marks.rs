@@ -20,6 +20,10 @@ pub(super) struct Port {
     compact: Option<SharedString>,
     pub protocol: SharedString,
     pub baud: SharedString,
+    baud_num: u32,
+    data_bits: u8,
+    parity: forge_terminal::Parity,
+    stop_bits: forge_terminal::StopBits,
 }
 
 impl Port {
@@ -35,6 +39,56 @@ impl Port {
             None
         }
     }
+
+    pub fn matches_config(&self, config: &forge_terminal::SerialConfig) -> bool {
+        self.baud_num == config.baud
+            && self.data_bits == config.data_bits
+            && self.parity == config.parity
+            && self.stop_bits == config.stop_bits
+            && self.name.as_ref() == config.port
+    }
+
+    /// Replace a stale creation-time baud suffix in a cached tab caption while
+    /// preserving custom aliases and keeping the title free of tooltip hints.
+    pub fn live_title(&self, cached: &SharedString) -> SharedString {
+        let text = cached.as_ref();
+        if let Some(rest) = text.strip_prefix(self.name.as_ref())
+            && let Some(sep) = rest.chars().next()
+            && (sep == ':' || sep == ' ')
+        {
+            let tail = &rest[sep.len_utf8()..];
+            if !tail.is_empty()
+                && tail.bytes().all(|b| b.is_ascii_digit())
+                && tail != self.baud.as_ref()
+            {
+                return format!("{}{sep}{}", self.name, self.baud).into();
+            }
+        }
+        cached.clone()
+    }
+
+    pub fn tooltip(&self) -> String {
+        format_serial_tooltip(&self.name, self.baud_num, &self.protocol)
+    }
+}
+
+fn baud_platform_hint(baud: u32) -> Option<&'static str> {
+    match baud {
+        921_600 => Some("MTK"),
+        1_500_000 => Some("RK"),
+        _ => None,
+    }
+}
+
+pub(super) fn format_serial_tooltip(port: &str, baud: u32, protocol: &str) -> String {
+    match baud_platform_hint(baud) {
+        Some(hint) => format!("串口 {port}  ·  {baud} ({hint})  ·  {protocol}"),
+        None => format!("串口 {port}  ·  {baud}  ·  {protocol}"),
+    }
+}
+
+pub(super) fn serial_tooltip_from_config(config: &forge_terminal::SerialConfig) -> String {
+    format_serial_tooltip(&config.port, config.baud, &config.protocol())
 }
 
 impl Marks {
@@ -67,6 +121,27 @@ impl Marks {
             });
         }
     }
+
+    /// Refresh cached serial metadata whenever the live port configuration
+    /// diverges from creation time (e.g. mid-session baud rate changes).
+    pub fn sync_serial(&mut self, tabs: &[Tab]) {
+        for (tab, row) in tabs.iter().zip(&mut self.rows) {
+            let Content::Shell(shell) = &tab.content else {
+                continue;
+            };
+            let Some(config) = shell.term.serial_config() else {
+                continue;
+            };
+            if row
+                .serial
+                .as_ref()
+                .is_some_and(|port| port.matches_config(&config))
+            {
+                continue;
+            }
+            *row = Mark::serial(config);
+        }
+    }
 }
 
 impl Workspace {
@@ -91,15 +166,23 @@ impl Workspace {
 impl Mark {
     fn serial(config: forge_terminal::SerialConfig) -> Self {
         let protocol = config.protocol();
+        let baud_num = config.baud;
+        let data_bits = config.data_bits;
+        let parity = config.parity;
+        let stop_bits = config.stop_bits;
         Self {
             glyph: "plug",
             serial: Some(Box::new(Port {
-                full: format!("{}  {protocol}", config.baud).into(),
-                compact: (config.baud == 1_500_000).then(|| format!("1.5M  {protocol}").into()),
+                full: format!("{baud_num}  {protocol}").into(),
+                compact: (baud_num == 1_500_000).then(|| format!("1.5M  {protocol}").into()),
                 side: format!("串口  {}", config.port).into(),
                 protocol: protocol.into(),
-                baud: config.baud.to_string().into(),
+                baud: baud_num.to_string().into(),
                 name: config.port.into(),
+                baud_num,
+                data_bits,
+                parity,
+                stop_bits,
             })),
         }
     }
@@ -163,6 +246,57 @@ mod tests {
         assert_eq!(serial.detail(50.).unwrap().as_ref(), "1.5M  8N1");
         assert_eq!(serial.detail(30.).unwrap().as_ref(), "8N1");
         assert!(serial.detail(20.).is_none());
+    }
+
+    #[test]
+    fn serial_tooltip_and_live_title_track_platform_hints_and_baud_changes() {
+        let mark = Mark::serial(forge_terminal::SerialConfig {
+            port: "COM7".into(),
+            baud: 921_600,
+            ..Default::default()
+        });
+        let port = mark.serial.unwrap();
+        assert_eq!(port.tooltip(), "串口 COM7  ·  921600 (MTK)  ·  8N1");
+        assert_eq!(port.live_title(&"COM7".into()).as_ref(), "COM7");
+        assert_eq!(
+            port.live_title(&"COM7:1000000".into()).as_ref(),
+            "COM7:921600"
+        );
+        assert_eq!(
+            port.live_title(&"COM7 1000000".into()).as_ref(),
+            "COM7 921600"
+        );
+        assert_eq!(port.live_title(&"调试主板".into()).as_ref(), "调试主板");
+        assert!(port.matches_config(&forge_terminal::SerialConfig {
+            port: "COM7".into(),
+            baud: 921_600,
+            ..Default::default()
+        }));
+        assert!(!port.matches_config(&forge_terminal::SerialConfig {
+            port: "COM7".into(),
+            baud: 1_000_000,
+            ..Default::default()
+        }));
+
+        let rk = Mark::serial(forge_terminal::SerialConfig {
+            port: "COM7".into(),
+            baud: 1_500_000,
+            ..Default::default()
+        });
+        assert_eq!(
+            rk.serial.unwrap().tooltip(),
+            "串口 COM7  ·  1500000 (RK)  ·  8N1"
+        );
+
+        let plain = Mark::serial(forge_terminal::SerialConfig {
+            port: "COM7".into(),
+            baud: 1_000_000,
+            ..Default::default()
+        });
+        assert_eq!(
+            plain.serial.unwrap().tooltip(),
+            "串口 COM7  ·  1000000  ·  8N1"
+        );
     }
 
     #[test]

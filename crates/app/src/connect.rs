@@ -139,26 +139,17 @@ impl Workspace {
     ) {
         self.launch_session_with_term(name, spec, destination, Terminal::DEFAULT_TERM, cx);
     }
-    pub(super) fn launch_session_with_term(
+    fn spawn_session(
         &mut self,
-        name: String,
+        ssh: bool,
         spec: Result<CommandSpec, String>,
-        destination: Option<(String, bridge::Protocol)>,
+        reconnect: Option<&Connection>,
         term: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let ssh = matches!(destination, Some((_, bridge::Protocol::Ssh)));
-        let reconnect = destination
-            .zip(spec.as_ref().ok())
-            .map(|((destination, _), command)| Connection {
-                destination,
-                command: command.clone(),
-                term: term.to_owned(),
-            });
+    ) -> (Result<Terminal, String>, Option<String>) {
         // Keep the plain SSH spec for reconnect. Re-evaluate the per-host
         // preference each time, without duplicating a remote command.
         let mut ft_warning = None;
-        let spec = if ssh && let Some(conn) = &reconnect {
+        let spec = if ssh && let Some(conn) = reconnect {
             match ft_hosts::Hosts::load() {
                 Ok(hosts) => self.ft_hosts = hosts,
                 Err(error) => {
@@ -191,7 +182,7 @@ impl Workspace {
         let result = spec.and_then(|cmd| {
             if ssh
                 && !bridge_fixture
-                && let Some(conn) = &reconnect
+                && let Some(conn) = reconnect
                 && let remote::native_ssh::LaunchPlan::Native(cfg) =
                     remote::native_ssh::plan_interactive(&conn.destination, &cmd, term)?
             {
@@ -210,6 +201,176 @@ impl Workspace {
             let cwd = fallback.as_deref().unwrap_or(cwd);
             Terminal::spawn_with_term(&cmd.program, &cmd.args, cwd, self.grid, term, ssh)
         });
+        (result, ft_warning)
+    }
+    fn prepare_terminal(&self, term: &Terminal) {
+        term.set_history(self.prefs.history);
+        term.set_palette(self.theme.palette().terminal());
+        if self.prefs.terminal_timestamps {
+            let _ = term.enable_session_log();
+        }
+        term.set_serial_timestamps(self.prefs.terminal_timestamps);
+    }
+    fn watch_terminal(&self, term: &Terminal, owner: std::rc::Weak<()>, cx: &mut Context<Self>) {
+        let wakeups = term.wakeups();
+        let results = term.subscribe_results();
+        cx.spawn(async move |this, cx| {
+            while wakeups.recv().await.is_ok() {
+                // Drain coalesced PTY notifications; GPUI schedules the actual presentation.
+                while wakeups.try_recv().is_ok() {}
+                if this
+                    .update(cx, |s, cx| {
+                        if let Some(rx) = &results {
+                            while let Ok(result) = rx.try_recv() {
+                                s.command_finished(&owner, result, cx);
+                            }
+                        }
+                        if let Some(Tab {
+                            content: Content::Shell(sh),
+                            ..
+                        }) = s.tabs.get(s.active)
+                            && wakeups.same_channel(&sh.term.wakeups())
+                            && let Some(target) = sh.term.take_open_target()
+                        {
+                            if let Some(d) = s.tabs[s.active].desk_mut() {
+                                d.ft_seen = true;
+                                d.retry_ft = false;
+                            }
+                            s.open_hint(target, cx);
+                            cx.notify();
+                        }
+                        for i in s.visible().into_iter().flatten() {
+                            if let Some(Tab {
+                                content: Content::Shell(sess),
+                                ..
+                            }) = s.tabs.get_mut(i)
+                                && wakeups.same_channel(&sess.term.wakeups())
+                                && sess.term.is_dirty()
+                            {
+                                // Windows leaves dirty set until GPUI renders. More
+                                // output before then needs no further wake or snapshot.
+                                #[cfg(windows)]
+                                sess.term.record_wakeup();
+                                #[cfg(not(windows))]
+                                if sess.term.changed() {
+                                    if i == s.active {
+                                        s.interaction.link_hover = None;
+                                    }
+                                    sess.term.update_frame(Rc::make_mut(&mut sess.frame));
+                                    if let Some(d) = &mut sess.desk {
+                                        d.check_ft_output(&sess.frame);
+                                    }
+                                }
+                                if let Some(error) = sess.term.take_io_error() {
+                                    s.status = error;
+                                }
+                                cx.notify();
+                                // A dirty edge raised after pull_frame runs here
+                                // on the foreground executor after WM_PAINT's
+                                // ValidateRect. Never invalidate inside render.
+                                #[cfg(windows)]
+                                s.paint.output_paint.wake();
+                                break;
+                            }
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+    pub(crate) fn reconnect_tab_in_place(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some((name, ssh, spec)) = (match self.tabs.get(index) {
+            Some(Tab {
+                name,
+                content: Content::Shell(s),
+            }) if s.term.exited() => s
+                .reconnect
+                .clone()
+                .map(|spec| (name.clone(), s.desk.is_some(), spec)),
+            _ => None,
+        }) else {
+            self.status = "仅已断开的 SSH 或 SFTP 标签可重新连接".into();
+            return;
+        };
+        let (result, ft_warning) =
+            self.spawn_session(ssh, Ok(spec.command.clone()), Some(&spec), &spec.term);
+        let term = match result {
+            Ok(term) => term,
+            Err(err) => {
+                self.status = err;
+                return;
+            }
+        };
+        self.prepare_terminal(&term);
+        let owner = {
+            let Some(Tab {
+                content: Content::Shell(session),
+                ..
+            }) = self.tabs.get_mut(index)
+            else {
+                return;
+            };
+            let id = Rc::new(());
+            let owner = Rc::downgrade(&id);
+            let frame = Rc::new(term.snapshot());
+            session.id = id;
+            session.log_pending = false;
+            session.log_path = None;
+            session.diagnostic = None;
+            session.timing = Default::default();
+            session.term = term;
+            session.frame = frame;
+            if let Some(desk) = &mut session.desk {
+                desk.ft_seen = false;
+                desk.missing_ft = false;
+                desk.retry_ft = false;
+                desk.set_fast_save(self.prefs.fast_save);
+            }
+            if ssh {
+                let _ = session.term.enable_session_log();
+                self.logging.apply(session);
+            }
+            owner
+        };
+        if index == self.active {
+            self.interaction.link_hover = None;
+        }
+        if let Some(Tab {
+            content: Content::Shell(session),
+            ..
+        }) = self.tabs.get(index)
+        {
+            self.watch_terminal(&session.term, owner, cx);
+        }
+        if ssh && index == self.active {
+            self.track_peer();
+        }
+        self.status = ft_warning.unwrap_or_else(|| format!("已重新连接：{name}"));
+        #[cfg(windows)]
+        self.paint.output_paint.wake();
+        cx.notify();
+    }
+    pub(super) fn launch_session_with_term(
+        &mut self,
+        name: String,
+        spec: Result<CommandSpec, String>,
+        destination: Option<(String, bridge::Protocol)>,
+        term: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let ssh = matches!(destination, Some((_, bridge::Protocol::Ssh)));
+        let reconnect = destination
+            .zip(spec.as_ref().ok())
+            .map(|((destination, _), command)| Connection {
+                destination,
+                command: command.clone(),
+                term: term.to_owned(),
+            });
+        let (result, ft_warning) = self.spawn_session(ssh, spec, reconnect.as_ref(), term);
         let before = self.tabs.len();
         self.attach(name, result, cx);
         if let Some(Tab {
@@ -253,14 +414,7 @@ impl Workspace {
         match result {
             Err(e) => self.status = e,
             Ok(term) => {
-                term.set_history(self.prefs.history);
-                term.set_palette(self.theme.palette().terminal());
-                if self.prefs.terminal_timestamps {
-                    let _ = term.enable_session_log();
-                }
-                term.set_serial_timestamps(self.prefs.terminal_timestamps);
-                let wakeups = term.wakeups();
-                let results = term.subscribe_results();
+                self.prepare_terminal(&term);
                 let id = Rc::new(());
                 let owner = Rc::downgrade(&id);
                 let frame = Rc::new(term.snapshot());
@@ -283,73 +437,13 @@ impl Workspace {
                 });
                 self.select(self.tabs.len() - 1);
                 self.configure_log(self.active, cx);
-                cx.spawn(async move |this, cx| {
-                    while wakeups.recv().await.is_ok() {
-                        // Drain coalesced PTY notifications; GPUI schedules the actual presentation.
-                        while wakeups.try_recv().is_ok() {}
-                        if this
-                            .update(cx, |s, cx| {
-                                if let Some(rx) = &results {
-                                    while let Ok(result) = rx.try_recv() {
-                                        s.command_finished(&owner, result, cx);
-                                    }
-                                }
-                                if let Some(Tab {
-                                    content: Content::Shell(sh),
-                                    ..
-                                }) = s.tabs.get(s.active)
-                                    && wakeups.same_channel(&sh.term.wakeups())
-                                    && let Some(target) = sh.term.take_open_target()
-                                {
-                                    if let Some(d) = s.tabs[s.active].desk_mut() {
-                                        d.ft_seen = true;
-                                        d.retry_ft = false;
-                                    }
-                                    s.open_hint(target, cx);
-                                    cx.notify();
-                                }
-                                for i in s.visible().into_iter().flatten() {
-                                    if let Some(Tab {
-                                        content: Content::Shell(sess),
-                                        ..
-                                    }) = s.tabs.get_mut(i)
-                                        && wakeups.same_channel(&sess.term.wakeups())
-                                        && sess.term.is_dirty()
-                                    {
-                                        // Windows leaves dirty set until GPUI renders. More
-                                        // output before then needs no further wake or snapshot.
-                                        #[cfg(windows)]
-                                        sess.term.record_wakeup();
-                                        #[cfg(not(windows))]
-                                        if sess.term.changed() {
-                                            if i == s.active {
-                                                s.interaction.link_hover = None;
-                                            }
-                                            sess.term.update_frame(Rc::make_mut(&mut sess.frame));
-                                            if let Some(d) = &mut sess.desk {
-                                                d.check_ft_output(&sess.frame);
-                                            }
-                                        }
-                                        if let Some(error) = sess.term.take_io_error() {
-                                            s.status = error;
-                                        }
-                                        cx.notify();
-                                        // A dirty edge raised after pull_frame runs here
-                                        // on the foreground executor after WM_PAINT's
-                                        // ValidateRect. Never invalidate inside render.
-                                        #[cfg(windows)]
-                                        s.paint.output_paint.wake();
-                                        break;
-                                    }
-                                }
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                })
-                .detach();
+                if let Some(Tab {
+                    content: Content::Shell(session),
+                    ..
+                }) = self.tabs.get(self.active)
+                {
+                    self.watch_terminal(&session.term, owner, cx);
+                }
             }
         }
     }

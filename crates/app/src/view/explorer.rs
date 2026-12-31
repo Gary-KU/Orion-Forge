@@ -28,9 +28,11 @@ impl Render for Tip {
     }
 }
 
+const CHEVRON_W: f32 = 14.;
+
 fn seg_width(label: &str) -> f32 {
     let cols = unicode_width::UnicodeWidthStr::width(label) as f32;
-    cols * 7.2 + 18.
+    cols * 7.2 + 8.
 }
 
 /// Split ancestors into `(hidden_prefix, visible_tail)` so the breadcrumb bar
@@ -48,15 +50,19 @@ fn fold_crumbs(
         return (Vec::new(), Vec::new());
     }
     let root_w = seg_width(root_label);
-    let full_w: f32 = root_w + ancestors.iter().map(|(l, _)| seg_width(l)).sum::<f32>();
+    let full_w: f32 = root_w
+        + ancestors
+            .iter()
+            .map(|(l, _)| CHEVRON_W + seg_width(l))
+            .sum::<f32>();
     if full_w <= budget_px {
         return (Vec::new(), ancestors);
     }
-    let ellipsis_w = 34.;
+    let ellipsis_w = 22. + CHEVRON_W;
     let mut used = ellipsis_w;
     let mut split = ancestors.len();
     for (idx, (label, _)) in ancestors.iter().enumerate().rev() {
-        let w = seg_width(label);
+        let w = seg_width(label) + if idx + 1 == ancestors.len() { 0. } else { CHEVRON_W };
         if idx + 1 == ancestors.len() || used + w <= budget_px {
             used += w;
             split = idx;
@@ -69,7 +75,7 @@ fn fold_crumbs(
     (hidden, visible)
 }
 
-const TOOLBAR_BTN: f32 = 22.;
+const TOOLBAR_BTN: f32 = 24.;
 const ROW_ACTION_BTN: f32 = 20.;
 
 fn icon_btn(
@@ -90,6 +96,7 @@ fn icon_btn(
         .rounded(px(R_SM))
         .cursor_pointer()
         .hover(move |d| d.bg(rgb(p.hover)))
+        .active(move |d| d.bg(rgb(p.active)))
         .child(icon(glyph, crate::icons::IconSize::Small, glyph_color))
         .tooltip(move |_, cx| {
             cx.new(|_| Tip {
@@ -100,8 +107,8 @@ fn icon_btn(
         })
 }
 
-const TREE_ROW: f32 = 22.;
-const TREE_INDENT: f32 = 13.;
+const TREE_ROW: f32 = 26.;
+const TREE_INDENT: f32 = 14.;
 const TREE_PAD: f32 = 10.;
 const MAX_INLINE_ROWS: usize = 300;
 
@@ -148,11 +155,12 @@ fn inline_window_bounds(total: usize, anchor: usize, max_rows: usize) -> (usize,
 
 fn inline_guides(depth: usize, rails: u16, p: Palette, elbow_y: f32, indent: f32) -> Div {
     let depth = depth.min(GUIDE_LEVELS);
+    let guide_color = rgba((p.secondary << 8) | 0x2a);
     let mut guides = div().absolute().top_0().left_0().w_full().h_full();
     for column in 0..depth {
         let elbow = column + 1 == depth;
         if elbow || rails & (1 << column) != 0 {
-            let x = TREE_PAD + 5. + column as f32 * indent;
+            let x = TREE_PAD + 6. + column as f32 * indent;
             guides = guides.child(
                 div()
                     .absolute()
@@ -161,8 +169,7 @@ fn inline_guides(depth: usize, rails: u16, p: Palette, elbow_y: f32, indent: f32
                     .w(px(1.))
                     .when(elbow, |d| d.h(px(elbow_y)))
                     .when(!elbow, |d| d.h_full())
-                    .bg(rgb(p.muted))
-                    .opacity(0.50),
+                    .bg(guide_color),
             );
             if elbow {
                 guides = guides.child(
@@ -171,9 +178,8 @@ fn inline_guides(depth: usize, rails: u16, p: Palette, elbow_y: f32, indent: f32
                         .top(px(elbow_y))
                         .left(px(x))
                         .h(px(1.))
-                        .w(px((indent - 4.).max(4.)))
-                        .bg(rgb(p.muted))
-                        .opacity(0.58),
+                        .w(px((indent - 6.).max(4.)))
+                        .bg(guide_color),
                 );
             }
         }
@@ -181,34 +187,14 @@ fn inline_guides(depth: usize, rails: u16, p: Palette, elbow_y: f32, indent: f32
     guides
 }
 
-fn inline_ancestor_rails(depth: usize, rails: u16, p: Palette, indent: f32) -> Div {
-    let depth = depth.min(GUIDE_LEVELS);
-    let mut guides = div().absolute().top_0().left_0().w_full().h_full();
-    for column in 0..depth.saturating_sub(1) {
-        if rails & (1 << column) != 0 {
-            let x = TREE_PAD + 5. + column as f32 * indent;
-            guides = guides.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(px(x))
-                    .w(px(1.))
-                    .h_full()
-                    .bg(rgb(p.muted))
-                    .opacity(0.50),
-            );
-        }
-    }
-    guides
-}
-
 fn tree_guides(row: &TreeRow, p: Palette, row_h: f32, indent: f32) -> Div {
     let depth = row.depth.min(GUIDE_LEVELS);
+    let guide_color = rgba((p.secondary << 8) | 0x2a);
     let mut guides = div().absolute().top_0().left_0().w_full().h_full();
     for column in 0..depth {
         let elbow = column + 1 == depth;
         if elbow || row.rails & (1 << column) != 0 {
-            let x = TREE_PAD + 5. + column as f32 * indent;
+            let x = TREE_PAD + 6. + column as f32 * indent;
             guides = guides.child(
                 div()
                     .absolute()
@@ -220,8 +206,7 @@ fn tree_guides(row: &TreeRow, p: Palette, row_h: f32, indent: f32) -> Div {
                     } else {
                         row_h
                     }))
-                    .bg(rgb(p.muted))
-                    .opacity(0.50),
+                    .bg(guide_color),
             );
             if elbow {
                 guides = guides.child(
@@ -230,9 +215,8 @@ fn tree_guides(row: &TreeRow, p: Palette, row_h: f32, indent: f32) -> Div {
                         .top(px(row_h / 2.))
                         .left(px(x))
                         .h(px(1.))
-                        .w(px((indent - 4.).max(4.)))
-                        .bg(rgb(p.muted))
-                        .opacity(0.58),
+                        .w(px((indent - 6.).max(4.)))
+                        .bg(guide_color),
                 );
             }
         }
@@ -348,15 +332,16 @@ impl Workspace {
     ) -> Stateful<Div> {
         let has_error = !inline.status.is_empty();
         let border_color = if has_error { p.error } else { p.accent };
+        let caret_color = if has_error { p.error } else { p.accent };
         let icon_glyph = if inline.is_dir {
             "folder-plus"
         } else {
             "file-plus"
         };
         let placeholder = if inline.is_dir {
-            "文件夹名，支持 a/b/c"
+            "新建文件夹"
         } else {
-            "文件名，支持 a/b/c.rs"
+            "新建文件"
         };
         let is_empty = inline.value.is_empty() && inline.marked.is_empty();
         let input_text = if is_empty {
@@ -364,39 +349,47 @@ impl Workspace {
         } else {
             format!("{}{}", inline.value, inline.marked)
         };
-        let input_h = (row_h + 4.).max(26.).round();
-        let font_px = (12.0 * zoom).clamp(11.0, 15.0).round();
-        let hint_px = (9.5 * zoom).clamp(9.0, 11.5).round();
-        let caption_px = (10.5 * zoom).clamp(9.5, 12.5).round();
-        let caret_h = (font_px + 2.).round();
+        let text_px = (13.0 * zoom).round();
+        let line_h = px(18. * zoom);
+        let box_h = px((22. * zoom).round());
+        let caret_h = px((14. * zoom).round());
         let pad_left = TREE_PAD + indent * depth.min(GUIDE_LEVELS) as f32;
         let row_bg = if has_error {
-            rgba((p.error << 8) | 0x18)
+            rgba((p.error << 8) | 0x14)
         } else {
             rgba(p.soft)
         };
-        let input_line = div()
+        div()
+            .id("remote-inline-create")
             .relative()
+            .flex_none()
             .w_full()
             .min_w_0()
-            .h(px(input_h))
+            .overflow_hidden()
+            .h(px(row_h))
             .pl(px(pad_left))
             .pr(px(8.))
             .flex()
             .items_center()
-            .gap(px(4.))
-            .child(inline_guides(depth, rails, p, input_h / 2., indent))
+            .gap(px(5.))
+            .bg(row_bg)
+            .child(inline_guides(depth, rails, p, row_h / 2., indent))
             .child(div().flex_none().w(px(12.)).h(px(12.)))
+            .child(icon(
+                icon_glyph,
+                crate::icons::IconSize::Control,
+                border_color,
+            ))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .h(px((input_h - 2.).max(22.)))
+                    .h(box_h)
                     .px(px(6.))
                     .flex()
                     .items_center()
-                    .gap(px(5.))
-                    .rounded(px(R_SM))
+                    .gap(px(4.))
+                    .rounded(px(3.))
                     .bg(rgb(p.canvas))
                     .border_1()
                     .border_color(rgb(border_color))
@@ -414,7 +407,6 @@ impl Workspace {
                             cx.stop_propagation();
                         }),
                     )
-                    .child(icon(icon_glyph, crate::icons::IconSize::Small, border_color))
                     .child(
                         div()
                             .flex_1()
@@ -422,8 +414,7 @@ impl Workspace {
                             .overflow_hidden()
                             .flex()
                             .items_center()
-                            .font_family(fonts::mono())
-                            .text_size(px(font_px))
+                            .text_size(px(text_px))
                             .whitespace_nowrap()
                             .map(|d| {
                                 if is_empty {
@@ -431,14 +422,15 @@ impl Workspace {
                                         div()
                                             .flex_none()
                                             .w(px(1.5))
-                                            .h(px(caret_h))
+                                            .h(caret_h)
                                             .mr(px(2.))
-                                            .bg(rgb(border_color)),
+                                            .bg(rgb(caret_color)),
                                     )
                                     .child(
                                         div()
                                             .min_w_0()
                                             .flex_1()
+                                            .line_height(line_h)
                                             .truncate()
                                             .text_color(rgb(p.muted))
                                             .child(input_text),
@@ -447,6 +439,7 @@ impl Workspace {
                                     d.child(
                                         div()
                                             .min_w_0()
+                                            .line_height(line_h)
                                             .truncate()
                                             .text_color(rgb(p.primary))
                                             .child(input_text),
@@ -455,71 +448,69 @@ impl Workspace {
                                         div()
                                             .flex_none()
                                             .w(px(1.5))
-                                            .h(px(caret_h))
-                                            .ml(px(1.))
-                                            .bg(rgb(border_color)),
+                                            .h(caret_h)
+                                            .ml(px(2.))
+                                            .bg(rgb(caret_color)),
                                     )
                                 }
                             }),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .font_family(fonts::mono())
-                            .text_size(px(hint_px))
-                            .text_color(rgb(p.muted))
-                            .opacity(0.85)
-                            .child("Enter / Esc"),
                     ),
-            );
-        let mut container = div()
-            .id("remote-inline-create")
-            .relative()
+            )
+    }
+
+    fn render_inline_create_helper(&self, inline: &InlineCreate, p: Palette) -> Stateful<Div> {
+        let has_error = !inline.status.is_empty();
+        let (msg, msg_color) = if has_error && inline.has_slash {
+            (
+                format!("{} · 将自动创建多级目录", inline.status),
+                p.error,
+            )
+        } else if has_error {
+            (inline.status.clone(), p.error)
+        } else if inline.has_slash {
+            ("将自动创建多级目录".to_owned(), p.accent)
+        } else {
+            (String::new(), p.secondary)
+        };
+        div()
+            .id("remote-inline-create-helper")
             .flex_none()
             .w_full()
             .min_w_0()
+            .h(px(22.))
+            .px_3()
             .flex()
-            .flex_col()
-            .py(px(2.))
-            .bg(row_bg)
-            .child(input_line);
-        if has_error || inline.has_slash {
-            let mut caption = div()
-                .relative()
-                .w_full()
-                .min_w_0()
-                .pl(px(pad_left + 16.))
-                .pr(px(8.))
-                .pt(px(2.))
-                .pb(px(1.))
-                .flex()
-                .flex_col()
-                .gap(px(1.))
-                .text_size(px(caption_px))
-                .line_height(px(caption_px + 3.))
-                .child(inline_ancestor_rails(depth, rails, p, indent));
-            if has_error {
-                caption = caption.child(
-                    div()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_color(rgb(p.error))
-                        .child(inline.status.clone()),
-                );
-            }
-            if inline.has_slash {
-                caption = caption.child(
-                    div()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_color(rgb(if has_error { p.secondary } else { p.accent }))
-                        .child("将自动创建多级目录"),
-                );
-            }
-            container = container.child(caption);
-        }
-        container
+            .items_center()
+            .gap(px(8.))
+            .overflow_hidden()
+            .border_t_1()
+            .border_color(rgba(if has_error {
+                (p.error << 8) | 0x44
+            } else {
+                p.hairline
+            }))
+            .bg(rgba(if has_error {
+                (p.error << 8) | 0x14
+            } else {
+                (p.elevated << 8) | 0x66
+            }))
+            .text_size(px(10.5))
+            .line_height(px(14.))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .text_color(rgb(msg_color))
+                    .child(msg),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_color(rgb(p.muted))
+                    .child("Enter 创建 · Esc 取消"),
+            )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -532,6 +523,7 @@ impl Workspace {
         p: Palette,
         row_h: f32,
         indent: f32,
+        zoom: f32,
         text_px: f32,
         badge_px: f32,
         highlight_keyboard: bool,
@@ -619,7 +611,7 @@ impl Workspace {
             .pr(px(8.))
             .flex()
             .items_center()
-            .gap(px(4.))
+            .gap(px(5.))
             .text_size(px(text_px))
             .cursor_pointer()
             .rounded(px(R_SM))
@@ -655,7 +647,21 @@ impl Workspace {
                     d.child(icon("file", crate::icons::IconSize::Control, p.secondary))
                 }
             })
-            .child(div().min_w_0().flex_1().truncate().child(item.name.clone()))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .line_height(px((22. * zoom).round()))
+                            .truncate()
+                            .child(item.name.clone()),
+                    ),
+            )
             .when_some(
                 if row.loading {
                     Some("读取中…")
@@ -669,6 +675,7 @@ impl Workspace {
                         div()
                             .flex_none()
                             .text_size(px(11.))
+                            .line_height(px((18. * zoom).round()))
                             .text_color(rgb(p.secondary))
                             .child(label),
                     )
@@ -993,7 +1000,7 @@ impl Workspace {
                             .child(format!("{count}")),
                     ),
             );
-        let mut actions = div().flex().flex_none().items_center();
+        let mut actions = div().flex().flex_none().items_center().gap(px(2.));
         // New file and new folder in the current directory.
         for (id, glyph, tip, is_dir) in [
             ("remote-new-file", "file-plus", "在当前目录新建文件", false),
@@ -1237,7 +1244,7 @@ impl Workspace {
             .rounded(px(R_SM))
             .bg(rgba((p.elevated << 8) | 0x90))
             .border_1()
-            .border_color(rgba(p.hairline))
+            .border_color(rgba(p.edge))
             .overflow_hidden()
             .font_family(fonts::mono())
             .text_size(px(12.))
@@ -1268,13 +1275,14 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .w(px(forge_ui::metrics::HIT_COMPACT))
-                            .h(px(24.))
+                            .w(px(22.))
+                            .h(px(20.))
                             .rounded(px(forge_ui::R_XS))
                             .cursor_pointer()
                             .when(menu_open, |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
                             .when(!menu_open, |d| {
                                 d.hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                                    .active(move |d| d.bg(rgb(p.active)))
                             })
                             .child(icon(
                                 "more",
@@ -1314,6 +1322,7 @@ impl Workspace {
                             .rounded(px(forge_ui::R_XS))
                             .cursor_pointer()
                             .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                            .active(move |d| d.bg(rgb(p.active)))
                             .child(root_label)
                             .map(|button| {
                                 self.panel_button(button, false, cx, move |s, _, w, cx| {
@@ -1372,8 +1381,17 @@ impl Workspace {
                             d.flex_none()
                                 .cursor_pointer()
                                 .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                                .active(move |d| d.bg(rgb(p.active)))
                         })
-                        .child(div().min_w_0().truncate().child(label))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .line_height(px(16.))
+                                .truncate()
+                                .child(label),
+                        )
                         .when(!current, |d| {
                             d.map(|button| {
                                 self.panel_button(button, false, cx, move |s, _, w, cx| {
@@ -1452,11 +1470,14 @@ impl Workspace {
                         .items_center()
                         .gap(px(6.))
                         .h(px(26.))
+                        .mx_1()
                         .pl(px(8. + indent))
                         .pr_2()
+                        .rounded(px(R_SM))
                         .cursor_pointer()
                         .text_color(rgb(p.secondary))
                         .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                        .active(move |d| d.bg(rgb(p.active)))
                         .child(icon("folder", crate::icons::IconSize::Small, p.muted))
                         .child(div().min_w_0().flex_1().truncate().child(label))
                         .map(|button| {
@@ -1606,6 +1627,7 @@ impl Workspace {
                         p,
                         row_h,
                         indent,
+                        zoom,
                         text_px,
                         badge_px,
                         false,
@@ -1631,6 +1653,7 @@ impl Workspace {
                         p,
                         row_h,
                         indent,
+                        zoom,
                         text_px,
                         badge_px,
                         false,
@@ -1688,6 +1711,7 @@ impl Workspace {
                                         p,
                                         row_h,
                                         indent,
+                                        zoom,
                                         text_px,
                                         badge_px,
                                         highlight_keyboard,
@@ -1705,6 +1729,9 @@ impl Workspace {
                 );
             }
         }
+        if let Some(item) = inline.as_ref() {
+            panel = panel.child(self.render_inline_create_helper(item, p));
+        }
         let intel = self
             .tabs
             .get(self.active)
@@ -1716,7 +1743,8 @@ impl Workspace {
                 .w_full()
                 .min_w_0()
                 .overflow_hidden()
-                .py_1()
+                .pt_1()
+                .pb_2()
                 .when(intel, |d| {
                     d.child(self.button(
                         101,
@@ -1742,7 +1770,7 @@ impl Workspace {
                     Action::RemoteSearch,
                     cx,
                 ))
-                .child(self.button(97, "文件传输".into(), "SFTP", Action::RemoteParent, cx))
+                .child(self.button(97, "文件传输".into(), "", Action::RemoteParent, cx))
                 .child(self.button(
                     98,
                     "远端开发工具".into(),

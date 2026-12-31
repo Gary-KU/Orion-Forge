@@ -5,6 +5,37 @@ use std::borrow::Cow;
 pub(super) const MENU_ROW: f32 = 30.;
 const BAR_HEADER: f32 = 44. + MENU_ROW + 6.;
 pub(super) const HEADINGS: [&str; 6] = ["会话", "文件", "编辑", "查看", "窗口", "工具"];
+const SERIAL_BAUDS: &[(u32, &str)] = &[
+    (9_600, "9600"),
+    (115_200, "115200"),
+    (460_800, "460800"),
+    (921_600, "921600 · MTK"),
+    (1_000_000, "1000000"),
+    (1_500_000, "1500000 · RK"),
+    (2_000_000, "2000000"),
+    (3_000_000, "3000000"),
+];
+
+fn session_menu_state(sh: &Session) -> (bool, bool) {
+    if sh.term.serial_config().is_some() {
+        if sh.term.exited() {
+            (false, false)
+        } else {
+            match sh.term.serial_state() {
+                Some(forge_terminal::SerialState::Connected) => (true, false),
+                Some(
+                    forge_terminal::SerialState::Disconnected
+                    | forge_terminal::SerialState::Waiting,
+                ) => (false, true),
+                None => (false, false),
+            }
+        }
+    } else if sh.term.exited() {
+        (false, sh.reconnect.is_some())
+    } else {
+        (true, false)
+    }
+}
 
 pub(super) struct Item {
     title: &'static str,
@@ -156,11 +187,16 @@ impl Workspace {
     }
 
     pub(crate) fn open_menu(&mut self, kind: Menu, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let first = self
-            .menu_rows(&kind)
-            .iter()
-            .position(|item| item.enabled)
-            .unwrap_or(0);
+        let items = self.menu_rows(&kind);
+        let first = if matches!(kind, Menu::SerialBaud(_)) {
+            items
+                .iter()
+                .position(|item| item.enabled && item.hint.starts_with("当前"))
+                .or_else(|| items.iter().position(|item| item.enabled))
+                .unwrap_or(0)
+        } else {
+            items.iter().position(|item| item.enabled).unwrap_or(0)
+        };
         self.show_hub(Page::Menu { kind, at }, String::new(), cx);
         self.hub.menu_index = first;
         self.hub.menu_scroll = ScrollHandle::default();
@@ -636,7 +672,64 @@ impl Workspace {
                     }
                     rows.push(I::new("复制文件名", "copy", Op::CopyName(name)));
                 }
+                if let Content::Shell(sh) = &tab.content {
+                    if let Some(cfg) = sh.term.serial_config() {
+                        rows.push(
+                            I::new("切换波特率…", "sliders", Op::SerialBaudMenu(*index))
+                                .key(cfg.baud.to_string()),
+                        );
+                    }
+                    let (can_disconnect, can_reconnect) = session_menu_state(sh);
+                    if can_disconnect {
+                        rows.push(I::new(
+                            "断开会话",
+                            "session-disconnect",
+                            Op::DisconnectTab(*index),
+                        ));
+                    } else if can_reconnect {
+                        rows.push(I::new(
+                            "重新连接会话",
+                            "session-reconnect",
+                            Op::ReconnectTab(*index),
+                        ));
+                    }
+                }
                 rows.push(I::new("关闭标签", "close", Op::CloseTab(*index)).line());
+                rows
+            }
+            Menu::SerialBaud(index) => {
+                let Some(cfg) = self.tabs.get(*index).and_then(|tab| match &tab.content {
+                    Content::Shell(sh) => sh.term.serial_config(),
+                    _ => None,
+                }) else {
+                    return Vec::new();
+                };
+                let mut rows: Vec<Item> = SERIAL_BAUDS
+                    .iter()
+                    .map(|&(baud, label)| {
+                        let active = cfg.baud == baud;
+                        I::new(
+                            label,
+                            if active { "check" } else { "plug" },
+                            Op::SerialBaud(baud),
+                        )
+                        .key(if active { "当前" } else { "" })
+                    })
+                    .collect();
+                let custom_active = !SERIAL_BAUDS.iter().any(|&(baud, _)| baud == cfg.baud);
+                rows.push(
+                    I::new(
+                        "自定义波特率…",
+                        if custom_active { "check" } else { "sliders" },
+                        Op::SerialBaudCustom,
+                    )
+                    .key(if custom_active {
+                        Cow::Owned(format!("当前 {}", cfg.baud))
+                    } else {
+                        Cow::Borrowed("")
+                    })
+                    .line(),
+                );
                 rows
             }
             Menu::Host(e) => {
@@ -690,6 +783,7 @@ impl Workspace {
             }
             Menu::Bar(0) => vec![
                 command(Cmd::NewTerminal),
+                I::new("新建会话…", "session-new", Op::NewSession),
                 item("新建会话 · SSH", "server", Action::Ssh),
                 item("本地 Shell", "terminal", Action::ShellDialog),
                 I::new("新建 SSH 主机", "plus", Op::Edit(None)).line(),
@@ -830,63 +924,91 @@ impl Workspace {
                 item("恢复此 SSH 项目布局", "clock", Action::RestoreBoard)
                     .when(self.board_desk().is_some()),
             ],
-            Menu::Bar(_) => vec![
-                I::new("快捷命令", "terminal", Op::Commands).key(fixed("Ctrl+Shift+K")),
-                I::new("串口控制", "plug", Op::SerialControls)
-                    .when(self.serial_session().is_some()),
-                I::new(
-                    if self.panels.shortcut_rail && self.right_expanded() {
-                        "收起快捷键速查"
-                    } else {
-                        "快捷键速查"
-                    },
-                    "bolt",
-                    Op::ShortcutRail,
-                ),
-                I::new(
-                    if self.panels.right_tools
-                        && self.right_expanded()
-                        && !self.panels.shortcut_rail
-                    {
-                        "收起会话工具栏"
-                    } else {
-                        "展开会话工具栏"
-                    },
-                    "panel",
-                    Op::RightTools,
-                ),
-                item("打开 Git Graph", "git", Action::GitGraph)
-                    .key(fixed("Ctrl+Shift+G"))
-                    .line(),
-                item("查看当前文件提交历史", "git", Action::GitHistory).when(code),
-                item("Git 状态", "git", Action::Git),
-                item("远端开发工具", "code", Action::DevTools)
-                    .key(fixed("Ctrl+Shift+I"))
-                    .line()
-                    .when(self.tool_desk_index().is_some()),
-                item("ADB Shell", "bolt", Action::Adb),
-                item("十六进制发送", "code", Action::Hex).when(shell),
-                I::new("远程编辑指南", "code", Op::Guide)
-                    .key(fixed("Ctrl+F1"))
-                    .line(),
-                I::new("ft · 连接时自动加载", "terminal", Op::AutoFt)
-                    .key(if self.auto_ft_enabled() {
-                        "已开启"
-                    } else {
-                        "关闭"
+            Menu::Bar(_) => {
+                let (can_disconnect, can_reconnect) = tab
+                    .and_then(|t| match &t.content {
+                        Content::Shell(sh) => Some(session_menu_state(sh)),
+                        _ => None,
                     })
+                    .unwrap_or((false, false));
+                vec![
+                    I::new("快捷命令", "terminal", Op::Commands).key(fixed("Ctrl+Shift+K")),
+                    I::new("串口控制", "plug", Op::SerialControls)
+                        .when(self.serial_session().is_some()),
+                    I::new("切换波特率…", "sliders", Op::SerialBaudMenu(self.active))
+                        .key(
+                            self.serial_session()
+                                .and_then(|sh| sh.term.serial_config())
+                                .map(|c| Cow::Owned(c.baud.to_string()))
+                                .unwrap_or(Cow::Borrowed("")),
+                        )
+                        .when(self.serial_session().is_some()),
+                    I::new(
+                        "断开当前会话",
+                        "session-disconnect",
+                        Op::DisconnectTab(self.active),
+                    )
+                    .when(can_disconnect),
+                    I::new(
+                        "重新连接当前会话",
+                        "session-reconnect",
+                        Op::ReconnectTab(self.active),
+                    )
+                    .when(can_reconnect),
+                    I::new(
+                        if self.panels.shortcut_rail && self.right_expanded() {
+                            "收起快捷键速查"
+                        } else {
+                            "快捷键速查"
+                        },
+                        "bolt",
+                        Op::ShortcutRail,
+                    ),
+                    I::new(
+                        if self.panels.right_tools
+                            && self.right_expanded()
+                            && !self.panels.shortcut_rail
+                        {
+                            "收起会话工具栏"
+                        } else {
+                            "展开会话工具栏"
+                        },
+                        "panel",
+                        Op::RightTools,
+                    ),
+                    item("打开 Git Graph", "git", Action::GitGraph)
+                        .key(fixed("Ctrl+Shift+G"))
+                        .line(),
+                    item("查看当前文件提交历史", "git", Action::GitHistory).when(code),
+                    item("Git 状态", "git", Action::Git),
+                    item("远端开发工具", "code", Action::DevTools)
+                        .key(fixed("Ctrl+Shift+I"))
+                        .line()
+                        .when(self.tool_desk_index().is_some()),
+                    item("ADB Shell", "bolt", Action::Adb),
+                    item("十六进制发送", "code", Action::Hex).when(shell),
+                    I::new("远程编辑指南", "code", Op::Guide)
+                        .key(fixed("Ctrl+F1"))
+                        .line(),
+                    I::new("ft · 连接时自动加载", "terminal", Op::AutoFt)
+                        .key(if self.auto_ft_enabled() {
+                            "已开启"
+                        } else {
+                            "关闭"
+                        })
+                        .when(self.ft_destination().is_some()),
+                    I::new("ft · 会话启用", "terminal", Op::EnableFt).when(self.can_enable_ft()),
+                    I::new(
+                        "撤销此主机的项目授权",
+                        "folder",
+                        Op::ForgetProjects(self.ft_destination().unwrap_or_default().to_owned()),
+                    )
                     .when(self.ft_destination().is_some()),
-                I::new("ft · 会话启用", "terminal", Op::EnableFt).when(self.can_enable_ft()),
-                I::new(
-                    "撤销此主机的项目授权",
-                    "folder",
-                    Op::ForgetProjects(self.ft_destination().unwrap_or_default().to_owned()),
-                )
-                .when(self.ft_destination().is_some()),
-                item("启动设置", "terminal", Action::Welcome).line(),
-                item("更新与反馈", "globe", Action::Support),
-                command(Cmd::Settings),
-            ],
+                    item("启动设置", "terminal", Action::Welcome).line(),
+                    item("更新与反馈", "globe", Action::Support),
+                    command(Cmd::Settings),
+                ]
+            }
         }
     }
 
@@ -910,6 +1032,7 @@ impl Workspace {
                 | Menu::LocalFile { .. }
                 | Menu::GitFile { .. }
                 | Menu::Tab(_)
+                | Menu::SerialBaud(_)
         );
         let bar = match kind {
             Menu::Bar(i) => Some(*i),
@@ -1165,6 +1288,34 @@ impl Workspace {
                             .text_size(px(12.))
                             .text_ellipsis()
                             .child(sub),
+                    ),
+            );
+        }
+        if let Menu::SerialBaud(index) = kind
+            && let Some(cfg) = self.tabs.get(*index).and_then(|tab| match &tab.content {
+                Content::Shell(sh) => sh.term.serial_config(),
+                _ => None,
+            })
+        {
+            header = header.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .h(px(52.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_ellipsis()
+                            .child(format!("切换波特率 · {}", cfg.port)),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(p.secondary))
+                            .text_size(px(12.))
+                            .text_ellipsis()
+                            .child(format!("当前 {} · {}", cfg.baud, cfg.protocol())),
                     ),
             );
         }

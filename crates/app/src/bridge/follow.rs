@@ -69,7 +69,7 @@ impl Workspace {
         let Content::Shell(s) = &self.tabs.get(self.desk_index()?)?.content else {
             return None;
         };
-        if s.frame.exited {
+        if s.frame.exited || s.term.exited() {
             return None;
         }
         s.term.working_directory()

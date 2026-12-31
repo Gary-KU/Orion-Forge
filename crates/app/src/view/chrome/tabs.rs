@@ -14,7 +14,7 @@ impl Workspace {
             let (label, chord) = match &action {
                 Action::Switch => ("快速切换标签", Some("Ctrl+Shift+P")),
                 Action::Cmd | Action::PowerShell | Action::PreferredShell => {
-                    ("新建终端", Some("Ctrl+Shift+T"))
+                    ("新建本地终端", Some("Ctrl+Shift+T"))
                 }
                 Action::Split if self.project_terminal().is_some() => ("合并上方窗格", None),
                 Action::Split if split => ("合并分屏", None),
@@ -44,11 +44,11 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap(px(6.))
-            .h(px(TOP))
-            .min_w(px(CONTROL))
-            .px(px(8.))
+            .h(px(28.))
+            .min_w(px(28.))
+            .px(px(6.))
             .cursor_pointer()
-            .rounded_b(px(R_SM))
+            .rounded(px(R_SM))
             .text_color(rgb(p.secondary))
             .text_size(px(12.))
             .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
@@ -89,14 +89,14 @@ impl Workspace {
             .items_center()
             .justify_center()
             .w(px(28.))
-            .h(px(TOP))
-            .rounded_b(px(R_SM))
+            .h(px(28.))
+            .rounded(px(R_SM))
             .when(enabled, |d| {
                 d.cursor_pointer()
                     .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
                     .active(move |d| d.bg(rgb(p.active)))
             })
-            .when(!enabled, |d| d.opacity(0.35))
+            .when(!enabled, |d| d.opacity(0.38))
             .child(icon(glyph, crate::icons::IconSize::Control, color))
             .when(show_tip, |d| {
                 d.tooltip(move |_, cx| {
@@ -122,17 +122,25 @@ impl Workspace {
         &self,
         room: f32,
         entry_count: usize,
-    ) -> (crate::motion::Strip, bool, bool, bool) {
+    ) -> (crate::motion::Strip, bool, bool, bool, bool) {
         let want_switcher = self.tabs.len() > 1;
         let want_split = match self.project_terminal() {
             Some(_) => self.visible_all()[2].is_some(),
             None => !self.tabs.is_empty(),
         };
         let caption = self.client_caption;
-        let full = crate::motion::Strip::controls_width(want_switcher, want_split, caption);
+        let base_full = crate::motion::Strip::controls_width(want_switcher, want_split, caption);
+        let show_session =
+            room >= base_full + crate::motion::Strip::SESSION_CLUSTER_RESERVE + 96.;
+        let session_w = if show_session {
+            crate::motion::Strip::SESSION_CLUSTER_RESERVE
+        } else {
+            0.
+        };
+        let full = base_full + session_w;
         let show_switcher = want_switcher && room >= full;
         let without_switcher =
-            crate::motion::Strip::controls_width(show_switcher, want_split, caption);
+            crate::motion::Strip::controls_width(show_switcher, want_split, caption) + session_w;
         let show_divider = room >= without_switcher;
         let controls =
             without_switcher - if show_divider { 0. } else { crate::motion::Strip::DIVIDER_RESERVE };
@@ -141,6 +149,7 @@ impl Workspace {
             show_switcher,
             want_split,
             show_divider,
+            show_session,
         )
     }
 
@@ -153,7 +162,8 @@ impl Workspace {
         let p = self.theme.palette();
         let entries = self.tab_strip_entries();
         let count = entries.len();
-        let (g, show_switcher, show_split, show_divider) = self.tab_strip_layout(room, count);
+        let (g, show_switcher, show_split, show_divider, show_session) =
+            self.tab_strip_layout(room, count);
         let compact = g.compact;
         let numbers = self.tabs.len() > 1 && !self.prefs.hide_numbers;
         let gap = if g.tab < 115. { 4. } else { 7. };
@@ -173,7 +183,11 @@ impl Workspace {
             } else {
                 0.
             }
-            - if show_glyph { glyph_size + gap } else { 0. }
+            - if show_glyph {
+                glyph_size + 2. + gap
+            } else {
+                0.
+            }
             - close_target
             - gap;
         self.paint.tab_names.refresh(
@@ -182,6 +196,7 @@ impl Workspace {
                 .floor()
                 .max(5.) as usize,
         );
+        self.paint.tab_names.marks.sync_serial(&self.tabs);
         let mut offset = self.paint.motion.offset().min(g.limit);
         let cursor = self.focused_tab_slot();
         if let Some(slot) = cursor {
@@ -230,9 +245,12 @@ impl Workspace {
                         })
                     },
                 );
-            let title = self.paint.tab_names.names[i].clone();
-            let ink = if active { p.primary } else { p.secondary };
             let mark = &self.paint.tab_names.marks.rows[i];
+            let title = match mark.serial.as_ref() {
+                Some(port) => port.live_title(&self.paint.tab_names.names[i]),
+                None => self.paint.tab_names.names[i].clone(),
+            };
+            let ink = if active { p.primary } else { p.secondary };
             let tip_text = show_tip.then(|| tab_tooltip_text(&self.tabs, i, group, mark));
             let detail = mark
                 .serial
@@ -253,40 +271,41 @@ impl Workspace {
                 .flex_none()
                 .overflow_hidden()
                 .h(px(TOP))
-                .w(px((g.tab - 4.).max(0.)))
-                .mx(px(2.))
-                .rounded_b(px(R_MD))
+                .w(px(g.tab.max(0.)))
                 .items_center()
                 .gap(px(gap))
-                .pl(px(11.))
-                .pr(px(5.))
+                .pl(px(10.))
+                .pr(px(4.))
                 .cursor_pointer()
+                .border_r_1()
+                .border_color(rgba(p.hairline))
                 .text_color(rgb(ink))
-                .text_size(px(if compact { 12. } else { 13. }))
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(0.))
-                        .top(px(8.))
-                        .bottom(px(8.))
-                        .w(px(3.))
-                        .rounded_r(px(2.))
-                        .bg(rgba((swatch << 8) | if active { 0xff } else { 0x99 })),
-                )
+                .text_size(px(if compact { 12. } else { 12.5 }))
                 .when(active, |d| {
-                    // Keep the close target centered. The top edge replaces
-                    // the shadow without adding another element per tab.
+                    // Flat flush tab blending into the canvas below, with a single
+                    // crisp 2px top accent bar in the host/session swatch hue.
                     d.when(!self.appearance.backdrop.minimal_tabs, |d| {
-                        let d = d.border_t_2().border_color(rgb(p.accent)).pb(px(2.));
+                        let d = d.border_t_2().border_color(rgb(swatch)).pb(px(1.));
                         if self.paint.motion.rich() {
                             let fade = self.paint.motion.tab_entry();
                             let alpha = (255. - 57. * fade) as u32;
-                            d.bg(rgba((p.active << 8) | alpha))
+                            d.bg(rgba((p.canvas << 8) | alpha))
                         } else {
-                            d.bg(rgb(p.active))
+                            d.bg(rgb(p.canvas))
                         }
                     })
                     .font_weight(FontWeight::MEDIUM)
+                })
+                .when(!active, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(px(0.))
+                            .right(px(0.))
+                            .top(px(0.))
+                            .h(px(2.))
+                            .bg(rgba((swatch << 8) | 0x45)),
+                    )
                 })
                 .when(!active && !self.paint.motion.rich(), |d| {
                     d.hover(move |d| d.bg(rgb(p.hover)))
@@ -400,7 +419,7 @@ impl Workspace {
                             .rounded(px(R_SM))
                             .child(icon("close", crate::icons::IconSize::Small, p.secondary))
                             .when(close_interactive, |d| {
-                                d.hover(move |d| d.bg(rgb(p.hover))).on_click(cx.listener(
+                                d.hover(move |d| d.bg(rgb(p.active))).on_click(cx.listener(
                                     move |s, _, w, cx| {
                                         cx.stop_propagation();
                                         if s.prompt.is_some()
@@ -471,15 +490,13 @@ impl Workspace {
                     div()
                         .absolute()
                         .inset_0()
-                        .rounded_b(px(R_MD))
                         .border_2()
                         .border_color(rgb(p.accent)),
                 )
             });
-            // Left chrome: pl(4) + back(28) + fwd(28) + spacer(2) + 3*gap(2) = 68;
-            // each tab card also has mx(2), so its left edge sits at +70.
-            let left = self.rail_width() + 70. + slot as f32 * g.tab - offset;
-            strip = strip.child(self.draggable_tab(tab, i, left, (g.tab - 4.).max(0.), cx));
+            // Left chrome: pl(4) + back(28) + fwd(28) + spacer(2) + 3*gap(2) = 68.
+            let left = self.rail_width() + 68. + slot as f32 * g.tab - offset;
+            strip = strip.child(self.draggable_tab(tab, i, left, g.tab.max(0.), cx));
         }
         let (left_overflow, right_overflow) = tab_overflow_edges(offset, g.limit);
         let tabs = div()
@@ -592,6 +609,47 @@ impl Workspace {
                 format!("切换终端与代码 ({hint})")
             }
         };
+        let (can_disconnect, can_reconnect) = match self.tabs.get(self.active).map(|t| &t.content) {
+            Some(Content::Shell(s)) => {
+                let serial = s.term.serial_state();
+                let exited = s.term.exited();
+                let connected = match serial {
+                    Some(state) => !exited && state != forge_terminal::SerialState::Disconnected,
+                    None => !exited,
+                };
+                let reconnect = match serial {
+                    Some(forge_terminal::SerialState::Disconnected) => !exited,
+                    Some(_) => false,
+                    None => exited && s.reconnect.is_some(),
+                };
+                (connected, reconnect)
+            }
+            _ => (false, false),
+        };
+        let session_new_btn = self.chrome_icon_btn(
+            "session-new",
+            "session-new",
+            "新建会话 (SSH / 串口 / Shell / Telnet)".into(),
+            (false, true),
+            cx,
+            |s, cx| s.act(Action::NewSession, cx),
+        );
+        let session_disconnect_btn = self.chrome_icon_btn(
+            "session-disconnect",
+            "session-disconnect",
+            "断开当前会话（保留历史）".into(),
+            (false, can_disconnect),
+            cx,
+            |s, cx| s.act(Action::Disconnect, cx),
+        );
+        let session_reconnect_btn = self.chrome_icon_btn(
+            "session-reconnect",
+            "session-reconnect",
+            "重新连接当前会话".into(),
+            (can_reconnect, can_reconnect),
+            cx,
+            |s, cx| s.act(Action::Reconnect, cx),
+        );
         let back_btn = self.chrome_icon_btn(
             "nav-back",
             "arrow-left",
@@ -676,11 +734,13 @@ impl Workspace {
             .w_full()
             .min_w_0()
             .overflow_hidden()
-            .items_start()
+            .items_center()
             .h(px(TOP))
             .gap(px(2.))
             .pl(px(4.))
             .bg(rgb(p.surface))
+            .border_b_1()
+            .border_color(rgba(p.hairline))
             .child(back_btn)
             .child(fwd_btn)
             .child(div().w(px(2.)).flex_none())
@@ -699,6 +759,20 @@ impl Workspace {
                 .min_w_0()
                 .h_full(),
             )
+            .when(show_session, |d| {
+                d.child(session_new_btn)
+                    .child(session_disconnect_btn)
+                    .child(session_reconnect_btn)
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .h(px(TOP))
+                            .mx(px(3.))
+                            .child(div().w(px(1.)).h(px(14.)).bg(rgba(p.hairline))),
+                    )
+            })
             .child(self.tool("plus", "", self.new_terminal(), cx))
             .when(show_split, |d| {
                 d.child(self.tool(if split { "merge" } else { "split" }, "", Action::Split, cx))
@@ -753,9 +827,11 @@ fn single_tab_tooltip(tab: &Tab, mark: Option<&tab_marks::Mark>) -> String {
                 labels::safe(title)
             }
         }
-        Content::Shell(_) => {
+        Content::Shell(shell) => {
             if let Some(port) = mark.and_then(|m| m.serial.as_ref()) {
-                format!("串口 {}  ·  {}  ·  {}", port.name, port.baud, port.protocol)
+                port.tooltip()
+            } else if let Some(config) = shell.term.serial_config() {
+                tab_marks::serial_tooltip_from_config(&config)
             } else if !host.is_empty() && host != title {
                 format!("{}  ·  {}", labels::safe(title), labels::safe(host))
             } else {

@@ -4,6 +4,7 @@ use super::{Input, Screen, SerialLog, Size, Terminal};
 use parking_lot::{Condvar, Mutex};
 use serial2::{SerialPort, Settings};
 use std::{
+    borrow::Cow,
     io::{self, ErrorKind, Read, Write},
     sync::{
         Arc,
@@ -20,7 +21,10 @@ use config::configure;
 use config::sorted_ports;
 #[cfg(any(not(windows), test))]
 use config::sorted_unix_ports;
-pub use config::{FlowControl, LineEnding, Parity, SerialConfig, StopBits};
+pub use config::{
+    BaudPreset, FlowControl, LineEnding, Parity, SERIAL_BAUD_PRESETS, SerialConfig, StopBits,
+    validate_baud,
+};
 
 const POLL: Duration = Duration::from_millis(100);
 const RETRY: Duration = Duration::from_millis(500);
@@ -40,6 +44,7 @@ pub enum SerialControl {
     Dtr(bool),
     Rts(bool),
     LocalEcho(bool),
+    Baud(u32),
 }
 
 impl Terminal {
@@ -111,9 +116,10 @@ impl Terminal {
 struct State {
     config: SerialConfig,
     phase: SerialState,
-    notice: Option<&'static str>,
+    notice: Option<Cow<'static, str>>,
     generation: u64,
     immediate: bool,
+    pending_baud: Option<u32>,
 }
 
 pub(super) struct Link {
@@ -142,6 +148,7 @@ impl Link {
                 notice: None,
                 generation: 0,
                 immediate: false,
+                pending_baud: None,
             }),
             changed: Condvar::new(),
         }
@@ -168,26 +175,44 @@ impl Link {
             // The device can finish reconnecting while a stale button click
             // is being dispatched. Test and act under the same state lock.
             SerialControl::Reconnect if state.phase == SerialState::Connected => return Ok(()),
+            SerialControl::Reconnect if state.phase == SerialState::Waiting && state.immediate => {
+                return Ok(());
+            }
+            SerialControl::Disconnect if state.phase == SerialState::Disconnected => return Ok(()),
             SerialControl::StopRetry if state.phase != SerialState::Waiting => return Ok(()),
             SerialControl::Disconnect | SerialControl::Reconnect | SerialControl::StopRetry => {
                 let connecting = control == SerialControl::Reconnect;
                 state.generation = state.generation.wrapping_add(1);
                 state.immediate = connecting;
+                state.pending_baud = None;
                 state.phase = if connecting {
                     SerialState::Waiting
                 } else {
                     SerialState::Disconnected
                 };
-                state.notice = Some(if connecting {
+                state.notice = Some(Cow::Borrowed(if connecting {
                     "正在重连"
                 } else if control == SerialControl::StopRetry {
                     "已停止重试，可手动重连"
                 } else {
                     "已手动断开，未发送的输入不会重发"
-                });
+                }));
                 self.changed.notify_one();
             }
             SerialControl::LocalEcho(value) => state.config.local_echo = value,
+            SerialControl::Baud(baud) => {
+                validate_baud(baud)?;
+                if state.config.baud == baud {
+                    return Ok(());
+                }
+                state.config.baud = baud;
+                if state.phase == SerialState::Connected {
+                    state.pending_baud = Some(baud);
+                } else {
+                    state.pending_baud = None;
+                    state.notice = Some(Cow::Owned(format!("已切换波特率 {baud}")));
+                }
+            }
             SerialControl::Rts(_) if state.config.flow_control == FlowControl::RtsCts => {
                 return Err("硬件流控已接管 RTS".into());
             }
@@ -207,12 +232,13 @@ impl Link {
             return;
         }
         state.generation = state.generation.wrapping_add(1);
+        state.pending_baud = None;
         if state.config.auto_reconnect {
             state.phase = SerialState::Waiting;
-            state.notice = Some("串口断开，正在重连。未完成的输入不会重发");
+            state.notice = Some(Cow::Borrowed("串口断开，正在重连。未完成的输入不会重发"));
         } else {
             state.phase = SerialState::Disconnected;
-            state.notice = Some("串口断开，请手动重连。未完成的输入不会重发");
+            state.notice = Some(Cow::Borrowed("串口断开，请手动重连。未完成的输入不会重发"));
         }
         screen.mark_changed();
     }
@@ -255,9 +281,14 @@ impl Link {
             drop(state);
             let result = open(&config);
             state = self.state.lock();
-            if generation != state.generation || screen.exited.load(Ordering::Acquire) {
+            if generation != state.generation
+                || state.config.baud != config.baud
+                || screen.exited.load(Ordering::Acquire)
+            {
                 if screen.exited.load(Ordering::Acquire) {
                     state.phase = SerialState::Disconnected;
+                } else if state.config.baud != config.baud {
+                    state.immediate = true;
                 }
                 // Even closing a stale device can block inside a driver.
                 drop(state);
@@ -267,19 +298,20 @@ impl Link {
             }
             if let Ok(pair) = result {
                 state.generation = state.generation.wrapping_add(1);
+                state.pending_baud = None;
                 state.phase = SerialState::Connected;
-                state.notice = Some("已重新连接");
+                state.notice = Some(Cow::Borrowed("已重新连接"));
                 screen.mark_changed();
                 return Some(pair);
             }
             if !config.auto_reconnect {
                 state.phase = SerialState::Disconnected;
-                state.notice = Some("重连失败，请检查设备和端口占用");
+                state.notice = Some(Cow::Borrowed("重连失败，请检查设备和端口占用"));
                 screen.mark_changed();
             } else {
                 failures = failures.saturating_add(1);
                 if failures == 2 {
-                    state.notice = Some("重连失败，正在继续重试，请检查设备和端口占用");
+                    state.notice = Some(Cow::Borrowed("重连失败，正在继续重试，请检查设备和端口占用"));
                     screen.mark_changed();
                 }
             }
@@ -345,6 +377,9 @@ impl<R: Read> Read for SerialReader<'_, R> {
 
 trait DeviceWriter: Write {
     fn set_line(&self, pin: SerialControl) -> io::Result<()>;
+    fn set_baud(&self, _baud: u32) -> io::Result<()> {
+        Err(ErrorKind::Unsupported.into())
+    }
 }
 
 impl DeviceWriter for SerialPort {
@@ -353,6 +388,63 @@ impl DeviceWriter for SerialPort {
             SerialControl::Dtr(on) => self.set_dtr(on),
             SerialControl::Rts(on) => self.set_rts(on),
             _ => Err(ErrorKind::InvalidInput.into()),
+        }
+    }
+
+    fn set_baud(&self, baud: u32) -> io::Result<()> {
+        let mut settings = self.get_configuration()?;
+        settings.set_baud_rate(baud)?;
+        self.set_configuration(&settings)
+    }
+}
+
+fn write_block(config: &SerialConfig) -> usize {
+    let bits = 2
+        + usize::from(config.data_bits)
+        + usize::from(config.stop_bits == StopBits::Two)
+        + usize::from(config.parity != Parity::None);
+    (config.baud as usize / (10 * bits)).clamp(1, 4096)
+}
+
+fn sync_baud(writer: &impl DeviceWriter, screen: &Screen, link: &Link, block: &mut usize) {
+    let baud = {
+        let state = link.state.lock();
+        if state.phase != SerialState::Connected {
+            return;
+        }
+        let Some(baud) = state.pending_baud else {
+            return;
+        };
+        baud
+    };
+    match writer.set_baud(baud) {
+        Ok(()) => {
+            let mut state = link.state.lock();
+            if state.phase != SerialState::Connected {
+                return;
+            }
+            if state.pending_baud == Some(baud) {
+                state.pending_baud = None;
+                *block = write_block(&state.config);
+                state.notice = Some(Cow::Owned(format!("已切换波特率 {baud}")));
+                screen.mark_changed();
+            }
+        }
+        Err(_) => {
+            let mut state = link.state.lock();
+            if state.phase != SerialState::Connected {
+                return;
+            }
+            let target = state.config.baud;
+            state.pending_baud = None;
+            state.generation = state.generation.wrapping_add(1);
+            state.immediate = true;
+            state.phase = SerialState::Waiting;
+            state.notice = Some(Cow::Owned(format!(
+                "驱动不支持在线切换波特率，正在以 {target} 重新打开"
+            )));
+            screen.mark_changed();
+            link.changed.notify_one();
         }
     }
 }
@@ -388,10 +480,10 @@ fn sync_lines(
             }
             if matches!(pin, SerialControl::Dtr(_)) {
                 state.config.dtr = *current;
-                state.notice = Some("DTR 切换失败，已恢复原设置");
+                state.notice = Some(Cow::Borrowed("DTR 切换失败，已恢复原设置"));
             } else {
                 state.config.rts = *current;
-                state.notice = Some("RTS 切换失败，已恢复原设置");
+                state.notice = Some(Cow::Borrowed("RTS 切换失败，已恢复原设置"));
             }
             screen.mark_changed();
         }
@@ -453,16 +545,12 @@ fn pump_input(
     link: &Link,
     mut applied: (bool, bool),
 ) -> io::Result<()> {
-    let block = {
-        let state = link.state.lock();
-        let c = &state.config;
-        let bits = 2
-            + usize::from(c.data_bits)
-            + usize::from(c.stop_bits == StopBits::Two)
-            + usize::from(c.parity != Parity::None);
-        (c.baud as usize / (10 * bits)).clamp(1, 4096)
-    };
+    let mut block = write_block(&link.state.lock().config);
     while !screen.exited.load(Ordering::Acquire) && link.connected() {
+        sync_baud(&writer, screen, link, &mut block);
+        if !link.connected() {
+            return Ok(());
+        }
         sync_lines(&writer, screen, link, &mut applied);
         let data = match rx.recv_timeout(POLL) {
             Ok(data) => data,
@@ -472,6 +560,10 @@ fn pump_input(
         let _in_flight = InFlight(pending, data.len());
         for chunk in data.chunks(block) {
             if screen.exited.load(Ordering::Acquire) || !link.connected() {
+                return Ok(());
+            }
+            sync_baud(&writer, screen, link, &mut block);
+            if !link.connected() {
                 return Ok(());
             }
             sync_lines(&writer, screen, link, &mut applied);
@@ -521,8 +613,11 @@ fn supervise<R: Read, W: DeviceWriter + Send>(
                 .name("serial-write".into())
                 .spawn_scoped(scope, move || {
                     if pump_input(writer, queue, pending, screen, link, initial).is_err() {
+                        let was_connected = link.connected();
                         link.lost(screen);
-                        screen.write_failed();
+                        if was_connected {
+                            screen.write_failed();
+                        }
                     }
                 });
             if task.is_err() {

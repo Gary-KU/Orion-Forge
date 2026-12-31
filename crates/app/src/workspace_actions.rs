@@ -68,30 +68,9 @@ impl Workspace {
             }
             Action::SaveLayout => self.save_layout(cx),
             Action::RestoreLayout => self.review_layout(cx),
-            Action::Reconnect => {
-                if let Some(Tab {
-                    name,
-                    content: Content::Shell(s),
-                }) = self.tabs.get(self.active)
-                    && s.term.exited()
-                    && let Some(spec) = s.reconnect.clone()
-                {
-                    let protocol = if s.desk.is_some() {
-                        bridge::Protocol::Ssh
-                    } else {
-                        bridge::Protocol::Sftp
-                    };
-                    self.launch_session_with_term(
-                        name.clone(),
-                        Ok(spec.command),
-                        Some((spec.destination, protocol)),
-                        &spec.term,
-                        cx,
-                    );
-                } else {
-                    self.status = "仅已断开的 SSH 或 SFTP 标签可重新连接".into();
-                }
-            }
+            Action::NewSession => self.new_session(session_dialog::Kind::Ssh, cx),
+            Action::Disconnect => self.disconnect_session(self.active, cx),
+            Action::Reconnect => self.reconnect_session(self.active, cx),
             Action::Favorites => self.profile_list(remote::profiles::load()),
             Action::AddSsh => self.new_ssh_favorite(None, cx),
             Action::AddSftp => self.begin_sftp_profile(None),
@@ -267,6 +246,100 @@ impl Workspace {
     }
 }
 impl Workspace {
+    pub(crate) fn disconnect_session(&mut self, index: usize, cx: &mut Context<Self>) {
+        match self.tabs.get(index) {
+            Some(Tab {
+                name,
+                content: Content::Shell(sh),
+            }) => {
+                if let Some(config) = sh.term.serial_config() {
+                    if sh.term.exited()
+                        || sh.term.serial_state() == Some(forge_terminal::SerialState::Disconnected)
+                    {
+                        self.status = format!("{} 已处于断开状态", config.port);
+                    } else {
+                        match sh
+                            .term
+                            .serial_control(forge_terminal::SerialControl::Disconnect)
+                        {
+                            Ok(()) => {
+                                self.status =
+                                    format!("已断开：{}（保留历史，可随时重连）", config.port);
+                            }
+                            Err(err) => self.status = err,
+                        }
+                    }
+                } else if sh.term.exited() {
+                    self.status = format!("{name} 已处于断开状态");
+                } else {
+                    match sh.term.disconnect() {
+                        Ok(()) => {
+                            self.status = format!("已断开：{name}（保留历史，可随时重连）");
+                        }
+                        Err(err) => self.status = err,
+                    }
+                }
+            }
+            _ => self.status = "当前标签不是会话".into(),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn reconnect_session(&mut self, index: usize, cx: &mut Context<Self>) {
+        let relaunch = match self.tabs.get(index) {
+            Some(Tab {
+                name,
+                content: Content::Shell(sh),
+            }) => {
+                if let Some(config) = sh.term.serial_config() {
+                    if sh.term.exited() {
+                        self.status = format!("串口会话已结束：{}", config.port);
+                    } else if matches!(
+                        sh.term.serial_state(),
+                        Some(
+                            forge_terminal::SerialState::Disconnected
+                                | forge_terminal::SerialState::Waiting
+                        )
+                    ) {
+                        match sh
+                            .term
+                            .serial_control(forge_terminal::SerialControl::Reconnect)
+                        {
+                            Ok(()) => {
+                                self.status = format!("正在重连：{}（保留历史）", config.port);
+                            }
+                            Err(err) => self.status = err,
+                        }
+                    } else {
+                        self.status = "请先断开当前会话再重新连接".into();
+                    }
+                    None
+                } else if !sh.term.exited() {
+                    self.status = "请先断开当前会话再重新连接".into();
+                    None
+                } else if let Some(spec) = sh.reconnect.clone() {
+                    let protocol = if sh.desk.is_some() {
+                        bridge::Protocol::Ssh
+                    } else {
+                        bridge::Protocol::Sftp
+                    };
+                    Some((name.clone(), spec, protocol))
+                } else {
+                    self.status = "仅已断开的 SSH、SFTP 或串口标签可重新连接".into();
+                    None
+                }
+            }
+            _ => {
+                self.status = "当前标签不是会话".into();
+                None
+            }
+        };
+        if let Some((_name, _spec, _protocol)) = relaunch {
+            self.reconnect_tab_in_place(index, cx);
+        }
+        cx.notify();
+    }
+
     // Native close events and Linux client-side controls must run identical guards.
     pub(crate) fn allow_window_close(&mut self, smoke: bool, cx: &mut Context<Self>) -> bool {
         let s = self;

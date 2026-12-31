@@ -69,6 +69,30 @@ impl LineEnding {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BaudPreset {
+    pub baud: u32,
+    pub tag: Option<&'static str>,
+}
+
+pub const SERIAL_BAUD_PRESETS: &[BaudPreset] = &[
+    BaudPreset { baud: 9_600, tag: None },
+    BaudPreset { baud: 115_200, tag: None },
+    BaudPreset { baud: 460_800, tag: None },
+    BaudPreset { baud: 921_600, tag: Some("MTK") },
+    BaudPreset { baud: 1_000_000, tag: None },
+    BaudPreset { baud: 1_500_000, tag: Some("RK") },
+    BaudPreset { baud: 2_000_000, tag: None },
+    BaudPreset { baud: 3_000_000, tag: None },
+];
+
+pub fn validate_baud(baud: u32) -> Result<(), String> {
+    if !(50..=12_000_000).contains(&baud) {
+        return Err("波特率范围为 50 至 12000000，实际支持值取决于串口驱动".into());
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SerialConfig {
     pub port: String,
@@ -112,9 +136,7 @@ impl SerialConfig {
         if !unix_port(&self.port) {
             return Err("请输入 /dev 下的本机串口设备名".into());
         }
-        if !(50..=12_000_000).contains(&self.baud) {
-            return Err("波特率范围为 50 至 12000000，实际支持值取决于串口驱动".into());
-        }
+        validate_baud(self.baud)?;
         if !(5..=8).contains(&self.data_bits) {
             return Err("数据位须为 5、6、7 或 8".into());
         }

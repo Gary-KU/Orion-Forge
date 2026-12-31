@@ -281,7 +281,7 @@ impl Workspace {
             )
             .child(forge_ui::focus_ring(
                 div().absolute().inset_0(),
-                crate::view::R_MD,
+                crate::view::R_SM,
                 p.accent,
             ))
     }

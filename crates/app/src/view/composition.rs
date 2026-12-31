@@ -61,6 +61,9 @@ fn status_tone(status: &str) -> StatusTone {
         "已失效",
         "已断开",
     ];
+    if status.contains("可随时重连") {
+        return StatusTone::Neutral;
+    }
     if ERRORS.iter().any(|needle| status.contains(needle)) {
         return StatusTone::Error;
     }
@@ -114,17 +117,25 @@ impl Render for Workspace {
             .tabs
             .get(self.active)
             .is_some_and(|tab| matches!(&tab.content, Content::Shell(sh) if sh.term.is_dirty()));
-        let hint = self.history_hint();
         let serial_active = self.serial_session().is_some();
         let paste_lines = self.paste_lines_active();
-        let footer_visible = serial_active
+        let base_footer_visible = serial_active
             || paste_lines
-            || hint.is_some()
             || self.offer_ft()
             || self.log_recording()
             || !self.prefs.hide_status
             || !self.status.is_empty()
             || self.jobs.transfers.pending() > 0;
+        #[cfg(windows)]
+        let hint = if base_footer_visible && pending_hint {
+            // `pane_scene` pulls the dirty shell frame and recomputes `hint` right after.
+            None
+        } else {
+            self.history_hint()
+        };
+        #[cfg(not(windows))]
+        let hint = self.history_hint();
+        let footer_visible = base_footer_visible || hint.is_some();
         let bottom = if serial_active {
             serial_tools::HEIGHT
         } else {
@@ -216,7 +227,8 @@ impl Render for Workspace {
         } else {
             hint
         };
-        let offer_ft = self.offer_ft() && hint.is_none();
+        let no_hint = hint.is_none();
+        let offer_ft = self.offer_ft() && no_hint;
         let index_chip = self.index_chip(cx);
         if let Some(state) = self.indicators(index_chip.is_some()) {
             if code_active && !label.is_empty() && !label.contains(&state) {
@@ -330,7 +342,7 @@ impl Render for Workspace {
                     )
                 })
                 .when(offer_ft, |d| d.child(self.ft_tip(cx)))
-                .when_some(hint.clone(), |d, txt| {
+                .when_some(hint, |d, txt| {
                     d.child(
                         div()
                             .flex_1()
@@ -342,7 +354,7 @@ impl Render for Workspace {
                             .child(txt),
                     )
                 })
-                .when(!offer_ft && hint.is_none(), |d| {
+                .when(!offer_ft && no_hint, |d| {
                     let tone = status_tone(&self.status);
                     let status_color = tone.color(skin);
                     let is_error = tone == StatusTone::Error;
@@ -428,29 +440,35 @@ impl Render for Workspace {
                         .text_color(rgb(skin.secondary))
                         .when_some(index_chip, |d, chip| d.child(chip))
                         .when_some(
-                            self.prefs.platform_hints.then(|| {
-                                let tab = self.tabs.get(self.active);
-                                let path = tab
-                                    .and_then(Tab::remote_file)
-                                    .map(|f| f.path.clone())
-                                    .or_else(|| {
-                                        tab.and_then(|t| match &t.content {
-                                            Content::Code(e) => match &e.origin {
-                                                Origin::Local(p) => {
-                                                    Some(p.to_string_lossy().into_owned())
+                            self.prefs
+                                .platform_hints
+                                .then(|| {
+                                    let tab = self.tabs.get(self.active);
+                                    let path: std::borrow::Cow<'_, str> = tab
+                                        .and_then(Tab::remote_file)
+                                        .map(|f| std::borrow::Cow::Borrowed(f.path.as_str()))
+                                        .or_else(|| {
+                                            tab.and_then(|t| match &t.content {
+                                                Content::Code(e) => match &e.origin {
+                                                    Origin::Local(p) => Some(p.to_string_lossy()),
+                                                    _ => None,
+                                                },
+                                                Content::Graph(g) => {
+                                                    Some(std::borrow::Cow::Owned(g.caption()))
                                                 }
                                                 _ => None,
-                                            },
-                                            Content::Graph(g) => Some(g.caption()),
-                                            _ => None,
+                                            })
                                         })
-                                    })
-                                    .or_else(|| {
-                                        self.desk()
-                                            .and_then(|d| d.folder.as_ref().map(|f| f.path.clone()))
-                                    })?;
-                                crate::platform_atlas::describe_path(&path)
-                            }).flatten(),
+                                        .or_else(|| {
+                                            self.desk().and_then(|d| {
+                                                d.folder.as_ref().map(|f| {
+                                                    std::borrow::Cow::Borrowed(f.path.as_str())
+                                                })
+                                            })
+                                        })?;
+                                    crate::platform_atlas::describe_path(&path)
+                                })
+                                .flatten(),
                             |d, hint| {
                                 let full_tip = format!(
                                     "{} · {}\n{}\n（可在 Ctrl+K 或设置中关闭）",
@@ -463,11 +481,15 @@ impl Render for Workspace {
                                         .flex()
                                         .items_center()
                                         .gap(px(4.))
+                                        .h(px(20.))
+                                        .px(px(7.))
                                         .rounded(px(R_SM))
-                                        .px(px(6.))
-                                        .py(px(1.))
                                         .bg(rgba(skin.soft))
+                                        .border_1()
+                                        .border_color(rgba(skin.hairline))
+                                        .whitespace_nowrap()
                                         .text_size(px(forge_ui::TEXT_CAPTION))
+                                        .line_height(px(14.))
                                         .text_color(rgb(skin.accent))
                                         .cursor_default()
                                         .tooltip(move |_, cx| {

@@ -36,10 +36,25 @@ fn utc(seconds: i64) -> String {
 
 #[cfg(windows)]
 fn local_offset_secs() -> i64 {
+    use std::{
+        sync::{Mutex, PoisonError},
+        time::{Duration, Instant},
+    };
     use windows_sys::Win32::{
         Foundation::SYSTEMTIME,
         System::SystemInformation::{GetLocalTime, GetSystemTime},
     };
+    const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
+    static CACHE: Mutex<Option<(Instant, i64)>> = Mutex::new(None);
+
+    let now = Instant::now();
+    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((updated_at, offset)) = *cache
+        && now.saturating_duration_since(updated_at) < REFRESH_INTERVAL
+    {
+        return offset;
+    }
+
     fn epoch_secs(st: SYSTEMTIME) -> i64 {
         let mut y = i64::from(st.wYear);
         let m = i64::from(st.wMonth);
@@ -72,7 +87,9 @@ fn local_offset_secs() -> i64 {
     } else {
         (raw - 30) / 60 * 60
     };
-    rounded.clamp(-14 * 3600, 14 * 3600)
+    let offset = rounded.clamp(-14 * 3600, 14 * 3600);
+    *cache = Some((now, offset));
+    offset
 }
 
 // Git returns epoch seconds; render in the system's local timezone when available.

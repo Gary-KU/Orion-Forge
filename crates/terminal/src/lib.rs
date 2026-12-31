@@ -21,7 +21,8 @@ pub use open::{OpenKind, OpenTarget};
 pub use render::line_fingerprint;
 pub use render::{Frame, Palette, Run};
 pub use serial::{
-    FlowControl, LineEnding, Parity, SerialConfig, SerialControl, SerialState, StopBits,
+    BaudPreset, FlowControl, LineEnding, Parity, SERIAL_BAUD_PRESETS, SerialConfig, SerialControl,
+    SerialState, StopBits, validate_baud,
 };
 pub use serial_log::{SerialLine, SerialLog, SerialPage};
 pub use serial_log::{local_serial_timestamp, serial_timestamp};
@@ -188,6 +189,30 @@ pub struct Terminal {
 pub trait RemoteControl: Send {
     fn resize(&self, cols: u16, rows: u16) -> Result<(), String>;
     fn close(&self);
+}
+
+/// Adapts a local PTY child killer into [`RemoteControl`] so
+/// [`Terminal::disconnect`] and [`Drop`] share one non-blocking teardown slot
+/// without changing the `Terminal` struct layout.
+struct LocalChildControl {
+    master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
+    killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
+}
+
+impl RemoteControl for LocalChildControl {
+    fn resize(&self, _cols: u16, _rows: u16) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn close(&self) {
+        if self.master.lock().is_none() {
+            return;
+        }
+        let killer = self.killer.lock().take();
+        if let Some(mut killer) = killer {
+            let _ = killer.kill();
+        }
+    }
 }
 
 mod remote_io;
@@ -410,11 +435,16 @@ impl Terminal {
                 let _ = killer.kill();
                 e.to_string()
             })?;
+        let remote: Arc<Mutex<Option<Box<dyn RemoteControl>>>> =
+            Arc::new(Mutex::new(Some(Box::new(LocalChildControl {
+                master: master.clone(),
+                killer: Mutex::new(Some(killer)),
+            }))));
         Ok(Self {
             screen,
             master,
-            remote: Arc::new(Mutex::new(None)),
-            killer: Some(killer),
+            remote,
+            killer: None,
             input,
             size,
             wakeups,
@@ -939,6 +969,38 @@ impl Terminal {
         self.screen.exited.load(Ordering::Acquire)
     }
 
+    /// Whether the session can be actively disconnected right now while
+    /// keeping the tab and its scrollback open.
+    pub fn can_disconnect(&self) -> bool {
+        if self.screen.serial.get().is_some() {
+            self.serial_state() != Some(SerialState::Disconnected)
+        } else {
+            !self.exited()
+        }
+    }
+
+    /// Disconnect the active transport without closing the tab or clearing
+    /// scrollback. Serial sessions remain open for live reconnect; remote SSH,
+    /// Telnet, and local PTY sessions close their backing transport/process and
+    /// mark the screen exited. Calling this when already disconnected or exited
+    /// is an idempotent no-op.
+    pub fn disconnect(&self) -> Result<(), String> {
+        if self.screen.serial.get().is_some() {
+            if self.exited() || self.serial_state() == Some(SerialState::Disconnected) {
+                return Ok(());
+            }
+            return self.serial_control(SerialControl::Disconnect);
+        }
+        if self.exited() {
+            return Ok(());
+        }
+        if let Some(socket) = &self.screen.socket {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+        remote_io::disconnect_transport(&self.screen, &self.remote, &self.input.sender);
+        Ok(())
+    }
+
     /// Record UI dispatch only when the optional Windows probe is active.
     #[cfg(windows)]
     pub fn record_wakeup(&self) {
@@ -1055,6 +1117,91 @@ mod prompt_tests {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod disconnect_tests {
+    use super::*;
+
+    struct SpyClose(Arc<AtomicUsize>);
+    impl RemoteControl for SpyClose {
+        fn resize(&self, _cols: u16, _rows: u16) -> Result<(), String> {
+            Ok(())
+        }
+        fn close(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn snapshot_text(term: &Terminal) -> String {
+        term.snapshot()
+            .lines
+            .iter()
+            .flatten()
+            .map(|run| run.text.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn disconnect_marks_remote_exited_preserves_scrollback_and_is_idempotent() {
+        let (term, mut output, input) =
+            Terminal::open_remote((40, 6), Terminal::DEFAULT_TERM, false).unwrap();
+        output.feed_local(b"line-1\r\nline-2\r\nline-3");
+        let closed = Arc::new(AtomicUsize::new(0));
+        output.install_control(Box::new(SpyClose(closed.clone())));
+
+        assert!(term.can_disconnect());
+        assert!(!term.exited());
+        assert_eq!(term.disconnect(), Ok(()));
+        assert!(term.exited());
+        assert!(!term.can_disconnect());
+        assert_eq!(closed.load(Ordering::SeqCst), 1);
+        assert_eq!(input.rx.try_recv().unwrap(), Vec::<u8>::new());
+
+        let text = snapshot_text(&term);
+        assert!(text.contains("line-1"), "{text}");
+        assert!(text.contains("line-2"), "{text}");
+        assert!(text.contains("line-3"), "{text}");
+
+        // Second call is an idempotent no-op.
+        assert_eq!(term.disconnect(), Ok(()));
+        assert_eq!(closed.load(Ordering::SeqCst), 1);
+        assert!(snapshot_text(&term).contains("line-3"));
+    }
+
+    #[test]
+    fn disconnect_before_install_control_closes_late_control() {
+        let (term, output, _input) =
+            Terminal::open_remote((40, 6), Terminal::DEFAULT_TERM, false).unwrap();
+        let closed = Arc::new(AtomicUsize::new(0));
+        assert_eq!(term.disconnect(), Ok(()));
+        output.install_control(Box::new(SpyClose(closed.clone())));
+        assert_eq!(closed.load(Ordering::SeqCst), 1);
+        assert!(term.remote.lock().is_none());
+    }
+
+    #[test]
+    fn disconnect_serial_keeps_session_alive_and_is_idempotent() {
+        let (term, mut output, _input) =
+            Terminal::open_remote((40, 6), Terminal::DEFAULT_TERM, false).unwrap();
+        term.screen
+            .serial
+            .get_or_init(|| serial::Link::new(&term.screen, "COM1".into()));
+        output.feed_local(b"boot ok");
+
+        assert!(term.can_disconnect());
+        assert_eq!(term.serial_state(), Some(SerialState::Connected));
+        assert_eq!(term.disconnect(), Ok(()));
+        assert_eq!(term.serial_state(), Some(SerialState::Disconnected));
+        assert!(!term.exited());
+        assert!(!term.can_disconnect());
+        assert!(snapshot_text(&term).contains("boot ok"));
+
+        let generation = term.serial_generation();
+        assert_eq!(term.disconnect(), Ok(()));
+        assert_eq!(term.serial_generation(), generation);
+        assert_eq!(term.serial_state(), Some(SerialState::Disconnected));
+    }
+}
 
 #[cfg(test)]
 mod pty_options_tests {

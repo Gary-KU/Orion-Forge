@@ -17,205 +17,212 @@ impl FileBadgeSpec {
     }
 }
 
+const BP_BADGE: FileBadgeSpec = FileBadgeSpec {
+    label: "bp",
+    dark_color: 0x8ac55c,
+    light_color: 0x2b6417,
+};
+
+const MAKE_BADGE: FileBadgeSpec = FileBadgeSpec {
+    label: "M",
+    dark_color: 0xeca575,
+    light_color: 0x943e08,
+};
+
+const KCONFIG_BADGE: FileBadgeSpec = FileBadgeSpec {
+    label: "K",
+    dark_color: 0xd9ad82,
+    light_color: 0x824b0e,
+};
+
+const MAX_EXT_LEN: usize = 8; // longest matched extension: "markdown"
+
+#[inline]
+fn ascii_lower_stack(s: &str) -> Option<([u8; MAX_EXT_LEN], usize)> {
+    let bytes = s.as_bytes();
+    if bytes.len() > MAX_EXT_LEN {
+        return None;
+    }
+    let mut buf = [0u8; MAX_EXT_LEN];
+    for (dst, &src) in buf.iter_mut().zip(bytes) {
+        *dst = src.to_ascii_lowercase();
+    }
+    Some((buf, bytes.len()))
+}
+
 /// Returns the badge specification for a filename (matched by basename or extension).
+/// Uses zero-allocation ASCII case-insensitive matching so file-tree rendering can call
+/// it per visible row per frame without heap churn.
 /// Light-theme colors are tuned for >= 4.5:1 contrast on light surfaces (`#dacfb7`..`#fcfcfd`),
 /// and dark-theme colors for >= 4.5:1 on dark surfaces (`#181818`..`#354760`).
 pub fn lookup_badge(name: &str) -> Option<FileBadgeSpec> {
-    let lower = name.to_ascii_lowercase();
-    let base = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
-    match base {
-        "cmakelists.txt" => {
-            return Some(FileBadgeSpec {
-                label: "CM",
-                dark_color: 0x78bbf1,
-                light_color: 0x165394,
-            });
-        }
-        "dockerfile" => {
-            return Some(FileBadgeSpec {
-                label: "dk",
-                dark_color: 0x79bde8,
-                light_color: 0x0f568a,
-            });
-        }
-        "android.bp" => {
-            return Some(FileBadgeSpec {
-                label: "bp",
-                dark_color: 0x8ac55c,
-                light_color: 0x2b6417,
-            });
-        }
-        "android.mk" => {
-            return Some(FileBadgeSpec {
-                label: "M",
-                dark_color: 0xeca575,
-                light_color: 0x943e08,
-            });
-        }
-        ".config" => {
-            return Some(FileBadgeSpec {
-                label: "K",
-                dark_color: 0xd9ad82,
-                light_color: 0x824b0e,
-            });
-        }
-        _ => {}
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    if base.eq_ignore_ascii_case("cmakelists.txt") {
+        return Some(FileBadgeSpec {
+            label: "CM",
+            dark_color: 0x78bbf1,
+            light_color: 0x165394,
+        });
+    }
+    if base.eq_ignore_ascii_case("dockerfile") {
+        return Some(FileBadgeSpec {
+            label: "dk",
+            dark_color: 0x79bde8,
+            light_color: 0x0f568a,
+        });
+    }
+    if base.eq_ignore_ascii_case("android.bp") {
+        return Some(BP_BADGE);
+    }
+    if base.eq_ignore_ascii_case("android.mk") {
+        return Some(MAKE_BADGE);
+    }
+    if base.eq_ignore_ascii_case(".config") {
+        return Some(KCONFIG_BADGE);
     }
 
     let stem = base.split('.').next().unwrap_or(base);
-    if matches!(stem, "makefile" | "gnumakefile" | "kbuild") {
-        return Some(FileBadgeSpec {
-            label: "M",
-            dark_color: 0xeca575,
-            light_color: 0x943e08,
-        });
+    if stem.eq_ignore_ascii_case("makefile")
+        || stem.eq_ignore_ascii_case("gnumakefile")
+        || stem.eq_ignore_ascii_case("kbuild")
+    {
+        return Some(MAKE_BADGE);
     }
-    if stem == "kconfig"
+    if stem.eq_ignore_ascii_case("kconfig")
         || base
             .rsplit('_')
             .next()
-            .is_some_and(|token| token == "defconfig")
+            .is_some_and(|token| token.eq_ignore_ascii_case("defconfig"))
     {
-        return Some(FileBadgeSpec {
-            label: "K",
-            dark_color: 0xd9ad82,
-            light_color: 0x824b0e,
-        });
+        return Some(KCONFIG_BADGE);
     }
 
     let ext = base.rsplit_once('.').map(|(_, e)| e)?;
-    let spec = match ext {
-        "c" => FileBadgeSpec {
+    let (ext_buf, ext_len) = ascii_lower_stack(ext)?;
+    let spec = match &ext_buf[..ext_len] {
+        b"c" => FileBadgeSpec {
             label: "C",
             dark_color: 0x8bbcd1,
             light_color: 0x155c7a,
         },
-        "h" => FileBadgeSpec {
+        b"h" => FileBadgeSpec {
             label: "h",
             dark_color: 0x84bcdc,
             light_color: 0x1d5b82,
         },
-        "cpp" | "cc" | "cxx" | "c++" => FileBadgeSpec {
+        b"cpp" | b"cc" | b"cxx" | b"c++" => FileBadgeSpec {
             label: "C+",
             dark_color: 0xc5abdb,
             light_color: 0x62348a,
         },
-        "hpp" | "hh" | "hxx" | "h++" => FileBadgeSpec {
+        b"hpp" | b"hh" | b"hxx" | b"h++" => FileBadgeSpec {
             label: "H+",
             dark_color: 0xc7a9e0,
             light_color: 0x6c3a94,
         },
-        "rs" => FileBadgeSpec {
+        b"rs" => FileBadgeSpec {
             label: "rs",
             dark_color: 0xdfa98a,
             light_color: 0x8e4318,
         },
-        "py" | "pyi" | "pyw" => FileBadgeSpec {
+        b"py" | b"pyi" | b"pyw" => FileBadgeSpec {
             label: "py",
             dark_color: 0x8bbcd1,
             light_color: 0x155c7a,
         },
-        "js" | "mjs" | "cjs" => FileBadgeSpec {
+        b"js" | b"mjs" | b"cjs" => FileBadgeSpec {
             label: "js",
             dark_color: 0xddca58,
             light_color: 0x705400,
         },
-        "ts" | "tsx" | "jsx" | "mts" | "cts" => FileBadgeSpec {
+        b"ts" | b"tsx" | b"jsx" | b"mts" | b"cts" => FileBadgeSpec {
             label: "ts",
             dark_color: 0x8bbcd1,
             light_color: 0x155c7a,
         },
-        "go" => FileBadgeSpec {
+        b"go" => FileBadgeSpec {
             label: "go",
             dark_color: 0x4ec9b0,
             light_color: 0x0e6354,
         },
-        "java" | "kt" => FileBadgeSpec {
+        b"java" | b"kt" => FileBadgeSpec {
             label: "jv",
             dark_color: 0xdfaa7d,
             light_color: 0x8c440a,
         },
-        "sh" | "bash" | "zsh" | "ksh" | "fish" => FileBadgeSpec {
+        b"sh" | b"bash" | b"zsh" | b"ksh" | b"fish" => FileBadgeSpec {
             label: ">_",
             dark_color: 0x98c379,
             light_color: 0x2c641a,
         },
-        "ps1" | "psm1" => FileBadgeSpec {
+        b"ps1" | b"psm1" => FileBadgeSpec {
             label: "ps",
             dark_color: 0x8dbae2,
             light_color: 0x17528a,
         },
-        "dts" | "dtsi" | "dtso" => FileBadgeSpec {
+        b"dts" | b"dtsi" | b"dtso" => FileBadgeSpec {
             label: "dt",
             dark_color: 0x4ec9b0,
             light_color: 0x0e6354,
         },
-        "json" | "jsonc" | "jsonl" | "ndjson" => FileBadgeSpec {
+        b"json" | b"jsonc" | b"jsonl" | b"ndjson" => FileBadgeSpec {
             label: "{}",
             dark_color: 0xd5af6d,
             light_color: 0x795008,
         },
-        "toml" => FileBadgeSpec {
+        b"toml" => FileBadgeSpec {
             label: "tm",
             dark_color: 0xdcaa90,
             light_color: 0x8a3b16,
         },
-        "yaml" | "yml" => FileBadgeSpec {
+        b"yaml" | b"yml" => FileBadgeSpec {
             label: "ym",
             dark_color: 0xe4a3b2,
             light_color: 0x8f243e,
         },
-        "xml" | "html" | "htm" | "svg" => FileBadgeSpec {
+        b"xml" | b"html" | b"htm" | b"svg" => FileBadgeSpec {
             label: "<>",
             dark_color: 0xeba1a6,
             light_color: 0x992630,
         },
-        "css" | "scss" | "less" => FileBadgeSpec {
+        b"css" | b"scss" | b"less" => FileBadgeSpec {
             label: "#",
             dark_color: 0x78bbf1,
             light_color: 0x165394,
         },
-        "md" | "markdown" | "mdx" | "rst" => FileBadgeSpec {
+        b"md" | b"markdown" | b"mdx" | b"rst" => FileBadgeSpec {
             label: "M↓",
             dark_color: 0x84bcdc,
             light_color: 0x1d5b82,
         },
-        "mk" => FileBadgeSpec {
-            label: "M",
-            dark_color: 0xeca575,
-            light_color: 0x943e08,
-        },
-        "bp" => FileBadgeSpec {
-            label: "bp",
-            dark_color: 0x8ac55c,
-            light_color: 0x2b6417,
-        },
-        "s" | "asm" => FileBadgeSpec {
+        b"mk" => MAKE_BADGE,
+        b"bp" => BP_BADGE,
+        b"s" | b"asm" => FileBadgeSpec {
             label: "S",
             dark_color: 0xd8a2e7,
             light_color: 0x732c8a,
         },
-        "sql" => FileBadgeSpec {
+        b"sql" => FileBadgeSpec {
             label: "db",
             dark_color: 0xd9ad82,
             light_color: 0x824b0e,
         },
-        "log" => FileBadgeSpec {
+        b"log" => FileBadgeSpec {
             label: "lg",
             dark_color: 0xaeb5c1,
             light_color: 0x4b5563,
         },
-        "csv" | "tsv" => FileBadgeSpec {
+        b"csv" | b"tsv" => FileBadgeSpec {
             label: "::",
             dark_color: 0x92c450,
             light_color: 0x39630d,
         },
-        "patch" | "diff" => FileBadgeSpec {
+        b"patch" | b"diff" => FileBadgeSpec {
             label: "±",
             dark_color: 0xeba1a6,
             light_color: 0x992630,
         },
-        "ld" | "lds" => FileBadgeSpec {
+        b"ld" | b"lds" => FileBadgeSpec {
             label: "ld",
             dark_color: 0xd6ae7a,
             light_color: 0x7c4e0a,
@@ -330,5 +337,24 @@ mod tests {
         assert_eq!(lookup_badge("Makefile.am").map(|s| s.label), Some("M"));
         assert!(lookup_badge("notes.txt").is_none());
         assert!(lookup_badge("README").is_none());
+    }
+
+    #[test]
+    fn zero_alloc_lookup_handles_edge_cases_and_shared_specs() {
+        assert_eq!(lookup_badge("Android.BP"), Some(BP_BADGE));
+        assert_eq!(lookup_badge("build/rules.bp"), Some(BP_BADGE));
+        assert_eq!(lookup_badge("ANDROID.MK"), Some(MAKE_BADGE));
+        assert_eq!(lookup_badge("GNUmakefile.in"), Some(MAKE_BADGE));
+        assert_eq!(lookup_badge("rules.Mk"), Some(MAKE_BADGE));
+        assert_eq!(lookup_badge(".CONFIG"), Some(KCONFIG_BADGE));
+        assert_eq!(lookup_badge("arm64_DEFCONFIG"), Some(KCONFIG_BADGE));
+        assert_eq!(lookup_badge("README.MARKDOWN").map(|s| s.label), Some("M↓"));
+        assert_eq!(lookup_badge("dir\\sub/file.C++").map(|s| s.label), Some("C+"));
+        assert_eq!(lookup_badge("日志/系统.LOG").map(|s| s.label), Some("lg"));
+        assert!(lookup_badge("file.markdownx").is_none());
+        assert!(lookup_badge("file.日本語").is_none());
+        assert!(lookup_badge("file.").is_none());
+        assert!(lookup_badge("dir/").is_none());
+        assert!(lookup_badge("").is_none());
     }
 }

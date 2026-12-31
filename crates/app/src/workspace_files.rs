@@ -286,6 +286,31 @@ impl Workspace {
                 owner, generation, ..
             } => self.send_hex(owner, generation, value),
             Mode::SerialTools(_) => {}
+            Mode::SerialBaud {
+                owner,
+                port,
+                current,
+            } => {
+                let trimmed = value.trim();
+                match trimmed
+                    .parse::<u32>()
+                    .map_err(|_| ())
+                    .and_then(|n| forge_terminal::validate_baud(n).map(|()| n).map_err(|_| ()))
+                {
+                    Ok(baud) => self.set_serial_baud(&owner, baud, cx),
+                    Err(()) => {
+                        self.status = "请输入 50 – 12000000 之间的整数波特率".into();
+                        self.ask(Mode::SerialBaud {
+                            owner,
+                            port,
+                            current,
+                        });
+                        if let Some(p) = &mut self.prompt {
+                            p.value = value;
+                        }
+                    }
+                }
+            }
             Mode::Search => self.search(value, cx),
             Mode::GitFilter(path) => self.git_filter(path, value, cx),
             Mode::Sftp => self.launch_session(

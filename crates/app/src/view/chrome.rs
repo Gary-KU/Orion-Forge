@@ -8,7 +8,7 @@ mod search;
 const CONTROL: f32 = 32.;
 
 const ACTIVITY_WIDTH: f32 = ICONS;
-const ACTIVITY_TOP: f32 = 50.;
+const ACTIVITY_TOP: f32 = 48.;
 const ACTIVITY_HEIGHT: f32 = 46.;
 const ACTIVITY_GAP: f32 = 2.;
 // GPUI owns the hover timer and cancellation. Anchor hints to the row, so
@@ -287,7 +287,8 @@ impl Workspace {
             Action::Welcome => "sliders",
             Action::Ssh | Action::Host(..) => "server",
             Action::Sftp => "cloud",
-            Action::Browse | Action::Folder | Action::RemoteParent => "folder",
+            Action::Browse | Action::Folder => "folder",
+            Action::RemoteParent => "transfer",
             Action::Open | Action::Hit(_) => "file",
             Action::SaveCopy | Action::Copy => "copy",
             Action::Telnet => "globe",
@@ -299,7 +300,9 @@ impl Workspace {
             Action::NewWindow => "window",
             Action::Git | Action::GitGraph | Action::GitHistory => "git",
             Action::Adb => "bolt",
-            Action::Reconnect => "link",
+            Action::NewSession => "session-new",
+            Action::Disconnect => "session-disconnect",
+            Action::Reconnect => "session-reconnect",
             Action::RestoreLayout => "clock",
             Action::SaveLayout => "layout",
             Action::Split if self.split.is_some() => "merge",

@@ -391,3 +391,65 @@ fn rk_preset_choices_are_side_effect_free_and_retain_uart_settings() {
     f.change(Intent::Rts, &mut text);
     assert!(!f.config.rts);
 }
+
+#[test]
+fn serial_baud_presets_update_field_and_validate() {
+    let mut f = Form::new(Kind::Serial, 1);
+    let port = if cfg!(windows) {
+        "COM10"
+    } else {
+        "/dev/ttyUSB0"
+    };
+    f.ports = Some(Ok(vec![ports::Port {
+        name: port.into(),
+        present: true,
+        description: None,
+    }]));
+    let mut current = String::new();
+    f.change(Intent::Port(port.into()), &mut current);
+    for baud in [
+        9_600, 115_200, 460_800, 921_600, 1_000_000, 1_500_000, 2_000_000, 3_000_000,
+    ] {
+        let expected = baud.to_string();
+        f.change(Intent::Baud(baud), &mut current);
+        assert_eq!(f.active, Field::Baud);
+        assert_eq!(current, expected);
+        assert_eq!(f.value(Field::Baud), expected);
+        let Plan::Device(Target::Serial(config)) = f.plan().unwrap() else {
+            panic!("expected serial plan for baud {baud}");
+        };
+        assert_eq!((config.port.as_str(), config.baud), (port, baud));
+    }
+}
+
+#[test]
+fn custom_baud_validation_respects_bounds() {
+    let mut f = Form::new(Kind::Serial, 1);
+    let port = if cfg!(windows) {
+        "COM10"
+    } else {
+        "/dev/ttyUSB0"
+    };
+    f.ports = Some(Ok(vec![ports::Port {
+        name: port.into(),
+        present: true,
+        description: None,
+    }]));
+    let mut current = String::new();
+    f.change(Intent::Port(port.into()), &mut current);
+    f.change(Intent::Focus(Field::Baud), &mut current);
+    for baud in [50_u32, 12_000_000] {
+        current = baud.to_string();
+        f.flush(&current);
+        let Plan::Device(Target::Serial(config)) = f.plan().unwrap() else {
+            panic!("expected valid serial plan for baud {baud}");
+        };
+        assert_eq!(config.baud, baud);
+    }
+    for bad in ["49", "12000001"] {
+        current = bad.into();
+        f.flush(&current);
+        let err = f.plan().unwrap_err();
+        assert!(err.contains("波特率"), "unexpected error for {bad}: {err}");
+    }
+}

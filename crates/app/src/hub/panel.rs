@@ -434,8 +434,8 @@ impl Workspace {
                     "填别名或地址，勿填密码"
                 },
                 "保存",
-                520.,
-                354.,
+                480.,
+                352.,
             ),
             Page::Confirm(h) => {
                 if h.imported {
@@ -467,9 +467,9 @@ impl Workspace {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .p(px(if compact { 14. } else { 20. }))
-            .gap(px(if compact { 10. } else { 13. }))
-            .rounded(px(crate::view::R_XL))
+            .p(px(if compact { 12. } else { 16. }))
+            .gap(px(if compact { 8. } else { 10. }))
+            .rounded(px(crate::view::R_MD))
             .bg(rgb(p.elevated))
             .border_1()
             .border_color(rgba(p.edge))
@@ -491,7 +491,7 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(18.))
+                            .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
@@ -514,7 +514,11 @@ impl Workspace {
                     ),
             );
         match &self.hub.page {
-            Page::Edit { address, other, .. } => {
+            Page::Edit {
+                address,
+                other,
+                original,
+            } => {
                 let mut fields = div()
                     .id("host-edit-body")
                     .flex_1()
@@ -522,23 +526,113 @@ impl Workspace {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(px(12.));
+                    .gap(px(8.));
                 for (i, (label, hint)) in [
-                    ("显示名称", "例如  编译机 02"),
+                    ("显示名称", "例如  编译机 02（留空自动取主机名）"),
                     ("连接地址", "例如  dev@build-box:2222"),
                 ]
                 .into_iter()
                 .enumerate()
                 {
-                    let mut field = div().flex().flex_none().flex_col().gap_1().child(
+                    let mut field = div().flex().flex_none().flex_col().gap(px(3.)).child(
                         div()
                             .text_color(rgb(p.secondary))
-                            .text_size(px(12.))
+                            .text_size(px(11.5))
                             .child(label),
                     );
                     field = field.child(self.paired_field(i, *address, other, hint, cx));
                     fields = fields.child(field);
                 }
+                let raw_addr = if *address {
+                    self.prompt
+                        .as_ref()
+                        .map(|pr| pr.value.as_str())
+                        .unwrap_or("")
+                } else {
+                    other.as_str()
+                }
+                .trim();
+                let (parsed_user, parsed_host, parsed_port) = if raw_addr.is_empty() {
+                    (None, None, None)
+                } else {
+                    let (u, hp) = match raw_addr.rsplit_once('@') {
+                        Some((u, hp)) => (Some(u).filter(|s| !s.is_empty()), hp),
+                        None => (None, raw_addr),
+                    };
+                    let (h, port) = match hp.rsplit_once(':') {
+                        Some((h, p_str)) if !p_str.is_empty() && p_str.bytes().all(|b| b.is_ascii_digit()) => {
+                            (Some(h).filter(|s| !s.is_empty()), Some(p_str))
+                        }
+                        _ => (Some(hp).filter(|s| !s.is_empty()), None),
+                    };
+                    (u, h, port)
+                };
+                let chip = |k: &str, v: &str| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .h(px(22.))
+                        .px(px(6.))
+                        .rounded(px(forge_ui::R_XS))
+                        .bg(rgb(p.canvas))
+                        .border_1()
+                        .border_color(rgba(p.hairline))
+                        .text_size(px(11.))
+                        .child(div().text_color(rgb(p.muted)).child(k.to_owned()))
+                        .child(
+                            div()
+                                .font_family(fonts::mono())
+                                .text_color(rgb(p.primary))
+                                .child(v.to_owned()),
+                        )
+                };
+                let info_card = div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .p(px(9.))
+                    .rounded(px(crate::view::R_SM))
+                    .bg(rgb(p.surface))
+                    .border_1()
+                    .border_color(rgba(p.hairline))
+                    .child(if parsed_host.is_some() {
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(div().text_size(px(11.)).text_color(rgb(p.secondary)).child("解析预览"))
+                            .when_some(parsed_user, |d, u| d.child(chip("用户", u)))
+                            .when_some(parsed_host, |d, h| d.child(chip("主机", h)))
+                            .child(chip("端口", parsed_port.unwrap_or("22")))
+                    } else {
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(div().text_size(px(11.)).text_color(rgb(p.secondary)).child("支持格式"))
+                            .child(chip("标准", "user@host"))
+                            .child(chip("端口", "user@host:2222"))
+                            .child(chip("别名", "~/.ssh/config"))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .text_size(px(11.))
+                            .text_color(rgb(p.secondary))
+                            .child(icon("info", crate::icons::IconSize::Marker, p.muted))
+                            .child(if original.as_ref().is_some_and(|h| h.imported) {
+                                "源自 ~/.ssh/config · 仅覆写本机显示，不影响原配置"
+                            } else {
+                                "自动继承 ~/.ssh/config 的密钥、跳板机与代理 · 勿填密码"
+                            }),
+                    );
+                fields = fields.child(info_card);
                 card = card.child(fields);
             }
             Page::Confirm(e) => {
@@ -702,7 +796,7 @@ impl Workspace {
                     .h(px(if matches!(self.hub.page, Page::Query { .. }) {
                         28.
                     } else {
-                        40.
+                        34.
                     }))
                     .px_3()
                     .rounded(px(crate::view::R_SM))

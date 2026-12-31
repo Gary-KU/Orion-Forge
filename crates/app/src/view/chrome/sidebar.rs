@@ -29,7 +29,8 @@ impl Workspace {
             .w(px(ICONS))
             .h_full()
             .relative()
-            .bg(rgb(p.surface))
+            .when(!self.prefs.glass, |d| d.bg(rgb(p.surface)))
+            .when(open, |d| d.border_r_1().border_color(rgba(p.hairline)))
             .when(
                 open && (self.panels.section != Section::Remote || self.desk().is_some()),
                 |d| {
@@ -52,7 +53,7 @@ impl Workspace {
                     .group("app-menu")
                     .flex_none()
                     .w(px(ICONS))
-                    .h(px(44.))
+                    .h(px(TOP))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -60,11 +61,11 @@ impl Workspace {
                     .child(
                         div()
                             .id("app-menu-icon")
-                            .size(px(36.))
+                            .size(px(CONTROL))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(R_MD))
+                            .rounded(px(R_SM))
                             .group_hover("app-menu", move |d| d.bg(rgb(p.hover)))
                             .group_active("app-menu", move |d| d.bg(rgb(p.active)))
                             .child(icon("terminal", crate::icons::IconSize::Navigation, ink)),
@@ -73,7 +74,7 @@ impl Workspace {
                         d.tooltip(move |_, cx| {
                             cx.new(|_| RailHint {
                                 label: "主菜单".into(),
-                                y: 22.,
+                                y: TOP * 0.5,
                                 palette: p,
                             })
                             .into()
@@ -86,7 +87,7 @@ impl Workspace {
                         })
                     }),
             )
-            .child(div().h(px(ACTIVITY_TOP - 44.)).flex_none());
+            .child(div().h(px(ACTIVITY_TOP - TOP)).flex_none());
         let remote = self.desk().is_some();
         for (slot, &section) in Section::ORDER
             .iter()
@@ -123,15 +124,15 @@ impl Workspace {
                         d.child(
                             div()
                                 .absolute()
-                                .bottom(px(3.))
-                                .right(px(3.))
-                                .min_w(px(16.))
-                                .h(px(16.))
+                                .bottom(px(2.))
+                                .right(px(2.))
+                                .min_w(px(14.))
+                                .h(px(14.))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .px(px(3.))
-                                .rounded_full()
+                                .rounded(px(forge_ui::R_XS))
                                 .bg(rgb(p.accent))
                                 .text_size(px(forge_ui::TEXT_CAPTION))
                                 .text_color(rgb(p.canvas))
@@ -242,6 +243,8 @@ impl Workspace {
             .flex_none()
             .w(px(self.rail_width()))
             .h_full()
+            .border_r_1()
+            .border_color(rgba(p.hairline))
             .overflow_hidden()
             .child(self.activity_rail(cx));
         if self.panels.sidebar_hidden || self.panels.rail.folded_left {

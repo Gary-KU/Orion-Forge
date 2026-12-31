@@ -365,7 +365,7 @@ impl Workspace {
                 let run = TextRun {
                     len: text.len(),
                     font: font(fonts::mono()),
-                    color: rgb(if empty { skin.secondary } else { skin.primary }).into(),
+                    color: rgb(if empty { skin.muted } else { skin.primary }).into(),
                     background_color: None,
                     underline: None,
                     strikethrough: None,
@@ -510,6 +510,12 @@ impl Workspace {
             Mode::GitFilter(false) => ("search", "搜索提交", "标题、作者或 SHA，留空清除", "搜索"),
             Mode::Search => ("search", "全文搜索", "输入关键词，留空列出文件", "搜索"),
             Mode::Hex { .. } => ("code", "发送原始字节", "41 42 0D", "发送"),
+            Mode::SerialBaud { .. } => (
+                "plug",
+                "切换串口波特率",
+                "例如 921600 / 1000000 / 1500000",
+                "切换",
+            ),
             Mode::EnableFt(_) => ("terminal", "仅在可信 Bash 的空提示符下启用", "", "发送命令"),
             Mode::ConfirmFtProject(req) if req.for_git() => {
                 ("git", "信任并记住当前 SSH 项目？", "", "打开 Git Graph")
@@ -568,13 +574,24 @@ impl Workspace {
             Mode::AddSftp => Some("分组最多三级，用 / 分隔"),
             Mode::FilterProfiles => Some("空格分隔条件 · Ctrl+U 清空"),
             Mode::Hex { .. } => Some("发送原始字节，不转换换行"),
+            Mode::SerialBaud { .. } => {
+                Some("支持常用（921600 MTK · 1000000 · 1500000 RK）及任意 50 – 12000000 波特率")
+            }
             Mode::NewRemoteEntry { is_dir: true, .. }
             | Mode::NewLocalEntry { is_dir: true, .. } => {
-                Some("支持多级路径，如 drivers/panel/new_panel（自动创建父目录）")
+                if p.value.contains('/') {
+                    Some("将自动创建多级父目录")
+                } else {
+                    Some("支持多级路径，如 drivers/panel/new_panel")
+                }
             }
             Mode::NewRemoteEntry { is_dir: false, .. }
             | Mode::NewLocalEntry { is_dir: false, .. } => {
-                Some("支持多级路径，如 src/helper.cpp（自动创建父目录，不覆盖已有文件）")
+                if p.value.contains('/') {
+                    Some("将自动创建多级父目录，不覆盖已有文件")
+                } else {
+                    Some("支持多级路径，如 src/helper.cpp")
+                }
             }
             _ => None,
         };
@@ -584,6 +601,9 @@ impl Workspace {
                 .tabs
                 .get(self.active)
                 .map(|t| format!("发送到   {}", t.name)),
+            Mode::SerialBaud { port, current, .. } => {
+                Some(format!("串口   {port}  ·  当前 {current}"))
+            }
             Mode::DropUpload(offer) => Some(offer.summary(&p.value)),
             Mode::ConfirmFtProject(req) => Some(format!("SFTP    {}", req.host())),
             Mode::Paste(_) | Mode::EnableFt(_) => self
@@ -604,7 +624,7 @@ impl Workspace {
                 _ => None,
             },
             Mode::NewRemoteEntry { host, dir, .. } => {
-                let dir_label = if dir.is_empty() { "." } else { dir.as_str() };
+                let dir_label = if dir.is_empty() { "~" } else { dir.as_str() };
                 Some(format!("目标   {host}:{dir_label}"))
             }
             Mode::NewLocalEntry { dir, .. } => {
@@ -621,7 +641,7 @@ impl Workspace {
                         root
                     }
                 } else {
-                    rel.display().to_string()
+                    rel.display().to_string().replace('\\', "/")
                 };
                 Some(format!("目标   {label}"))
             }
@@ -918,15 +938,24 @@ impl Workspace {
             })
             .child(input)
             .when_some(self.hex_history(p, cx), |d, choices| d.child(choices))
-            .when_some(p.field_error(), |d, error| {
-                d.child(
-                    div()
-                        .text_color(rgb(skin.error))
-                        .text_size(px(12.))
-                        .line_height(px(18.))
-                        .child(error.to_owned()),
-                )
-            })
+            .when_some(
+                p.field_error().or_else(|| {
+                    (matches!(
+                        p.mode,
+                        Mode::NewRemoteEntry { .. } | Mode::NewLocalEntry { .. }
+                    ) && !self.status.is_empty())
+                    .then_some(self.status.as_str())
+                }),
+                |d, error| {
+                    d.child(
+                        div()
+                            .text_color(rgb(skin.error))
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .child(error.to_owned()),
+                    )
+                },
+            )
             .when(replace_mismatch, |d| {
                 d.child(
                     div()
@@ -951,8 +980,8 @@ impl Workspace {
             .max_h(relative(1.))
             .gap(px(gap))
             .bg(rgb(skin.elevated))
-            .p(px(16.))
-            .rounded(px(R_XL))
+            .p(px(14.))
+            .rounded(px(R_MD))
             .when(!hex, |d| {
                 d.shadow_md().border_1().border_color(rgba(skin.edge))
             })

@@ -1,6 +1,53 @@
 use super::*;
 
+const PRESET_BAUDS: &[(u32, Option<&str>)] = &[
+    (9600, None),
+    (115200, None),
+    (460800, None),
+    (921600, Some("MTK")),
+    (1_000_000, None),
+    (1_500_000, Some("RK")),
+    (2_000_000, None),
+    (3_000_000, None),
+];
+
 impl Sheet<'_> {
+    fn baud_chip(
+        &self,
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        selected: bool,
+        tagged: bool,
+        intent: Intent,
+        cx: &Context<Workspace>,
+    ) -> Stateful<Div> {
+        let p = self.p;
+        let chip = div()
+            .justify_center()
+            .h(px(24.))
+            .px(px(7.))
+            .rounded(px(forge_ui::R_XS))
+            .text_size(px(11.5))
+            .border_1()
+            .border_color(if selected {
+                rgb(p.accent)
+            } else {
+                rgba(p.hairline)
+            })
+            .when(selected, |d| {
+                d.bg(rgba(p.soft))
+                    .text_color(rgb(p.accent))
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+            .when(!selected, |d| {
+                d.bg(rgb(p.surface))
+                    .text_color(rgb(if tagged { p.accent } else { p.secondary }))
+            })
+            .child(div().truncate().min_w_0().child(title.into()));
+        self.action_with_radius(chip, id, intent, Some(forge_ui::R_XS), cx)
+            .min_h(px(24.))
+    }
+
     fn port_row(&self, item: &ports::Port, cx: &Context<Workspace>) -> Stateful<Div> {
         let p = self.p;
         let current = self.f.display(Field::Port, self.current).trim();
@@ -12,8 +59,10 @@ impl Sheet<'_> {
         let row = strip()
             .w_full()
             .h(px(PICKER_ROW))
+            .gap(px(5.))
             .px_2()
-            .rounded(px(R_SM))
+            .text_size(px(12.))
+            .rounded(px(forge_ui::R_XS))
             .when(chosen, |d| d.bg(rgba(p.soft)))
             .child(icon(
                 if chosen { "check" } else { "plug" },
@@ -30,6 +79,7 @@ impl Sheet<'_> {
             )
             .child(
                 caption(item.description.clone().unwrap_or_default(), p)
+                    .text_size(px(11.5))
                     .flex_1()
                     .min_w_0()
                     .truncate(),
@@ -45,22 +95,29 @@ impl Sheet<'_> {
                     },
                     p,
                 )
+                .text_size(px(11.5))
                 .flex_none()
                 .when(item.present, |d| d.text_color(rgb(p.ok))),
             );
-        self.action(
+        self.action_with_radius(
             row,
             SharedString::from(format!("com-{}", item.name)),
             Intent::Port(item.name.clone()),
+            Some(forge_ui::R_XS),
             cx,
         )
+        .min_h(px(PICKER_ROW))
     }
 
     pub(super) fn serial(&self, cx: &Context<Workspace>) -> Div {
         let p = self.p;
         let f = self.f;
         let baud = f.display(Field::Baud, self.current);
-        let mut head = strip().child(caption("本机串口", p)).child(div().flex_1());
+        let baud_num = baud.trim().parse::<u32>().ok();
+        let mut head = strip()
+            .gap(px(5.))
+            .child(caption("本机串口", p))
+            .child(div().flex_1());
         if let Some(Ok(ports)) = &f.ports
             && !ports.is_empty()
         {
@@ -71,10 +128,29 @@ impl Sheet<'_> {
             } else {
                 format!("在线 {online} · 共 {} 个", ports.len())
             };
-            head = head.child(caption(count, p).min_w_0().truncate());
+            head = head.child(caption(count, p).text_size(px(11.5)).min_w_0().truncate());
         }
-        head = head.child(self.choice("refresh-ports", "刷新", false, Intent::Discover, cx));
-        let mut body = stack().gap(px(7.)).child(head);
+        let refresh = self
+            .action_with_radius(
+                div()
+                    .justify_center()
+                    .h(px(22.))
+                    .px(px(7.))
+                    .rounded(px(forge_ui::R_XS))
+                    .border_1()
+                    .border_color(rgba(p.hairline))
+                    .bg(rgb(p.surface))
+                    .text_size(px(11.5))
+                    .text_color(rgb(p.secondary))
+                    .child("刷新"),
+                "refresh-ports",
+                Intent::Discover,
+                Some(forge_ui::R_XS),
+                cx,
+            )
+            .min_h(px(22.));
+        head = head.child(refresh);
+        let mut body = stack().gap(px(5.)).child(head);
         body = match &f.ports {
             None => body.child(caption("正在检测串口…", p)),
             Some(Err(e)) => body.child(caption(e.clone(), p)),
@@ -112,24 +188,28 @@ impl Sheet<'_> {
                 ))
                 .child(self.field(Field::Baud, "波特率", "50 – 12000000", cx)),
         );
-        let mut rates = strip().flex_wrap();
-        for (i, n) in [9600_u32, 115200, 921600, 1500000].into_iter().enumerate() {
-            let selected = baud == n.to_string();
-            let rk = n == 1_500_000;
-            let title = if rk {
-                "1500000  ·  RK".into()
-            } else {
-                n.to_string()
+        let mut rates = strip().gap(px(4.)).flex_wrap();
+        for (i, &(n, tag)) in PRESET_BAUDS.iter().enumerate() {
+            let selected = baud_num == Some(n);
+            let title = match tag {
+                Some(label) => format!("{n} · {label}"),
+                None => n.to_string(),
             };
-            rates = rates.child(
-                self.choice(("baud", i), title, selected, Intent::Baud(n), cx)
-                    .when(rk && !selected, |d| d.text_color(rgb(p.accent))),
-            );
+            rates = rates.child(self.baud_chip(
+                ("baud", i),
+                title,
+                selected,
+                tag.is_some(),
+                Intent::Baud(n),
+                cx,
+            ));
         }
-        body.child(rates.child(self.choice(
+        let custom = !PRESET_BAUDS.iter().any(|&(n, _)| baud_num == Some(n));
+        body.child(rates.child(self.baud_chip(
             "custom-baud",
             "自定义",
-            !matches!(baud, "9600" | "115200" | "921600" | "1500000"),
+            custom,
+            false,
             Intent::Focus(Field::Baud),
             cx,
         )))
@@ -199,7 +279,7 @@ impl Sheet<'_> {
             cx,
         );
         stack()
-            .gap(px(6.))
+            .gap(px(4.))
             .child(self.pair(data, parity))
             .child(self.pair(stop, flow))
     }
@@ -213,29 +293,43 @@ impl Sheet<'_> {
             LineEnding::CrLf => "CRLF",
         };
         let head = strip()
+            .gap(px(5.))
             .px_2()
-            .rounded(px(R_SM))
+            .rounded(px(forge_ui::R_XS))
             .w_full()
-            .h(px(36.))
+            .h(px(28.))
+            .text_size(px(12.))
             .child("高级选项")
             .child(div().flex_1())
-            .child(caption(format!("{}  ·  {end}", c.protocol()), p))
+            .child(caption(format!("{}  ·  {end}", c.protocol()), p).text_size(px(11.5)))
             .child(icon(
                 if self.f.advanced { "down" } else { "arrow" },
                 crate::icons::IconSize::Small,
                 p.secondary,
             ));
         let mut box_ = stack()
-            .gap(px(6.))
-            .rounded(px(R_LG))
+            .gap(px(4.))
+            .rounded(px(R_SM))
             .bg(rgb(p.canvas))
-            .p(px(6.))
-            .child(self.action(head, "serial-advanced", Intent::Advanced, cx));
+            .border_1()
+            .border_color(rgba(p.hairline))
+            .p(px(3.))
+            .child(
+                self.action_with_radius(
+                    head,
+                    "serial-advanced",
+                    Intent::Advanced,
+                    Some(forge_ui::R_XS),
+                    cx,
+                )
+                .min_h(px(28.)),
+            );
         if !self.f.advanced {
             return box_;
         }
         let mut lines =
             strip()
+                .gap(px(4.))
                 .flex_wrap()
                 .child(self.toggle("dtr", "DTR", c.dtr, Intent::Dtr, cx));
         if c.flow_control == FlowControl::RtsCts {
@@ -247,8 +341,8 @@ impl Sheet<'_> {
         box_ = box_.child(
             stack()
                 .px_2()
-                .pb_2()
-                .gap(px(5.))
+                .pb(px(4.))
+                .gap(px(4.))
                 .child(
                     self.options(
                         "换行",

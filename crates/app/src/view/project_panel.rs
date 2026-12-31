@@ -21,6 +21,24 @@ fn is_inline_entry_error(status: &str) -> bool {
         && !status.starts_with("已取消")
 }
 
+fn inline_dir_label(cwd: &std::path::Path, dir: &std::path::Path) -> String {
+    let root = cwd
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| cwd.to_string_lossy().replace('\\', "/"));
+    if dir.as_os_str().is_empty() {
+        root
+    } else {
+        let sub = dir.to_string_lossy().replace('\\', "/");
+        if root.is_empty() {
+            sub
+        } else {
+            format!("{root}/{sub}")
+        }
+    }
+}
+
 fn local_dir_action(
     index: usize,
     rel_for_new: PathBuf,
@@ -116,12 +134,12 @@ impl Workspace {
         &self,
         entry: (&std::path::Path, bool, &str),
         depth: usize,
-        metrics: (f32, f32, f32),
+        metrics: (f32, f32, f32, f32),
         skin: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (dir, is_dir, value) = entry;
-        let (row_h, indent, text_px) = metrics;
+        let (row_h, indent, text_px, zoom) = metrics;
         let has_error = is_inline_entry_error(&self.status);
         let accent = if has_error { skin.error } else { skin.accent };
         let row_bg = if has_error {
@@ -130,23 +148,15 @@ impl Workspace {
             skin.soft
         };
         let glyph = if is_dir { "folder-plus" } else { "file-plus" };
-        let placeholder = if is_dir {
-            "文件夹名，支持 a/b/c"
-        } else {
-            "文件名，支持 a/b/c.rs"
-        };
+        let placeholder = if is_dir { "新建文件夹" } else { "新建文件" };
         let multi_dir = value.contains('/');
-        let dir_label = if dir.as_os_str().is_empty() {
-            "/".to_owned()
-        } else {
-            format!("{}/", dir.to_string_lossy().replace('\\', "/"))
-        };
+        let dir_label = inline_dir_label(&self.cwd, dir);
         let tip = if has_error {
-            format!("{} · Enter / Esc", self.status)
+            format!("{} · Enter · Esc", self.status)
         } else if multi_dir {
-            format!("在 {dir_label} 创建 · 将自动创建多级目录 · Enter / Esc")
+            format!("在 {dir_label} 创建 · 将自动创建多级目录 · Enter · Esc")
         } else {
-            format!("在 {dir_label} 创建 · Enter / Esc")
+            format!("在 {dir_label} 创建 · Enter · Esc")
         };
 
         let marked = self.interaction.marked.clone();
@@ -158,16 +168,16 @@ impl Workspace {
         };
         let focus = self.focus.clone();
         let entity = cx.entity();
-        let input_h = (row_h - 4.).max(18.);
-        let input_px = (text_px - 0.5).max(11.);
-        let caret_h = (input_px + 2.).min((input_h - 2.).max(8.));
+        let input_h = (22. * zoom).round().max(18.);
+        let input_px = text_px.max(11.);
+        let caret_h = (input_px + 2.).min((input_h - 4.).max(8.));
 
         let field = canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
                 let run = TextRun {
                     len: text.len(),
-                    font: font(fonts::mono()),
+                    font: font(fonts::ui()),
                     color: rgb(if empty { skin.muted } else { skin.primary }).into(),
                     background_color: None,
                     underline: None,
@@ -185,21 +195,24 @@ impl Workspace {
                     size(px(1.5), px(caret_h)),
                 );
                 let origin = point(if empty { x + px(1.) } else { x }, bounds.top());
-                let _ = line.paint(origin, px(input_h), window, cx);
+                let paint_h = bounds.size.height.max(px(14.));
+                let _ = line.paint(origin, paint_h, window, cx);
                 window.paint_quad(fill(caret, rgb(accent)));
                 entity.update(cx, |s, _| s.interaction.ime = caret);
                 window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
             },
         )
         .w_full()
-        .h(px(input_h));
+        .h_full();
 
         div()
             .id("project-inline-new")
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .flex()
             .items_center()
-            .gap(px(4.))
+            .gap(px(5.))
             .pl(px(10. + indent * depth.min(7) as f32))
             .pr(px(8.))
             .h(px(row_h))
@@ -238,7 +251,7 @@ impl Workspace {
                     .bg(rgb(skin.canvas))
                     .border_1()
                     .border_color(rgb(accent))
-                    .rounded(px(R_XS))
+                    .rounded(px(3.))
                     .cursor_text()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -247,7 +260,20 @@ impl Workspace {
                             w.focus(&s.focus);
                         }),
                     )
-                    .child(div().flex_1().min_w_0().overflow_hidden().child(field)),
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|_, _, _, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_hidden()
+                            .child(field),
+                    ),
             )
             .tooltip(move |_, cx| {
                 cx.new(|_| explorer::Tip {
@@ -266,11 +292,7 @@ impl Workspace {
     ) -> Div {
         let has_error = is_inline_entry_error(&self.status);
         let multi_dir = value.contains('/');
-        let dir_label = if dir.as_os_str().is_empty() {
-            "/".to_owned()
-        } else {
-            format!("{}/", dir.to_string_lossy().replace('\\', "/"))
-        };
+        let dir_label = inline_dir_label(&self.cwd, dir);
         let (bg, border, text_color, message) = if has_error {
             (
                 rgba((skin.error << 8) | 0x16),
@@ -287,7 +309,7 @@ impl Workspace {
             )
         } else {
             (
-                rgba(skin.surface << 8 | 0xff),
+                rgba((skin.surface << 8) | 0xff),
                 rgba(skin.hairline),
                 rgb(skin.secondary),
                 dir_label,
@@ -299,20 +321,30 @@ impl Workspace {
             .items_center()
             .justify_between()
             .gap_2()
-            .px_3()
-            .py(px(4.))
+            .h(px(22.))
+            .px(px(10.))
             .bg(bg)
             .border_t_1()
             .border_color(border)
             .text_size(px(11.))
-            .child(div().flex_1().min_w_0().truncate().text_color(text_color).child(message))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_height(px(16.))
+                    .truncate()
+                    .text_color(text_color)
+                    .child(message),
+            )
             .child(
                 div()
                     .flex_none()
-                    .font_family(fonts::mono())
+                    .line_height(px(16.))
+                    .font_family(fonts::ui())
                     .text_size(px(10.))
                     .text_color(rgb(skin.muted))
-                    .child("Enter / Esc"),
+                    .opacity(0.85)
+                    .child("Enter · Esc"),
             )
     }
 
@@ -355,6 +387,60 @@ impl Workspace {
                             .gap(px(2.))
                             .child(self.local_root_action(false, skin, cx))
                             .child(self.local_root_action(true, skin, cx))
+                            .child(if !busy {
+                                div()
+                                    .id("tree-refresh")
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(forge_ui::metrics::HIT_COMPACT))
+                                    .rounded(px(R_SM))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(skin.hover)))
+                                    .child(crate::icons::icon(
+                                        "refresh",
+                                        crate::icons::IconSize::Small,
+                                        skin.secondary,
+                                    ))
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| explorer::Tip {
+                                            text: "刷新".into(),
+                                            palette: skin,
+                                        })
+                                        .into()
+                                    })
+                                    .map(|button| {
+                                        self.panel_button(button, false, cx, |s, _, w, cx| {
+                                            w.focus(&s.focus);
+                                            if !s.project.tree_busy() {
+                                                s.open_project(s.cwd.clone(), cx);
+                                            }
+                                        })
+                                    })
+                            } else {
+                                div()
+                                    .id("tree-refresh")
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(forge_ui::metrics::HIT_COMPACT))
+                                    .rounded(px(R_SM))
+                                    .opacity(0.42)
+                                    .child(crate::icons::icon(
+                                        "refresh",
+                                        crate::icons::IconSize::Small,
+                                        skin.muted,
+                                    ))
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| explorer::Tip {
+                                            text: "读取中…".into(),
+                                            palette: skin,
+                                        })
+                                        .into()
+                                    })
+                            })
                             .child(if self.project.has_expanded() {
                                 div()
                                     .id("local-collapse-all")
@@ -407,60 +493,6 @@ impl Workspace {
                                         })
                                         .into()
                                     })
-                            })
-                            .child(if !busy {
-                                div()
-                                    .id("tree-refresh")
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(32.))
-                                    .rounded(px(R_SM))
-                                    .cursor_pointer()
-                                    .flex_none()
-                                    .hover(move |s| s.bg(rgb(skin.hover)))
-                                    .child(crate::icons::icon(
-                                        "refresh",
-                                        crate::icons::IconSize::Control,
-                                        skin.secondary,
-                                    ))
-                                    .tooltip(move |_, cx| {
-                                        cx.new(|_| explorer::Tip {
-                                            text: "刷新".into(),
-                                            palette: skin,
-                                        })
-                                        .into()
-                                    })
-                                    .map(|button| {
-                                        self.panel_button(button, false, cx, |s, _, w, cx| {
-                                            w.focus(&s.focus);
-                                            if !s.project.tree_busy() {
-                                                s.open_project(s.cwd.clone(), cx);
-                                            }
-                                        })
-                                    })
-                            } else {
-                                div()
-                                    .id("tree-refresh")
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(32.))
-                                    .rounded(px(R_SM))
-                                    .flex_none()
-                                    .opacity(0.42)
-                                    .child(crate::icons::icon(
-                                        "refresh",
-                                        crate::icons::IconSize::Control,
-                                        skin.muted,
-                                    ))
-                                    .tooltip(move |_, cx| {
-                                        cx.new(|_| explorer::Tip {
-                                            text: "读取中…".into(),
-                                            palette: skin,
-                                        })
-                                        .into()
-                                    })
                             }),
                     ),
             )
@@ -485,6 +517,7 @@ impl Workspace {
             });
             let zoom = self.sidebar_zoom();
             let row_h = (26. * zoom).round();
+            let line_h = (22. * zoom).round();
             let indent = 12. * zoom;
             let text_px = (13.0 * zoom).round();
             let badge_px = (18. * zoom).clamp(14., 26.);
@@ -519,7 +552,7 @@ impl Workspace {
                                 items.push(s.render_inline_entry_row(
                                     (dir, is_dir, value),
                                     depth,
-                                    (row_h, indent, text_px),
+                                    (row_h, indent, text_px, zoom),
                                     skin,
                                     cx,
                                 ));
@@ -635,9 +668,11 @@ impl Workspace {
                                         )
                                     })
                                     .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
                                     .flex()
                                     .items_center()
-                                    .gap(px(4.))
+                                    .gap(px(5.))
                                     .pl(px(10. + indent * row.depth.min(7) as f32))
                                     .pr(px(8.))
                                     .h(px(row_h))
@@ -690,11 +725,19 @@ impl Workspace {
                                             ))
                                         }
                                     })
-                                    .child(div().min_w_0().flex_1().truncate().child(title))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .line_height(px(line_h))
+                                            .truncate()
+                                            .child(title),
+                                    )
                                     .when(loading, |d| {
                                         d.child(
                                             div()
                                                 .flex_none()
+                                                .line_height(px(line_h))
                                                 .text_size(px(11.))
                                                 .text_color(rgb(skin.secondary))
                                                 .child("读取中…"),

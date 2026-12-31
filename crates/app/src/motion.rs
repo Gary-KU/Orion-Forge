@@ -152,6 +152,8 @@ pub(crate) struct Strip {
 impl Strip {
     /// Width of the optional divider + its flex gap inside `tab_bar`.
     pub(crate) const DIVIDER_RESERVE: f32 = 9.;
+    /// Width of the 3-button WindTerm session cluster + hairline divider + gaps inside `tab_bar`.
+    pub(crate) const SESSION_CLUSTER_RESERVE: f32 = 99.;
     /// Fixed chrome width in `tab_bar`, excluding the tab strip and drag gap.
     /// Left: pl(4) + back(28) + fwd(28) + spacer(2) + 3*gap(2) = 68.
     /// Right: 2*gap(2) + plus(32) + gap(2) + search(32) + gap(2) + divider(7)
@@ -506,7 +508,7 @@ impl Workspace {
         }
         let groups = &self.paint.tab_names.groups;
         let entries = self.tab_strip_entries();
-        let (mut strip, _, _, _) = self.tab_strip_layout(room, entries.len());
+        let (mut strip, _, _, _, _) = self.tab_strip_layout(room, entries.len());
         let active = groups.slot(self.tab_strip_active());
         strip.slot = entries.iter().position(|&i| groups.slot(i) == active);
         let animate = self

@@ -75,6 +75,7 @@ fn prompt_kind(mode: &Mode) -> &'static str {
         Mode::Sftp => "Sftp",
         Mode::Hex { .. } => "Hex",
         Mode::SerialTools(_) => "SerialTools",
+        Mode::SerialBaud { .. } => "SerialBaud",
         Mode::Search => "Search",
         Mode::GitFilter(_) => "GitFilter",
         Mode::Paste(_) => "Paste",

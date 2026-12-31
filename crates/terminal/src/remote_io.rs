@@ -1,5 +1,22 @@
 use super::*;
 
+/// Close any installed [`RemoteControl`] (or local child killer adapter)
+/// outside the slot lock, mark the screen exited without clearing scrollback,
+/// and wake any idle writer thread.
+pub(super) fn disconnect_transport(
+    screen: &Screen,
+    remote: &Mutex<Option<Box<dyn RemoteControl>>>,
+    wake_writer: &SyncSender<Vec<u8>>,
+) {
+    // Set exited before taking `remote` so `RemoteOutput::install_control`
+    // cannot race a new handle into the slot after we drain it.
+    screen.finish();
+    if let Some(control) = remote.lock().take() {
+        control.close();
+    }
+    let _ = wake_writer.try_send(Vec::new());
+}
+
 pub struct RemoteOutput {
     pub(super) screen: Arc<Screen>,
     pub(super) remote: Arc<Mutex<Option<Box<dyn RemoteControl>>>>,
@@ -23,11 +40,12 @@ impl RemoteOutput {
     }
 
     pub fn install_control(&self, control: Box<dyn RemoteControl>) {
+        let (cols, rows) = self.current_grid();
+        let mut slot = self.remote.lock();
         if self.exited() {
+            drop(slot);
             control.close();
         } else {
-            let mut slot = self.remote.lock();
-            let (cols, rows) = self.current_grid();
             let _ = control.resize(cols, rows);
             *slot = Some(control);
         }

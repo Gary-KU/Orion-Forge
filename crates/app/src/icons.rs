@@ -7,15 +7,26 @@ pub struct Assets;
 
 // Keep the source strings in the executable. The loader borrows SVG bytes
 // directly and never uses the workspace directory for asset resolution.
+macro_rules! glyph_svg {
+    ($shape:literal) => {
+        glyph_svg!($shape, "1.9")
+    };
+    ($shape:literal, $stroke_width:literal) => {
+        concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width=""#,
+            $stroke_width,
+            r#"" stroke-linecap="round" stroke-linejoin="round">"#,
+            $shape,
+            "</svg>"
+        )
+    };
+}
+
 macro_rules! glyphs {
-    ($($name:literal => $shape:literal),+ $(,)?) => {
+    ($($name:literal => $shape:literal $(@ $stroke_width:literal)?),+ $(,)?) => {
         const GLYPHS: &[(&str, &str)] = &[$((
             $name,
-            concat!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">"#,
-                $shape,
-                "</svg>"
-            )
+            glyph_svg!($shape $(, $stroke_width)?)
         )),+];
     };
 }
@@ -36,10 +47,13 @@ glyphs! {
     "terminal" => r#"<rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="m6.5 9 3.3 3-3.3 3M13 15h4"/>"#,
     "powershell" => r#"<path d="M6.6 4.5h13.1q2.7 0 2 2.6l-3 10.4q-.6 2-2.8 2H3.7q-2.6 0-1.9-2.6L4.7 6.4q.5-1.9 1.9-1.9Z"/><path d="m9.5 8.5 3 3.4-5 3.4M12.5 15.4h3"/>"#,
     "server" => r#"<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.1M7 17.5h.1M14 6.5h3m-3 11h3"/>"#,
-    "folder" => r#"<path d="M2.5 7a2.5 2.5 0 0 1 2.5-2.5h4l2.6 2.7H19a2.5 2.5 0 0 1 2.5 2.5V17a2.5 2.5 0 0 1-2.5 2.5H5A2.5 2.5 0 0 1 2.5 17ZM3 10h18"/>"#,
-    "folder-plus" => r#"<path d="M2.5 7a2.5 2.5 0 0 1 2.5-2.5h4l2.6 2.7H19a2.5 2.5 0 0 1 2.5 2.5V17a2.5 2.5 0 0 1-2.5 2.5H5A2.5 2.5 0 0 1 2.5 17ZM12 11.5v5M9.5 14h5"/>"#,
-    "file" => r#"<path d="M5 4.8A2.3 2.3 0 0 1 7.3 2.5H14l5 5v11.7a2.3 2.3 0 0 1-2.3 2.3H7.3A2.3 2.3 0 0 1 5 19.2ZM13.5 3v5H19m-10 5h6m-6 3.5h4"/>"#,
-    "file-plus" => r#"<path d="M5 4.8A2.3 2.3 0 0 1 7.3 2.5H14l5 5v11.7a2.3 2.3 0 0 1-2.3 2.3H7.3A2.3 2.3 0 0 1 5 19.2ZM13.5 3v5H19M12 11.5v5M9.5 14h5"/>"#,
+    "folder" => r#"<path d="M3.75 7.25a2 2 0 0 1 2-2H9.5l2.25 3h6.5a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2H5.75a2 2 0 0 1-2-2Z"/>"# @ "1.6",
+    "folder-plus" => r#"<path d="M3.75 7.25a2 2 0 0 1 2-2H9.5l2.25 3h6.5a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2H5.75a2 2 0 0 1-2-2ZM12 10.75v5.5M9.25 13.5h5.5"/>"# @ "1.6",
+    "file" => r#"<path d="M5.25 5.75a2 2 0 0 1 2-2h7l4.5 4.5v10a2 2 0 0 1-2 2h-9.5a2 2 0 0 1-2-2ZM14.25 3.75v4.5h4.5M8.25 12.75h7.5M8.25 15.75h4.5"/>"# @ "1.6",
+    "file-plus" => r#"<path d="M5.25 5.75a2 2 0 0 1 2-2h7l4.5 4.5v10a2 2 0 0 1-2 2h-9.5a2 2 0 0 1-2-2ZM14.25 3.75v4.5h4.5M12 11.25v6M9 14.25h6"/>"# @ "1.6",
+    "session-new" => r#"<path d="M10.75 6.75H5.75a2 2 0 0 0-2 2v9.5a2 2 0 0 0 2 2h9.5a2 2 0 0 0 2-2v-5M17.25 3.75v6M14.25 6.75h6"/>"# @ "1.6",
+    "session-disconnect" => r#"<path d="M10.75 6.75H5.75a2 2 0 0 0-2 2v9.5a2 2 0 0 0 2 2h9.5a2 2 0 0 0 2-2v-5M14.75 4.25l5 5M19.75 4.25l-5 5"/>"# @ "1.6",
+    "session-reconnect" => r#"<path d="M10.75 6.75H5.75a2 2 0 0 0-2 2v9.5a2 2 0 0 0 2 2h9.5a2 2 0 0 0 2-2v-5"/><circle cx="17.25" cy="6.75" r="3"/>"# @ "1.6",
     "search" => r#"<circle cx="10.5" cy="10.5" r="7"/><path d="m15.5 15.5 5 5"/>"#,
     "plus" => r#"<path d="M5 12h14M12 5v14"/>"#,
     "split" => r#"<rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M12 4v16"/>"#,

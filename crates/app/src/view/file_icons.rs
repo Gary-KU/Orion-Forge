@@ -55,10 +55,11 @@ pub(super) fn render_badge(badge: FileBadge, size: f32) -> Div {
         .flex()
         .items_center()
         .justify_center()
+        .rounded(px(forge_ui::R_XS))
         .font_family(fonts::mono())
         .font_weight(FontWeight::BOLD)
         .text_size(px(text_size))
-        .line_height(px(box_size))
+        .line_height(px(text_size))
         .text_color(rgb(badge.color))
         .child(badge.label)
 }

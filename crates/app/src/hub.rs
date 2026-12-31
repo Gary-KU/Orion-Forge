@@ -64,7 +64,8 @@ impl Hub {
                         | Menu::LocalFolder { .. }
                         | Menu::LocalFile { .. }
                         | Menu::GitFile { .. }
-                        | Menu::Tab(_),
+                        | Menu::Tab(_)
+                        | Menu::SerialBaud(_),
                     ..
                 }
         )
@@ -134,6 +135,7 @@ pub(crate) enum Menu {
         deleted: bool,
     },
     Tab(usize),
+    SerialBaud(usize),
 }
 #[derive(Clone)]
 pub(crate) enum Op {
@@ -180,6 +182,9 @@ pub(crate) enum Op {
     Single,
     FocusPeer,
     SerialControls,
+    SerialBaudMenu(usize),
+    SerialBaud(u32),
+    SerialBaudCustom,
     Region(crate::focus::Region),
     Cycle(bool),
     Files(String),
@@ -194,6 +199,9 @@ pub(crate) enum Op {
     Git(Rc<git::Repo>, git::Op),
     OpenGitFile(Rc<git::Repo>, String),
     PlatformHints,
+    NewSession,
+    DisconnectTab(usize),
+    ReconnectTab(usize),
     RevealTab(usize),
     CloseTab(usize),
 }
@@ -775,6 +783,27 @@ impl Workspace {
                 self.close_hub();
                 self.open_serial_tools();
             }
+            Op::SerialBaudMenu(index) => {
+                let at = match &self.hub.page {
+                    Page::Menu { at, .. } => *at,
+                    _ => point(px(48.), px(36.)),
+                };
+                if self.tabs.get(index).is_some_and(
+                    |t| matches!(&t.content, Content::Shell(sh) if sh.term.serial_config().is_some()),
+                ) {
+                    self.open_menu(Menu::SerialBaud(index), at, cx);
+                }
+            }
+            Op::SerialBaud(baud) => {
+                let target = self.serial_baud_target();
+                self.close_hub();
+                self.apply_serial_baud(target, baud);
+            }
+            Op::SerialBaudCustom => {
+                let target = self.serial_baud_target();
+                self.close_hub();
+                self.open_serial_baud_custom(target, cx);
+            }
             Op::Region(region) => {
                 self.close_hub();
                 self.focus_region(region, cx);
@@ -847,6 +876,18 @@ impl Workspace {
                     "已关闭 AOSP / MTK / RK 路径提示".into()
                 };
             }
+            Op::NewSession => {
+                self.close_hub();
+                self.act(Action::NewSession, cx);
+            }
+            Op::DisconnectTab(index) => {
+                self.close_hub();
+                self.disconnect_session(index, cx);
+            }
+            Op::ReconnectTab(index) => {
+                self.close_hub();
+                self.reconnect_session(index, cx);
+            }
             Op::RevealTab(index) => {
                 self.close_hub();
                 self.reveal_tab_in_explorer(index, true, true, cx);
@@ -858,6 +899,62 @@ impl Workspace {
                 }
             }
         }
+        cx.notify();
+    }
+
+    fn serial_baud_target(&self) -> usize {
+        match &self.hub.page {
+            Page::Menu {
+                kind: Menu::SerialBaud(index) | Menu::Tab(index),
+                ..
+            } => *index,
+            _ => self.active,
+        }
+    }
+
+    fn apply_serial_baud(&mut self, index: usize, baud: u32) {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        let Content::Shell(sh) = &tab.content else {
+            return;
+        };
+        let Some(before) = sh.term.serial_config() else {
+            self.status = "当前标签不是串口".into();
+            return;
+        };
+        match sh
+            .term
+            .serial_control(forge_terminal::SerialControl::Baud(baud))
+        {
+            Ok(()) => {
+                let port = sh
+                    .term
+                    .serial_config()
+                    .map(|c| c.port)
+                    .unwrap_or(before.port);
+                tab.name = format!("{port} {baud}");
+                self.status = format!("{port} · 波特率已切换为 {baud}");
+            }
+            Err(err) => {
+                self.status = err;
+            }
+        }
+    }
+
+    fn open_serial_baud_custom(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some((owner, cfg)) = self.tabs.get(index).and_then(|t| match &t.content {
+            Content::Shell(sh) => Some((Rc::downgrade(&sh.id), sh.term.serial_config()?)),
+            _ => None,
+        }) else {
+            self.status = "当前标签不是串口".into();
+            return;
+        };
+        self.ask(Mode::SerialBaud {
+            owner,
+            port: cfg.port,
+            current: cfg.baud,
+        });
         cx.notify();
     }
 }

@@ -279,7 +279,7 @@ impl Workspace {
         if let Some(first) = iter.next() {
             let mut payload = first.into_bytes();
             payload.push(b'\r');
-            if !sh.term.send(&payload) {
+            if !sh.term.send_for(&payload, paste.generation) {
                 self.status = "终端忙，逐行发送未启动".into();
                 return;
             }
@@ -325,7 +325,7 @@ impl Workspace {
                     }
                     let mut payload = line.into_bytes();
                     payload.push(b'\r');
-                    if !sh.term.send(&payload) {
+                    if !sh.term.send_for(&payload, generation) {
                         s.board.finish_paste_lines(&ticket);
                         s.status = format!("终端忙，已在 {}/{} 处停止", idx + 1, total);
                         cx.notify();

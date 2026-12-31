@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     icons::icon,
     theme::Palette,
-    view::{R_LG, R_MD, R_SM, R_XL},
+    view::{R_MD, R_SM},
 };
 use form::Busy;
 use navigation::List;
@@ -12,7 +12,7 @@ use navigation::List;
 mod connection;
 mod serial;
 
-const PICKER_ROW: f32 = 34.;
+const PICKER_ROW: f32 = 26.;
 
 struct Sheet<'a> {
     ws: &'a Workspace,
@@ -28,15 +28,15 @@ fn strip() -> Div {
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(6.))
+        .gap(px(5.))
         .min_w_0()
 }
 fn stack() -> Div {
-    div().flex().flex_col().flex_none().min_w_0().gap(px(10.))
+    div().flex().flex_col().flex_none().min_w_0().gap(px(6.))
 }
 fn caption(text: impl Into<SharedString>, p: Palette) -> Div {
     div()
-        .text_size(px(12.))
+        .text_size(px(11.5))
         .text_color(rgb(p.secondary))
         .child(text.into())
 }
@@ -73,12 +73,7 @@ impl Sheet<'_> {
         intent: Intent,
         cx: &Context<Workspace>,
     ) -> Stateful<Div> {
-        let radius = if matches!(intent, Intent::ChooseDirectory) {
-            Some(R_MD)
-        } else {
-            Some(R_SM)
-        };
-        self.action_with_radius(base, id, intent, radius, cx)
+        self.action_with_radius(base, id, intent, Some(R_SM), cx)
     }
 
     fn is_selected_option(&self, intent: &Intent) -> bool {
@@ -124,8 +119,8 @@ impl Sheet<'_> {
             && !(matches!(intent, Intent::Cancel) && self.f.busy == Busy::Opening);
         let button = base
             .id(id)
-            .min_h(px(32.))
-            .min_w(px(32.))
+            .min_h(px(26.))
+            .min_w(px(26.))
             .flex()
             .items_center();
         if disabled {
@@ -203,14 +198,25 @@ impl Sheet<'_> {
         let p = self.p;
         let d = div()
             .justify_center()
-            .h(px(34.))
-            .rounded_full()
-            .px(px(if self.small { 8. } else { 11. }))
-            .bg(rgb(if active { p.active } else { p.surface }))
+            .h(px(26.))
+            .rounded(px(forge_ui::R_XS))
+            .px(px(if self.small { 6. } else { 8. }))
+            .text_size(px(11.5))
+            .border_1()
+            .border_color(rgba(if active {
+                (p.accent << 8) | 0x66
+            } else {
+                p.hairline
+            }))
+            .bg(rgba(if active {
+                p.soft
+            } else {
+                (p.surface << 8) | 0xff
+            }))
             .text_color(rgb(if active { p.primary } else { p.secondary }))
             .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
             .child(div().truncate().min_w_0().child(title.into()));
-        self.action_with_radius(d, id, intent, None, cx)
+        self.action_with_radius(d, id, intent, Some(forge_ui::R_XS), cx)
     }
     fn toggle(
         &self,
@@ -223,22 +229,23 @@ impl Sheet<'_> {
         let p = self.p;
         self.action_with_radius(
             div()
-                .gap_2()
-                .rounded(px(R_MD))
-                .h(px(36.))
-                .px(px(6.))
+                .gap(px(6.))
+                .rounded(px(R_SM))
+                .h(px(26.))
+                .px(px(4.))
+                .text_size(px(12.))
                 .child(
                     div()
-                        .w(px(32.))
-                        .h(px(18.))
+                        .w(px(26.))
+                        .h(px(15.))
                         .flex_none()
                         .rounded_full()
                         .flex()
                         .items_center()
-                        .px(px(3.))
+                        .px(px(2.))
                         .when(on, |d| d.justify_end())
                         .bg(rgb(if on { p.accent } else { p.active }))
-                        .child(div().size(px(12.)).rounded_full().bg(rgb(if on {
+                        .child(div().size(px(11.)).rounded_full().bg(rgb(if on {
                             p.canvas
                         } else {
                             p.secondary
@@ -247,7 +254,7 @@ impl Sheet<'_> {
                 .child(title),
             id,
             intent,
-            Some(R_MD),
+            Some(R_SM),
             cx,
         )
     }
@@ -268,12 +275,16 @@ impl Sheet<'_> {
             .flex()
             .items_center()
             .w_full()
-            .h(px(38.))
-            .px(px(11.))
-            .rounded(px(R_MD))
+            .h(px(30.))
+            .px(px(8.))
+            .rounded(px(R_SM))
             .bg(rgb(if active { p.canvas } else { p.surface }))
-            .when(invalid && !active, |d| {
-                d.border_1().border_color(rgb(p.error))
+            .when(!active, |d| {
+                d.border_1().border_color(rgba(if invalid {
+                    (p.error << 8) | 0xff
+                } else {
+                    p.hairline
+                }))
             })
             .cursor_text()
             .overflow_hidden();
@@ -282,7 +293,7 @@ impl Sheet<'_> {
                 .relative()
                 .child(forge_ui::focus_ring(
                     div().absolute().inset_0(),
-                    R_MD,
+                    R_SM,
                     if invalid { p.error } else { p.accent },
                 ))
                 .child(self.ws.hub_field(hint, cx))
@@ -294,6 +305,7 @@ impl Sheet<'_> {
                     div()
                         .truncate()
                         .min_w_0()
+                        .text_size(px(12.))
                         .text_color(rgb(if text.is_empty() {
                             p.secondary
                         } else {
@@ -313,7 +325,7 @@ impl Sheet<'_> {
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(3.))
             .min_w_0()
             .flex_1()
             .child(caption(label, p).when(invalid || active, |d| {
@@ -331,23 +343,31 @@ impl Sheet<'_> {
         let p = self.p;
         let mut choices = strip()
             .gap(px(2.))
-            .p(px(2.))
+            .p(px(1.))
             .flex_1()
-            .rounded(px(R_MD))
+            .rounded(px(R_SM))
+            .border_1()
+            .border_color(rgba(p.hairline))
             .bg(rgb(p.surface));
         for (i, (label, selected, intent)) in items.iter().enumerate() {
             let option = div()
                 .flex_1()
                 .justify_center()
-                .rounded(px(R_SM))
-                .h(px(32.))
-                .text_size(px(12.))
+                .rounded(px(forge_ui::R_XS))
+                .h(px(26.))
+                .text_size(px(11.5))
                 .text_color(rgb(if *selected { p.primary } else { p.secondary }))
                 .when(*selected, |d| {
                     d.bg(rgb(p.active)).font_weight(FontWeight::SEMIBOLD)
                 })
                 .child(div().min_w_0().truncate().child(*label));
-            choices = choices.child(self.action(option, (prefix, i), intent.clone(), cx));
+            choices = choices.child(self.action_with_radius(
+                option,
+                (prefix, i),
+                intent.clone(),
+                Some(forge_ui::R_XS),
+                cx,
+            ));
         }
         strip()
             .flex_1()
@@ -358,11 +378,11 @@ impl Sheet<'_> {
     fn pair(&self, a: Div, b: Div) -> Div {
         if self.small {
             stack()
-                .gap(px(6.))
+                .gap(px(5.))
                 .child(a.flex_none())
                 .child(b.flex_none())
         } else {
-            strip().gap(px(14.)).child(a).child(b)
+            strip().gap(px(10.)).child(a).child(b)
         }
     }
 
@@ -416,7 +436,9 @@ impl Sheet<'_> {
             .flex_none()
             .min_w_0()
             .h(px(PICKER_ROW * count.min(3) as f32))
-            .rounded(px(R_MD))
+            .rounded(px(R_SM))
+            .border_1()
+            .border_color(rgba(p.hairline))
             .bg(rgb(p.surface))
             .overflow_hidden()
             .child(
@@ -436,7 +458,7 @@ impl Sheet<'_> {
                     .child(self.field(Field::Host, "主机 / IP", "192.168.1.10", cx))
                     .child(
                         self.field(Field::TelnetPort, "端口", "23", cx)
-                            .max_w(px(120.)),
+                            .max_w(px(104.)),
                     ),
             )
             .child(self.timeout_selector(self.f.telnet_timeout, cx))
@@ -453,7 +475,7 @@ impl Sheet<'_> {
                 .child(icon("star", crate::icons::IconSize::Control, p.accent))
                 .child(
                     div()
-                        .text_size(px(17.))
+                        .text_size(px(14.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(if editing {
                             "编辑 SSH 收藏"
@@ -470,8 +492,11 @@ impl Sheet<'_> {
             "新建会话"
         };
         let mut tabs = strip()
-            .p(px(4.))
-            .rounded_full()
+            .h(px(30.))
+            .p(px(1.))
+            .rounded(px(R_SM))
+            .border_1()
+            .border_color(rgba(p.hairline))
             .bg(rgb(p.surface))
             .gap(px(2.));
         for (i, k) in Kind::ALL.into_iter().enumerate() {
@@ -479,8 +504,9 @@ impl Sheet<'_> {
             let pill = strip()
                 .flex_1()
                 .justify_center()
-                .h(px(34.))
-                .rounded_full()
+                .h(px(26.))
+                .text_size(px(12.))
+                .rounded(px(forge_ui::R_XS))
                 .when(on, |d| {
                     d.bg(rgb(p.active)).font_weight(FontWeight::SEMIBOLD)
                 })
@@ -493,7 +519,7 @@ impl Sheet<'_> {
                     pill,
                     ("protocol", i),
                     Intent::Page(k),
-                    None,
+                    Some(forge_ui::R_XS),
                     cx,
                 ))
             };
@@ -501,7 +527,7 @@ impl Sheet<'_> {
         stack()
             .child(
                 strip()
-                    .gap_2()
+                    .gap(px(6.))
                     .child(icon(
                         match f.kind {
                             Kind::Ssh => "server",
@@ -514,7 +540,7 @@ impl Sheet<'_> {
                     ))
                     .child(
                         div()
-                            .text_size(px(17.))
+                            .text_size(px(14.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
@@ -584,24 +610,39 @@ impl Sheet<'_> {
     fn footer(&self, cx: &Context<Workspace>) -> Div {
         let p = self.p;
         let f = self.f;
-        let mut buttons = strip().justify_end().child(self.choice(
+        let secondary_button = |id, label: &'static str, intent| {
+            self.action_with_radius(
+                div()
+                    .justify_center()
+                    .px(px(10.))
+                    .h(px(28.))
+                    .rounded(px(R_SM))
+                    .border_1()
+                    .border_color(rgba(p.hairline))
+                    .bg(rgb(p.surface))
+                    .text_size(px(12.))
+                    .text_color(rgb(p.secondary))
+                    .child(label),
+                id,
+                intent,
+                Some(R_SM),
+                cx,
+            )
+        };
+        let mut buttons = strip().justify_end().gap(px(6.)).child(secondary_button(
             "cancel-session",
             if self.small { "取消" } else { "取消   Esc" },
-            false,
             Intent::Cancel,
-            cx,
         ));
         let save_first = f.save_on_enter();
         if save_first {
-            buttons = buttons.child(self.choice(
+            buttons = buttons.child(secondary_button(
                 "connect-session",
                 "保存并连接",
-                false,
                 Intent::Connect,
-                cx,
             ));
         } else if f.save() {
-            buttons = buttons.child(self.choice("save-session", "保存", false, Intent::Save, cx))
+            buttons = buttons.child(secondary_button("save-session", "保存", Intent::Save))
         }
         let label = match f.busy {
             Busy::Saving => "保存中…",
@@ -614,11 +655,13 @@ impl Sheet<'_> {
         buttons = buttons.child(
             self.action_with_radius(
                 div()
-                    .px_4()
-                    .rounded(px(R_MD))
-                    .h(px(36.))
+                    .justify_center()
+                    .px(px(12.))
+                    .rounded(px(R_SM))
+                    .h(px(28.))
                     .bg(rgb(p.primary))
                     .text_color(rgb(p.canvas))
+                    .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(label),
                 if save_first {
@@ -631,21 +674,21 @@ impl Sheet<'_> {
                 } else {
                     Intent::Connect
                 },
-                Some(R_MD),
+                Some(R_SM),
                 cx,
             ),
         );
         stack()
-            .gap(px(6.))
+            .gap(px(5.))
             .when_some(f.error.clone(), |d, error| {
                 d.child(
                     div()
                         .id("connection-error")
-                        .max_h(px(36.))
+                        .max_h(px(32.))
                         .overflow_y_scroll()
                         .child(
                             caption(error, p)
-                                .line_height(px(18.))
+                                .line_height(px(16.))
                                 .text_color(rgb(p.error)),
                         ),
                 )
@@ -681,7 +724,7 @@ impl Workspace {
         };
         f.nav.begin_frame();
         let heading = ui.heading(cx);
-        let pad = if small || h < 480. { 12. } else { 20. };
+        let pad = if small || h < 480. { 10. } else { 14. };
         let avail = (h - 24.).max(120.);
         let content = div()
             .id(("session-scroll", f.kind as usize))
@@ -695,18 +738,20 @@ impl Workspace {
             .relative()
             .top(px((1. - reveal) * 6.))
             .opacity(0.78 + 0.22 * reveal)
-            .gap(px(14.))
+            .gap(px(8.))
             .occlude()
-            .w(px((w - 24.).clamp(216., 580.)))
+            .w(px((w - 24.).clamp(216., 520.)))
             .max_h(px(avail))
             .min_h_0()
             .overflow_hidden()
-            .rounded(px(R_XL))
+            .rounded(px(R_MD))
+            .border_1()
+            .border_color(rgba(p.edge))
             .shadow_lg()
             .bg(rgb(p.elevated))
             .p(px(pad))
             .text_color(rgb(p.primary))
-            .text_size(px(13.))
+            .text_size(px(12.))
             .child(heading)
             .child(content)
             .child(ui.footer(cx));

@@ -43,6 +43,12 @@ mod scrollbars;
 pub(crate) use scrollbars::Scrollbars;
 
 pub(crate) fn tab_menu_caption(tab: &Tab) -> (String, String, String) {
+    if let Content::Shell(sh) = &tab.content
+        && let Some(cfg) = sh.term.serial_config()
+    {
+        let title = format!("{} {}", cfg.port, cfg.baud);
+        return (labels::safe(&title), String::new(), cfg.protocol());
+    }
     let (title, host, path) = labels::identity(tab);
     (labels::safe(title), labels::safe(host), labels::safe(path))
 }

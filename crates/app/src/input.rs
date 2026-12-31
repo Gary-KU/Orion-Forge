@@ -90,6 +90,16 @@ impl Prompt {
         match &self.mode {
             Mode::Hex { error, .. } => error.as_deref(),
             Mode::Connect(form) => form.error.as_deref(),
+            Mode::SerialBaud { .. } => {
+                let trimmed = self.value.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                match trimmed.parse::<u32>() {
+                    Ok(baud) if (50..=12_000_000).contains(&baud) => None,
+                    _ => Some("请输入 50 – 12000000 之间的整数波特率"),
+                }
+            }
             _ => self.ssh_error(),
         }
     }
@@ -159,6 +169,7 @@ impl Prompt {
                 | Mode::GitFilter(_)
                 | Mode::Search
                 | Mode::Hex { .. }
+                | Mode::SerialBaud { .. }
         )
     }
 }
@@ -533,6 +544,37 @@ fn ime_columns(text: &str, utf16: usize) -> usize {
 mod ime;
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn serial_baud_prompt_is_editable_and_validates_range() {
+        use super::{Mode, Prompt};
+
+        let mut prompt = Prompt {
+            mode: Mode::SerialBaud {
+                owner: std::rc::Weak::new(),
+                port: "COM3".into(),
+                current: 115200,
+            },
+            value: String::new(),
+        };
+        assert!(prompt.editable());
+        assert!(!prompt.mount_consent());
+        assert!(!prompt.tool_confirmation());
+        assert_eq!(prompt.field_error(), None);
+
+        for valid in ["50", "115200", "921600", " 1000000 ", "1500000", "12000000"] {
+            prompt.value = valid.into();
+            assert_eq!(prompt.field_error(), None, "{valid:?}");
+        }
+        for invalid in ["0", "49", "12000001", "-1", "115200.5", "abc", "99999999999"] {
+            prompt.value = invalid.into();
+            assert_eq!(
+                prompt.field_error(),
+                Some("请输入 50 – 12000000 之间的整数波特率"),
+                "{invalid:?}"
+            );
+        }
+    }
+
     #[test]
     fn new_entry_prompts_are_editable() {
         use super::{Mode, PROMPT_LIMIT, Prompt, sanitize_prompt_input, trim_new_entry_value};

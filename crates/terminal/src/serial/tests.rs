@@ -870,3 +870,133 @@ fn non_serial_terminal_supports_lazy_live_timestamps() {
     t.set_serial_timestamps(false);
     assert!(t.snapshot().serial_timestamps.is_empty());
 }
+
+#[test]
+fn baud_presets_include_mtk_1m_and_rk() {
+    let find = |baud: u32| SERIAL_BAUD_PRESETS.iter().find(|p| p.baud == baud);
+    assert_eq!(find(921_600).map(|p| p.tag), Some(Some("MTK")));
+    assert_eq!(find(1_000_000).map(|p| p.tag), Some(None));
+    assert_eq!(find(1_500_000).map(|p| p.tag), Some(Some("RK")));
+}
+
+#[test]
+fn validate_baud_enforces_exact_range() {
+    for valid in [50, 921_600, 1_000_000, 1_500_000, 12_000_000] {
+        assert!(validate_baud(valid).is_ok(), "{valid}");
+    }
+    for invalid in [0, 49, 12_000_001] {
+        assert!(validate_baud(invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn serial_control_baud_updates_live_and_offline_and_ignores_unchanged() {
+    let (t, _) = test_session();
+    let link = t.screen.serial.get().unwrap();
+    assert_eq!(t.serial_config().unwrap().baud, 115_200);
+    assert_eq!(link.state.lock().pending_baud, None);
+
+    // Reject invalid baud without mutating config or scheduling an update.
+    assert!(t.serial_control(SerialControl::Baud(49)).is_err());
+    assert!(t.serial_control(SerialControl::Baud(12_000_001)).is_err());
+    assert_eq!(t.serial_config().unwrap().baud, 115_200);
+    assert_eq!(link.state.lock().pending_baud, None);
+
+    // Unchanged baud is a no-op.
+    t.serial_control(SerialControl::Baud(115_200)).unwrap();
+    assert_eq!(link.state.lock().pending_baud, None);
+    assert!(link.take_notice().is_none());
+
+    // Connected change schedules pending_baud without disconnecting.
+    let gen_before = t.serial_generation();
+    t.serial_control(SerialControl::Baud(1_500_000)).unwrap();
+    assert_eq!(t.serial_state(), Some(SerialState::Connected));
+    assert_eq!(t.serial_generation(), gen_before);
+    assert_eq!(t.serial_config().unwrap().baud, 1_500_000);
+    assert_eq!(link.state.lock().pending_baud, Some(1_500_000));
+
+    // Offline change updates config immediately with notice and clears pending_baud.
+    t.serial_control(SerialControl::Disconnect).unwrap();
+    let _ = link.take_notice();
+    t.serial_control(SerialControl::Baud(921_600)).unwrap();
+    assert_eq!(t.serial_state(), Some(SerialState::Disconnected));
+    assert_eq!(t.serial_config().unwrap().baud, 921_600);
+    assert_eq!(link.state.lock().pending_baud, None);
+    assert!(link.take_notice().unwrap().contains("921600"));
+
+    // Waiting state also updates config immediately for the next reconnect attempt.
+    t.serial_control(SerialControl::Reconnect).unwrap();
+    let _ = link.take_notice();
+    t.serial_control(SerialControl::Baud(1_000_000)).unwrap();
+    assert_eq!(t.serial_state(), Some(SerialState::Waiting));
+    assert_eq!(t.serial_config().unwrap().baud, 1_000_000);
+    assert_eq!(link.state.lock().pending_baud, None);
+    assert!(link.take_notice().unwrap().contains("1000000"));
+}
+
+#[test]
+fn sync_baud_applies_live_or_falls_back_to_immediate_reopen() {
+    #[derive(Default)]
+    struct BaudDevice {
+        applied: Mutex<Vec<u32>>,
+        fail: bool,
+    }
+    impl Write for BaudDevice {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl DeviceWriter for BaudDevice {
+        fn set_line(&self, _: SerialControl) -> io::Result<()> {
+            Ok(())
+        }
+        fn set_baud(&self, baud: u32) -> io::Result<()> {
+            self.applied.lock().push(baud);
+            if self.fail {
+                Err(ErrorKind::Unsupported.into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let (t, _) = test_session();
+    let link = t.screen.serial.get().unwrap();
+    let log = t.serial_log().unwrap();
+    log.export(io::sink(), true, false, String::new()).unwrap();
+    t.set_serial_timestamps(true);
+    t.serial_control(SerialControl::LocalEcho(true)).unwrap();
+    let gen0 = t.serial_generation().unwrap();
+
+    // Live reconfiguration succeeds in place.
+    let live = BaudDevice::default();
+    let mut block = write_block(&t.serial_config().unwrap());
+    t.serial_control(SerialControl::Baud(1_500_000)).unwrap();
+    sync_baud(&live, &t.screen, link, &mut block);
+    assert_eq!(*live.applied.lock(), [1_500_000]);
+    assert_eq!(link.state.lock().pending_baud, None);
+    assert_eq!(t.serial_state(), Some(SerialState::Connected));
+    assert_eq!(t.serial_generation(), Some(gen0));
+    assert_eq!(block, write_block(&t.serial_config().unwrap()));
+    assert!(link.take_notice().unwrap().contains("已切换波特率 1500000"));
+    assert!(log.recording() && t.serial_timestamps() && t.serial_config().unwrap().local_echo);
+
+    // Unsupported live change triggers immediate reopen without ending session/log.
+    let failing = BaudDevice {
+        applied: Mutex::default(),
+        fail: true,
+    };
+    t.serial_control(SerialControl::Baud(921_600)).unwrap();
+    sync_baud(&failing, &t.screen, link, &mut block);
+    assert_eq!(*failing.applied.lock(), [921_600]);
+    assert_eq!(link.state.lock().pending_baud, None);
+    assert_eq!(t.serial_state(), Some(SerialState::Waiting));
+    assert!(link.state.lock().immediate);
+    assert_ne!(t.serial_generation(), Some(gen0));
+    assert!(link.take_notice().unwrap().contains("921600"));
+    assert!(!t.exited() && log.recording() && t.serial_timestamps());
+    assert!(t.serial_config().unwrap().local_echo);
+}

@@ -833,7 +833,7 @@ impl Workspace {
         let Some(d) = s.desk.as_deref() else {
             return;
         };
-        let hint = (!s.frame.exited)
+        let hint = (!s.frame.exited && !s.term.exited())
             .then(|| s.term.working_directory())
             .flatten();
         let mode = Mode::RemoteDirectory {
