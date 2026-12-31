@@ -167,9 +167,7 @@ impl Workspace {
 
     /// Clear both the visible terminal selection and its scrollback anchor.
     pub(crate) fn clear_terminal_selection(&mut self) {
-        self.interaction.selection = None;
-        self.interaction.terminal_anchor = None;
-        self.interaction.terminal_anchor_view = None;
+        self.interaction.clear_selection();
     }
 
     /// Store an absolute terminal selection and its viewport projection.
@@ -211,7 +209,7 @@ impl Workspace {
     /// moves over the tab bar, status bar, sidebar or overlays still extend
     /// the selection and the release is never lost.
     pub(crate) fn drag_capture_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let active = (self.interaction.terminal_drag || self.interaction.edit_drag.is_some())
+        let active = self.interaction.is_dragging()
             && !self.paint.bars.grabbing()
             && !self.focus_route().blocks_pane();
         if !active {
@@ -219,14 +217,12 @@ impl Workspace {
         }
         let moving = cx.listener(|s, e: &MouseMoveEvent, _, cx| {
             if !e.dragging() || s.focus_route().blocks_pane() {
-                if s.interaction.terminal_drag || s.interaction.edit_drag.is_some() {
-                    s.stop_drag_autoscroll();
-                    s.interaction.terminal_drag = false;
-                    s.interaction.edit_drag = None;
+                if s.interaction.is_dragging() {
+                    s.interaction.cancel_drags();
                 }
                 return;
             }
-            if s.interaction.terminal_drag || s.interaction.edit_drag.is_some() {
+            if s.interaction.is_dragging() {
                 s.track_drag_pointer(e.position, cx);
                 s.drag_select_at(e.position, cx);
             }
@@ -279,27 +275,25 @@ impl Workspace {
 
     /// Stop any pending auto-scroll (mouse released or drag cancelled).
     pub(crate) fn stop_drag_autoscroll(&mut self) {
-        self.interaction.drag_pos = None;
-        self.interaction.drag_ticking = false;
-        self.interaction.drag_carry = (0., 0.);
-        self.interaction.drag_tick_at = None;
+        self.interaction.stop_drag_autoscroll();
     }
 
     fn drag_autoscroll_tick(&mut self, cx: &mut Context<Self>) -> bool {
-        let dragging = self.interaction.terminal_drag || self.interaction.edit_drag.is_some();
-        let Some(pos) = self.interaction.drag_pos.filter(|_| dragging) else {
-            self.stop_drag_autoscroll();
+        let Some(pos) = self
+            .interaction
+            .drag_pos
+            .filter(|_| self.interaction.is_dragging())
+        else {
+            self.interaction.stop_drag_autoscroll();
             return false;
         };
         if !self.interaction.drag_ticking || self.focus_route().blocks_pane() {
-            self.stop_drag_autoscroll();
+            self.interaction.stop_drag_autoscroll();
             return false;
         }
         let (dx, dy) = self.drag_overshoot(pos);
         if dx == 0. && dy == 0. {
-            self.interaction.drag_ticking = false;
-            self.interaction.drag_carry = (0., 0.);
-            self.interaction.drag_tick_at = None;
+            self.interaction.stop_drag_autoscroll();
             return false;
         }
         let now = std::time::Instant::now();
@@ -370,9 +364,7 @@ impl Workspace {
                 self.show_grid_bars(self.active, cx);
             }
             cx.notify();
-            self.interaction.drag_ticking = false;
-            self.interaction.drag_carry = (0., 0.);
-            self.interaction.drag_tick_at = None;
+            self.interaction.stop_drag_autoscroll();
             return false;
         }
         if !moved_v && !moved_h {

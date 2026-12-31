@@ -98,6 +98,53 @@ pub(super) struct MinimapState {
     pub(super) cache: Rc<view::minimap::MinimapCache>,
 }
 
+impl Interaction {
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.terminal_drag || self.edit_drag.is_some()
+    }
+
+    pub(crate) fn stop_drag_autoscroll(&mut self) {
+        self.drag_pos = None;
+        self.drag_ticking = false;
+        self.drag_carry = (0., 0.);
+        self.drag_tick_at = None;
+    }
+
+    pub(crate) fn cancel_drags(&mut self) {
+        self.terminal_drag = false;
+        self.edit_drag = None;
+        self.stop_drag_autoscroll();
+    }
+
+    pub(crate) fn clear_selection(&mut self) {
+        self.selection = None;
+        self.terminal_anchor = None;
+        self.terminal_anchor_view = None;
+    }
+
+    pub(crate) fn clear_hovers(&mut self) {
+        self.link_hover = None;
+        self.gutter_hover = None;
+        self.pill_hover = None;
+    }
+
+    pub(crate) fn on_tab_switch(&mut self) {
+        self.clear_hovers();
+        self.hover.clear();
+        self.cancel_drags();
+        self.crumb_menu = false;
+        self.jump_hint = None;
+    }
+
+    pub(crate) fn on_hub_open(&mut self, clear_selection: bool) {
+        self.marked.clear();
+        self.cancel_drags();
+        if clear_selection {
+            self.clear_selection();
+        }
+    }
+}
+
 impl PaintState {
     pub(super) fn new(_window: &mut Window) -> Self {
         Self {
@@ -110,5 +157,165 @@ impl PaintState {
             grid_batches: Default::default(),
             visible_editors: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn is_dragging_tracks_terminal_and_editor_drags() {
+        let mut state = Interaction::default();
+        assert!(!state.is_dragging());
+
+        state.terminal_drag = true;
+        assert!(state.is_dragging());
+
+        state.terminal_drag = false;
+        state.edit_drag = Some(input::EditDrag::fixture());
+        assert!(state.is_dragging());
+
+        state.terminal_drag = true;
+        assert!(state.is_dragging());
+
+        state.terminal_drag = false;
+        state.edit_drag = None;
+        assert!(!state.is_dragging());
+    }
+
+    #[test]
+    fn cancel_drags_clears_flags_and_autoscroll_state() {
+        let mut state = Interaction {
+            terminal_drag: true,
+            edit_drag: Some(input::EditDrag::fixture()),
+            selection: Some(((1, 2), (3, 4))),
+            drag_pos: Some(point(px(12.), px(34.))),
+            drag_ticking: true,
+            drag_carry: (0.4, 0.7),
+            drag_tick_at: Some(std::time::Instant::now()),
+            ..Default::default()
+        };
+
+        state.cancel_drags();
+
+        assert!(!state.is_dragging());
+        assert!(!state.terminal_drag);
+        assert!(state.edit_drag.is_none());
+        assert!(state.drag_pos.is_none());
+        assert!(!state.drag_ticking);
+        assert_eq!(state.drag_carry, (0., 0.));
+        assert!(state.drag_tick_at.is_none());
+        assert_eq!(state.selection, Some(((1, 2), (3, 4))));
+    }
+
+    #[test]
+    fn clear_selection_resets_view_and_scrollback_anchor() {
+        let mut state = Interaction {
+            selection: Some(((1, 2), (3, 4))),
+            terminal_anchor: Some(((51, 2), (53, 4))),
+            terminal_anchor_view: Some(((1, 2), (3, 4))),
+            ..Default::default()
+        };
+
+        state.clear_selection();
+
+        assert!(state.selection.is_none());
+        assert!(state.terminal_anchor.is_none());
+        assert!(state.terminal_anchor_view.is_none());
+    }
+
+    #[test]
+    fn on_tab_switch_resets_hovers_drags_and_transient_overlays() {
+        let mut state = Interaction {
+            terminal_drag: true,
+            edit_drag: Some(input::EditDrag::fixture()),
+            gutter_hover: Some((0, Some(2))),
+            pill_hover: Some((0, 3)),
+            crumb_menu: true,
+            jump_hint: Some(JumpHint {
+                message: "hint".into(),
+                symbol: Some("foo".into()),
+                show_dev_tools: false,
+                code: forge_remote::index_error::ErrorCode::Other,
+                ctags_module: None,
+                is_kernel: false,
+                aosp_root: None,
+            }),
+            drag_pos: Some(point(px(8.), px(9.))),
+            drag_ticking: true,
+            drag_carry: (0.25, 0.5),
+            drag_tick_at: Some(std::time::Instant::now()),
+            ..Default::default()
+        };
+        let req = state.hover.begin_request();
+        let card = language::hover::HoverCard::from_parts(
+            Some("void foo(void)".into()),
+            "docs".into(),
+            None,
+            1,
+            2,
+            7,
+        )
+        .expect("non-empty hover card");
+        assert!(state.hover.install(req, card));
+
+        state.on_tab_switch();
+
+        assert!(state.link_hover.is_none());
+        assert!(state.gutter_hover.is_none());
+        assert!(state.pill_hover.is_none());
+        assert!(state.hover.card.is_none());
+        assert_ne!(state.hover.pending_id, req);
+        assert!(!state.is_dragging());
+        assert!(state.drag_pos.is_none());
+        assert!(!state.drag_ticking);
+        assert_eq!(state.drag_carry, (0., 0.));
+        assert!(state.drag_tick_at.is_none());
+        assert!(!state.crumb_menu);
+        assert!(state.jump_hint.is_none());
+    }
+
+    #[test]
+    fn on_hub_open_clears_ime_and_drags_and_optionally_selection() {
+        let mut state = Interaction {
+            marked: "zhong".into(),
+            terminal_drag: true,
+            edit_drag: Some(input::EditDrag::fixture()),
+            selection: Some(((1, 0), (2, 5))),
+            terminal_anchor: Some(((21, 0), (22, 5))),
+            terminal_anchor_view: Some(((1, 0), (2, 5))),
+            drag_pos: Some(point(px(4.), px(5.))),
+            drag_ticking: true,
+            drag_carry: (0.1, 0.2),
+            drag_tick_at: Some(std::time::Instant::now()),
+            ..Default::default()
+        };
+
+        state.on_hub_open(false);
+
+        assert!(state.marked.is_empty());
+        assert!(!state.is_dragging());
+        assert!(state.drag_pos.is_none());
+        assert!(!state.drag_ticking);
+        assert_eq!(state.drag_carry, (0., 0.));
+        assert!(state.drag_tick_at.is_none());
+        assert_eq!(state.selection, Some(((1, 0), (2, 5))));
+        assert_eq!(state.terminal_anchor, Some(((21, 0), (22, 5))));
+        assert_eq!(state.terminal_anchor_view, Some(((1, 0), (2, 5))));
+
+        state.marked = "wen".into();
+        state.terminal_drag = true;
+        state.drag_ticking = true;
+
+        state.on_hub_open(true);
+
+        assert!(state.marked.is_empty());
+        assert!(!state.is_dragging());
+        assert!(!state.drag_ticking);
+        assert!(state.selection.is_none());
+        assert!(state.terminal_anchor.is_none());
+        assert!(state.terminal_anchor_view.is_none());
     }
 }

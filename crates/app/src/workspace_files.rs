@@ -49,18 +49,11 @@ impl Workspace {
             // Never replay an OSC sent while this PTY was in the background.
             sh.term.take_open_target();
         }
-        self.interaction.link_hover = None;
-        crate::folding_ui::clear_hover(&mut self.interaction);
-        self.interaction.hover.clear();
+        self.interaction.on_tab_switch();
         self.close_term_search();
-        self.interaction.terminal_drag = false;
-        self.interaction.edit_drag = None;
-        self.stop_drag_autoscroll();
         self.minimap.drag = false;
         self.minimap.hover = false;
         self.minimap.grab = None;
-        self.interaction.crumb_menu = false;
-        self.interaction.jump_hint = None;
         let was_git = self.active_git().is_some();
         self.active = index;
         if !self.panels.sidebar_hidden {

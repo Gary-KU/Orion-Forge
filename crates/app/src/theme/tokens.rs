@@ -49,14 +49,31 @@ impl Palette {
         forge_ui::is_light_rgb(self.canvas)
     }
 
+    /// Project this palette into the shared `forge_ui::UiTokens` design tokens.
+    pub(crate) const fn ui_tokens(self) -> forge_ui::UiTokens {
+        forge_ui::UiTokens {
+            canvas: self.canvas,
+            surface: self.surface,
+            elevated: self.elevated,
+            hover: self.hover,
+            active: self.active,
+            primary: self.primary,
+            secondary: self.secondary,
+            muted: self.muted,
+            accent: self.accent,
+            soft: self.soft,
+            edge: self.edge,
+            hairline: self.hairline,
+            ok: self.ok,
+            warn: self.warn,
+            error: self.error,
+        }
+    }
+
     /// RGBA backdrop behind modal dialogs. Light themes dim with a neutral
     /// shadow instead of a white fog that washes out the content behind.
-    pub(crate) fn modal_scrim(self) -> u32 {
-        if self.is_light() {
-            0x0000_0038
-        } else {
-            (self.canvas << 8) | 0x78
-        }
+    pub(crate) const fn modal_scrim(self) -> u32 {
+        self.ui_tokens().modal_scrim()
     }
 
     pub(crate) fn activity_ink(self) -> u32 {

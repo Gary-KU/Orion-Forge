@@ -288,13 +288,8 @@ impl Workspace {
         }
         self.hub.page = page;
         self.hub.error.clear();
-        self.interaction.marked.clear();
-        self.interaction.terminal_drag = false;
-        self.interaction.edit_drag = None;
-        self.stop_drag_autoscroll();
-        if !matches!(self.hub.page, Page::Menu { .. }) {
-            self.clear_terminal_selection();
-        }
+        self.interaction
+            .on_hub_open(!matches!(self.hub.page, Page::Menu { .. }));
         self.prompt = Some(Prompt {
             mode: Mode::Hub,
             value,
@@ -657,10 +652,10 @@ impl Workspace {
             Op::Clear => {
                 self.close_hub();
                 self.board.scroll = None;
-                self.interaction.terminal_drag = false;
+                self.interaction.cancel_drags();
                 if let Content::Shell(sh) = &self.tabs[self.active].content {
-                    self.interaction.selection = None;
-                    self.interaction.link_hover = None;
+                    self.interaction.clear_selection();
+                    self.interaction.clear_hovers();
                     self.status = if sh.term.clear_view() {
                         "已清屏 · 回滚记录仍可用"
                     } else {

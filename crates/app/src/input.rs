@@ -312,16 +312,13 @@ impl Workspace {
         }
         if route == Route::TerminalSearch {
             // Reject invalid paste/IME commits here. Never fall through into the PTY.
-            if !text.contains(char::is_control)
-                && self.interaction.term_search.query.len() + text.len() <= 256
-            {
-                self.interaction.term_search.query.push_str(text);
+            if !text.contains(char::is_control) && self.interaction.term_search.insert_text(text) {
                 self.refresh_term_search(true);
             }
             return;
         }
-        self.interaction.selection = None;
-        self.interaction.edit_drag = None;
+        self.interaction.clear_selection();
+        self.interaction.cancel_drags();
         match self.tabs.get_mut(self.active).map(|t| &mut t.content) {
             Some(Content::Shell(_)) => {
                 if !self.send_to_shells(text.as_bytes(), false) {
@@ -466,9 +463,7 @@ impl Workspace {
             }
             return;
         }
-        self.interaction.edit_drag = None;
-        self.interaction.terminal_drag = false;
-        self.stop_drag_autoscroll();
+        self.interaction.cancel_drags();
         if route == Route::Session {
             self.session_key(event, cx);
             return;

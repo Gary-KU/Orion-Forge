@@ -583,14 +583,7 @@ impl Workspace {
                     .text_ellipsis()
                     .child(note.to_owned()),
             );
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(skin.modal_scrim()))
+        forge_ui::modal_backdrop(skin.modal_scrim())
             .child(panel_view)
             .on_scroll_wheel(cx.listener(move |s, event: &ScrollWheelEvent, _, cx| {
                 let delta = f32::from(event.delta.pixel_delta(px(22.)).y);

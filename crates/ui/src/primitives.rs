@@ -26,12 +26,14 @@ pub fn icon_box_size(size: f32) -> Div {
 }
 
 /// Three-part responsive modal shell: fixed header (`flex_none`), scrollable
-/// middle body (`modal_body_scroll` with `flex_1().min_h_0()`), and fixed footer
-/// (`flex_none`).
+/// middle body ([`modal_body_scroll`] with `flex_1().min_h_0()`), and fixed
+/// footer (`flex_none`).
 ///
 /// Clamps `max_h` to at least `120px` so short windows or split panes never
 /// collapse the container or clip primary action buttons, and applies `.occlude()`
 /// so pointer hit-testing does not bleed through to underlying panes.
+/// For standard `R_XL` dialogs with drop shadow and [`crate::UiTokens`] colors,
+/// prefer [`crate::modal_card`].
 pub fn modal_shell(max_h: f32, bg_rgb: u32, edge_rgba: u32, radius: f32) -> Div {
     div()
         .flex()

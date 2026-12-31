@@ -290,6 +290,29 @@ impl Workspace {
         }
         if route == Route::TerminalSearch && self.interaction.marked.is_empty() && !m.platform {
             let handled = match (k, m.control, m.alt, m.shift) {
+                ("left", ctrl, false, false) => self.interaction.term_search.move_left(ctrl),
+                ("right", ctrl, false, false) => self.interaction.term_search.move_right(ctrl),
+                ("home", false, false, false) => self.interaction.term_search.move_home(),
+                ("end", false, false, false) => self.interaction.term_search.move_end(),
+                ("a", true, false, false) => self.interaction.term_search.select_all(),
+                ("c", true, false, false) => {
+                    if !self.interaction.term_search.query.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(
+                            self.interaction.term_search.query.clone(),
+                        ));
+                    }
+                    true
+                }
+                ("x", true, false, false) => {
+                    if !self.interaction.term_search.query.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(
+                            self.interaction.term_search.query.clone(),
+                        ));
+                        self.interaction.term_search.clear();
+                        self.refresh_term_search(false);
+                    }
+                    true
+                }
                 ("v", true, false, _) => {
                     self.paste(cx);
                     true
@@ -298,18 +321,30 @@ impl Workspace {
                     self.close_term_search();
                     true
                 }
+                ("up", false, false, false) | ("down", false, false, false) => {
+                    self.step_term_search(k == "up");
+                    true
+                }
                 ("enter", false, false, rev) | ("f3", false, false, rev) => {
                     self.step_term_search(rev);
                     true
                 }
-                ("backspace", false, false, false) => {
-                    self.interaction.term_search.query.pop();
-                    self.refresh_term_search(true);
+                ("backspace", ctrl, false, false) => {
+                    if self.interaction.term_search.backspace(ctrl) {
+                        self.refresh_term_search(true);
+                    }
+                    true
+                }
+                ("delete", ctrl, false, false) => {
+                    if self.interaction.term_search.delete_forward(ctrl) {
+                        self.refresh_term_search(true);
+                    }
                     true
                 }
                 ("u", true, false, false) => {
-                    self.interaction.term_search.query.clear();
-                    self.refresh_term_search(false);
+                    if self.interaction.term_search.clear() {
+                        self.refresh_term_search(false);
+                    }
                     true
                 }
                 ("c", false, true, false) => {

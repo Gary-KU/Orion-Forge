@@ -191,9 +191,7 @@ impl Workspace {
                     let Some(Content::Shell(sh)) = self.tabs.get(index).map(|t| &t.content) else {
                         return None;
                     };
-                    let (at, last) = sh.term.scroll_position();
-                    let display_offset = last.saturating_sub(at) as i32;
-                    let row = usize::try_from(hit.raw.checked_add(display_offset)?).ok()?;
+                    let row = sh.term.raw_to_viewport_row(hit.raw)?;
                     (row < frame.lines.len()).then_some((row, hit.start_col, hit.end_col))
                 });
             (matches, current)

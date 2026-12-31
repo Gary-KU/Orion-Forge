@@ -246,6 +246,15 @@ pub(crate) struct EditDrag {
 }
 
 impl EditDrag {
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self {
+            unit: Unit::Scalar,
+            start: ((0, 0), (0, 0)),
+            last: (0, 0),
+        }
+    }
+
     pub(super) fn start(doc: &mut Document, pos: Pos, unit: Unit, shift: bool) -> Self {
         if shift && unit == Unit::Scalar {
             doc.extend_cursor(pos.0, pos.1);
@@ -361,8 +370,9 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.stop_drag_autoscroll();
-        if std::mem::take(&mut self.interaction.terminal_drag)
+        let was_terminal_drag = self.interaction.terminal_drag;
+        self.interaction.cancel_drags();
+        if was_terminal_drag
             && self.prefs.auto_copy
             && self.interaction.selection.is_some_and(|(a, b)| a != b)
             && self.prompt.is_none()
@@ -371,7 +381,6 @@ impl Workspace {
             self.copy(cx);
             cx.notify();
         }
-        self.interaction.edit_drag = None;
         self.minimap.drag = false;
         self.minimap.grab = None;
     }

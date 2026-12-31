@@ -59,9 +59,8 @@ impl Workspace {
                     .unwrap_or(0)
             };
         }
-        self.interaction.selection = None;
-        self.interaction.link_hover = None;
-        crate::folding_ui::clear_hover(&mut self.interaction);
+        self.interaction.clear_selection();
+        self.interaction.clear_hovers();
         self.dismiss_hover_if_unpinned();
         cx.notify();
         true
@@ -118,7 +117,7 @@ impl Workspace {
     }
     pub fn click_grid(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         w.focus(&self.focus);
-        self.interaction.edit_drag = None;
+        self.interaction.cancel_drags();
         if self.focus_route().blocks_pane() || self.hub_open() {
             return;
         }
@@ -133,7 +132,6 @@ impl Workspace {
                 });
             self.minimap.drag = true;
             self.minimap.grab = Some(grab);
-            self.interaction.terminal_drag = false;
             if self.scroll_minimap_to(f32::from(e.position.y), grab, cx) {
                 cx.stop_propagation();
                 cx.notify();
@@ -145,8 +143,6 @@ impl Workspace {
         self.minimap.drag = false;
         self.minimap.grab = None;
         let (y, x) = self.coordinates(e.position);
-        self.interaction.terminal_drag = false;
-        self.stop_drag_autoscroll();
         if self.click_symbol(e, cx) {
             cx.stop_propagation();
             cx.notify();
@@ -167,7 +163,7 @@ impl Workspace {
             match &mut t.content {
                 Content::Graph(_) => return,
                 Content::Code(ed) => {
-                    self.interaction.selection = None;
+                    self.interaction.clear_selection();
                     let gutter_cells = gutter(self.prefs.ty.numbers, self.grid.0);
                     let row_meta = ed.folding.overlay.borrow().rows.get(y).copied();
                     if self.prefs.code_folding
@@ -218,7 +214,6 @@ impl Workspace {
                         s.recall.pick = 0;
                     }
                     if e.click_count == 2 {
-                        self.interaction.terminal_drag = false;
                         let top = s.term.viewport_top_row();
                         let sel = s.frame.word_bounds(y, x.floor() as usize);
                         self.interaction.terminal_anchor =
@@ -231,7 +226,6 @@ impl Workspace {
                             self.copy(cx);
                         }
                     } else if e.click_count >= 3 {
-                        self.interaction.terminal_drag = false;
                         let top = s.term.viewport_top_row();
                         let sel = s.frame.line_bounds(y);
                         self.interaction.terminal_anchor =
@@ -275,9 +269,7 @@ impl Workspace {
             cx.notify();
         }
         if self.picker.is_some() || self.prompt.is_some() || !e.dragging() {
-            self.interaction.edit_drag = None;
-            self.interaction.terminal_drag = false;
-            self.stop_drag_autoscroll();
+            self.interaction.cancel_drags();
             let (row, col) = self.coordinates(e.position);
             if self.picker.is_none()
                 && self.prompt.is_none()
@@ -353,7 +345,7 @@ impl Workspace {
             }
             return;
         }
-        if self.interaction.terminal_drag || self.interaction.edit_drag.is_some() {
+        if self.interaction.is_dragging() {
             self.track_drag_pointer(e.position, cx);
             self.drag_select_at(e.position, cx);
         }
@@ -476,7 +468,7 @@ impl Workspace {
                     if index == self.active {
                         let top = s.term.viewport_top_row();
                         if !self.reproject_terminal_anchor(top) {
-                            self.interaction.selection = None;
+                            self.interaction.clear_selection();
                         }
                     }
                 }

@@ -479,8 +479,9 @@ impl Workspace {
             }
             "backspace" => {
                 if route == Route::TerminalSearch {
-                    self.interaction.term_search.query.pop();
-                    self.refresh_term_search(true);
+                    if self.interaction.term_search.backspace(ctrl && !shift && !alt) {
+                        self.refresh_term_search(true);
+                    }
                 } else if self.prompt.as_ref().is_some_and(Prompt::editable) {
                     if let Some(p) = &mut self.prompt {
                         p.value.pop();

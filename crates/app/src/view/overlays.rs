@@ -14,14 +14,199 @@ const MINIMAP_RESTORE_RIGHT_INSET: f32 = 20.;
 const SCROLL_PILL_RIGHT_INSET: f32 = RIGHT_BANNER_INSET + 20.;
 /// Scrollback search stops after this many hits; the counter shows `N/1000+`.
 const TERM_SEARCH_CAP: usize = 1000;
+const TERM_SEARCH_MAX_BYTES: usize = 256;
+
+fn floor_char_boundary(s: &str, idx: usize) -> usize {
+    let mut i = idx.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
 
 #[derive(Default)]
 pub(crate) struct TermSearch {
     pub open: bool,
     pub query: String,
+    pub caret: usize,
+    pub selected: bool,
     pub case_sensitive: bool,
     pub hits: Vec<forge_terminal::SearchHit>,
     pub current: usize,
+    pub search_total: usize,
+}
+
+impl TermSearch {
+    pub(crate) fn clamp_caret(&mut self) {
+        self.caret = floor_char_boundary(&self.query, self.caret);
+        if self.query.is_empty() {
+            self.selected = false;
+        }
+    }
+
+    pub(crate) fn set_query(&mut self, query: String, select_all: bool) {
+        self.query = query;
+        self.caret = self.query.len();
+        self.selected = select_all && !self.query.is_empty();
+    }
+
+    pub(crate) fn insert_text(&mut self, text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        self.clamp_caret();
+        if self.selected {
+            self.query.clear();
+            self.caret = 0;
+            self.selected = false;
+        }
+        if self.query.len() + text.len() > TERM_SEARCH_MAX_BYTES {
+            return false;
+        }
+        self.query.insert_str(self.caret, text);
+        self.caret += text.len();
+        true
+    }
+
+    pub(crate) fn move_left(&mut self, word: bool) -> bool {
+        self.clamp_caret();
+        if self.selected {
+            self.selected = false;
+            self.caret = 0;
+            return true;
+        }
+        if self.caret == 0 {
+            return false;
+        }
+        let prefix = &self.query[..self.caret];
+        self.caret = if word {
+            let mut end = prefix.len();
+            while let Some((i, ch)) = prefix[..end].char_indices().next_back() {
+                if is_word_char(ch) {
+                    break;
+                }
+                end = i;
+            }
+            while let Some((i, ch)) = prefix[..end].char_indices().next_back() {
+                if !is_word_char(ch) {
+                    break;
+                }
+                end = i;
+            }
+            end
+        } else {
+            prefix.char_indices().next_back().map_or(0, |(i, _)| i)
+        };
+        true
+    }
+
+    pub(crate) fn move_right(&mut self, word: bool) -> bool {
+        self.clamp_caret();
+        if self.selected {
+            self.selected = false;
+            self.caret = self.query.len();
+            return true;
+        }
+        if self.caret >= self.query.len() {
+            return false;
+        }
+        let suffix = &self.query[self.caret..];
+        let step = if word {
+            let mut pos = 0;
+            let mut chars = suffix.char_indices().peekable();
+            while let Some(&(i, ch)) = chars.peek() {
+                if is_word_char(ch) {
+                    break;
+                }
+                pos = i + ch.len_utf8();
+                chars.next();
+            }
+            while let Some(&(i, ch)) = chars.peek() {
+                if !is_word_char(ch) {
+                    break;
+                }
+                pos = i + ch.len_utf8();
+                chars.next();
+            }
+            pos
+        } else {
+            suffix.chars().next().map_or(0, char::len_utf8)
+        };
+        self.caret = (self.caret + step).min(self.query.len());
+        true
+    }
+
+    pub(crate) fn move_home(&mut self) -> bool {
+        let changed = self.caret != 0 || self.selected;
+        self.caret = 0;
+        self.selected = false;
+        changed
+    }
+
+    pub(crate) fn move_end(&mut self) -> bool {
+        let len = self.query.len();
+        let changed = self.caret != len || self.selected;
+        self.caret = len;
+        self.selected = false;
+        changed
+    }
+
+    pub(crate) fn select_all(&mut self) -> bool {
+        if self.query.is_empty() {
+            return false;
+        }
+        self.caret = self.query.len();
+        self.selected = true;
+        true
+    }
+
+    pub(crate) fn backspace(&mut self, word: bool) -> bool {
+        self.clamp_caret();
+        if self.selected {
+            self.query.clear();
+            self.caret = 0;
+            self.selected = false;
+            return true;
+        }
+        let end = self.caret;
+        if end == 0 || !self.move_left(word) {
+            return false;
+        }
+        self.query.drain(self.caret..end);
+        true
+    }
+
+    pub(crate) fn delete_forward(&mut self, word: bool) -> bool {
+        self.clamp_caret();
+        if self.selected {
+            self.query.clear();
+            self.caret = 0;
+            self.selected = false;
+            return true;
+        }
+        let start = self.caret;
+        if start >= self.query.len() || !self.move_right(word) {
+            return false;
+        }
+        let end = self.caret;
+        self.query.drain(start..end);
+        self.caret = start;
+        true
+    }
+
+    pub(crate) fn clear(&mut self) -> bool {
+        if self.query.is_empty() && !self.selected {
+            return false;
+        }
+        self.query.clear();
+        self.caret = 0;
+        self.selected = false;
+        true
+    }
 }
 
 impl Workspace {
@@ -41,21 +226,7 @@ impl Workspace {
         };
         let progress = 1. - (1. - t).powi(3);
         let (_, _, minutes) = self.audio.dial(self.appearance.audio);
-        let keycap = |key: &'static str| {
-            div()
-                .flex_none()
-                .px(px(5.))
-                .py(px(1.))
-                .rounded(px(forge_ui::R_XS))
-                .bg(rgb(skin.canvas))
-                .border_1()
-                .border_color(rgba(skin.edge))
-                .font_family(fonts::mono())
-                .text_size(px(11.))
-                .line_height(px(14.))
-                .text_color(rgb(skin.secondary))
-                .child(key)
-        };
+        let keycap = |key: &'static str| forge_ui::keycap(key, fonts::mono(), skin.ui_tokens());
         div()
             .absolute()
             .top(px(64. + (1. - progress) * 8.))
@@ -176,8 +347,14 @@ impl Workspace {
             let text = sh.frame.selected_text(a, b);
             let trimmed = text.trim();
             if !trimmed.is_empty() && trimmed.len() <= 128 && !trimmed.contains('\n') {
-                self.interaction.term_search.query = trimmed.to_owned();
+                self.interaction
+                    .term_search
+                    .set_query(trimmed.to_owned(), true);
             }
+        } else {
+            let len = self.interaction.term_search.query.len();
+            self.interaction.term_search.caret = len;
+            self.interaction.term_search.selected = len > 0;
         }
         self.interaction.term_search.open = true;
         self.refresh_term_search(true);
@@ -197,17 +374,42 @@ impl Workspace {
         let Some(Content::Shell(sh)) = self.tabs.get_mut(self.active).map(|t| &mut t.content)
         else {
             self.interaction.term_search.hits.clear();
+            self.interaction.term_search.current = 0;
             return;
         };
-        let hits = sh.term.search_scrollback(&query, cs, TERM_SEARCH_CAP);
+        let mut hits = sh.term.search_scrollback(&query, cs, TERM_SEARCH_CAP);
+        // `search_scrollback` returns newest-first so the cap keeps the most
+        // recent matches; reverse into top-to-bottom reading order so Up (`^`)
+        // moves upward to older matches and Down (`v`) moves downward to newer.
+        hits.reverse();
+        let total = sh.term.scroll_position().1;
+        let target_idx = hits.len().saturating_sub(1);
+        let jump_raw = jump.then(|| hits.get(target_idx).map(|h| h.raw)).flatten();
+        if let Some(raw) = jump_raw {
+            sh.term.scroll_to_raw_line(raw);
+        }
         self.interaction.term_search.hits = hits;
-        self.interaction.term_search.current = 0;
-        if jump && let Some(first) = self.interaction.term_search.hits.first() {
-            sh.term.scroll_to_raw_line(first.raw);
+        self.interaction.term_search.current = target_idx;
+        self.interaction.term_search.search_total = total;
+        if jump_raw.is_some() {
+            self.board.scroll = None;
         }
     }
 
     pub(crate) fn step_term_search(&mut self, prev: bool) {
+        // Re-scan if live output shifted scrollback rows since the last search.
+        let needs_rescan = matches!(
+            self.tabs.get(self.active).map(|t| &t.content),
+            Some(Content::Shell(sh)) if sh.term.scroll_position().1 != self.interaction.term_search.search_total
+        );
+        if needs_rescan {
+            let old_idx = self.interaction.term_search.current;
+            self.refresh_term_search(false);
+            let n = self.interaction.term_search.hits.len();
+            if n > 0 {
+                self.interaction.term_search.current = old_idx.min(n - 1);
+            }
+        }
         let n = self.interaction.term_search.hits.len();
         if n == 0 {
             return;
@@ -218,6 +420,7 @@ impl Workspace {
             (self.interaction.term_search.current + 1) % n
         };
         let raw = self.interaction.term_search.hits[self.interaction.term_search.current].raw;
+        self.board.scroll = None;
         if let Some(Content::Shell(sh)) = self.tabs.get_mut(self.active).map(|t| &mut t.content) {
             sh.term.scroll_to_raw_line(raw);
         }
@@ -283,8 +486,88 @@ impl Workspace {
         let focused = self.focus_route() == crate::focus::Route::TerminalSearch;
         let marked = &self.interaction.marked;
         let has_marked = focused && !marked.is_empty();
-        let query_empty = self.interaction.term_search.query.is_empty();
-        let empty = query_empty && !has_marked;
+        let query = &self.interaction.term_search.query;
+        let empty = query.is_empty() && !has_marked;
+        let selected = focused && self.interaction.term_search.selected && !query.is_empty();
+        let caret = floor_char_boundary(query, self.interaction.term_search.caret);
+        let start = if selected && has_marked { 0 } else { caret };
+        let end = start + if has_marked { marked.len() } else { 0 };
+        let input_text = if empty {
+            "查找终端输出…".to_owned()
+        } else if selected && has_marked {
+            marked.clone()
+        } else if has_marked {
+            format!("{}{}{}", &query[..caret], marked, &query[caret..])
+        } else {
+            query.clone()
+        };
+        let hit: std::rc::Rc<std::cell::RefCell<Option<(Pixels, ShapedLine)>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let painted = hit.clone();
+        let focus_handle = self.focus.clone();
+        let entity = cx.entity();
+        const FIELD_LINE_H: f32 = 18.;
+        let field_canvas = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let run = TextRun {
+                    len: input_text.len(),
+                    font: font(fonts::mono()),
+                    color: rgb(if empty { skin.secondary } else { skin.primary }).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = window.text_system().shape_line(
+                    input_text.into(),
+                    px(12.),
+                    &[run],
+                    None,
+                );
+                let advance = if empty { px(0.) } else { line.x_for_index(end) };
+                let inset = (advance + px(3.) - bounds.size.width).max(px(0.));
+                let x = bounds.left() - inset;
+                let y = bounds.top() + ((bounds.size.height - px(FIELD_LINE_H)) * 0.5).max(px(0.));
+                let cursor = Bounds::new(
+                    point(x + advance, y + px(2.)),
+                    size(px(1.5), px(FIELD_LINE_H - 4.)),
+                );
+                if selected && start == end {
+                    window.paint_quad(fill(
+                        Bounds::new(point(x, y + px(1.)), size(line.width, px(FIELD_LINE_H - 2.))),
+                        rgba(skin.soft),
+                    ));
+                }
+                if end > start {
+                    let at = line.x_for_index(start);
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(x + at, y + px(FIELD_LINE_H - 2.)),
+                            size((advance - at).max(px(1.)), px(1.)),
+                        ),
+                        rgb(skin.accent),
+                    ));
+                }
+                let _ = line.paint(
+                    point(x + if empty && focused { px(3.) } else { px(0.) }, y),
+                    px(FIELD_LINE_H),
+                    window,
+                    cx,
+                );
+                if focused {
+                    window.paint_quad(fill(cursor, rgb(skin.accent)));
+                    entity.update(cx, |s, _| s.interaction.ime = cursor);
+                    window.handle_input(
+                        &focus_handle,
+                        ElementInputHandler::new(bounds, entity),
+                        cx,
+                    );
+                }
+                *painted.borrow_mut() = Some((x, line));
+            },
+        )
+        .w_full()
+        .h(px(FIELD_LINE_H));
         let cs = self.interaction.term_search.case_sensitive;
         Some(
             div()
@@ -331,6 +614,32 @@ impl Workspace {
                         } else {
                             skin.hairline
                         }))
+                        .cursor_text()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                                w.focus(&s.focus);
+                                cx.stop_propagation();
+                                if !s.interaction.marked.is_empty() {
+                                    return;
+                                }
+                                let ts = &mut s.interaction.term_search;
+                                if let Some((x, line)) = hit.borrow().as_ref() {
+                                    ts.selected = e.click_count > 1 && !ts.query.is_empty();
+                                    ts.caret = if ts.selected {
+                                        ts.query.len()
+                                    } else if ts.query.is_empty() {
+                                        0
+                                    } else {
+                                        floor_char_boundary(
+                                            &ts.query,
+                                            line.closest_index_for_x(e.position.x - *x),
+                                        )
+                                    };
+                                    cx.notify();
+                                }
+                            }),
+                        )
                         .child(crate::icons::icon(
                             "search",
                             crate::icons::IconSize::Small,
@@ -340,53 +649,11 @@ impl Workspace {
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .h_full()
                                 .flex()
                                 .items_center()
                                 .overflow_hidden()
-                                .whitespace_nowrap()
-                                .font_family(fonts::mono())
-                                .text_color(rgb(if empty { skin.secondary } else { skin.primary }))
-                                .when(empty && focused, |d| {
-                                    d.child(
-                                        div()
-                                            .flex_none()
-                                            .w(px(1.5))
-                                            .h(px(13.))
-                                            .mr(px(2.))
-                                            .bg(rgb(skin.accent)),
-                                    )
-                                })
-                                .when(empty, |d| d.child("查找终端输出…"))
-                                .when(!query_empty, |d| {
-                                    d.child(
-                                        div()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .child(self.interaction.term_search.query.clone()),
-                                    )
-                                })
-                                .when(!empty && focused, |d| {
-                                    d.child(
-                                        div()
-                                            .flex_none()
-                                            .ml(px(if query_empty { 0. } else { 1. }))
-                                            .w(px(1.5))
-                                            .h(px(13.))
-                                            .bg(rgb(skin.accent)),
-                                    )
-                                })
-                                .when(has_marked, |d| {
-                                    d.child(
-                                        div()
-                                            .flex_none()
-                                            .ml(px(1.))
-                                            .border_b_1()
-                                            .border_color(rgb(skin.accent))
-                                            .text_color(rgb(skin.accent))
-                                            .child(marked.clone()),
-                                    )
-                                }),
+                                .child(field_canvas),
                         ),
                 )
                 .when(!count_text.is_empty(), |d| {
@@ -1025,5 +1292,48 @@ impl Workspace {
             (_, false) => 0x42,
         };
         div().absolute().inset_0().bg(rgba((p.canvas << 8) | alpha))
+    }
+}
+
+#[cfg(test)]
+mod term_search_tests {
+    use super::TermSearch;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn caret_navigation_and_edits_handle_utf8_words_and_selection() {
+        let mut ts = TermSearch::default();
+        assert!(ts.insert_text("test_音频"));
+        assert_eq!(ts.caret, "test_音频".len());
+
+        // Move left across CJK and ASCII chars, insert in the middle.
+        assert!(ts.move_left(false));
+        assert!(ts.move_left(false));
+        assert_eq!(&ts.query[..ts.caret], "test_");
+        assert!(ts.insert_text("mtk_"));
+        assert_eq!(ts.query, "test_mtk_音频");
+
+        // Home, right, delete forward, end, backspace.
+        assert!(ts.move_home());
+        assert_eq!(ts.caret, 0);
+        assert!(ts.move_right(false));
+        assert!(ts.delete_forward(false));
+        assert_eq!(ts.query, "tst_mtk_音频");
+        assert!(ts.move_end());
+        assert!(ts.backspace(false));
+        assert_eq!(ts.query, "tst_mtk_音");
+
+        // Select all -> left collapses to start; select all -> typing replaces.
+        assert!(ts.select_all());
+        assert!(ts.selected);
+        assert!(ts.move_left(false));
+        assert_eq!(ts.caret, 0);
+        assert!(!ts.selected);
+
+        assert!(ts.select_all());
+        assert!(ts.insert_text("logo"));
+        assert_eq!(ts.query, "logo");
+        assert_eq!(ts.caret, 4);
+        assert!(!ts.selected);
     }
 }
