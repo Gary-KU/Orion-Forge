@@ -284,8 +284,17 @@ impl Workspace {
                 .when(active, |d| {
                     // Flat flush tab blending into the canvas below, with a single
                     // crisp 2px top accent bar in the host/session swatch hue.
+                    // The bar is absolute so the label never shifts on activation.
                     d.when(!self.appearance.backdrop.minimal_tabs, |d| {
-                        let d = d.border_t_2().border_color(rgb(swatch)).pb(px(1.));
+                        let d = d.child(
+                            div()
+                                .absolute()
+                                .left(px(0.))
+                                .right(px(0.))
+                                .top(px(0.))
+                                .h(px(2.))
+                                .bg(rgb(swatch)),
+                        );
                         if self.paint.motion.rich() {
                             let fade = self.paint.motion.tab_entry();
                             let alpha = (255. - 57. * fade) as u32;

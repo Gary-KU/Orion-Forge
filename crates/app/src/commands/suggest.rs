@@ -189,7 +189,11 @@ pub fn suggest(prefix: &str, history: &[String], history_enabled: bool) -> Vec<I
             .into_iter()
             .map(|spec| {
                 let q_len = prefix.chars().count();
-                let matches = if spec.name.starts_with(prefix) {
+                let is_prefix = spec
+                    .name
+                    .get(..prefix.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(prefix));
+                let matches = if is_prefix {
                     spec.name
                         .char_indices()
                         .take(q_len)
@@ -203,7 +207,7 @@ pub fn suggest(prefix: &str, history: &[String], history_enabled: bool) -> Vec<I
                     hint: spec.hint,
                     kind: Kind::Command,
                     matches,
-                    is_prefix: spec.name.starts_with(prefix),
+                    is_prefix,
                 }
             })
             .collect();

@@ -227,6 +227,11 @@ pub fn lookup_badge(name: &str) -> Option<FileBadgeSpec> {
             dark_color: 0xd6ae7a,
             light_color: 0x7c4e0a,
         },
+        b"bmp" | b"png" | b"jpg" | b"jpeg" | b"webp" | b"gif" | b"ico" => FileBadgeSpec {
+            label: "im",
+            dark_color: 0xe89dc2,
+            light_color: 0x8a245d,
+        },
         _ => return None,
     };
     Some(spec)
@@ -270,6 +275,7 @@ mod tests {
         ("table.csv", "::"),
         ("fix.patch", "±"),
         ("linker.ld", "ld"),
+        ("qhd_bat_100.bmp", "im"),
     ];
 
     #[test]

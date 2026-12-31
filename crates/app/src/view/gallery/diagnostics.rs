@@ -1,4 +1,4 @@
-use super::preferences::{heading, note, row};
+use super::preferences::{description, heading, row};
 use super::*;
 use crate::icons::IconSize;
 
@@ -20,6 +20,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         row(h)
             .id(id)
+            .gap(px(forge_ui::SPACE_3))
             .cursor_pointer()
             .hover(move |d| d.bg(rgb(p.hover)))
             .child(
@@ -47,6 +48,12 @@ impl Workspace {
                     .items_center()
                     .px(px(3.))
                     .rounded_full()
+                    .border_1()
+                    .border_color(rgba(if enabled {
+                        (p.accent << 8) | 0xff
+                    } else {
+                        p.edge
+                    }))
                     .bg(rgb(if enabled { p.accent } else { p.active }))
                     .when(enabled, |d| d.justify_end())
                     .child(div().size(px(12.)).rounded_full().bg(rgb(if enabled {
@@ -113,7 +120,7 @@ impl Workspace {
 
         let status_box = div()
             .flex_1()
-            .min_w_0()
+            .min_w(px(180.))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -217,8 +224,13 @@ impl Workspace {
             .child(
                 row(36.)
                     .gap(px(6.))
-                    .child(icon("info", IconSize::Small, p.secondary))
-                    .child(note(
+                    .items_start()
+                    .child(div().flex_none().pt(px(2.)).child(icon(
+                        "info",
+                        IconSize::Small,
+                        p.secondary,
+                    )))
+                    .child(description(
                         p,
                         "诊断快照默认脱敏，不包含密码、私钥、剪贴板或完整文档内容。",
                     )),

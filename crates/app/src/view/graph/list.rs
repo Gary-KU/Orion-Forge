@@ -130,6 +130,7 @@ fn local_time(seconds: i64) -> String {
 
 fn badge(reference: &str) -> String {
     reference
+        .trim_start_matches("tag: ")
         .replace("refs/heads/", "")
         .replace("refs/remotes/", "")
         .replace("refs/tags/", "")
@@ -146,13 +147,27 @@ fn ref_color(reference: &str, p: Palette) -> u32 {
     }
 }
 
-fn ref_pill(text: String, fg: u32, max_width: f32, pad_x: f32) -> Div {
+/// Composite `fg` at `alpha`/255 over an opaque `base` so pills stay legible
+/// on any row background (hover, selection, graph rails).
+fn over(base: u32, fg: u32, alpha: u32) -> u32 {
+    let ch = |shift: u32| {
+        let b = (base >> shift) & 0xff;
+        let f = (fg >> shift) & 0xff;
+        ((f * alpha + b * (255 - alpha) + 127) / 255) << shift
+    };
+    ch(16) | ch(8) | ch(0)
+}
+
+fn ref_pill(text: String, fg: u32, max_width: f32, pad_x: f32, base: u32, p: Palette) -> Div {
+    let edge = if p.is_light() { 0x44 } else { 0x52 };
     label(text, fg)
         .flex_none()
         .text_size(px(forge_ui::TEXT_CAPTION))
         .line_height(px(14.))
         .max_w(px(max_width))
-        .bg(rgba((fg << 8) | 0x18))
+        .bg(rgb(over(base, fg, 0x18)))
+        .border_1()
+        .border_color(rgba((fg << 8) | edge))
         .px(px(pad_x))
         .py(px(1.))
         .rounded(px(R_XS))
@@ -201,12 +216,27 @@ fn commit_row(
             s.git_op(&repo, Op::Select(target.clone()), cx)
         }));
     if room > 280. {
-        for r in c.refs.iter().take(if room > 760. { 2 } else { 1 }) {
+        let shown = if room > 760. { 2 } else { 1 };
+        let base = if selected { p.canvas } else { p.surface };
+        for r in c.refs.iter().take(shown) {
             d = d.child(ref_pill(
                 badge(r),
                 ref_color(r, p),
                 (room * 0.16).min(112.),
                 5.,
+                base,
+                p,
+            ));
+        }
+        let hidden = c.refs.len().saturating_sub(shown);
+        if hidden > 0 {
+            d = d.child(ref_pill(
+                format!("+{hidden}"),
+                p.secondary,
+                40.,
+                4.,
+                base,
+                p,
             ));
         }
     }
@@ -232,27 +262,37 @@ fn commit_row(
                 )
                 .w(px(82.))
                 .flex_none()
+                .font_family(fonts::mono())
                 .text_size(px(forge_ui::TEXT_META)),
             )
         });
+    let sha_repo = g.clone();
+    let sha_full = c.sha.clone();
     Some(
         d.child(
-            control(
-                ("git-sha", i),
-                c.sha.get(..8).unwrap_or(&c.sha).to_owned(),
-                p,
-                g,
-                Op::Copy(c.sha.clone()),
-                cx,
-            )
-            .w(px(74.))
-            .flex_none()
-            .justify_end()
-            .px(px(4.))
-            .h(px(22.))
-            .rounded(px(R_SM))
-            .font_family(fonts::mono())
-            .text_size(px(11.5)),
+            div()
+                .id(("git-sha", i))
+                .flex()
+                .items_center()
+                .w(px(74.))
+                .flex_none()
+                .justify_end()
+                .px(px(4.))
+                .h(px(22.))
+                .rounded(px(R_SM))
+                .cursor_pointer()
+                .hover(move |d| d.bg(rgb(p.hover)))
+                .font_family(fonts::mono())
+                .text_size(px(forge_ui::TEXT_CAPTION))
+                .child(label(
+                    c.sha.get(..8).unwrap_or(&c.sha).to_owned(),
+                    p.secondary,
+                ))
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    cx.stop_propagation();
+                    w.focus(&s.focus);
+                    s.git_op(&sha_repo, Op::Copy(sha_full.clone()), cx)
+                })),
         ),
     )
 }
@@ -346,7 +386,7 @@ impl Workspace {
                                 .flex_none()
                                 .h(px(24.))
                                 .px(px(8.))
-                                .text_size(px(11.5))
+                                .text_size(px(forge_ui::TEXT_META))
                                 .rounded(px(R_SM))
                                 .bg(rgb(p.canvas))
                                 .border_1()
@@ -365,7 +405,7 @@ impl Workspace {
                 div()
                     .font_family(fonts::mono())
                     .text_size(px(forge_ui::TEXT_META))
-                    .text_color(rgb(p.muted))
+                    .text_color(rgb(p.secondary))
                     .child(sha.clone()),
             )
             .when(!refs.is_empty(), |d| {
@@ -381,7 +421,7 @@ impl Workspace {
                         .children(
                             refs.iter()
                                 .take(3)
-                                .map(|r| ref_pill(badge(r), ref_color(r, p), 200., 6.)),
+                                .map(|r| ref_pill(badge(r), ref_color(r, p), 200., 6., p.surface, p)),
                         )
                         .when(overflow > 0, |row| {
                             row.child(
@@ -418,7 +458,7 @@ impl Workspace {
                 div()
                     .font_family(fonts::mono())
                     .text_size(px(forge_ui::TEXT_META))
-                    .text_color(rgb(p.muted))
+                    .text_color(rgb(p.secondary))
                     .child(format!("父提交  {v}"))
             }));
         let files_w = (w * 0.44).clamp(240., 560.).min((w - 180.).max(160.));
@@ -457,7 +497,7 @@ impl Workspace {
                             div()
                                 .flex_none()
                                 .text_size(px(forge_ui::TEXT_CAPTION))
-                                .text_color(rgb(p.muted))
+                                .text_color(rgb(p.secondary))
                                 .child(if model.file_cursor.is_some() {
                                     "Enter 查看"
                                 } else {

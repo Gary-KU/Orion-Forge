@@ -361,6 +361,7 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.stop_drag_autoscroll();
         if std::mem::take(&mut self.interaction.terminal_drag)
             && self.prefs.auto_copy
             && self.interaction.selection.is_some_and(|(a, b)| a != b)

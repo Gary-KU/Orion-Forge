@@ -69,6 +69,23 @@ fn list(root: &std::path::Path, stop: &AtomicBool) -> (Vec<(String, usize)>, boo
     }
     (results, limited)
 }
+pub(crate) fn split_leaf_parent(path: &str) -> (&str, Option<&str>) {
+    let trimmed = path.strip_suffix(['/', '\\']).unwrap_or(path);
+    let Some((parent, leaf)) = trimmed.rsplit_once(['/', '\\']) else {
+        return (path, None);
+    };
+    if leaf.is_empty() {
+        return (path, None);
+    }
+    let leaf_with_sep = path.get(parent.len() + 1..).unwrap_or(leaf);
+    let parent = if parent.is_empty() {
+        path.get(..1)
+    } else {
+        Some(parent)
+    };
+    (leaf_with_sep, parent)
+}
+
 fn rank(query: &str, label: &str) -> Option<(usize, usize, usize)> {
     if query.is_empty() {
         return Some((0, 0, 0));
@@ -429,49 +446,106 @@ impl Workspace {
         };
         let panel = div()
             .bg(rgb(skin.elevated))
-            .rounded(px(crate::view::R_LG))
+            .rounded(px(crate::view::R_XL))
             .border_1()
             .border_color(rgba(skin.edge))
+            .shadow_md()
             .p_3()
-            .text_size(px(13.))
+            .text_size(px(forge_ui::TEXT_BODY))
             .overflow_hidden()
             .max_h(px(height.max(0.)))
             .child(self.prompt_input(p, "输入文件名或路径片段", cx))
-            .child(div().my_2().text_color(rgb(skin.secondary)).child(format!(
-                "{}    {}    ↑ ↓ 选择   Enter 打开{}",
-                heading,
-                hits.len(),
-                if f.limited || hits.len() == LIMIT {
-                    "   · 限量显示"
-                } else {
-                    ""
-                }
-            )))
+            .child(
+                div()
+                    .my_2()
+                    .text_size(px(forge_ui::TEXT_META))
+                    .text_color(rgb(skin.secondary))
+                    .child(format!(
+                        "{}    {}    ↑ ↓ 选择   Enter 打开{}",
+                        heading,
+                        hits.len(),
+                        if f.limited || hits.len() == LIMIT {
+                            "   · 限量显示"
+                        } else {
+                            ""
+                        }
+                    )),
+            )
             .children(
                 hits.iter()
                     .enumerate()
                     .skip(start)
                     .take(n)
                     .map(|(i, &idx)| {
+                        let is_selected = i == selected;
+                        let (leaf, parent) = split_leaf_parent(&f.items[idx].0);
                         div()
                             .id(("quick", i))
                             .h(px(30.))
                             .flex()
                             .items_center()
+                            .gap_2()
                             .px_2()
                             .rounded(px(crate::view::R_SM))
+                            .border_1()
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .cursor_pointer()
-                            .when(i == selected, |d| d.bg(rgb(skin.active)))
-                            .hover(|d| d.bg(rgb(skin.hover)))
+                            .when(is_selected, |d| {
+                                d.bg(rgba(skin.soft))
+                                    .border_color(rgba((skin.accent << 8) | 0x99))
+                            })
+                            .when(!is_selected, |d| {
+                                d.border_color(rgba(0))
+                                    .hover(move |d| d.bg(rgb(skin.hover)))
+                            })
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(3.))
+                                    .h(px(16.))
+                                    .rounded_full()
+                                    .bg(if is_selected {
+                                        rgb(skin.accent)
+                                    } else {
+                                        rgba(0)
+                                    }),
+                            )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
                                     .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(f.items[idx].0.clone()),
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .when(parent.is_some(), |d| d.max_w(relative(0.65)))
+                                            .when(parent.is_none(), |d| d.flex_1())
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_color(rgb(skin.primary))
+                                            .when(is_selected, |d| {
+                                                d.font_weight(FontWeight::MEDIUM)
+                                            })
+                                            .child(leaf.to_owned()),
+                                    )
+                                    .when_some(parent, |d, dir| {
+                                        d.child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .text_size(px(forge_ui::TEXT_META))
+                                                .text_color(rgb(skin.secondary))
+                                                .child(dir.to_owned()),
+                                        )
+                                    }),
                             )
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 if let Some(Prompt {
@@ -491,11 +565,41 @@ impl Workspace {
 }
 #[cfg(test)]
 mod tests {
-    use super::rank;
+    use super::{rank, split_leaf_parent};
     #[test]
     fn file_rank_prefers_leaf_and_rejects_shuffled_names() {
         assert!(rank("rk", "arch/rk3566.dts") < rank("rk", "rk/drivers/foo.c"));
         assert!(rank("dgfo", "drivers/gpu/foo.c").is_some());
         assert_eq!(rank("zfoo", "drivers/foo.c"), None);
+    }
+
+    #[test]
+    fn split_leaf_parent_preserves_leaf_and_trailing_slash() {
+        assert_eq!(
+            split_leaf_parent("drivers/gpu/drm/panel.c"),
+            ("panel.c", Some("drivers/gpu/drm"))
+        );
+        assert_eq!(split_leaf_parent("Makefile"), ("Makefile", None));
+        assert_eq!(split_leaf_parent("drivers/"), ("drivers/", None));
+        assert_eq!(
+            split_leaf_parent("vendor/mediatek/"),
+            ("mediatek/", Some("vendor"))
+        );
+        assert_eq!(split_leaf_parent("/init.rc"), ("init.rc", Some("/")));
+        assert_eq!(
+            split_leaf_parent(r"crates\app\src\quick.rs"),
+            ("quick.rs", Some(r"crates\app\src"))
+        );
+    }
+
+    #[test]
+    fn active_selection_indicator_meets_contrast_across_all_themes() {
+        for theme in crate::theme::Theme::ALL {
+            let p = theme.palette();
+            assert!(
+                forge_ui::contrast_ratio(p.accent, p.elevated) >= 3.0,
+                "{theme:?} accent selection indicator must meet >= 3:1 vs elevated"
+            );
+        }
     }
 }

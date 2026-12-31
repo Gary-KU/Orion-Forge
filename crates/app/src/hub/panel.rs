@@ -367,7 +367,17 @@ impl Workspace {
             .items_center()
             .justify_center();
         let progress = self.hub.progress;
-        let shade = |alpha: f32| rgba((p.canvas << 8) | (alpha * progress) as u32);
+        let scrim = p.modal_scrim();
+        let scrim_rgb = scrim & 0xffff_ff00;
+        let scrim_max = (scrim & 0xff) as f32;
+        let shade = |alpha: f32| {
+            let scaled = if p.is_light() {
+                (alpha / 120. * scrim_max * progress).min(112.)
+            } else {
+                (alpha * progress).min(255.)
+            };
+            rgba(scrim_rgb | scaled as u32)
+        };
         if let Page::History(search) = &self.hub.page {
             return root.bg(shade(136.)).child(
                 self.history_panel(search, width, height, cx)
@@ -469,7 +479,7 @@ impl Workspace {
             .flex_col()
             .p(px(if compact { 12. } else { 16. }))
             .gap(px(if compact { 8. } else { 10. }))
-            .rounded(px(crate::view::R_MD))
+            .rounded(px(crate::view::R_XL))
             .bg(rgb(p.elevated))
             .border_1()
             .border_color(rgba(p.edge))
@@ -799,6 +809,8 @@ impl Workspace {
                         34.
                     }))
                     .px_3()
+                    // Focused placeholders sit 4px right of the caret.
+                    .when(other.is_empty(), |d| d.pl(px(16.)))
                     .rounded(px(crate::view::R_SM))
                     .bg(rgb(p.canvas))
                     .border_1()

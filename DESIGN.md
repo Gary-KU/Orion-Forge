@@ -14,16 +14,17 @@
 | --- | --- | --- |
 | 活动导航与底部设置 | 52 × 46，22 单色图标居中，步长 48。悬停显示名称并提高亮度，选中项左侧 2 像素竖线随导航滑动。禁止彩色选中底块和常驻文字 | view/chrome.rs 的 ACTIVITY_* 与 icons::IconSize::Navigation |
 | 侧栏工具按钮 | 常规图标 16，按钮 32 × 32，6 圆角。图形在按钮中心对齐 | CONTROL / forge_ui::metrics::HIT_CONTROL、icons::IconSize::Control、R_SM |
-| 微徽章与键帽 | 4 圆角，用于快捷键键帽、状态微标与紧凑计数 | forge_ui::R_XS（view.rs 转发导出） |
-| 标签和导航行 | 10 圆角，选中状态同时使用底色和文字或标记；溢出边缘显示 18 像素主题底色渐隐提示且透传点击 | R_MD、view/chrome/tabs.rs |
-| 菜单与对话框 | 浮动菜单 14 圆角，内部紧凑操作 6，对话框 20 | R_LG、R_SM、R_XL、forge_ui::modal_shell |
+| 微徽章与键帽 | 严格以 4 圆角为下限，用于快捷键键帽、状态微标、紧凑芯片与浮层标签 | forge_ui::R_XS（view.rs 转发导出） |
+| 顶部标签栏 | 40 像素齐平 Zed/VS Code 风格扁平标签栏（直角分隔线），选中标签铺 `canvas` 与画布贯通，顶部用 2 像素绝对定位强调条（不引起内容位移）；溢出边缘显示 18 像素主题底色渐隐且透传点击；宽窗展示 WindTerm 3 键会话组（新建 / 断开保历史 / 重连） | view/chrome/tabs.rs、motion::Strip::SESSION_CLUSTER_RESERVE |
+| 导航行与列表项 | 6–10 圆角，选中态同时区分底色与文字或左标 | R_SM、R_MD、view/chrome/rows.rs |
+| 菜单与对话框 | 浮动菜单 14 圆角，内部紧凑操作 6，对话框 20；弹窗背板统一经 `Palette::modal_scrim()` 压暗 | R_LG、R_SM、R_XL、forge_ui::modal_shell、theme/tokens.rs |
 | 键盘焦点环 | 统一 2 像素强调色圆角焦点环，覆盖标签栏、左右面板、设置页与会话弹窗 | forge_ui::focus_ring |
 
 所有跨业务 Design Token 与无状态布局原语统一定义于 `crates/ui`（`forge-ui`），`crates/app/src/view.rs` 仅转发导出，禁止各视图散落硬编码：
 
-- **圆角与间距标尺**（`crates/ui/src/metrics.rs`）：圆角 `R_XS = 4`、`R_SM = 6`、`R_MD = 10`、`R_LG = 14`、`R_XL = 20`；4px 基准间距 `SPACE_1 = 4`、`SPACE_2 = 8`、`SPACE_3 = 12`、`SPACE_4 = 16`、`SPACE_6 = 24`、`SPACE_8 = 32`；点击热区 `HIT_COMPACT = 26`、`HIT_CONTROL = 32`。
-- **语义字号标尺**（`crates/ui/src/metrics.rs`）：`TEXT_CAPTION = 11`（桌面最小可读字号下限）、`TEXT_META = 12`、`TEXT_BODY = 13`、`TEXT_FIELD = 15`、`TEXT_HEADING = 16`、`TEXT_TITLE = 18`。
-- **明暗与对比度守卫**（`crates/ui/src/tokens.rs`）：`forge_ui::is_light_rgb` 为全仓库唯一明暗判定真相源（`Palette::is_light()` 直接委托）；配套 WCAG 2.1 `relative_luminance` / `contrast_ratio` 与危险关闭高对比前景 `CLOSE_ICON_ON_DANGER`。
+- **圆角与间距标尺**（`crates/ui/src/metrics.rs`）：圆角 `R_XS = 4`、`R_SM = 6`、`R_MD = 10`、`R_LG = 14`、`R_XL = 20`；**严格以 `R_XS (4)` 为所有面板、微徽章、键帽、芯片与浮层的最小圆角下限**（禁止 `< 4` 如 `3px` 容器圆角）。4px 基准间距 `SPACE_1 = 4`、`SPACE_2 = 8`、`SPACE_3 = 12`、`SPACE_4 = 16`、`SPACE_6 = 24`、`SPACE_8 = 32`；点击热区 `HIT_COMPACT = 26`、`HIT_CONTROL = 32`。
+- **语义字号标尺**（`crates/ui/src/metrics.rs`）：**严格以 `TEXT_CAPTION = 11` 为全应用最小字号下限**，覆盖所有面板、微徽章、键帽、元信息、浮层及缩放后的侧栏树（禁止任何 `< 11` 的 UI 字号）；上行梯度为 `TEXT_META = 12`、`TEXT_BODY = 13`、`TEXT_FIELD = 15`、`TEXT_HEADING = 16`、`TEXT_TITLE = 18`。
+- **明暗、遮罩与对比度守卫**（`crates/ui/src/tokens.rs`、`crates/app/src/theme/tokens.rs`）：`forge_ui::is_light_rgb` 为全仓库唯一明暗判定真相源（`Palette::is_light()` 直接委托）；弹窗背景遮罩统一使用 `Palette::modal_scrim()`——**浅色主题必须以中性半透明暗色（`0x0000_0038`）压暗，严禁使用 `(canvas << 8) | alpha` 产生白雾**（深色主题使用 `(canvas << 8) | 0x78`，设置页使用 `Palette::SETTINGS_SCRIM = 0x00000042`）；配套 WCAG 2.1 `relative_luminance` / `contrast_ratio` 与危险关闭高对比前景 `CLOSE_ICON_ON_DANGER`。
 - **双套文件徽章与焦点原语**（`crates/ui/src/file_icons.rs`、`crates/ui/src/primitives.rs`）：文件类型徽章提供深浅双套 WCAG AA（≥ 4.5:1）配色；焦点环统一使用 `forge_ui::focus_ring`（2px 强调色圆角框），搭配 `icon_box_size`、`modal_shell`、`modal_body_scroll` 与 `danger_button_style`。
 
 图标沿用 icons.rs 的 SVG，24 × 24 画布、1.9 描边、圆端和圆角连接。14 用于辅助信息，16 用于工具栏，22 用于活动栏。状态点可用圆形。新增变体先在共享组件声明用途，避免临时加减圆角值。
@@ -71,11 +72,19 @@ focus.rs 根据当前界面推导输入归属。菜单和对话框独占交互�
 
 编辑器保存与手动审核分离。Ctrl+S 不得打开对话框、自动另存新修订、执行 Git 提交或抢焦点。远端须核对原会话、项目范围、文档版本和基线，保留备份。失败时状态栏说明原因，保留草稿。检查远程更改仅由显式操作打开。
 
+### 拖拽选区与边界自动滚动契约
+
+终端与编辑器窗格支持连续鼠标拖拽选区自动滚动（`input/autoscroll.rs`、`input/pointer.rs`、`view/composition/scene.rs`、`crates/terminal/src/lib.rs`）：
+
+- **窗口级捕获**：拖拽激活且未拖动滚动条滑块时，挂载窗口级捕获层（`drag_capture_layer`），在捕获阶段监听 `#active-pane` 之外（标签栏、状态栏、侧栏、分屏邻窗格等）的鼠标移动与左键释放，保证越界持续延展选区且不丢失松手事件。
+- **速度与节能停止**：按指针越出活动窗格边界的像素距离计算帧率无关滚动步进（6–180 行/秒，约 60 Hz 定时步进）；触及滚回顶部/底部边界、处于备用屏（`alternate_screen()`）、打开阻断窗格的浮层、切换标签或检测到按键已抬起时，必须立即停止定时重绘，禁止空闲空转。
+- **滚回锚定选区**：终端拖拽选区以绝对滚回行坐标（`Terminal::viewport_top_row()` / `terminal_anchor`）锚定，滚动时通过 `project_selection` 重新投影到当前视口，复制时通过 `Terminal::scrollback_text` 跨多屏提取完整选区文本（与局部清屏 `cut` 偏移、折行标记与隐藏单元格语义保持一致）。
+
 ## 工作台状态与渲染检查
 
 新增窗口状态时，先检查 `workspace_state.rs` 中的绘制缓存、面板、后台任务、布局、交互和缩略图六组状态。保持状态由窗口独占，跨帧复用缓存。布局与绘制期间不启动磁盘扫描或网络任务。右栏的会话与快捷键共享同一个切换入口，折叠时两个入口都必须可见。验证窄窗和宽窗下分别收起、重新展开、切换视图，活动标签和编辑焦点应保持。
 
-主题明暗统一调用 `Palette::is_light()`（唯一底层真相源为 `forge_ui::is_light_rgb`），工作台语义颜色放入 `theme/tokens.rs`，文件类型徽章统一复用 `forge_ui::file_icons` 的深浅双套 WCAG AA 配色。天气反馈应在深浅背景上分别检查，云层亮边和暗部需与山景分离。纹理按事件在后台生成，动画只移动和淡化已有纹理。
+主题明暗统一调用 `Palette::is_light()`（唯一底层真相源为 `forge_ui::is_light_rgb`），弹窗遮罩统一调用 `Palette::modal_scrim()`（浅色主题用 `0x0000_0038` 中性暗色，禁用白色 `canvas` 雾化），工作台语义颜色放入 `theme/tokens.rs`，文件类型徽章统一复用 `forge_ui::file_icons` 的深浅双套 WCAG AA 配色。天气反馈应在深浅背景上分别检查，云层亮边和暗部需与山景分离。纹理按事件在后台生成，动画只移动和淡化已有纹理。
 
 生产视图禁止直接调用 `unwrap()`。数据暂缺时优先略过对应装饰或使用有效的默认布局。合入前运行 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings` 和工作区测试。Windows Release 构建后运行 `.github/page-timing.ps1`，设置页至少采集 90 帧，CPU 布局与绘制中位数不超过 10 ms，P95 不超过 16.667 ms。该预算不包含 GPU 呈现。
 

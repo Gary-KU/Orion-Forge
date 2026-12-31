@@ -352,11 +352,14 @@ impl Workspace {
                 return;
             }
         }
+        // The break card must never steal typing: only Esc (dismiss) and
+        // Alt+Enter / Alt+Space (choose) are routed to it; Space and Enter
+        // keep reaching the shell or editor.
         if route == Route::Workspace
             && self.audio.break_decision.is_some()
-            && !m.modified()
             && self.interaction.marked.is_empty()
-            && matches!(k, "escape" | "enter" | "space")
+            && ((!m.modified() && k == "escape")
+                || (m.alt && !m.control && !m.shift && matches!(k, "enter" | "space")))
         {
             if !event.is_held {
                 match k {
@@ -683,14 +686,13 @@ impl Workspace {
         } else if bare_escape
             && self.welcome.is_none()
             && self.interaction.marked.is_empty()
-            && self
-                .interaction
-                .hover
-                .card
-                .as_ref()
-                .is_some_and(|card| !card.pinned)
+            && self.interaction.hover.card.is_some()
         {
+            // A pinned card advertises "Esc 关闭": Esc always closes it first.
             if !event.is_held {
+                if let Some(card) = self.interaction.hover.card.as_mut() {
+                    card.pinned = false;
+                }
                 self.dismiss_hover_if_unpinned();
                 cx.notify();
             }

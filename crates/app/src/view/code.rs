@@ -18,6 +18,15 @@ fn mix(a: u32, b: u32, weight: u32) -> u32 {
     channel(16) | channel(8) | channel(0)
 }
 
+/// Background fill used for the active editor pane's current cursor row.
+pub(super) fn active_row_bg(skin: Palette, has_jump: bool) -> u32 {
+    if has_jump {
+        mix(skin.canvas, skin.accent, 40)
+    } else {
+        mix(skin.canvas, skin.primary, 15)
+    }
+}
+
 /// Find the faintest accent tint distinguishable from this canvas. Use the
 /// normal text ink whenever it still contrasts with the selected background.
 #[cfg(test)]
@@ -357,6 +366,17 @@ impl Editor {
         skin: Palette,
         prefs: &appearance::Options,
     ) -> Frame {
+        self.frame_for_pane(grid, breakpoints, skin, prefs, true)
+    }
+
+    pub(super) fn frame_for_pane(
+        &self,
+        grid: (u16, u16),
+        breakpoints: &[u32],
+        skin: Palette,
+        prefs: &appearance::Options,
+        active: bool,
+    ) -> Frame {
         let ty = self.typography(prefs.ty);
         let wrap = prefs.wrap;
         let selection_style = prefs.selection;
@@ -420,11 +440,8 @@ impl Editor {
         let marks = self.colors.gutter(&self.doc);
         let pair_bg = mix(skin.canvas, skin.accent, 48);
         let jump = self.visible_mark();
-        let current_bg = if jump.is_some() {
-            mix(skin.canvas, skin.accent, 40)
-        } else {
-            mix(skin.canvas, skin.primary, 15)
-        };
+        let current_bg = active_row_bg(skin, jump.is_some());
+        let highlight_row = active.then_some(row);
         let bracket_palette = rainbow_brackets.then(|| skin.brackets());
         let mut depth = 0usize;
         let mut depth_line = usize::MAX;
@@ -488,7 +505,11 @@ impl Editor {
             };
             let leading_cols = effective_indent_cols(&self.doc, active_folds, n, ty.tab_width);
             let jump = jump.filter(|_| n == row);
-            let background = if n == row { current_bg } else { skin.canvas };
+            let background = if highlight_row == Some(n) {
+                current_bg
+            } else {
+                skin.canvas
+            };
             let right = left.saturating_add(room);
             let mut line = Vec::new();
             if numbers != 0 {
@@ -511,7 +532,7 @@ impl Editor {
                     },
                     fg: if marked {
                         skin.error
-                    } else if n == row {
+                    } else if highlight_row == Some(n) {
                         skin.accent
                     } else {
                         skin.muted
@@ -686,7 +707,7 @@ impl Editor {
                     used += 1;
                 }
             }
-            if n == row && used < room {
+            if highlight_row == Some(n) && used < room {
                 line.push(Run {
                     text: " ".repeat(room - used),
                     fg: skin.primary,
@@ -1197,5 +1218,29 @@ mod tests {
                 && r.hidden_lines == 0
                 && r.pill_cells.is_none()));
         }
+    }
+
+    #[test]
+    fn inactive_pane_omits_active_row_highlight_and_accent_gutter_digit() {
+        let p = theme::Theme::Obsidian.palette();
+        let mut ed = editor("int alpha = 1;\nint beta = 2;\n");
+        ed.doc.set_cursor(0, 4);
+        let prefs = appearance::Options {
+            ty: Typography {
+                numbers: true,
+                tab_width: 4,
+                auto_indent: false,
+                ..Default::default()
+            },
+            wrap: false,
+            ..Default::default()
+        };
+        let active = ed.frame_for_pane((40, 3), &[], p, &prefs, true);
+        let inactive = ed.frame_for_pane((40, 3), &[], p, &prefs, false);
+        let row_bg = active_row_bg(p, false);
+        assert_eq!(active.lines[0][0].fg, p.accent);
+        assert!(active.lines[0].iter().any(|r| r.bg == row_bg));
+        assert_eq!(inactive.lines[0][0].fg, p.muted);
+        assert!(inactive.lines[0].iter().all(|r| r.bg == p.canvas));
     }
 }

@@ -107,7 +107,7 @@ impl Card {
             }
             #[cfg(windows)]
             Music => {
-                "音乐 音效 歌曲 本地 曲库 音量 volume 随机播放 随机 播放 白噪音 白噪声 minecraft"
+                "音乐 音效 歌曲 本地 曲库 音量 volume 随机播放 随机 播放 白噪音 白噪声 minecraft 音乐音量 白噪声音量"
             }
             Timer => "番茄钟 番茄 计时器 25 分钟 50 专注 休息 自定义 专注伴音 伴音 时长 pomodoro",
             Workspace => {
@@ -118,23 +118,25 @@ impl Card {
                 "启动与显示 默认 shell cmd powershell git bash wsl 跟随欢迎设置 光标 竖线 方块 下划线 回滚行数 历史 选中后自动复制 选中自动复制 右键粘贴 显示终端行号 行号 终端行号 显示终端时间戳 时间戳"
             }
             Logs => {
-                "高亮与日志 高亮规则 规则颜色 日志文件时间戳 日志目录 源码位置 纯文本 级别 ok info 关键词 颜色 规则 正则 串口自动记录 行时间戳 ssh error warn ipv4"
+                "高亮与日志 高亮规则 规则颜色 日志文件时间戳 日志目录 源码位置 纯文本 级别 ok info 关键词 颜色 规则 正则 串口自动记录 行时间戳 ssh error warn ipv4 关键词高亮 串口会话"
             }
             Editor => {
-                "缩进与换行 tab 宽度 使用空格缩进 空格 制表符 按文件类型缩进 文件类型缩进 内核 设备树 自动缩进 显示行号 行号 显示代码缩略图 缩略图 minimap 代码折叠 折叠 folding 缩进参考线 彩色括号高亮 括号 默认换行符 换行符 自动换行 crlf 文件栏自动定位 自动定位 定位 展开 同步 reveal"
+                "缩进与换行 tab 宽度 使用空格缩进 空格 制表符 按文件类型缩进 文件类型缩进 内核 设备树 自动缩进 显示行号 行号 显示代码缩略图 缩略图 minimap 代码折叠 折叠 folding 缩进参考线 彩色括号高亮 括号 默认换行符 换行符 自动换行 crlf 文件栏自动定位 自动定位 定位 展开 同步 reveal aosp mtk rk 路径提示"
             }
             Shortcuts => "按键 绑定 搜索命令 键盘 快捷方式 hotkeys ctrl",
             Shell => {
-                "集成 bash ssh ft 启用命令 底部 终端 远程文件 快速原位保存 ft 以独立标签打开 独立标签 分屏 备份 核对目录"
+                "集成 bash ssh ft 启用命令 底部 终端 远程文件 快速原位保存 ft 以独立标签打开 独立标签 分屏 备份 核对目录 复制启用命令"
             }
             Index => {
                 "代码索引 远端开发工具 远端工具 本地代码索引 编译库 compile_commands compdb aosp kernel 代理 授权 权限 语义跳转 大纲 部署 探测 clangd ctags jdtls jdk java forge-remote-agent"
             }
             Config => "配置目录 toml forgeterm.toml 配置文件",
             Diagnostics => {
-                "开发者诊断与 mcp 诊断 管道 pipe socket 模拟点击 按键 控制 只读 截图 diag cli"
+                "开发者诊断与 mcp 诊断 管道 pipe socket 模拟点击 按键 控制 只读 截图 diag cli 诊断通道 命名管道 unix 复制管道路径 mcp 脱敏"
             }
-            Updates => "版本 自动检查更新 发布页 下载 安装 私有发布 github cli forgeterm",
+            Updates => {
+                "版本 自动检查更新 发布页 下载 安装 私有发布 github cli forgeterm 访问私有发布"
+            }
             Contact => {
                 "反馈与支持 支持 提交问题 写邮件 远程诊断 导出脱敏诊断 日志 diagnostics 问题反馈 邮件反馈 邮箱 地址 github issues"
             }

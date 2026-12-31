@@ -424,7 +424,12 @@ impl Workspace {
         if self.project.has_tree {
             side = side.child(self.tree_switch("返回文件树", cx));
         }
-        if !self.project.hits.is_empty() {
+        if !self.project.hits.is_empty() || self.project.searched {
+            // The worker caps results at 100; say so instead of implying an exact total.
+            let count = match self.project.hits.len() {
+                n if n >= 100 => "100+".to_owned(),
+                n => n.to_string(),
+            };
             side = side.child(
                 div()
                     .flex()
@@ -435,26 +440,42 @@ impl Workspace {
                     .h(px(34.))
                     .text_size(px(12.))
                     .text_color(rgb(p.secondary))
-                    .child(format!("搜索结果  ·  {}", self.project.hits.len()))
+                    .child(format!("搜索结果  ·  {count}"))
                     .child(
                         div()
                             .id("clear-hits")
                             .min_w(px(CONTROL))
-                            .h(px(CONTROL))
+                            .h(px(forge_ui::metrics::HIT_COMPACT))
+                            .px_2()
                             .flex()
                             .items_center()
+                            .justify_center()
+                            .rounded(px(R_SM))
                             .cursor_pointer()
-                            .hover(move |d| d.text_color(rgb(p.primary)))
+                            .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                            .active(move |d| d.bg(rgb(p.active)))
                             .child("清除")
                             .map(|button| {
                                 self.panel_button(button, false, cx, |s, _, w, cx| {
                                     w.focus(&s.focus);
                                     s.project.hits.clear();
+                                    s.project.searched = false;
                                     cx.notify();
                                 })
                             }),
                     ),
             );
+            if self.project.hits.is_empty() {
+                side = side.child(
+                    div()
+                        .flex_none()
+                        .px(px(16.))
+                        .py(px(6.))
+                        .text_size(px(forge_ui::TEXT_META))
+                        .text_color(rgb(p.secondary))
+                        .child("无匹配结果"),
+                );
+            }
             for (i, hit) in self.project.hits.iter().enumerate() {
                 side = side.child(self.search_hit(i, hit, cx));
             }

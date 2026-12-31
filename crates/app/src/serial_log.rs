@@ -590,7 +590,7 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgba((skin.canvas << 8) | 0x62))
+            .bg(rgba(skin.modal_scrim()))
             .child(panel_view)
             .on_scroll_wheel(cx.listener(move |s, event: &ScrollWheelEvent, _, cx| {
                 let delta = f32::from(event.delta.pixel_delta(px(22.)).y);

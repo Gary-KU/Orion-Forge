@@ -74,6 +74,14 @@ fn status_tone(status: &str) -> StatusTone {
     StatusTone::Neutral
 }
 
+fn is_build_output_hint(hint: crate::platform_atlas::PathHint, path: &str) -> bool {
+    hint.platform == "产物"
+        || hint.badge.contains("产物")
+        || path
+            .split(['/', '\\'])
+            .any(|seg| seg.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("out_")))
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(windows)]
@@ -230,17 +238,38 @@ impl Render for Workspace {
         let no_hint = hint.is_none();
         let offer_ft = self.offer_ft() && no_hint;
         let index_chip = self.index_chip(cx);
-        if let Some(state) = self.indicators(index_chip.is_some()) {
-            if code_active && !label.is_empty() && !label.contains(&state) {
-                label = format!("{label}  ·  {state}");
-            } else {
-                label = state;
+        let code_cursor = match self.tabs.get(self.active).map(|t| &t.content) {
+            Some(Content::Code(ed)) if ed.doc.page().is_none() => {
+                let (r, c) = ed.doc.cursor();
+                let eol = if ed.doc.uses_crlf() { "CRLF" } else { "LF" };
+                let lines = ed.doc.line_count();
+                let mut detail = format!("UTF-8  ·  {eol}  ·  {lines} 行");
+                if let Some(tree) = ed.colors.at(ed.doc.stamp().0) {
+                    detail.push_str(if tree.is_incremental() {
+                        "  ·  Tree-sitter · 增量"
+                    } else {
+                        "  ·  Tree-sitter"
+                    });
+                }
+                if let Some(state) = self.indicators(index_chip.is_some())
+                    && !detail.contains(&state)
+                {
+                    detail = format!("{detail}  ·  {state}");
+                }
+                Some((format!("行 {}, 列 {}", r + 1, c + 1), lines, detail))
             }
-        }
+            _ => {
+                if let Some(state) = self.indicators(index_chip.is_some()) {
+                    if code_active && !label.is_empty() && !label.contains(&state) {
+                        label = format!("{label}  ·  {state}");
+                    } else {
+                        label = state;
+                    }
+                }
+                None
+            }
+        };
         let pending = self.jobs.transfers.pending();
-        if pending > 0 {
-            label = format!("⇅ {pending}    {label}");
-        }
         let audio_prefs = if self.appearance_open() {
             self.appearance.audio
         } else {
@@ -429,188 +458,322 @@ impl Render for Workspace {
                             ),
                     )
                 })
-                .child(
-                    div()
+                .child({
+                    let mut status_items: Vec<AnyElement> = Vec::new();
+                    if let Some(chip) = index_chip {
+                        status_items.push(chip.into_any_element());
+                    }
+                    let platform_hint = self
+                        .prefs
+                        .platform_hints
+                        .then(|| {
+                            let tab = self.tabs.get(self.active);
+                            let path: std::borrow::Cow<'_, str> = tab
+                                .and_then(Tab::remote_file)
+                                .map(|f| std::borrow::Cow::Borrowed(f.path.as_str()))
+                                .or_else(|| {
+                                    tab.and_then(|t| match &t.content {
+                                        Content::Code(e) => match &e.origin {
+                                            Origin::Local(p) => Some(p.to_string_lossy()),
+                                            _ => None,
+                                        },
+                                        Content::Graph(g) => {
+                                            Some(std::borrow::Cow::Owned(g.caption()))
+                                        }
+                                        _ => None,
+                                    })
+                                })
+                                .or_else(|| {
+                                    self.desk().and_then(|d| {
+                                        d.folder
+                                            .as_ref()
+                                            .map(|f| std::borrow::Cow::Borrowed(f.path.as_str()))
+                                    })
+                                })?;
+                            let hint = crate::platform_atlas::describe_path(&path)?;
+                            Some((hint, path.into_owned()))
+                        })
+                        .flatten();
+                    if let Some((hint, matched_path)) = platform_hint {
+                        let is_build_output = is_build_output_hint(hint, &matched_path);
+                        let full_tip = if is_build_output {
+                            format!(
+                                "{} · {}\n{}\n点击复制路径说明 · 构建产物目录请勿手改源码（可在 Ctrl+K 或设置中关闭）",
+                                hint.platform, hint.badge, hint.summary
+                            )
+                        } else {
+                            format!(
+                                "{} · {}\n{}\n点击复制路径分层说明（可在 Ctrl+K 或设置中关闭）",
+                                hint.platform, hint.badge, hint.summary
+                            )
+                        };
+                        let copy_text = format!("{}\n{}", hint.tooltip_line(), matched_path);
+                        let notice = if is_build_output {
+                            format!(
+                                "{}（构建产物目录，请勿手改源码 · 已复制说明）",
+                                hint.tooltip_line()
+                            )
+                        } else {
+                            format!("{}（已复制路径分层说明）", hint.tooltip_line())
+                        };
+                        let chip = div()
+                            .id("status-platform-hint")
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .h(px(20.))
+                            .px(px(7.))
+                            .rounded(px(R_SM))
+                            .border_1()
+                            .whitespace_nowrap()
+                            .text_size(px(forge_ui::TEXT_CAPTION))
+                            .line_height(px(14.))
+                            .cursor_pointer()
+                            .when(is_build_output, |d| {
+                                d.bg(rgba((skin.warn << 8) | 0x24))
+                                    .border_color(rgba((skin.warn << 8) | 0x78))
+                                    .text_color(rgb(skin.warn))
+                                    .hover(move |d| {
+                                        d.bg(rgba((skin.warn << 8) | 0x38))
+                                            .border_color(rgba((skin.warn << 8) | 0xb0))
+                                    })
+                            })
+                            .when(!is_build_output, |d| {
+                                d.bg(rgba(skin.soft))
+                                    .border_color(rgba(skin.hairline))
+                                    .text_color(rgb(skin.accent))
+                                    .hover(move |d| {
+                                        d.bg(rgb(skin.hover)).border_color(rgba(skin.edge))
+                                    })
+                            })
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| StatusTip {
+                                    text: full_tip.clone(),
+                                    palette: skin,
+                                })
+                                .into()
+                            })
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                cx.stop_propagation();
+                                w.focus(&s.focus);
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    copy_text.clone(),
+                                ));
+                                s.status = notice.clone();
+                                cx.notify();
+                            }))
+                            .child(hint.chip_text());
+                        status_items.push(chip.into_any_element());
+                    }
+                    if let Some(chip) = self.completion_chip(cx) {
+                        status_items.push(chip.into_any_element());
+                    }
+                    if audio_active {
+                        let muted = !audio_prefs.audible();
+                        let tip = if muted {
+                            "音频已静音（点击或按 Ctrl+Alt+M 取消静音）".to_owned()
+                        } else {
+                            format!(
+                                "音频播放中 · {}%（点击或按 Ctrl+Alt+M 一键静音）",
+                                audio_prefs.master
+                            )
+                        };
+                        let chip = div()
+                            .id("status-audio-mute")
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .cursor_pointer()
+                            .rounded(px(R_SM))
+                            .px(px(6.))
+                            .py(px(1.))
+                            .bg(rgba(if muted { skin.edge } else { skin.soft }))
+                            .text_color(rgb(if muted {
+                                skin.secondary
+                            } else {
+                                skin.accent
+                            }))
+                            .hover(move |d| d.bg(rgb(skin.hover)))
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| StatusTip {
+                                    text: tip.clone(),
+                                    palette: skin,
+                                })
+                                .into()
+                            })
+                            .child(div().size(px(5.)).rounded_full().bg(rgb(if muted {
+                                skin.muted
+                            } else {
+                                skin.ok
+                            })))
+                            .child(if muted {
+                                "已静音".to_owned()
+                            } else {
+                                format!("音频 {}%", audio_prefs.master)
+                            })
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.toggle_mute(cx);
+                            }));
+                        status_items.push(chip.into_any_element());
+                    }
+                    if !self.right_expanded() && room > 680. {
+                        let chip = div()
+                            .id("open-quick-commands")
+                            .flex_none()
+                            .cursor_pointer()
+                            .rounded(px(forge_ui::R_XS))
+                            .px_1()
+                            .hover(move |d| d.bg(rgb(skin.hover)))
+                            .child("快捷命令")
+                            .on_click(cx.listener(|s, _, _, cx| s.show_commands(cx)));
+                        status_items.push(chip.into_any_element());
+                    }
+                    let (errors, warnings) = self.active_diagnostic_counts();
+                    if let Some(pill) = lsp_widgets::diagnostic_pill(skin, errors, warnings) {
+                        let chip = div()
+                            .id("status-diag-pill")
+                            .flex_none()
+                            .cursor_pointer()
+                            .child(pill)
+                            .on_click(cx.listener(|s, _, _, cx| s.jump_diagnostic(true, cx)));
+                        status_items.push(chip.into_any_element());
+                    }
+                    if self.can_session_log() {
+                        status_items.push(
+                            div()
+                                .flex_none()
+                                .child(self.log_indicator(cx))
+                                .into_any_element(),
+                        );
+                    }
+                    if pending > 0 {
+                        let tip =
+                            format!("{pending} 个进行中或等待中的传输任务（点击查看传输队列）");
+                        let chip = div()
+                            .id("status-transfers")
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .h(px(20.))
+                            .px(px(7.))
+                            .rounded(px(R_SM))
+                            .bg(rgba(skin.soft))
+                            .border_1()
+                            .border_color(rgba((skin.accent << 8) | 0x55))
+                            .text_color(rgb(skin.accent))
+                            .font_weight(FontWeight::MEDIUM)
+                            .whitespace_nowrap()
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(rgb(skin.hover)).border_color(rgba(skin.edge)))
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| StatusTip {
+                                    text: tip.clone(),
+                                    palette: skin,
+                                })
+                                .into()
+                            })
+                            .child(format!("⇅ {pending}"))
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                cx.stop_propagation();
+                                w.focus(&s.focus);
+                                if s.prompt.is_none() && s.picker.is_none() {
+                                    s.show_transfers();
+                                    cx.notify();
+                                }
+                            }));
+                        status_items.push(chip.into_any_element());
+                    }
+                    let mut code_detail_el: Option<AnyElement> = None;
+                    if let Some((pos, lines, detail)) = code_cursor {
+                        let tip = format!("{pos}  ·  共 {lines} 行\n{detail}");
+                        status_items.push(
+                            div()
+                                .id("status-cursor-pos")
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| StatusTip {
+                                        text: tip.clone(),
+                                        palette: skin,
+                                    })
+                                    .into()
+                                })
+                                .child(pos)
+                                .into_any_element(),
+                        );
+                        if !detail.is_empty() {
+                            code_detail_el = Some(
+                                div()
+                                    .flex_shrink()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(detail)
+                                    .into_any_element(),
+                            );
+                        }
+                    } else {
+                        let home_ready = self.tabs.is_empty() && self.jobs.operation.is_none();
+                        if home_ready || !label.is_empty() {
+                            let label_el = div()
+                                .flex_shrink()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(label);
+                            if home_ready {
+                                status_items.push(
+                                    div()
+                                        .flex_shrink()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .size(px(5.))
+                                                .rounded_full()
+                                                .bg(rgb(skin.ok)),
+                                        )
+                                        .child(label_el)
+                                        .into_any_element(),
+                                );
+                            } else {
+                                status_items.push(label_el.into_any_element());
+                            }
+                        }
+                    }
+                    let mut right_bar = div()
                         .flex_shrink()
                         .min_w_0()
                         .overflow_hidden()
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .text_color(rgb(skin.secondary))
-                        .when_some(index_chip, |d, chip| d.child(chip))
-                        .when_some(
-                            self.prefs
-                                .platform_hints
-                                .then(|| {
-                                    let tab = self.tabs.get(self.active);
-                                    let path: std::borrow::Cow<'_, str> = tab
-                                        .and_then(Tab::remote_file)
-                                        .map(|f| std::borrow::Cow::Borrowed(f.path.as_str()))
-                                        .or_else(|| {
-                                            tab.and_then(|t| match &t.content {
-                                                Content::Code(e) => match &e.origin {
-                                                    Origin::Local(p) => Some(p.to_string_lossy()),
-                                                    _ => None,
-                                                },
-                                                Content::Graph(g) => {
-                                                    Some(std::borrow::Cow::Owned(g.caption()))
-                                                }
-                                                _ => None,
-                                            })
-                                        })
-                                        .or_else(|| {
-                                            self.desk().and_then(|d| {
-                                                d.folder.as_ref().map(|f| {
-                                                    std::borrow::Cow::Borrowed(f.path.as_str())
-                                                })
-                                            })
-                                        })?;
-                                    crate::platform_atlas::describe_path(&path)
-                                })
-                                .flatten(),
-                            |d, hint| {
-                                let full_tip = format!(
-                                    "{} · {}\n{}\n（可在 Ctrl+K 或设置中关闭）",
-                                    hint.platform, hint.badge, hint.summary
-                                );
-                                d.child(
-                                    div()
-                                        .id("status-platform-hint")
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.))
-                                        .h(px(20.))
-                                        .px(px(7.))
-                                        .rounded(px(R_SM))
-                                        .bg(rgba(skin.soft))
-                                        .border_1()
-                                        .border_color(rgba(skin.hairline))
-                                        .whitespace_nowrap()
-                                        .text_size(px(forge_ui::TEXT_CAPTION))
-                                        .line_height(px(14.))
-                                        .text_color(rgb(skin.accent))
-                                        .cursor_default()
-                                        .tooltip(move |_, cx| {
-                                            cx.new(|_| StatusTip {
-                                                text: full_tip.clone(),
-                                                palette: skin,
-                                            })
-                                            .into()
-                                        })
-                                        .child(hint.chip_text()),
-                                )
-                                .child(div().flex_none().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
-                            },
-                        )
-                        .when_some(self.completion_chip(cx), |d, chip| {
-                            d.child(chip)
-                                .child(div().flex_none().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
-                        })
-                        .when(audio_active, |d| {
-                            let muted = !audio_prefs.audible();
-                            let tip = if muted {
-                                "音频已静音（点击或按 Ctrl+Alt+M 取消静音）".to_owned()
-                            } else {
-                                format!(
-                                    "音频播放中 · {}%（点击或按 Ctrl+Alt+M 一键静音）",
-                                    audio_prefs.master
-                                )
-                            };
-                            d.child(
-                                div()
-                                    .id("status-audio-mute")
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .cursor_pointer()
-                                    .rounded(px(R_SM))
-                                    .px(px(6.))
-                                    .py(px(1.))
-                                    .bg(rgba(if muted { skin.edge } else { skin.soft }))
-                                    .text_color(rgb(if muted {
-                                        skin.secondary
-                                    } else {
-                                        skin.accent
-                                    }))
-                                    .hover(move |d| d.bg(rgb(skin.hover)))
-                                    .tooltip(move |_, cx| {
-                                        cx.new(|_| StatusTip {
-                                            text: tip.clone(),
-                                            palette: skin,
-                                        })
-                                        .into()
-                                    })
-                                    .child(div().size(px(5.)).rounded_full().bg(rgb(if muted {
-                                        skin.muted
-                                    } else {
-                                        skin.ok
-                                    })))
-                                    .child(if muted {
-                                        "已静音".to_owned()
-                                    } else {
-                                        format!("音频 {}%", audio_prefs.master)
-                                    })
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.toggle_mute(cx);
-                                    })),
-                            )
-                            .child(div().flex_none().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
-                        })
-                        .when(!self.right_expanded() && room > 680., |d| {
-                            d.child(
-                                div()
-                                    .id("open-quick-commands")
-                                    .flex_none()
-                                    .cursor_pointer()
-                                    .rounded(px(forge_ui::R_XS))
-                                    .px_1()
-                                    .hover(move |d| d.bg(rgb(skin.hover)))
-                                    .child("快捷命令")
-                                    .on_click(cx.listener(|s, _, _, cx| s.show_commands(cx))),
-                            )
-                            .child(div().flex_none().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
-                        })
-                        .when_some(
-                            {
-                                let (errors, warnings) = self.active_diagnostic_counts();
-                                lsp_widgets::diagnostic_pill(skin, errors, warnings)
-                            },
-                            |d, pill| {
-                                d.child(
-                                    div()
-                                        .id("status-diag-pill")
-                                        .flex_none()
-                                        .cursor_pointer()
-                                        .child(pill)
-                                        .on_click(
-                                            cx.listener(|s, _, _, cx| s.jump_diagnostic(true, cx)),
-                                        ),
-                                )
-                                .child(div().flex_none().w(px(1.)).h(px(12.)).bg(rgba(skin.edge)))
-                            },
-                        )
-                        .when(self.can_session_log(), |d| d.child(self.log_indicator(cx)))
-                        .when(self.tabs.is_empty() && self.jobs.operation.is_none(), |d| {
-                            d.child(
+                        .text_color(rgb(skin.secondary));
+                    for (idx, item) in status_items.into_iter().enumerate() {
+                        if idx > 0 {
+                            right_bar = right_bar.child(
                                 div()
                                     .flex_none()
-                                    .size(px(5.))
-                                    .rounded_full()
-                                    .bg(rgb(skin.ok)),
-                            )
-                        })
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(label),
-                        ),
-                )
+                                    .w(px(1.))
+                                    .h(px(12.))
+                                    .bg(rgba(skin.edge)),
+                            );
+                        }
+                        right_bar = right_bar.child(item);
+                    }
+                    if let Some(detail_el) = code_detail_el {
+                        right_bar = right_bar.child(detail_el);
+                    }
+                    right_bar
+                })
         };
         let tab_bar = self.tab_bar(room + right, window.is_maximized(), cx);
         let reduced = self.prefs.motion_level() == appearance::MotionLevel::Reduced;
@@ -654,17 +817,14 @@ impl Render for Workspace {
             f32::from(effective) / 100.
         };
         let minimap_restore_visible = code_active && self.minimap.hidden;
-        let top_right_offset = if minimap_restore_visible { 36. } else { 0. };
-        let mut top_right_bounds = active_bounds;
-        top_right_bounds.origin.y += px(top_right_offset);
-        top_right_bounds.size.height =
-            (top_right_bounds.size.height - px(top_right_offset)).max(px(0.));
-        let jump_hint =
-            self.jump_hint_banner(top_right_bounds, room, height, minimap_width, cx);
+        // `minimap_restore_button` in `view/overlays.rs` already yields the top-right
+        // corner to active banners/hover cards; keep `active_bounds` unshifted so no
+        // 36 px double-dodge phantom gap opens above them.
+        let jump_hint = self.jump_hint_banner(active_bounds, room, height, minimap_width, cx);
         let lsp_hover = if jump_hint.is_some() {
             None
         } else {
-            self.lsp_hover_overlay(top_right_bounds, room, height, minimap_width, cx)
+            self.lsp_hover_overlay(active_bounds, room, height, minimap_width, cx)
         };
         div()
             .size_full()
@@ -849,7 +1009,7 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{StatusTone, status_tone};
+    use super::{StatusTone, is_build_output_hint, status_tone};
 
     #[test]
     fn status_tone_classifies_in_place_save_and_unwritten_errors() {
@@ -867,5 +1027,25 @@ mod tests {
             status_tone("草稿与基准版本一致，无需写入远端"),
             StatusTone::Neutral
         );
+    }
+
+    #[test]
+    fn build_output_hint_detects_artifact_and_out_prefix_paths() {
+        let out_hal =
+            crate::platform_atlas::describe_path("out_hal/soong/compile_commands.json").unwrap();
+        assert!(is_build_output_hint(
+            out_hal,
+            "out_hal/soong/compile_commands.json"
+        ));
+        let aosp =
+            crate::platform_atlas::describe_path("frameworks/base/services/Foo.java").unwrap();
+        assert!(!is_build_output_hint(
+            aosp,
+            "frameworks/base/services/Foo.java"
+        ));
+        assert!(is_build_output_hint(
+            aosp,
+            "/mnt/alps/out_sys/frameworks/base/services/Foo.java"
+        ));
     }
 }

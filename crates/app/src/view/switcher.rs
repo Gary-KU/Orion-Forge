@@ -389,7 +389,7 @@ impl Workspace {
                     .id("switcher-dismiss")
                     .absolute()
                     .inset_0()
-                    .bg(rgba((skin.canvas << 8) | 0x62))
+                    .bg(rgba(skin.modal_scrim()))
                     .on_click(cx.listener(|s, _, window, cx| {
                         s.dismiss_switcher(window, cx);
                         cx.stop_propagation();

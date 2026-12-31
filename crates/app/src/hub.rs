@@ -289,8 +289,11 @@ impl Workspace {
         self.hub.page = page;
         self.hub.error.clear();
         self.interaction.marked.clear();
+        self.interaction.terminal_drag = false;
+        self.interaction.edit_drag = None;
+        self.stop_drag_autoscroll();
         if !matches!(self.hub.page, Page::Menu { .. }) {
-            self.interaction.selection = None;
+            self.clear_terminal_selection();
         }
         self.prompt = Some(Prompt {
             mode: Mode::Hub,

@@ -220,7 +220,14 @@ impl Workspace {
             return true;
         }
         self.panels.guard_repeat = matches!(k, "enter" | "escape" | "space");
-        if k == "escape" && !m.modified() {
+        if k == "escape" && !m.modified() && self.interaction.crumb_menu {
+            // Esc steps out one level: close the breadcrumb dropdown first and
+            // keep region focus; held repeats are already swallowed above.
+            if !event.is_held {
+                self.interaction.crumb_menu = false;
+                cx.notify();
+            }
+        } else if k == "escape" && !m.modified() {
             self.return_to_content(cx);
         } else if k == "k" && m.control && !m.shift && !m.alt && !m.platform {
             if !event.is_held {

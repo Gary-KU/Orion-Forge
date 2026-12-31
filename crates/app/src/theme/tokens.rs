@@ -49,6 +49,16 @@ impl Palette {
         forge_ui::is_light_rgb(self.canvas)
     }
 
+    /// RGBA backdrop behind modal dialogs. Light themes dim with a neutral
+    /// shadow instead of a white fog that washes out the content behind.
+    pub(crate) fn modal_scrim(self) -> u32 {
+        if self.is_light() {
+            0x0000_0038
+        } else {
+            (self.canvas << 8) | 0x78
+        }
+    }
+
     pub(crate) fn activity_ink(self) -> u32 {
         luma(self.primary) * 0x010101
     }

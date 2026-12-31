@@ -78,7 +78,7 @@ impl Workspace {
         symbol: Option<input::SymbolMark>,
         minimap: Option<Rc<minimap::DrawnMinimap>>,
         minimap_width: f32,
-        has_title: bool,
+        _has_title: bool,
         pane_grid_dims: (u16, u16),
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -214,35 +214,43 @@ impl Workspace {
         let code_folding = self.prefs.code_folding;
         let indent_guides = self.prefs.indent_guides;
         let code = (!terminal).then_some(frame);
-        let (fold_overlay, editor_cursor_row, peer_minimap_layout) =
-            match self.tabs.get(index).map(|t| &t.content) {
-                Some(Content::Code(ed)) if !terminal => {
-                    let peer_layout = if !active && minimap.is_none() && minimap_width > 0. {
-                        let (top_vis, total) = ed.top_visual();
-                        let visible = usize::from(pane_grid_dims.1).max(1);
-                        let cursor_line = if ed.folding.state.is_empty() {
-                            ed.doc.cursor().0
-                        } else {
-                            let safe = ed.folding.state.snap_backward(ed.doc.cursor().0);
-                            ed.folding.state.doc_to_visual(safe).unwrap_or(0)
-                        };
-                        let frac_override = if self.prefs.wrap {
-                            ed.wrap_minimap_frac(pane_grid_dims, self.prefs.ty)
-                        } else {
-                            None
-                        };
-                        Some((total, top_vis, visible, cursor_line, frac_override))
+        let (
+            fold_overlay,
+            editor_cursor_row,
+            editor_doc_cursor_row,
+            editor_has_jump,
+            peer_minimap_layout,
+        ) = match self.tabs.get(index).map(|t| &t.content) {
+            Some(Content::Code(ed)) if !terminal => {
+                let peer_layout = if !active && minimap.is_none() && minimap_width > 0. {
+                    let (top_vis, total) = ed.top_visual();
+                    let visible = usize::from(pane_grid_dims.1).max(1);
+                    let cursor_line = if ed.folding.state.is_empty() {
+                        ed.doc.cursor().0
+                    } else {
+                        let safe = ed.folding.state.snap_backward(ed.doc.cursor().0);
+                        ed.folding.state.doc_to_visual(safe).unwrap_or(0)
+                    };
+                    let frac_override = if self.prefs.wrap {
+                        ed.wrap_minimap_frac(pane_grid_dims, self.prefs.ty)
                     } else {
                         None
                     };
-                    (
-                        Some(ed.folding.overlay.borrow().clone()),
-                        Some(ed.doc.cursor().0),
-                        peer_layout,
-                    )
-                }
-                _ => (None, None, None),
-            };
+                    Some((total, top_vis, visible, cursor_line, frac_override))
+                } else {
+                    None
+                };
+                let cur_row = ed.doc.cursor().0;
+                (
+                    Some(ed.folding.overlay.borrow().clone()),
+                    active.then_some(cur_row),
+                    Some(cur_row),
+                    ed.visible_mark().is_some(),
+                    peer_layout,
+                )
+            }
+            _ => (None, None, None, false, None),
+        };
         let gutter_hovered = self
             .interaction
             .gutter_hover
@@ -358,25 +366,11 @@ impl Workspace {
                     let left = f32::from(bounds.left()) + INSET_X + shift + stamp_width;
                     let top = f32::from(bounds.top()) + INSET_Y + glide;
                     let clip = w.content_mask().bounds;
-                    if active && pane {
-                        if multi_pane {
-                            if !has_title {
-                                w.paint_quad(fill(
-                                    box_at(
-                                        f32::from(bounds.left()),
-                                        f32::from(bounds.top()),
-                                        f32::from(bounds.size.width),
-                                        1.,
-                                    ),
-                                    rgba(skin.hairline),
-                                ));
-                            }
-                        } else {
-                            w.paint_quad(fill(
-                                box_at(f32::from(bounds.left()), top, 1.5, 22.),
-                                rgb(skin.accent),
-                            ));
-                        }
+                    if active && pane && !multi_pane {
+                        w.paint_quad(fill(
+                            box_at(f32::from(bounds.left()), top, 1.5, 22.),
+                            rgb(skin.accent),
+                        ));
                     }
                     if terminal
                         && active
@@ -463,20 +457,41 @@ impl Workspace {
                     if let Some((first, _)) = number_range {
                         let cols = (prefix_width / cell).round() as usize;
                         let digits = cols.saturating_sub(1);
-                        w.paint_layer(bounds, |w| {
-                            for i in 0..number_rows {
-                                let text = format!("{:>digits$}", first + i);
-                                paint_text_batched(
-                                    &mut cache,
-                                    &text,
-                                    skin.muted,
-                                    point(px(left - stamp_width), px(top + height * i as f32)),
-                                    face,
-                                    clip,
-                                    w,
-                                );
-                            }
-                        });
+                        let number_ink = skin.suggestion_ink(skin.canvas);
+                        let gutter_top = f32::from(bounds.top()) + INSET_Y;
+                        let gutter_h =
+                            (f32::from(bounds.bottom()) - f32::from(bounds.top()) - INSET_Y * 2.)
+                                .max(0.);
+                        let gutter_right =
+                            (left - stamp_width + prefix_width).min(f32::from(bounds.right()));
+                        let gutter_w = (gutter_right - f32::from(bounds.left())).max(0.);
+                        if gutter_h > 0. && gutter_w > 0. {
+                            let gutter_clip =
+                                box_at(f32::from(bounds.left()), gutter_top, gutter_w, gutter_h);
+                            let text_clip = clip.intersect(&gutter_clip);
+                            w.with_content_mask(Some(ContentMask { bounds: text_clip }), |w| {
+                                w.paint_layer(text_clip, |w| {
+                                    for i in 0..number_rows {
+                                        let row_y = top + height * i as f32;
+                                        if row_y + height <= gutter_top
+                                            || row_y >= gutter_top + gutter_h
+                                        {
+                                            continue;
+                                        }
+                                        let text = format!("{:>digits$}", first + i);
+                                        paint_text_batched(
+                                            &mut cache,
+                                            &text,
+                                            number_ink,
+                                            point(px(left - stamp_width), px(row_y)),
+                                            face,
+                                            text_clip,
+                                            w,
+                                        );
+                                    }
+                                });
+                            });
+                        }
                     }
                     if terminal && stamp_width > 0. {
                         let sep_top = f32::from(bounds.top()) + INSET_Y;
@@ -510,6 +525,8 @@ impl Workspace {
                         let pill_h = (height - 4.).max(12.);
                         let gutter_cells = fold_overlay.as_ref().map_or(0usize, |o| o.gutter_cells);
                         let max_code_x = f32::from(bounds.right()) - INSET_X - minimap_width;
+                        let inactive_row_bg =
+                            (!active).then(|| code::active_row_bg(skin, editor_has_jump));
                         let mut has_pills = false;
                         // Pass 1: single layer for all editor backgrounds, selection overlays,
                         // indent guides, gutter hover highlights, and bracket pair borders.
@@ -517,6 +534,9 @@ impl Workspace {
                             for (i, line) in frame.lines.iter().enumerate() {
                                 let y = top + height * i as f32;
                                 let row_meta = fold_overlay.as_ref().and_then(|o| o.rows.get(i));
+                                let is_inactive_cursor_row = !active
+                                    && row_meta
+                                        .is_some_and(|m| Some(m.line) == editor_doc_cursor_row);
                                 if code_folding && let Some(meta) = row_meta {
                                     if meta.collapsed && meta.pill_cells.is_some() {
                                         has_pills = true;
@@ -542,11 +562,15 @@ impl Workspace {
                                 for run in line {
                                     let run_cols = columns(&run.text, usize::MAX);
                                     let width = run_cols as f32 * cell;
-                                    if run.bg != skin.canvas {
-                                        w.paint_quad(fill(
-                                            box_at(x, y, width, height),
-                                            rgb(run.bg),
-                                        ));
+                                    let bg = if is_inactive_cursor_row
+                                        && inactive_row_bg == Some(run.bg)
+                                    {
+                                        skin.canvas
+                                    } else {
+                                        run.bg
+                                    };
+                                    if bg != skin.canvas {
+                                        w.paint_quad(fill(box_at(x, y, width, height), rgb(bg)));
                                     }
                                     if let Some((a, b)) = selection
                                         && i >= a.0
@@ -632,14 +656,35 @@ impl Workspace {
                         w.paint_layer(bounds, |w| {
                             for (i, line) in frame.lines.iter().enumerate() {
                                 let y = top + height * i as f32;
+                                let is_inactive_cursor_row = !active
+                                    && fold_overlay
+                                        .as_ref()
+                                        .and_then(|o| o.rows.get(i))
+                                        .is_some_and(|m| Some(m.line) == editor_doc_cursor_row);
                                 let mut x = left;
-                                for run in line {
+                                for (run_idx, run) in line.iter().enumerate() {
                                     let run_cols = columns(&run.text, usize::MAX);
                                     let width = run_cols as f32 * cell;
-                                    let fg = if run.bg == skin.canvas {
-                                        skin.contrast(run.fg, active)
+                                    let bg = if is_inactive_cursor_row
+                                        && inactive_row_bg == Some(run.bg)
+                                    {
+                                        skin.canvas
+                                    } else {
+                                        run.bg
+                                    };
+                                    let raw_fg = if is_inactive_cursor_row
+                                        && gutter_cells > 0
+                                        && run_idx == 0
+                                        && run.fg == skin.accent
+                                    {
+                                        skin.muted
                                     } else {
                                         run.fg
+                                    };
+                                    let fg = if bg == skin.canvas {
+                                        skin.contrast(raw_fg, active)
+                                    } else {
+                                        raw_fg
                                     };
                                     paint_text_batched(
                                         &mut cache,
@@ -856,15 +901,19 @@ impl Workspace {
                             box_at(m_left, m_top, 1., m_h),
                             rgba((skin.edge & 0xffff_ff00) | 0x1c),
                         ));
-                        w.paint_quad(fill(
-                            box_at(
-                                m_left,
-                                m_top + layout.slider_y,
-                                minimap::CODE_W + minimap::PAD_LEFT,
-                                layout.slider_h,
-                            ),
-                            rgba((slider_base << 8) | if light { 0x10 } else { 0x14 }),
-                        ));
+                        w.paint_quad(
+                            fill(
+                                box_at(
+                                    m_left,
+                                    m_top + layout.slider_y,
+                                    minimap::CODE_W + minimap::PAD_LEFT,
+                                    layout.slider_h,
+                                ),
+                                rgba((slider_base << 8) | if light { 0x10 } else { 0x14 }),
+                            )
+                            .border_widths(px(1.))
+                            .border_color(rgba(skin.hairline)),
+                        );
                         if layout.total > layout.visible || frac_override.is_some() {
                             let track_x = right - minimap::SCROLLBAR_W;
                             let thumb_w = minimap::SCROLLBAR_W - 2.;
@@ -900,6 +949,19 @@ impl Workspace {
                             } else {
                                 skin.secondary
                             }),
+                        ));
+                    }
+                    if active && pane && multi_pane {
+                        // Crisp 2 px top focus bar in split mode, sitting 10 px clear
+                        // above `INSET_Y` (12 px) so gutter digits are never overlapped.
+                        w.paint_quad(fill(
+                            box_at(
+                                f32::from(bounds.left()),
+                                f32::from(bounds.top()),
+                                f32::from(bounds.size.width),
+                                2.,
+                            ),
+                            rgb(skin.accent),
                         ));
                     }
                     if let Some((x, y)) = cursor_at

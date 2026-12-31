@@ -322,7 +322,7 @@ impl Workspace {
             .justify_center()
             .pt(px(top_pad))
             .occlude()
-            .bg(rgba((p.canvas << 8) | 0x80))
+            .bg(rgba(p.modal_scrim()))
             .child(body)
     }
 }

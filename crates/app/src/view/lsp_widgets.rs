@@ -159,9 +159,9 @@ pub(crate) fn hover_card(
         .items_center()
         .justify_end()
         .font_family(fonts::ui())
-        .text_size(px(10.5))
+        .text_size(px(forge_ui::TEXT_CAPTION))
         .line_height(px(14.))
-        .text_color(rgb(p.muted));
+        .text_color(rgb(p.secondary));
     if has_content {
         footer = footer.pt(px(4.)).border_t_1().border_color(rgba(p.hairline));
     }
@@ -302,8 +302,8 @@ pub(crate) fn call_hierarchy_row(
                 .bg(rgba((p.warn << 8) | 0x22))
                 .border_1()
                 .border_color(rgba((p.warn << 8) | 0x44))
-                .text_size(px(10.))
-                .line_height(px(13.))
+                .text_size(px(forge_ui::TEXT_CAPTION))
+                .line_height(px(14.))
                 .text_color(rgb(p.warn))
                 .child("循环"),
         );

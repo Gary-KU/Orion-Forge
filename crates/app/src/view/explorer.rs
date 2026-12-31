@@ -17,6 +17,7 @@ impl Render for Tip {
         div()
             .px_2()
             .py_1()
+            .max_w(px(360.))
             .rounded(px(R_SM))
             .bg(rgb(self.palette.elevated))
             .border_1()
@@ -75,7 +76,7 @@ fn fold_crumbs(
     (hidden, visible)
 }
 
-const TOOLBAR_BTN: f32 = 24.;
+const TOOLBAR_BTN: f32 = forge_ui::metrics::HIT_COMPACT;
 const ROW_ACTION_BTN: f32 = 20.;
 
 fn icon_btn(
@@ -416,7 +417,7 @@ impl Workspace {
         } else {
             format!("{}{}", inline.value, inline.marked)
         };
-        let text_px = (13.0 * zoom).round();
+        let text_px = (13.0 * zoom).round().max(forge_ui::TEXT_CAPTION);
         let box_h_val = (22. * zoom).round().max(18.);
         let box_h = px(box_h_val);
         let input_px = text_px.max(11.);
@@ -497,7 +498,7 @@ impl Workspace {
                             div()
                                 .min_w_0()
                                 .line_height(px((14. * zoom).round()))
-                                .text_size(px((10.5 * zoom).round()))
+                                .text_size(px((10.5 * zoom).round().max(forge_ui::TEXT_CAPTION)))
                                 .text_color(rgb(p.accent))
                                 .truncate()
                                 .child(badge),
@@ -513,7 +514,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .overflow_hidden()
-                    .rounded(px(3.))
+                    .rounded(px(forge_ui::R_XS))
                     .bg(rgb(p.canvas))
                     .border_1()
                     .border_color(rgb(border_color))
@@ -571,7 +572,7 @@ impl Workspace {
             } else {
                 (p.elevated << 8) | 0x66
             }))
-            .text_size(px(10.5))
+            .text_size(px(forge_ui::TEXT_CAPTION))
             .line_height(px(14.))
             .child(
                 div()
@@ -767,13 +768,21 @@ impl Workspace {
                 },
             )
             .when_some(dir_hover, |d, (group_name, dir_path, dir_name)| {
+                // Overlay the trailing edge instead of reserving width: the
+                // actions take no layout space and, while invisible, paint no
+                // click/tooltip handlers, so the row keeps its full hit area.
                 let mut dir_actions = div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(4.))
+                    .pl(px(4.))
                     .flex()
-                    .flex_none()
                     .items_center()
                     .gap(px(2.))
-                    .opacity(0.)
-                    .group_hover(group_name, |d| d.opacity(1.));
+                    .bg(rgb(p.hover))
+                    .invisible()
+                    .group_hover(group_name, |d| d.visible());
                 for (id, glyph, tip, new_dir) in [
                     (
                         "remote-dir-new-file",
@@ -1192,17 +1201,6 @@ impl Workspace {
                     }),
             );
         }
-        // Edit / jump to any directory directly.
-        actions = actions.child(
-            icon_btn("remote-edit-path", "pencil", p.secondary, "输入路径跳转", p).map(|button| {
-                self.panel_button(button, false, cx, |s, _, w, cx| {
-                    s.interaction.crumb_menu = false;
-                    w.focus(&s.focus);
-                    s.remote_prompt(cx);
-                    cx.notify();
-                })
-            }),
-        );
         // Collapse all expanded subdirectories in one click.
         if has_expanded {
             let listing = folder.clone();
@@ -1611,7 +1609,7 @@ impl Workspace {
         let zoom = self.sidebar_zoom();
         let row_h = (TREE_ROW * zoom).round();
         let indent = TREE_INDENT * zoom;
-        let text_px = (13.0 * zoom).round();
+        let text_px = (13.0 * zoom).round().max(forge_ui::TEXT_CAPTION);
         let badge_px = (18. * zoom).clamp(14., 26.);
         let owner_host = d.host.clone();
         let inline = self.prompt.as_ref().and_then(|prompt| {
@@ -1666,15 +1664,15 @@ impl Workspace {
                     cx,
                 ));
             }
-            panel = panel.child(
-                empty.child(
+            panel = panel.child(empty.when(inline.is_none(), |d| {
+                d.child(
                     div()
                         .px_4()
                         .py_2()
                         .text_color(rgb(p.secondary))
                         .child("没有可见文件"),
-                ),
-            );
+                )
+            }));
         } else {
             let Some(rows) = d.tree_rows() else {
                 INLINE_SCROLL.with(|cell| {
@@ -1786,7 +1784,7 @@ impl Workspace {
                             .px_3()
                             .flex()
                             .items_center()
-                            .text_size(px(10.5))
+                            .text_size(px(forge_ui::TEXT_CAPTION))
                             .text_color(rgb(p.muted))
                             .child(format!("… 上方已折叠 {win_start} 项")),
                     );
@@ -1844,7 +1842,7 @@ impl Workspace {
                             .px_3()
                             .flex()
                             .items_center()
-                            .text_size(px(10.5))
+                            .text_size(px(forge_ui::TEXT_CAPTION))
                             .text_color(rgb(p.muted))
                             .child(format!("… 下方已折叠 {} 项", rows.len() - win_end)),
                     );

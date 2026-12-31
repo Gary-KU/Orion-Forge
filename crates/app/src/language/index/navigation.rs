@@ -497,11 +497,16 @@ impl Workspace {
         minimap_width: f32,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let hint = self.interaction.jump_hint.as_ref()?;
-        let recovery = recovery_for(hint.code);
-        if self.prompt.is_some() || self.picker.is_some() {
+        if self.prompt.is_some()
+            || self.picker.is_some()
+            || self.hub_open()
+            || self.appearance_open()
+            || self.session_open()
+        {
             return None;
         }
+        let hint = self.interaction.jump_hint.as_ref()?;
+        let recovery = recovery_for(hint.code);
         let p = self.theme.palette();
         let top = f32::from(active_bounds.origin.y) + 12.;
         let pane_right_gap = (room - f32::from(active_bounds.right())).max(0.);

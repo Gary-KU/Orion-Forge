@@ -25,7 +25,7 @@ impl Workspace {
         minimap_width: f32,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if self.prompt.is_some() || self.picker.is_some() {
+        if self.prompt.is_some() || self.picker.is_some() || self.hub_open() {
             return None;
         }
         let Some(Content::Code(ed)) = self.tabs.get(self.active).map(|t| &t.content) else {
@@ -79,9 +79,9 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(px(5.))
-                    .text_size(px(10.5))
+                    .text_size(px(forge_ui::TEXT_CAPTION))
                     .line_height(px(14.))
-                    .text_color(rgb(p.muted))
+                    .text_color(rgb(p.secondary))
                     .child(
                         div()
                             .flex_none()
@@ -106,7 +106,7 @@ impl Workspace {
                             .items_center()
                             .rounded(px(R_XS))
                             .cursor_pointer()
-                            .text_size(px(10.5))
+                            .text_size(px(forge_ui::TEXT_CAPTION))
                             .line_height(px(14.))
                             .when(pinned, |d| {
                                 d.bg(rgba(p.soft))

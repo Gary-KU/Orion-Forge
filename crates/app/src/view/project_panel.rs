@@ -268,11 +268,11 @@ impl Workspace {
         let multi_dir = value.contains('/');
         let dir_label = inline_dir_label(&self.cwd, dir);
         let tip = if has_error {
-            format!("{} · Enter · Esc", self.status)
+            format!("{} · Enter 创建 · Esc 取消", self.status)
         } else if multi_dir {
-            format!("在 {dir_label} 创建 · 将自动创建多级目录 · Enter · Esc")
+            format!("在 {dir_label} 创建 · 将自动创建多级目录 · Enter 创建 · Esc 取消")
         } else {
-            format!("在 {dir_label} 创建 · Enter · Esc")
+            format!("在 {dir_label} 创建 · Enter 创建 · Esc 取消")
         };
 
         let marked = self.interaction.marked.clone();
@@ -375,7 +375,7 @@ impl Workspace {
                         .bg(rgb(skin.canvas))
                         .border_1()
                         .border_color(rgba(skin.hairline))
-                        .text_size(px((text_px - 2.).max(9.5)))
+                        .text_size(px((text_px - 2.).max(forge_ui::TEXT_CAPTION)))
                         .text_color(rgb(skin.secondary))
                         .child(
                             div()
@@ -397,7 +397,7 @@ impl Workspace {
                     .bg(rgb(skin.canvas))
                     .border_1()
                     .border_color(rgb(accent))
-                    .rounded(px(3.))
+                    .rounded(px(R_XS))
                     .cursor_text()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -487,10 +487,10 @@ impl Workspace {
                     .flex_none()
                     .line_height(px(16.))
                     .font_family(fonts::ui())
-                    .text_size(px(10.))
+                    .text_size(px(forge_ui::TEXT_CAPTION))
                     .text_color(rgb(skin.muted))
                     .opacity(0.85)
-                    .child("Enter · Esc"),
+                    .child("Enter 创建 · Esc 取消"),
             )
     }
 
@@ -648,7 +648,7 @@ impl Workspace {
         let row_h = (26. * zoom).round();
         let line_h = (22. * zoom).round();
         let indent = 12. * zoom;
-        let text_px = (13.0 * zoom).round();
+        let text_px = (13.0 * zoom).round().max(forge_ui::TEXT_CAPTION);
         let badge_px = (18. * zoom).clamp(14., 26.);
         let inline_new = match self.prompt.as_ref() {
             Some(Prompt {
@@ -766,6 +766,16 @@ impl Workspace {
                             let tint = if current { skin.accent } else { skin.secondary };
                             let is_dir = row.entry.is_dir;
                             let loading = s.project.loading(&relative);
+                            let empty_dir = is_dir
+                                && row.expanded
+                                && !loading
+                                && s.project
+                                    .rows
+                                    .get(i + 1)
+                                    .is_none_or(|next| next.depth <= row.depth)
+                                && !inline
+                                    .as_ref()
+                                    .is_some_and(|(at, ..)| *at == list_i + 1);
                             let tip_base = if loading {
                                 format!("{full_rel} · 正在读取…")
                             } else {
@@ -787,13 +797,20 @@ impl Workspace {
                                 (relative.clone(), parent, title.clone())
                             });
                             let dir_hover = dir_group.clone().map(|group_name| {
+                                // Overlay instead of reserving width; invisible
+                                // actions paint no click/tooltip handlers.
                                 div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .right(px(4.))
+                                    .pl(px(4.))
                                     .flex()
-                                    .flex_none()
                                     .items_center()
                                     .gap(px(2.))
-                                    .opacity(0.)
-                                    .group_hover(group_name, |d| d.opacity(1.))
+                                    .bg(rgb(skin.hover))
+                                    .invisible()
+                                    .group_hover(group_name, |d| d.visible())
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|_, _, _, cx| cx.stop_propagation()),
@@ -856,6 +873,7 @@ impl Workspace {
                                         )
                                     })
                                     .flex_none()
+                                    .relative()
                                     .w_full()
                                     .min_w_0()
                                     .overflow_hidden()
@@ -932,6 +950,16 @@ impl Workspace {
                                                 .child("读取中…"),
                                         )
                                     })
+                                    .when(empty_dir, |d| {
+                                        d.child(
+                                            div()
+                                                .flex_none()
+                                                .line_height(px(line_h))
+                                                .text_size(px(forge_ui::TEXT_CAPTION))
+                                                .text_color(rgb(skin.secondary))
+                                                .child("空目录"),
+                                        )
+                                    })
                                     .when_some(dir_hover, |d, actions| d.child(actions))
                                     .tooltip(move |_, cx| {
                                         cx.new(|_| explorer::Tip {
@@ -964,15 +992,24 @@ impl Workspace {
         if let Some((dir, _, value)) = inline_new.as_ref() {
             panel = panel.child(self.inline_entry_hint_bar(dir, value, skin));
         }
-        if let Some(Content::Code(ed)) = self.tabs.get(self.active).map(|t| &t.content) {
-            panel = panel
-                .child(self.button(32, "转到定义".into(), "F12", Action::Definition, cx))
-                .child(self.button(33, "查找引用".into(), "Shift+F12", Action::References, cx));
-            if matches!(ed.origin, Origin::Local(_)) {
-                panel = panel
+        if let Some(Content::Code(ed)) = self.tabs.get(self.active).map(|t| &t.content)
+            && matches!(ed.origin, Origin::Local(_))
+        {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap_1()
+                    .border_t_1()
+                    .border_color(rgba(skin.hairline))
+                    .pt_1()
+                    .pb_2()
+                    .child(self.button(32, "转到定义".into(), "F12", Action::Definition, cx))
+                    .child(self.button(33, "查找引用".into(), "Shift+F12", Action::References, cx))
                     .child(self.button(34, "断点".into(), "F9", Action::Breakpoint, cx))
-                    .child(self.button(35, "调试".into(), "F5", Action::Debug, cx));
-            }
+                    .child(self.button(35, "调试".into(), "F5", Action::Debug, cx)),
+            );
         }
         panel
     }

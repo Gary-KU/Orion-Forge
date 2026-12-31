@@ -174,7 +174,7 @@ impl Workspace {
                 cx.notify();
             }
         };
-        let mut line = row.child(div().w(px(92.)).child("壁纸可见度"));
+        let mut line = row.child(div().w(px(92.)).flex_none().child("壁纸可见度"));
         for delta in [-1i8, 1] {
             if delta > 0 {
                 let (measure, press, read) = (measure.clone(), press.clone(), read.clone());
@@ -217,12 +217,15 @@ impl Workspace {
                         .child(
                             div()
                                 .absolute()
-                                .top(px(9.))
+                                .top(px(8.))
                                 .left(relative(fraction))
-                                .ml(px(-7.))
-                                .size(px(14.))
+                                .ml(px(-8.))
+                                .size(px(16.))
                                 .rounded_full()
-                                .bg(rgb(p.accent)),
+                                .bg(rgb(p.elevated))
+                                .border_2()
+                                .border_color(rgb(p.accent))
+                                .shadow_sm(),
                         )
                         .on_mouse_down(
                             MouseButton::Left,
@@ -267,7 +270,14 @@ impl Workspace {
                     .child(if delta < 0 { "−" } else { "+" }),
             );
         }
-        line.child(div().w(px(42.)).text_right().child(format!("{value}%")))
+        line.child(
+            div()
+                .w(px(42.))
+                .flex_none()
+                .text_right()
+                .font_family(fonts::mono())
+                .child(format!("{value}%")),
+        )
     }
 }
 

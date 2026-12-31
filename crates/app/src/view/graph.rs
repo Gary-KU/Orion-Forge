@@ -182,8 +182,10 @@ fn change(
     let ctx_name = split_leaf(&path).0.to_owned();
     let ctx_deleted = tag == 'D';
     let action = Op::Patch(sha.map(str::to_owned), path);
+    let added = row.added.filter(|&n| n > 0);
+    let deleted = row.deleted.filter(|&n| n > 0);
     let stats_w =
-        if row.added.is_some() { 38. } else { 0. } + if row.deleted.is_some() { 34. } else { 0. };
+        if added.is_some() { 38. } else { 0. } + if deleted.is_some() { 34. } else { 0. };
     let name_w = (row_w - 14. - 14. - 12. - stats_w).max(110.);
     let name_chars = ((name_w / 7.2) as usize).max(16);
     let shown_name = middle_ellipsis(&file_name, name_chars);
@@ -254,7 +256,7 @@ fn change(
                 .child(tag.to_string()),
         )
         .child(name_col)
-        .when_some(row.added, |d, n| {
+        .when_some(added, |d, n| {
             d.child(
                 div()
                     .flex_none()
@@ -267,7 +269,7 @@ fn change(
                     .child(format!("+{n}")),
             )
         })
-        .when_some(row.deleted, |d, n| {
+        .when_some(deleted, |d, n| {
             d.child(
                 div()
                     .flex_none()

@@ -4,6 +4,26 @@ use std::borrow::Cow;
 
 pub(super) const MENU_ROW: f32 = 30.;
 const BAR_HEADER: f32 = 44. + MENU_ROW + 6.;
+const MENU_EDGE: f32 = 8.;
+const MENU_CHROME: f32 = 10.; // outer p(4) * 2 + border_1 * 2
+const BAR_MENU_WIDTH: f32 = 344.;
+const CONTEXT_MENU_WIDTH: f32 = 284.;
+
+fn place_context_axis(anchor: f32, extent: f32, viewport: f32, margin: f32) -> f32 {
+    let max_pos = (viewport - extent - margin).max(margin);
+    if anchor + extent <= viewport - margin {
+        anchor.min(max_pos).max(margin)
+    } else if anchor - extent >= margin {
+        (anchor - extent).min(max_pos).max(margin)
+    } else {
+        max_pos
+    }
+}
+
+fn menu_scroll_max_height(viewport_height: f32, top: f32, header_h: f32, error_h: f32) -> f32 {
+    let popup_max_h = (viewport_height - top - MENU_EDGE).max(0.);
+    (popup_max_h - MENU_CHROME - header_h - error_h).max(0.)
+}
 pub(super) const HEADINGS: [&str; 6] = ["会话", "文件", "编辑", "查看", "窗口", "工具"];
 const SERIAL_BAUDS: &[(u32, &str)] = &[
     (9_600, "9600"),
@@ -1050,21 +1070,6 @@ impl Workspace {
         } else {
             0.
         };
-        let h = items.len() as f32 * MENU_ROW
-            + items.iter().filter(|x| x.separator).count() as f32 * 7.
-            + 10.
-            + if head { 52. } else { 0. }
-            + if bar.is_some() { BAR_HEADER } else { 0. }
-            + error_h;
-        // Long menus scroll independently of their headings. Switching sections
-        // must not move a heading away from the pointer in short windows.
-        let anchor = f32::from(at.y).max(6.);
-        let top = if bar.is_some() {
-            anchor.min(height - 136.).max(6.)
-        } else {
-            anchor.min(height - h - 6.).max(6.)
-        };
-        let max_h = (height - top - 16.).max(0.);
         let header_h = if bar.is_some() {
             BAR_HEADER
         } else if head {
@@ -1072,12 +1077,29 @@ impl Workspace {
         } else {
             0.
         };
+        let h = items.len() as f32 * MENU_ROW
+            + items.iter().filter(|x| x.separator).count() as f32 * 7.
+            + MENU_CHROME
+            + header_h
+            + error_h;
+        // Long menus scroll independently of their headings. Switching sections
+        // must not move a heading away from the pointer in short windows.
+        let top = if bar.is_some() {
+            f32::from(at.y)
+                .min((height - 136.).max(MENU_EDGE))
+                .max(MENU_EDGE)
+        } else {
+            place_context_axis(f32::from(at.y), h, height, MENU_EDGE)
+        };
+        let popup_max_h = (height - top - MENU_EDGE).max(0.);
+        let scroll_max_h = menu_scroll_max_height(height, top, header_h, error_h);
         let mut header = div().flex_none();
         let mut list = div()
             .id("menu-scroll")
             .track_scroll(&self.hub.menu_scroll)
+            .min_h_0()
             .overflow_y_scroll()
-            .max_h(px((max_h - header_h - error_h).max(0.)));
+            .max_h(px(scroll_max_h));
         // The application menu: one popup, six headings as a segmented strip.
         if let Some(current) = bar {
             let mut strip = div()
@@ -1358,17 +1380,26 @@ impl Workspace {
                         .text_ellipsis()
                         .child(item.title),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .font_family(fonts::mono())
-                        .text_size(px(11.))
-                        .text_color(rgb(if item.enabled { p.secondary } else { p.muted }))
-                        .child(match item.hint {
-                            Cow::Borrowed(s) => SharedString::from(s),
-                            Cow::Owned(s) => SharedString::from(s),
-                        }),
-                );
+                .when(!item.hint.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(forge_ui::R_XS))
+                            .bg(rgb(if item.enabled { p.canvas } else { p.surface }))
+                            .border_1()
+                            .border_color(rgba(if item.enabled { p.edge } else { p.hairline }))
+                            .font_family(fonts::mono())
+                            .text_size(px(forge_ui::TEXT_CAPTION))
+                            .line_height(px(16.))
+                            .text_color(rgb(if item.enabled { p.secondary } else { p.muted }))
+                            .child(match item.hint {
+                                Cow::Borrowed(s) => SharedString::from(s),
+                                Cow::Owned(s) => SharedString::from(s),
+                            }),
+                    )
+                });
             if item.enabled {
                 row = row
                     .cursor_pointer()
@@ -1385,15 +1416,30 @@ impl Workspace {
             list = list.child(row);
         }
         let progress = self.hub.progress;
-        let popup_w = (if bar.is_some() { 288_f32 } else { 284_f32 }).min((width - 12.).max(0.));
-        let travel = (top - 6.).min(8.) * (1. - progress);
+        let popup_w = (if bar.is_some() {
+            BAR_MENU_WIDTH
+        } else {
+            CONTEXT_MENU_WIDTH
+        })
+        .min((width - 2. * MENU_EDGE).max(0.));
+        let left = if bar.is_some() {
+            f32::from(at.x)
+                .min((width - popup_w - MENU_EDGE).max(MENU_EDGE))
+                .max(MENU_EDGE)
+        } else {
+            place_context_axis(f32::from(at.x), popup_w, width, MENU_EDGE)
+        };
+        let travel = (top - MENU_EDGE).min(8.) * (1. - progress);
         let mut popup = self
             .glass_surface(p.elevated, crate::view::R_LG)
             .absolute()
+            .flex()
+            .flex_col()
             .opacity(progress)
             .top(px(top - travel))
-            .left(px(f32::from(at.x).min(width - popup_w - 6.).max(6.)))
+            .left(px(left))
             .w(px(popup_w))
+            .max_h(px(popup_max_h))
             .p(px(4.))
             .occlude()
             .border_1()
@@ -1410,7 +1456,7 @@ impl Workspace {
                     .pt(px(5.))
                     .pb(px(3.))
                     .px(px(4.))
-                    .max_h(px(error_h))
+                    .max_h(px((error_h - 4.).max(0.)))
                     .overflow_hidden()
                     .border_t_1()
                     .border_color(rgba(p.hairline))
@@ -1506,5 +1552,33 @@ mod tests {
             at: Point::default(),
         };
         assert!(!hub.accepts_text_input());
+    }
+
+    #[test]
+    fn context_menu_flips_and_clamps_inside_viewport() {
+        use super::{MENU_EDGE, place_context_axis};
+        // Normal placement opens down/right from pointer.
+        assert_eq!(place_context_axis(100., 200., 800., MENU_EDGE), 100.);
+        // Near bottom/right edge flips cleanly above/left of pointer.
+        assert_eq!(place_context_axis(750., 200., 800., MENU_EDGE), 550.);
+        // Extreme edge clamps inside viewport margin.
+        assert_eq!(place_context_axis(798., 200., 800., MENU_EDGE), 592.);
+        assert_eq!(place_context_axis(-20., 200., 800., MENU_EDGE), MENU_EDGE);
+        // Short viewport where menu fits overall clamps without clipping.
+        assert_eq!(place_context_axis(180., 250., 300., MENU_EDGE), 42.);
+        // Menu taller than viewport starts at top/left margin.
+        assert_eq!(place_context_axis(180., 450., 300., MENU_EDGE), MENU_EDGE);
+    }
+
+    #[test]
+    fn menu_scroll_max_height_subtracts_outer_chrome_header_and_error() {
+        use super::{BAR_HEADER, MENU_CHROME, MENU_EDGE, menu_scroll_max_height};
+        let scroll = menu_scroll_max_height(400., 36., BAR_HEADER, 29.);
+        assert_eq!(
+            scroll,
+            400. - 36. - MENU_EDGE - MENU_CHROME - BAR_HEADER - 29.
+        );
+        // Never underflows in tiny viewports.
+        assert_eq!(menu_scroll_max_height(60., 36., BAR_HEADER, 29.), 0.);
     }
 }

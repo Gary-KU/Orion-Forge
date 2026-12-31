@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     icons::icon,
     theme::Palette,
-    view::{R_MD, R_SM},
+    view::{R_SM, R_XL},
 };
 use form::Busy;
 use navigation::List;
@@ -676,7 +676,12 @@ impl Sheet<'_> {
                 },
                 Some(R_SM),
                 cx,
-            ),
+            )
+            // Keep the filled primary CTA filled on hover (was overwritten by
+            // the ghost-button hover colour).
+            .when(f.busy == Busy::Idle, |d| {
+                d.hover(move |d| d.bg(rgb(p.primary)).text_color(rgb(p.canvas)).opacity(0.86))
+            }),
         );
         stack()
             .gap(px(5.))
@@ -744,7 +749,7 @@ impl Workspace {
             .max_h(px(avail))
             .min_h_0()
             .overflow_hidden()
-            .rounded(px(R_MD))
+            .rounded(px(R_XL))
             .border_1()
             .border_color(rgba(p.edge))
             .shadow_lg()
@@ -756,6 +761,8 @@ impl Workspace {
             .child(content)
             .child(ui.footer(cx));
         f.nav.reveal.set(false);
+        let scrim = p.modal_scrim();
+        let scrim_alpha = (((scrim & 0xff) as f32) * reveal).min(255.) as u32;
         Some(
             div()
                 .absolute()
@@ -764,7 +771,7 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .occlude()
-                .bg(rgba((p.canvas << 8) | (134. * reveal) as u32))
+                .bg(rgba((scrim & 0xffff_ff00) | scrim_alpha))
                 .child(card),
         )
     }

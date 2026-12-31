@@ -620,7 +620,8 @@ pub(super) fn paint(
         );
     }
 
-    // Soft translucent viewport slider (matches VS Code minimapSlider, no harsh borders).
+    // Soft translucent viewport slider with a subtle 1 px perimeter border
+    // (accent-tinted while dragging) so it reads crisply on dark and light themes.
     let slider_alpha = if dragging {
         if light { 0x3a } else { 0x42 }
     } else if hovered {
@@ -631,31 +632,35 @@ pub(super) fn paint(
         0x20
     };
     let slider_base = if light { skin.primary } else { skin.secondary };
+    let slider_border = if dragging {
+        rgba((skin.accent << 8) | if light { 0xa8 } else { 0xb8 })
+    } else if hovered {
+        rgba((skin.accent << 8) | if light { 0x58 } else { 0x68 })
+    } else {
+        rgba(skin.edge)
+    };
     let slider_w = CODE_W + PAD_LEFT;
     let sy = top + layout.slider_y;
-    window.paint_quad(fill(
-        box_at(m_left, sy, slider_w, layout.slider_h),
-        rgba((slider_base << 8) | slider_alpha),
-    ));
-    // Barely-there sheen on top/bottom edges for clean depth perception.
-    let sheen = rgba((skin.primary << 8) | if hovered || dragging { 0x26 } else { 0x14 });
-    window.paint_quad(fill(box_at(m_left, sy, slider_w, 1.0), sheen));
-    window.paint_quad(fill(
-        box_at(m_left, sy + layout.slider_h - 1.0, slider_w, 1.0),
-        sheen,
-    ));
+    window.paint_quad(
+        fill(
+            box_at(m_left, sy, slider_w, layout.slider_h),
+            rgba((slider_base << 8) | slider_alpha),
+        )
+        .border_widths(px(1.0))
+        .border_color(slider_border),
+    );
 
     // Ultra-clean slim scrollbar on the far right edge (hidden when all visible lines fit).
     if layout.total > layout.visible || layout.use_frac {
         let track_x = bounds_right - SCROLLBAR_W;
         let thumb_inset = 1.0;
         let thumb_w = SCROLLBAR_W - thumb_inset * 2.0;
-        let thumb_alpha = if dragging {
-            0xd8
+        let thumb_color = if dragging {
+            (skin.accent << 8) | 0xe6
         } else if hovered {
-            0xa8
+            (slider_base << 8) | 0xa8
         } else {
-            0x60
+            (slider_base << 8) | 0x60
         };
         window.paint_quad(fill(
             box_at(track_x, top, SCROLLBAR_W, m_h),
@@ -669,7 +674,7 @@ pub(super) fn paint(
                     thumb_w,
                     layout.thumb_h,
                 ),
-                rgba((slider_base << 8) | thumb_alpha),
+                rgba(thumb_color),
             )
             .corner_radii(px(thumb_w * 0.5)),
         );

@@ -531,7 +531,17 @@ impl Workspace {
                     .top(px(self.page_position().0 * (row_height + gap)))
                     .h(px(row_height))
                     .rounded(px(R_MD))
-                    .bg(rgba(p.soft)),
+                    .bg(rgba(p.soft))
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(((row_height - 16.) * 0.5).max(0.)))
+                            .w(px(2.))
+                            .h(px(16.))
+                            .rounded_full()
+                            .bg(rgb(p.accent)),
+                    ),
             );
         }
         let icon_only = nav <= 60.;
@@ -561,6 +571,7 @@ impl Workspace {
                         p.secondary
                     }))
                     .when(current, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .when(!query.is_empty() && !matched, |d| d.opacity(0.45))
                     .when(!current, |d| d.hover(move |d| d.bg(rgb(p.hover))))
                     .child(icon(
                         category.glyph,
@@ -606,6 +617,8 @@ impl Workspace {
             .flex()
             .items_center()
             .bg(rgb(p.canvas))
+            .border_1()
+            .border_color(rgba(p.edge))
             .rounded(px(R_SM))
             .h(px(40.))
             .px(px(12.))
@@ -650,6 +663,8 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .bg(rgb(p.canvas))
+                .border_1()
+                .border_color(rgba(p.edge))
                 .cursor_text()
                 .text_color(rgb(if a.search.is_empty() {
                     p.secondary

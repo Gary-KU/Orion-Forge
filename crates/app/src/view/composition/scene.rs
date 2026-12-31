@@ -77,7 +77,7 @@ impl Workspace {
         grid.0 -= minimap_cols;
         let minimap_pane_h = (f32::from(active_bounds.size.height) - INSET_Y * 2.).max(1.);
         if self.grid != grid {
-            self.interaction.selection = None;
+            self.clear_terminal_selection();
             self.grid = grid;
             self.layout.reveal_layout = true;
         }
@@ -328,6 +328,7 @@ impl Workspace {
                             }
                         }),
                     )
+                    .on_mouse_up(MouseButton::Left, cx.listener(Self::end_edit_drag))
                     .on_scroll_wheel(cx.listener(move |s, e, _, cx| {
                         if s.visible().contains(&Some(index))
                             && s.prompt.is_none()
@@ -347,6 +348,7 @@ impl Workspace {
             })
             .child(screen)
             .children(self.grid_bars(active, self.grid, minimap_width, cx))
+            .children(self.drag_capture_layer(cx))
             .when(
                 self.tabs.is_empty()
                     && (self.prompt.is_none() || self.appearance_open())

@@ -111,7 +111,7 @@ impl Workspace {
                     div()
                         .flex()
                         .items_center()
-                        .pr(px(10.))
+                        .pr(px(forge_ui::SPACE_3))
                         .child(div().flex_1().min_w_0().child(self.setting_toggle(
                             h,
                             title,
@@ -149,7 +149,7 @@ impl Workspace {
                     div()
                         .flex()
                         .items_center()
-                        .pr(px(10.))
+                        .pr(px(forge_ui::SPACE_3))
                         .child(div().flex_1().min_w_0().child(self.setting_toggle(
                             h,
                             name,
@@ -345,6 +345,7 @@ impl Workspace {
             .setting_click(self, cx, move |s, cx| s.style_choice(Choice::Sound(op), cx));
         let actions = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(6.))
             .child(primary)
@@ -417,6 +418,7 @@ impl Workspace {
         }
         let mut fields = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(8.))
             .px(px(12.))
@@ -434,7 +436,7 @@ impl Workspace {
             let selected = settings.duration_picker == Some(rest);
             let field = div()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(200.))
                 .flex()
                 .items_center()
                 .rounded(px(R_MD))

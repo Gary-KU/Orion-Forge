@@ -147,7 +147,7 @@ pub fn matching(prefix: &str) -> Vec<&'static Spec> {
     if hits.is_empty() {
         hits = ALL.iter().filter(|s| s.name.contains(&q[1..])).collect();
     }
-    hits.truncate(9);
+    // No cap: the popup windows/scrolls rows, so every command stays reachable.
     hits
 }
 

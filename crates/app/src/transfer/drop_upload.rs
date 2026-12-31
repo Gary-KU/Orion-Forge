@@ -12,6 +12,7 @@ pub(crate) struct UploadOffer {
     host: String,
     upload: Upload,
     note: String,
+    note_error: bool,
 }
 impl UploadOffer {
     pub(crate) fn authorizing(&self) -> bool {
@@ -21,6 +22,11 @@ impl UploadOffer {
     pub(crate) fn note(&self) -> &str {
         &self.note
     }
+
+    pub(crate) fn note_is_error(&self) -> bool {
+        self.note_error
+    }
+
     pub(crate) fn summary(&self, value: &str) -> String {
         let name = self
             .upload
@@ -28,24 +34,15 @@ impl UploadOffer {
             .file_name()
             .unwrap_or_default()
             .to_string_lossy();
+        let size = format_bytes(self.upload.snapshot.size());
         if self.authorizing() {
-            return format!(
-                "{}  ·  {} B  ·  {}",
-                self.host,
-                self.upload.snapshot.size(),
-                name
-            );
+            return format!("{}  ·  {}  ·  {}", self.host, size, name);
         }
-        format!(
-            "{}  ·  {} B  ·  {}\n目标   {}",
-            self.host,
-            self.upload.snapshot.size(),
-            name,
-            value
-        )
+        format!("{}  ·  {}  ·  {}\n目标   {}", self.host, size, name, value)
     }
-    fn reopen(mut self: Box<Self>, value: String, reason: String) -> Prompt {
+    fn reopen(mut self: Box<Self>, value: String, reason: String, is_error: bool) -> Prompt {
         self.note = reason;
+        self.note_error = is_error;
         Prompt {
             mode: Mode::DropUpload(self),
             value,
@@ -213,6 +210,7 @@ impl Workspace {
                                     host,
                                     upload,
                                     note,
+                                    note_error: false,
                                 })),
                                 value,
                             });
@@ -258,7 +256,7 @@ impl Workspace {
         let target = match remote_name(&value) {
             Ok(target) => target,
             Err(e) => {
-                self.prompt = Some(offer.reopen(value, e));
+                self.prompt = Some(offer.reopen(value, e, true));
                 return;
             }
         };
@@ -303,8 +301,11 @@ impl Workspace {
                         }
                         offer.upload.project = Some(proposal);
                         s.status.clear();
-                        s.prompt =
-                            Some(offer.reopen(path, "仅本次新建此文件，不覆盖同名文件".into()));
+                        s.prompt = Some(offer.reopen(
+                            path,
+                            "仅本次新建此文件，不覆盖同名文件".into(),
+                            false,
+                        ));
                     }
                     Ok((path, None)) => {
                         // The local PTY fixture is allowed to probe its SFTP
@@ -324,7 +325,7 @@ impl Workspace {
                         let message = format!(
                             "SFTP 未上传 · {reason}。挂载目录请先用 ft 打开项目并确认实际路径。"
                         );
-                        s.prompt = Some(offer.reopen(value, message));
+                        s.prompt = Some(offer.reopen(value, message, true));
                     }
                 }
             },
@@ -394,6 +395,24 @@ mod tests {
         fs::write(&path, b"\0\xffabc").unwrap();
         let upload = prepare(path.clone()).unwrap();
         assert_eq!(upload.snapshot.size(), 5);
+        let offer = super::UploadOffer {
+            owner: std::rc::Weak::new(),
+            host: "dev".into(),
+            upload,
+            note: "ok".into(),
+            note_error: false,
+        };
+        assert!(offer.summary("./a.bin").contains("5 B"));
+        let large = dir.join("big.bin");
+        fs::write(&large, vec![0u8; 2048]).unwrap();
+        let big_offer = super::UploadOffer {
+            owner: std::rc::Weak::new(),
+            host: "dev".into(),
+            upload: prepare(large).unwrap(),
+            note: "ok".into(),
+            note_error: false,
+        };
+        assert!(big_offer.summary("./big.bin").contains("2.0 KiB"));
         fs::hard_link(&path, dir.join("alias.bin")).unwrap();
         assert!(prepare(path.clone()).is_err());
         #[cfg(unix)]

@@ -285,6 +285,7 @@ impl Workspace {
                     .child(
                         div()
                             .id("drawer-close")
+                            .group("drawer-close")
                             .size(px(CONTROL))
                             .flex()
                             .items_center()
@@ -293,11 +294,12 @@ impl Workspace {
                             .cursor_pointer()
                             .hover(move |d| d.bg(rgb(p.hover)))
                             .active(move |d| d.bg(rgb(p.active)))
-                            .child(icon(
-                                "sidebar",
-                                crate::icons::IconSize::Control,
-                                p.secondary,
-                            ))
+                            .child(
+                                icon("sidebar", crate::icons::IconSize::Control, p.secondary)
+                                    .group_hover("drawer-close", move |s| {
+                                        s.text_color(rgb(p.primary))
+                                    }),
+                            )
                             .when(self.prompt.is_none() && self.picker.is_none(), |d| {
                                 d.tooltip(move |_, cx| {
                                     cx.new(|_| FindHint {
@@ -337,6 +339,7 @@ impl Workspace {
                     .child(
                         div()
                             .id("new-session")
+                            .group("new-session")
                             .size(px(CONTROL))
                             .mb(px(4.))
                             .flex_none()
@@ -347,7 +350,12 @@ impl Workspace {
                             .cursor_pointer()
                             .hover(move |d| d.bg(rgb(p.hover)))
                             .active(move |d| d.bg(rgb(p.active)))
-                            .child(icon("plus", crate::icons::IconSize::Control, p.secondary))
+                            .child(
+                                icon("plus", crate::icons::IconSize::Control, p.secondary)
+                                    .group_hover("new-session", move |s| {
+                                        s.text_color(rgb(p.primary))
+                                    }),
+                            )
                             .when(self.prompt.is_none() && self.picker.is_none(), |d| {
                                 d.tooltip(move |_, cx| {
                                     cx.new(|_| FindHint {

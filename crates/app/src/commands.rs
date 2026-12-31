@@ -579,6 +579,10 @@ impl Workspace {
         if self.prompt.is_some() || self.picker.is_some() || !self.interaction.marked.is_empty() {
             return None;
         }
+        // The autocomplete popup already lists history; avoid a duplicate cue.
+        if self.suggest_menu().is_some() {
+            return None;
+        }
         if let Content::Shell(sh) = &self.tabs.get(self.active)?.content {
             sh.candidate()
                 .map(|(_, s)| format!("↑↓   {s}     Tab 补全 · Esc 跳过"))

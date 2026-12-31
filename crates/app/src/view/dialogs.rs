@@ -148,7 +148,15 @@ impl Workspace {
                         div()
                             .flex_none()
                             .text_color(rgb(skin.secondary))
-                            .child(format!("{} / {}    Esc", p.selected + 1, total)),
+                            .child(format!(
+                                "{} / {}    Esc",
+                                if total == 0 {
+                                    0
+                                } else {
+                                    p.selected.min(total - 1) + 1
+                                },
+                                total
+                            )),
                     ),
             );
         }
@@ -192,7 +200,40 @@ impl Workspace {
             }
             _ => false,
         };
+        if is_transfers && total == 0 {
+            body = body.child(
+                div()
+                    .id("transfers-empty")
+                    .flex_none()
+                    .py_6()
+                    .px_4()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.))
+                    .child(crate::icons::icon(
+                        "transfer",
+                        crate::icons::IconSize::Feature,
+                        skin.secondary,
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(forge_ui::TEXT_BODY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(skin.primary))
+                            .child("当前没有进行中或历史传输任务"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(forge_ui::TEXT_META))
+                            .text_color(rgb(skin.secondary))
+                            .child("拖入文件到远程面板即可上传"),
+                    ),
+            );
+        }
         for i in base..(base + 6).min(total) {
+            let selected = p.selected == i;
             let editable = matches!(&p.items,picker::Choices::Files{entries,..} if i>0 && !entries[i-1].is_dir);
             let cancel_id = match &p.items {
                 picker::Choices::Transfers(rows) => {
@@ -200,7 +241,126 @@ impl Workspace {
                 }
                 _ => None,
             };
-            let (name, detail) = p.label(i);
+            let (name, raw_detail) = p.label(i);
+            let detail = match &p.items {
+                picker::Choices::Files { entries, .. } if i > 0 => {
+                    if let Some(item) = entries.get(i - 1) {
+                        if item.is_dir {
+                            "打开".into()
+                        } else {
+                            format!("{}  ↓", crate::transfer::format_bytes(item.size))
+                        }
+                    } else {
+                        raw_detail
+                    }
+                }
+                _ => raw_detail,
+            };
+            let detail_color = match &p.items {
+                picker::Choices::Transfers(rows) => rows
+                    .get(i)
+                    .map_or(skin.secondary, |r| crate::transfer::state_color(r.state, skin)),
+                _ => skin.accent,
+            };
+            let primary_content = if trust {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_normal()
+                    .text_size(px(forge_ui::TEXT_META))
+                    .line_height(px(15.))
+                    .text_color(rgb(skin.primary))
+                    .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                    .child(name)
+            } else {
+                let split: Option<(String, Option<String>)> = match &p.items {
+                    picker::Choices::Definitions(_) => {
+                        let (leaf, parent) = crate::quick::split_leaf_parent(&name);
+                        Some((leaf.to_owned(), parent.map(str::to_owned)))
+                    }
+                    picker::Choices::RemoteHits(results) => {
+                        results.report.hits.get(i).map(|hit| {
+                            let (leaf, parent) = crate::quick::split_leaf_parent(&hit.path);
+                            let primary = format!("{leaf}:{}", hit.line);
+                            let secondary = match parent {
+                                Some(dir) if !hit.preview.is_empty() => {
+                                    format!("{dir}  ·  {}", hit.preview)
+                                }
+                                Some(dir) => dir.to_owned(),
+                                None => hit.preview.clone(),
+                            };
+                            (
+                                primary,
+                                (!secondary.is_empty()).then_some(secondary),
+                            )
+                        })
+                    }
+                    picker::Choices::Symbols(results) => {
+                        results.hits.items.get(i).map(|hit| {
+                            let (leaf, parent) = crate::quick::split_leaf_parent(&hit.path);
+                            let primary = if results.hits.source
+                                != forge_remote_agent::index::Provider::Ctags
+                                && !hit.signature.is_empty()
+                            {
+                                hit.signature.clone()
+                            } else {
+                                hit.name.clone()
+                            };
+                            let location = match parent {
+                                Some(dir) => format!("{leaf}:{}  ·  {dir}", hit.line),
+                                None => format!("{leaf}:{}", hit.line),
+                            };
+                            (primary, Some(location))
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some((leaf, parent)) = split {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .when(parent.is_some(), |d| d.max_w(relative(0.62)))
+                                .when(parent.is_none(), |d| d.flex_1())
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_color(rgb(skin.primary))
+                                .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                                .child(leaf),
+                        )
+                        .when_some(parent, |d, dir| {
+                            d.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(forge_ui::TEXT_META))
+                                    .text_color(rgb(skin.secondary))
+                                    .child(dir),
+                            )
+                        })
+                } else {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(rgb(skin.primary))
+                        .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                        .child(name)
+                }
+            };
             body = body.child(
                 div()
                     .id(("choice", i))
@@ -213,26 +373,29 @@ impl Workspace {
                     .justify_between()
                     .cursor_pointer()
                     .rounded(px(R_SM))
-                    .bg(if p.selected == i {
-                        rgba(skin.soft)
-                    } else {
-                        rgb(skin.elevated)
+                    .border_1()
+                    .when(selected, |d| {
+                        d.bg(rgba(skin.soft))
+                            .border_color(rgba((skin.accent << 8) | 0x99))
                     })
-                    .hover(|s| s.bg(rgb(skin.hover)))
+                    .when(!selected, |d| {
+                        d.bg(rgb(skin.elevated))
+                            .border_color(rgba(0))
+                            .hover(move |s| s.bg(rgb(skin.hover)))
+                    })
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .when(!trust, |d| d.text_ellipsis())
-                            .when(trust, |d| {
-                                d.whitespace_normal()
-                                    .text_size(px(12.))
-                                    .line_height(px(15.))
-                            })
-                            .child(name),
+                            .flex_none()
+                            .w(px(3.))
+                            .h(px(16.))
+                            .rounded_full()
+                            .bg(if selected {
+                                rgb(skin.accent)
+                            } else {
+                                rgba(0)
+                            }),
                     )
+                    .child(primary_content)
                     .when(editable, |d| {
                         d.child(
                             div()
@@ -272,8 +435,14 @@ impl Workspace {
                     .child(
                         div()
                             .flex_none()
-                            .text_color(rgb(skin.accent))
-                            .text_size(px(11.))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .text_color(rgb(detail_color))
+                            .text_size(px(forge_ui::TEXT_CAPTION))
+                            .when(is_transfers, |d| {
+                                d.child(div().size(px(6.)).rounded_full().bg(rgb(detail_color)))
+                            })
                             .child(detail),
                     )
                     .on_click(cx.listener(move |s, _, w, cx| {
@@ -288,13 +457,15 @@ impl Workspace {
                 .pt_1()
                 .px_2()
                 .text_color(rgb(skin.secondary))
-                .text_size(px(11.))
+                .text_size(px(forge_ui::TEXT_CAPTION))
                 .child(if trust {
                     "滚轮查看路径 · Enter 确认"
                 } else if files {
                     "↵ 进入或下载 · E 编辑 · L 日志"
                 } else if is_transfers {
-                    if transfers_waiting {
+                    if total == 0 {
+                        "Esc 关闭"
+                    } else if transfers_waiting {
                         "↑ ↓ 选择 · Delete 取消等待项 · Esc 关闭"
                     } else {
                         "↑ ↓ 选择 · Esc 关闭"
@@ -344,7 +515,7 @@ impl Workspace {
             .pt(px((top - self.paint.motion.overlay_y().round()).max(0.)))
             .pb(px(12.))
             .occlude()
-            .bg(rgba((self.theme.palette().canvas << 8) | 0x62))
+            .bg(rgba(self.theme.palette().modal_scrim()))
             .child(panel.w(px(overlay_width(room))))
     }
 
@@ -369,7 +540,12 @@ impl Workspace {
                 let run = TextRun {
                     len: text.len(),
                     font: font(fonts::mono()),
-                    color: rgb(if empty { skin.muted } else { skin.primary }).into(),
+                    color: rgb(if empty {
+                        skin.secondary
+                    } else {
+                        skin.primary
+                    })
+                    .into(),
                     background_color: None,
                     underline: None,
                     strikethrough: None,
@@ -389,7 +565,7 @@ impl Workspace {
                     point(x + advance, bounds.top() + px(1.)),
                     size(px(1.5), px(H - 2.)),
                 );
-                let origin = point(if empty { x + px(3.) } else { x }, bounds.top());
+                let origin = point(x, bounds.top());
                 let _ = line.paint(origin, px(H), window, cx);
                 window.paint_quad(fill(caret, rgb(skin.accent)));
                 entity.update(cx, |s, _| s.interaction.ime = caret);
@@ -726,8 +902,7 @@ impl Workspace {
                 .child(
                     div()
                         .font_family(fonts::mono())
-                        .text_size(px(11.))
-                        .opacity(0.8)
+                        .text_size(px(forge_ui::TEXT_CAPTION))
                         .child("Esc"),
                 )
                 .on_click(cx.listener(|s, _, w, cx| {
@@ -916,9 +1091,11 @@ impl Workspace {
             .flex_col()
             .gap(px(gap))
             .when_some(note, |d, text| {
+                let drop_error = matches!(&p.mode, Mode::DropUpload(offer) if offer.note_is_error());
                 d.child(
                     div()
-                        .text_color(rgb(if unsafe_paste {
+                        .text_size(px(forge_ui::TEXT_META))
+                        .text_color(rgb(if unsafe_paste || drop_error {
                             skin.error
                         } else if matches!(p.mode, Mode::Hex { .. }) {
                             skin.warn
@@ -933,9 +1110,14 @@ impl Workspace {
                 d.child(
                     div()
                         .id("prompt-target")
-                        .max_h(px(36.))
+                        .max_h(px(40.))
                         .overflow_y_scroll()
-                        .text_color(rgb(skin.secondary))
+                        .text_size(px(forge_ui::TEXT_META))
+                        .text_color(rgb(if matches!(p.mode, Mode::DropUpload(_)) {
+                            skin.primary
+                        } else {
+                            skin.secondary
+                        }))
                         .line_height(px(18.))
                         .child(div().w_full().whitespace_normal().child(path)),
                 )
@@ -985,7 +1167,7 @@ impl Workspace {
             .gap(px(gap))
             .bg(rgb(skin.elevated))
             .p(px(14.))
-            .rounded(px(R_MD))
+            .rounded(px(R_XL))
             .when(!hex, |d| {
                 d.shadow_md().border_1().border_color(rgba(skin.edge))
             })

@@ -1,13 +1,18 @@
 //! Session-scoped serial controls. UI callbacks carry a weak identity, never
 //! a COM name or tab index, so a recycled tab cannot receive an old click.
 use super::*;
-use crate::view::{R_MD, R_SM, R_XL};
+use crate::view::{R_LG, R_MD, R_SM, R_XL};
 use forge_terminal::{FlowControl, LineEnding, SerialConfig, SerialControl, SerialState};
 use std::rc::Weak;
 
 mod hex;
 pub(super) use hex::History;
 pub(super) const HEIGHT: f32 = 28.;
+/// Workspace top bar height (DESIGN.md: 顶栏 40); popovers stay below it.
+const TOP_BAR: f32 = 40.;
+const BAUD_POPOVER_W: f32 = 236.;
+/// Popover header, separators, custom row, padding and borders around the list.
+const BAUD_POPOVER_CHROME: f32 = 84.;
 const GUTTER: u16 = 15; // "[HH:MM:SS.mmm] "
 
 /// Canonical serial baud presets (kept in sync with `crates/terminal/src/serial.rs`).
@@ -206,7 +211,10 @@ impl Controls {
                     })
                     .when(enabled, |d| {
                         d.cursor_pointer()
-                            .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                            .hover(move |d| {
+                                d.bg(rgb(p.hover))
+                                    .text_color(rgb(if active { p.accent } else { p.primary }))
+                            })
                             .on_click(cx.listener(move |s, click: &ClickEvent, w, cx| {
                                 cx.stop_propagation();
                                 if click.click_count() != 1 {
@@ -408,8 +416,8 @@ impl Controls {
                 .when_some(tag, |d, label| {
                     d.child(
                         div()
-                            .text_size(px(10.))
-                            .text_color(rgb(if active { p.accent } else { p.muted }))
+                            .text_size(px(forge_ui::TEXT_CAPTION))
+                            .text_color(rgb(if active { p.accent } else { p.secondary }))
                             .child(format!("· {label}")),
                     )
                 })
@@ -422,7 +430,10 @@ impl Controls {
                 })
                 .when(enabled, |d| {
                     d.cursor_pointer()
-                        .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                        .hover(move |d| {
+                            d.bg(rgb(p.hover))
+                                .text_color(rgb(if active { p.accent } else { p.primary }))
+                        })
                         .on_click(cx.listener(move |s, click: &ClickEvent, w, cx| {
                             cx.stop_propagation();
                             if click.click_count() != 1 {
@@ -473,7 +484,10 @@ impl Controls {
                 })
                 .when(enabled, |d| {
                     d.cursor_pointer()
-                        .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                        .hover(move |d| {
+                            d.bg(rgb(p.hover))
+                                .text_color(rgb(if is_preset { p.primary } else { p.accent }))
+                        })
                         .on_click(cx.listener(move |s, click: &ClickEvent, w, cx| {
                             cx.stop_propagation();
                             if click.click_count() != 1 {
@@ -522,6 +536,7 @@ impl Controls {
         &self,
         nav: &Tools,
         max_h: f32,
+        width: f32,
         p: theme::Palette,
         cx: &mut Context<Workspace>,
     ) -> Div {
@@ -579,7 +594,7 @@ impl Controls {
                                         .py(px(1.))
                                         .rounded(px(forge_ui::R_XS))
                                         .bg(rgb(if active { p.canvas } else { p.surface }))
-                                        .text_size(px(10.))
+                                        .text_size(px(forge_ui::TEXT_CAPTION))
                                         .text_color(rgb(if active { p.accent } else { p.secondary }))
                                         .child(label),
                                 )
@@ -601,7 +616,10 @@ impl Controls {
                     })
                     .when(enabled, |d| {
                         d.cursor_pointer()
-                            .hover(move |d| d.bg(rgb(p.hover)).text_color(rgb(p.primary)))
+                            .hover(move |d| {
+                                d.bg(rgb(p.hover))
+                                    .text_color(rgb(if active { p.accent } else { p.primary }))
+                            })
                             .on_click(cx.listener(move |s, click: &ClickEvent, w, cx| {
                                 cx.stop_propagation();
                                 if click.click_count() != 1 {
@@ -621,9 +639,10 @@ impl Controls {
         let owner = self.owner.clone();
         let radius = forge_ui::R_XS;
         div()
-            .w(px(236.))
+            .w(px(width))
             .occlude()
-            .rounded(px(R_MD))
+            .rounded(px(R_LG))
+            .shadow_md()
             .bg(rgb(p.elevated))
             .border_1()
             .border_color(rgba(p.hairline))
@@ -973,8 +992,11 @@ impl Workspace {
             .filter(|c| nav.owner.ptr_eq(&c.owner));
         nav.actions.borrow_mut().clear();
         if nav.baud_menu {
-            let left = (self.rail_width() + 6.).clamp(6., (room - 242.).max(6.));
-            let max_h = (height - HEIGHT - 96.).max(80.);
+            // Keep the popover inside the window: never wider than the room,
+            // never past the right edge and never above the top bar.
+            let pop_w = BAUD_POPOVER_W.min(room - 12.).max(160.);
+            let left = (self.rail_width() + 6.).clamp(6., (room - pop_w - 6.).max(6.));
+            let max_h = (height - (HEIGHT + 6.) - TOP_BAR - 8. - BAUD_POPOVER_CHROME).max(26.);
             return div()
                 .absolute()
                 .inset_0()
@@ -1003,7 +1025,7 @@ impl Workspace {
                             .absolute()
                             .bottom(px(HEIGHT + 6.))
                             .left(px(left))
-                            .child(c.baud_popover(nav, max_h, p, cx)),
+                            .child(c.baud_popover(nav, max_h, pop_w, p, cx)),
                     )
                 });
         }

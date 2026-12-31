@@ -11,6 +11,9 @@ const RIGHT_BANNER_INSET: f32 = 16.;
 const MINIMAP_RESTORE_HEIGHT: f32 = 28.;
 const MINIMAP_RESTORE_TOP_INSET: f32 = 10.;
 const MINIMAP_RESTORE_RIGHT_INSET: f32 = 20.;
+const SCROLL_PILL_RIGHT_INSET: f32 = RIGHT_BANNER_INSET + 20.;
+/// Scrollback search stops after this many hits; the counter shows `N/1000+`.
+const TERM_SEARCH_CAP: usize = 1000;
 
 #[derive(Default)]
 pub(crate) struct TermSearch {
@@ -116,7 +119,7 @@ impl Workspace {
                             .child(format!("休息 {minutes} 分钟，或开始下一轮专注。")),
                     )
                     .child(div().flex().justify_end().gap_2().children(
-                        [(false, "继续工作", "Space"), (true, "开始休息", "Enter")].map(
+                        [(false, "继续工作", "Alt+Space"), (true, "开始休息", "Alt+Enter")].map(
                             |(rest, label, key)| {
                                 div()
                                     .id(("focus-break-choice", usize::from(rest)))
@@ -124,13 +127,31 @@ impl Workspace {
                                     .flex()
                                     .items_center()
                                     .gap(px(6.))
+                                    .h(px(forge_ui::metrics::HIT_COMPACT + 4.))
                                     .rounded(px(R_SM))
                                     .px_3()
-                                    .py_1()
                                     .text_size(px(13.))
-                                    .text_color(rgb(skin.primary))
-                                    .bg(rgba(if rest { skin.soft } else { skin.hairline }))
-                                    .hover(move |d| d.bg(rgb(skin.hover)))
+                                    .when_else(
+                                        rest,
+                                        move |d| {
+                                            d.text_color(rgb(skin.primary))
+                                                .bg(rgba(skin.soft))
+                                                .border_1()
+                                                .border_color(rgba((skin.accent << 8) | 0x80))
+                                                .hover(move |d| {
+                                                    d.border_color(rgb(skin.accent))
+                                                })
+                                        },
+                                        move |d| {
+                                            d.text_color(rgb(skin.secondary))
+                                                .border_1()
+                                                .border_color(rgba(skin.edge))
+                                                .hover(move |d| {
+                                                    d.bg(rgb(skin.hover))
+                                                        .text_color(rgb(skin.primary))
+                                                })
+                                        },
+                                    )
                                     .child(label)
                                     .child(keycap(key))
                                     .on_click(cx.listener(move |s, _, w, cx| {
@@ -178,7 +199,7 @@ impl Workspace {
             self.interaction.term_search.hits.clear();
             return;
         };
-        let hits = sh.term.search_scrollback(&query, cs, 1000);
+        let hits = sh.term.search_scrollback(&query, cs, TERM_SEARCH_CAP);
         self.interaction.term_search.hits = hits;
         self.interaction.term_search.current = 0;
         if jump && let Some(first) = self.interaction.term_search.hits.first() {
@@ -224,22 +245,40 @@ impl Workspace {
             } else {
                 TOP_OVERLAY_INSET
             };
-        // Keep the entire field and navigation cluster inside the workspace
-        // even when the active pane is the narrow left half of a split.
-        let width = (room - 24.).clamp(0., 420.);
+        // Size and anchor from the active pane so the bar never spills into
+        // the neighbouring split.
+        let width = (f32::from(active_bounds.size.width) - 32.)
+            .min(room - 24.)
+            .clamp(0., 420.);
         let show_esc_cue = width >= 300.;
-        let right =
-            (room - f32::from(active_bounds.right()) + 12.).clamp(0., (room - width - 12.).max(0.));
+        let right = (room - f32::from(active_bounds.right())).max(0.) + RIGHT_BANNER_INSET;
+        let hit_count = self.interaction.term_search.hits.len();
+        let has_hits = hit_count > 0;
+        let no_hits = !self.interaction.term_search.query.is_empty() && !has_hits;
         let count_text = if self.interaction.term_search.query.is_empty() {
             String::new()
-        } else if self.interaction.term_search.hits.is_empty() {
+        } else if !has_hits {
             "无匹配".to_owned()
         } else {
             format!(
-                "{}/{}",
+                "{}/{}{}",
                 self.interaction.term_search.current + 1,
-                self.interaction.term_search.hits.len()
+                hit_count,
+                if hit_count >= TERM_SEARCH_CAP {
+                    "+"
+                } else {
+                    ""
+                }
             )
+        };
+        let tip = move |text: &'static str| {
+            move |_: &mut Window, cx: &mut App| -> AnyView {
+                cx.new(|_| FindHint {
+                    text: text.to_owned(),
+                    palette: skin,
+                })
+                .into()
+            }
         };
         let focused = self.focus_route() == crate::focus::Route::TerminalSearch;
         let marked = &self.interaction.marked;
@@ -262,7 +301,9 @@ impl Workspace {
                 .rounded(px(R_MD))
                 .bg(rgba((skin.elevated << 8) | 0xf2))
                 .border_1()
-                .border_color(rgba(if focused {
+                .border_color(rgba(if no_hits {
+                    (skin.error << 8) | 0xb3
+                } else if focused {
                     (skin.accent << 8) | 0x99
                 } else {
                     skin.edge
@@ -352,7 +393,11 @@ impl Workspace {
                     d.child(
                         div()
                             .flex_none()
+                            .min_w(px(46.))
                             .px(px(4.))
+                            .flex()
+                            .justify_center()
+                            .font_family(fonts::mono())
                             .text_size(px(11.))
                             .text_color(rgb(if self.interaction.term_search.hits.is_empty() {
                                 skin.error
@@ -374,13 +419,19 @@ impl Workspace {
                         .rounded(px(R_SM))
                         .cursor_pointer()
                         .text_size(px(11.))
+                        .border_1()
                         .when(cs, |d| {
                             d.bg(rgb(skin.active))
+                                .border_color(rgb(skin.accent))
                                 .text_color(rgb(skin.accent))
                                 .font_weight(FontWeight::SEMIBOLD)
                         })
-                        .when(!cs, |d| d.text_color(rgb(skin.secondary)))
+                        .when(!cs, |d| {
+                            d.border_color(rgba(skin.edge))
+                                .text_color(rgb(skin.secondary))
+                        })
                         .hover(move |h| h.bg(rgb(skin.hover)))
+                        .tooltip(tip("区分大小写 (Alt+C)"))
                         .child("Aa")
                         .on_click(cx.listener(|s, _, w, cx| {
                             cx.stop_propagation();
@@ -401,19 +452,23 @@ impl Workspace {
                         .items_center()
                         .justify_center()
                         .rounded(px(R_SM))
-                        .cursor_pointer()
-                        .hover(move |h| h.bg(rgb(skin.hover)))
+                        .tooltip(tip("上一个 (Shift+Enter)"))
+                        .when(!has_hits, |d| d.opacity(0.45))
+                        .when(has_hits, |d| {
+                            d.cursor_pointer()
+                                .hover(move |h| h.bg(rgb(skin.hover)))
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    w.focus(&s.focus);
+                                    s.step_term_search(true);
+                                    cx.notify();
+                                }))
+                        })
                         .child(crate::icons::icon(
                             "up",
                             crate::icons::IconSize::Small,
                             skin.secondary,
-                        ))
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            cx.stop_propagation();
-                            w.focus(&s.focus);
-                            s.step_term_search(true);
-                            cx.notify();
-                        })),
+                        )),
                 )
                 .child(
                     div()
@@ -425,19 +480,23 @@ impl Workspace {
                         .items_center()
                         .justify_center()
                         .rounded(px(R_SM))
-                        .cursor_pointer()
-                        .hover(move |h| h.bg(rgb(skin.hover)))
+                        .tooltip(tip("下一个 (Enter)"))
+                        .when(!has_hits, |d| d.opacity(0.45))
+                        .when(has_hits, |d| {
+                            d.cursor_pointer()
+                                .hover(move |h| h.bg(rgb(skin.hover)))
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    w.focus(&s.focus);
+                                    s.step_term_search(false);
+                                    cx.notify();
+                                }))
+                        })
                         .child(crate::icons::icon(
                             "down",
                             crate::icons::IconSize::Small,
                             skin.secondary,
-                        ))
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            cx.stop_propagation();
-                            w.focus(&s.focus);
-                            s.step_term_search(false);
-                            cx.notify();
-                        })),
+                        )),
                 )
                 .child(
                     div()
@@ -463,9 +522,9 @@ impl Workspace {
                                     .border_1()
                                     .border_color(rgba(skin.hairline))
                                     .font_family(fonts::mono())
-                                    .text_size(px(10.))
-                                    .line_height(px(12.))
-                                    .text_color(rgb(skin.muted))
+                                    .text_size(px(forge_ui::TEXT_CAPTION))
+                                    .line_height(px(14.))
+                                    .text_color(rgb(skin.secondary))
                                     .child("Esc"),
                             )
                         })
@@ -576,7 +635,7 @@ impl Workspace {
         }
         let skin = self.theme.palette();
         let has_new = sh.term.is_dirty();
-        let right = (room - f32::from(active_bounds.right())).max(0.) + RIGHT_BANNER_INSET;
+        let right = (room - f32::from(active_bounds.right())).max(0.) + SCROLL_PILL_RIGHT_INSET;
         let bottom_offset = f32::from(active_bounds.origin.y + active_bounds.size.height);
         let top = (bottom_offset - 40.).max(f32::from(active_bounds.origin.y) + TOP_OVERLAY_INSET);
         Some(
@@ -591,8 +650,9 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .rounded(px(R_SM))
-                .bg(rgba((skin.elevated << 8) | 0xe8))
+                .rounded_full()
+                .shadow_md()
+                .bg(rgba((skin.elevated << 8) | 0xf4))
                 .border_1()
                 .border_color(rgba(if has_new {
                     (skin.accent << 8) | 0xcc
@@ -606,10 +666,16 @@ impl Workspace {
                 .when(has_new, |d| {
                     d.child(div().size(px(6.)).rounded_full().bg(rgb(skin.accent)))
                 })
-                .child("↓ 回到最新")
+                .child(crate::icons::icon(
+                    "down",
+                    crate::icons::IconSize::Small,
+                    skin.secondary,
+                ))
+                .child("回到最新")
                 .on_click(cx.listener(|s, _, w, cx| {
                     cx.stop_propagation();
                     w.focus(&s.focus);
+                    s.board.scroll = None;
                     if let Some(Tab {
                         content: Content::Shell(sh),
                         ..
@@ -810,7 +876,7 @@ impl Workspace {
             .max()
             .unwrap_or(6);
         let content_w = if has_hints {
-            (max_text_cols as f32 * 7.5 + 108.).clamp(192., 236.)
+            (max_text_cols as f32 * 7.5 + 108.).clamp(228., 288.)
         } else {
             (max_text_cols as f32 * 7.8 + 72.).clamp(164., 304.)
         };
@@ -905,6 +971,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .cursor_pointer()
+                    .gap(px(forge_ui::SPACE_2))
                     .rounded(px(R_SM))
                     .when(is_sel, |d| d.bg(rgb(skin.active)))
                     .when(!is_sel, |d| d.hover(move |h| h.bg(rgb(skin.hover))))

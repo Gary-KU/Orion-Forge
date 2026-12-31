@@ -221,6 +221,9 @@ pub(crate) fn local_rel_eq(a: &Path, b: &Path) -> bool {
 #[derive(Default)]
 pub struct Project {
     pub hits: Vec<Arc<SearchHit>>,
+    /// A full-text search finished (possibly with zero hits) and has not been
+    /// cleared, so the panel can say "no matches" instead of showing nothing.
+    pub searched: bool,
     pub rows: Vec<Row>,
     pub has_tree: bool,
     pub show_tree: bool,
@@ -666,6 +669,7 @@ impl Workspace {
         self.project.cancel.store(true, Ordering::Release);
         self.project.cancel = Arc::default();
         self.project.hits.clear();
+        self.project.searched = false;
         self.reveal_section(Section::Project);
         self.project.show_tree = false;
         let cancel = self.project.cancel.clone();
@@ -691,6 +695,7 @@ impl Workspace {
                     Ok(hits) => {
                         s.status = format!("{} 项结果，最多显示 100 项", hits.len());
                         s.project.hits = hits;
+                        s.project.searched = true;
                     }
                     Err(err) => s.status = err,
                 }

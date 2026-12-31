@@ -10,7 +10,11 @@ use unicode_segmentation::UnicodeSegmentation;
 pub(crate) struct SearchHit {
     pub path: PathBuf,
     pub position: LocalPosition,
-    pub title: SharedString,
+    /// File name only (primary label in the result row).
+    pub name: SharedString,
+    /// Full parent directory relative to the project root, `/`-separated;
+    /// empty for files at the root.
+    pub dir: SharedString,
     pub full_path: SharedString,
     pub excerpt: Option<Excerpt>,
 }
@@ -95,12 +99,13 @@ impl SearchHit {
             .file_name()
             .unwrap_or(relative.as_os_str())
             .to_string_lossy();
-        let title = match relative.parent().and_then(Path::file_name) {
-            Some(dir) => format!("{file}  ·  {}", dir.to_string_lossy()),
-            None => file.into_owned(),
-        };
+        let dir = relative
+            .parent()
+            .map(|parent| parent.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
         Self {
-            title: visible(&title).into(),
+            name: visible(&file).into(),
+            dir: visible(&dir).into(),
             full_path: visible(&path.to_string_lossy()).into(),
             path,
             position: LocalPosition {
@@ -176,7 +181,8 @@ mod tests {
     fn same_file_rows_keep_distinct_lines_and_original_jump_targets() {
         let a = result(0, "ForgeTerm A", "ForgeTerm");
         let b = result(12344, "ForgeTerm B", "ForgeTerm");
-        assert_eq!(a.title.as_str(), "main.c  ·  src");
+        assert_eq!(a.name.as_str(), "main.c");
+        assert_eq!(a.dir.as_str(), "a_very_long_directory_name/kernel/src");
         assert_eq!(a.path, b.path);
         assert_eq!(a.full_path.as_str(), a.path.to_string_lossy());
         assert_eq!((a.position.row, b.position.row), (0, 12344));

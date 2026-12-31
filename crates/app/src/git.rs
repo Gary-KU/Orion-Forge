@@ -192,9 +192,131 @@ impl Drop for Slot {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineKind {
+    /// File headers (`diff --git`, `index`, `---`, `+++`, `\ No newline`).
+    Meta,
+    Hunk,
+    Add,
+    Del,
+    Context,
+}
+
+/// Classification and real old/new line numbers for one rendered diff line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LineInfo {
+    pub kind: LineKind,
+    pub old: Option<u32>,
+    pub new: Option<u32>,
+}
+
+/// `-a,b` / `+c,d` from a unified hunk header; a missing count means 1.
+fn hunk_range(token: Option<&str>, sign: char) -> Option<(u32, u32)> {
+    let body = token?.strip_prefix(sign)?;
+    let (start, len) = body.split_once(',').unwrap_or((body, "1"));
+    Some((start.parse().ok()?, len.parse().ok()?))
+}
+
+fn classify(lines: &[String]) -> Vec<LineInfo> {
+    let (mut old, mut new, mut old_left, mut new_left) = (0u32, 0u32, 0u32, 0u32);
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        let first = line.as_bytes().first().copied();
+        if old_left > 0 || new_left > 0 {
+            let info = match first {
+                Some(b'+') => {
+                    new_left = new_left.saturating_sub(1);
+                    new += 1;
+                    Some((LineKind::Add, None, Some(new - 1)))
+                }
+                Some(b'-') => {
+                    old_left = old_left.saturating_sub(1);
+                    old += 1;
+                    Some((LineKind::Del, Some(old - 1), None))
+                }
+                Some(b' ') | None => {
+                    old_left = old_left.saturating_sub(1);
+                    new_left = new_left.saturating_sub(1);
+                    old += 1;
+                    new += 1;
+                    Some((LineKind::Context, Some(old - 1), Some(new - 1)))
+                }
+                Some(b'\\') => Some((LineKind::Meta, None, None)),
+                _ => {
+                    old_left = 0;
+                    new_left = 0;
+                    None
+                }
+            };
+            if let Some((kind, old, new)) = info {
+                out.push(LineInfo { kind, old, new });
+                continue;
+            }
+        }
+        let kind = if line.starts_with("@@ ") {
+            let mut parts = line.split_whitespace().skip(1);
+            if let (Some((a, b)), Some((c, d))) =
+                (hunk_range(parts.next(), '-'), hunk_range(parts.next(), '+'))
+            {
+                (old, old_left, new, new_left) = (a, b, c, d);
+            }
+            LineKind::Hunk
+        } else if line.starts_with("@@@ ") {
+            LineKind::Hunk
+        } else if line.starts_with("--- ")
+            || line.starts_with("+++ ")
+            || line.starts_with("diff ")
+            || line.starts_with("index ")
+            || line.starts_with("\\ ")
+        {
+            LineKind::Meta
+        } else {
+            // Bare fragments without hunk headers (or combined diffs) keep
+            // their sign colouring but have no reliable line numbers.
+            match first {
+                Some(b'+') => LineKind::Add,
+                Some(b'-') => LineKind::Del,
+                Some(b' ') => LineKind::Context,
+                _ => LineKind::Meta,
+            }
+        };
+        out.push(LineInfo {
+            kind,
+            old: None,
+            new: None,
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod classify_tests {
+    use super::{LineKind::*, classify};
+    #[test]
+    fn headers_are_meta_and_numbers_follow_hunk_ranges() {
+        let text = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -3,3 +3,3 @@\n ctx\n---- removed dashes\n++++ added pluses\n ctx\n\\ No newline at end of file";
+        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        let info = classify(&lines);
+        let kinds: Vec<_> = info.iter().map(|i| i.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                Meta, Meta, Meta, Meta, Hunk, Context, Del, Add, Context, Meta
+            ]
+        );
+        assert_eq!((info[5].old, info[5].new), (Some(3), Some(3)));
+        assert_eq!((info[6].old, info[6].new), (Some(4), None));
+        assert_eq!((info[7].old, info[7].new), (None, Some(4)));
+        assert_eq!((info[8].old, info[8].new), (Some(5), Some(5)));
+        let bare = classify(&["+line".to_owned()]);
+        assert_eq!(bare[0].kind, Add);
+    }
+}
+
 pub(crate) struct Patch {
     pub path: String,
     pub lines: Vec<String>,
+    pub info: Vec<LineInfo>,
     pub hunks: Vec<usize>,
     pub width: f32,
     pub current: usize,
@@ -204,7 +326,7 @@ impl Patch {
     fn new(path: String, text: String) -> Self {
         let mut hunks = vec![];
         let mut width = 0;
-        let lines = text
+        let lines: Vec<String> = text
             .lines()
             .enumerate()
             .map(|(i, line)| {
@@ -219,12 +341,15 @@ impl Patch {
                 line.to_owned()
             })
             .collect();
+        let info = classify(&lines);
         Self {
             path,
             lines,
+            info,
             hunks,
-            // Diff text uses a 13 px monospace face, with a fixed gutter.
-            width: 88. + width as f32 * 8.,
+            // Diff text uses a 13 px monospace face, with a fixed
+            // old/new number gutter and a pinned sign column.
+            width: 128. + width as f32 * 8.,
             current: 0,
             scroll: Default::default(),
         }

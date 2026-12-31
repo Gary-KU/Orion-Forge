@@ -1,4 +1,5 @@
 use super::*;
+use crate::git::{LineInfo, LineKind};
 impl Workspace {
     pub(super) fn git_patch(
         &self,
@@ -39,7 +40,7 @@ impl Workspace {
                     .border_1()
                     .border_color(rgba(p.edge))
                     .font_family(fonts::mono())
-                    .text_size(px(10.5))
+                    .text_size(px(forge_ui::TEXT_CAPTION))
                     .line_height(px(12.))
                     .text_color(rgb(p.secondary))
                     .child("Esc"),
@@ -146,18 +147,42 @@ impl Workspace {
                     return Vec::new();
                 };
                 // GPUI shifts the whole virtual row horizontally. Keep its gutter
-                // pinned and clip the translated code to the right of the gutter.
+                // and +/- sign pinned and clip the translated code to their right.
                 let x = patch.scroll.0.borrow().base_handle.offset().x;
+                let alpha = if p.is_light() { 0x22 } else { 0x16 };
+                let num = |n: Option<u32>| {
+                    div()
+                        .w(px(34.))
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .child(n.map(|n| n.to_string()).unwrap_or_default())
+                };
                 range
                     .filter_map(|i| {
                         let line = patch.lines.get(i)?;
-                        let (tint, alpha, body_fg, marker) = match line.as_bytes().first() {
-                            Some(b'+') => (p.ok, 0x16, p.primary, Some(("+", p.ok, &line[1..]))),
-                            Some(b'-') => {
-                                (p.error, 0x16, p.primary, Some(("-", p.error, &line[1..])))
+                        let info = patch.info.get(i).copied().unwrap_or(LineInfo {
+                            kind: LineKind::Meta,
+                            old: None,
+                            new: None,
+                        });
+                        let rest = line.get(1..).unwrap_or("");
+                        let (tint, alpha, body_fg, marker, body) = match info.kind {
+                            LineKind::Add => (p.ok, alpha, p.primary, Some(("+", p.ok)), rest),
+                            LineKind::Del => {
+                                (p.error, alpha, p.primary, Some(("-", p.error)), rest)
                             }
-                            Some(b'@') => (p.info, 0x20, p.info, None),
-                            _ => (p.primary, 0, p.primary, None),
+                            LineKind::Context => (p.primary, 0, p.primary, None, rest),
+                            LineKind::Hunk => (p.info, 0x20, p.info, None, line.as_str()),
+                            LineKind::Meta => (p.primary, 0, p.secondary, None, line.as_str()),
+                        };
+                        // Fragments without hunk headers have no real numbers;
+                        // fall back to the display index so rows stay addressable.
+                        let (old, new) = match (info.kind, info.old, info.new) {
+                            (LineKind::Add | LineKind::Del | LineKind::Context, None, None) => {
+                                (None, u32::try_from(i + 1).ok())
+                            }
+                            (_, old, new) => (old, new),
                         };
                         Some(
                             div()
@@ -176,18 +201,19 @@ impl Workspace {
                                     div()
                                         .relative()
                                         .left(-x)
-                                        .w(px(54.))
+                                        .w(px(76.))
                                         .h_full()
                                         .flex()
                                         .items_center()
-                                        .justify_end()
+                                        .gap(px(2.))
                                         .pr_2()
                                         .border_r_1()
                                         .border_color(rgba(p.hairline))
                                         .flex_none()
-                                        .text_size(px(11.))
+                                        .text_size(px(forge_ui::TEXT_CAPTION))
                                         .text_color(rgb(p.secondary))
-                                        .child(format!("{:>5}", i + 1)),
+                                        .child(num(old))
+                                        .child(num(new)),
                                 )
                                 .child(
                                     div()
@@ -197,20 +223,28 @@ impl Workspace {
                                         .flex_1()
                                         .min_w_0()
                                         .overflow_hidden()
-                                        .child(match marker {
-                                            Some((sign, sign_fg, rest)) => div()
+                                        .child(
+                                            div()
+                                                .w(px(12.))
+                                                .flex_none()
+                                                .when_some(marker, |d, (sign, fg)| {
+                                                    d.text_color(rgb(fg)).child(sign)
+                                                }),
+                                        )
+                                        .child(
+                                            div()
                                                 .flex()
-                                                .flex_none()
-                                                .relative()
-                                                .left(x)
-                                                .child(div().text_color(rgb(sign_fg)).child(sign))
-                                                .child(rest.replace('\t', "    ")),
-                                            None => div()
-                                                .flex_none()
-                                                .relative()
-                                                .left(x)
-                                                .child(line.replace('\t', "    ")),
-                                        }),
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .child(
+                                                    div()
+                                                        .flex_none()
+                                                        .relative()
+                                                        .left(x)
+                                                        .child(body.replace('\t', "    ")),
+                                                ),
+                                        ),
                                 ),
                         )
                     })

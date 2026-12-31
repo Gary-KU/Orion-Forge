@@ -38,7 +38,7 @@ fn badge_metrics(label: &str, size: f32) -> (f32, f32) {
     let box_size = size.round().max(16.);
     let multi_char = label.chars().count() >= 2;
     let raw_text = if multi_char {
-        (box_size * 0.62).max(10.5)
+        (box_size * 0.62).max(forge_ui::TEXT_CAPTION)
     } else {
         (box_size * 0.72).max(11.5)
     };
@@ -114,8 +114,8 @@ mod tests {
 
     #[test]
     fn optical_badge_metrics_scale_and_clamp_floors() {
-        assert_eq!(badge_metrics("rs", 14.), (16., 10.5));
-        assert_eq!(badge_metrics("rs", 16.), (16., 10.5));
+        assert_eq!(badge_metrics("rs", 14.), (16., 11.0));
+        assert_eq!(badge_metrics("rs", 16.), (16., 11.0));
         assert_eq!(badge_metrics("rs", 18.), (18., 11.0));
         assert_eq!(badge_metrics("C", 16.), (16., 11.5));
         assert_eq!(badge_metrics("C", 18.), (18., 13.0));

@@ -11,6 +11,30 @@ pub(crate) use drop_upload::UploadOffer;
 const CAPACITY: usize = 16;
 const HISTORY: usize = 32;
 
+pub(crate) fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KiB", bytes as f64 / KIB)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.1} MiB", bytes as f64 / MIB)
+    } else {
+        format!("{:.1} GiB", bytes as f64 / GIB)
+    }
+}
+
+pub(crate) fn state_color(state: &str, p: theme::Palette) -> u32 {
+    match state {
+        "已完成" | "重连完成" => p.ok,
+        "失败" => p.error,
+        "传输中" => p.accent,
+        _ => p.secondary,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteFile {
     pub host: String,
@@ -332,7 +356,11 @@ impl Transfers {
         let (label, publishing) = match &job.kind {
             TaskKind::Download(local) => (format!("下载  {target}  →  {}", local.display()), None),
             TaskKind::Upload(source) => (
-                format!("上传  {target}  ←  {}", source.source.display()),
+                format!(
+                    "上传  {target}  ←  {}  ·  {}",
+                    source.source.display(),
+                    format_bytes(source.snapshot.size())
+                ),
                 None,
             ),
             TaskKind::Publish { replace, .. } => {
@@ -475,10 +503,6 @@ impl Workspace {
     }
     pub fn show_transfers(&mut self) {
         let rows = self.jobs.transfers.rows();
-        if rows.is_empty() {
-            self.status = "还没有传输记录".into();
-            return;
-        }
         let selected = self
             .picker
             .as_ref()
@@ -612,11 +636,13 @@ impl Workspace {
                     if info.reconnected {
                         row.state = "重连完成";
                         row.label = format!(
-                            "重连后核对前缀 {} B  ·  共 {bytes} B  ·  {}",
-                            info.verified_prefix, row.label
+                            "重连后核对前缀 {}  ·  共 {}  ·  {}",
+                            format_bytes(info.verified_prefix),
+                            format_bytes(bytes),
+                            row.label
                         );
                     } else {
-                        row.label.push_str(&format!("  ·  {bytes} B"));
+                        row.label.push_str(&format!("  ·  {}", format_bytes(bytes)));
                     }
                 }
                 if let (Some(file), Completed::Publish(published)) = (publishing, completed) {
@@ -866,10 +892,10 @@ impl Workspace {
                                 path: format!("{dir}/{name}"),
                             };
                             let value = format!(
-                                "{}  ←  {}  ({} B)",
+                                "{}  ←  {}  ({})",
                                 file.label(),
                                 source.source.display(),
-                                source.snapshot.size()
+                                format_bytes(source.snapshot.size())
                             );
                             s.prompt = Some(Prompt {
                                 mode: Mode::Upload(file, source, Box::new(picker)),
@@ -1109,5 +1135,25 @@ mod tests {
         ));
         assert!(!super::is_error_status("已加入传输队列"));
         assert!(!super::is_error_status("完成  上传  host  a.txt"));
+    }
+
+    #[test]
+    fn format_bytes_and_state_colors_use_clean_units_and_semantics() {
+        use crate::theme::Theme;
+        assert_eq!(super::format_bytes(0), "0 B");
+        assert_eq!(super::format_bytes(512), "512 B");
+        assert_eq!(super::format_bytes(1023), "1023 B");
+        assert_eq!(super::format_bytes(1024), "1.0 KiB");
+        assert_eq!(super::format_bytes(1536), "1.5 KiB");
+        assert_eq!(super::format_bytes(1024 * 1024), "1.0 MiB");
+        assert_eq!(super::format_bytes(3 * 1024 * 1024 / 2), "1.5 MiB");
+        assert_eq!(super::format_bytes(1024 * 1024 * 1024), "1.0 GiB");
+        let p = Theme::ModernDark.palette();
+        assert_eq!(super::state_color("已完成", p), p.ok);
+        assert_eq!(super::state_color("重连完成", p), p.ok);
+        assert_eq!(super::state_color("失败", p), p.error);
+        assert_eq!(super::state_color("传输中", p), p.accent);
+        assert_eq!(super::state_color("等待中", p), p.secondary);
+        assert_eq!(super::state_color("已取消", p), p.secondary);
     }
 }

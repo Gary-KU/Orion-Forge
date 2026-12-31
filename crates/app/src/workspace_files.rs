@@ -55,6 +55,7 @@ impl Workspace {
         self.close_term_search();
         self.interaction.terminal_drag = false;
         self.interaction.edit_drag = None;
+        self.stop_drag_autoscroll();
         self.minimap.drag = false;
         self.minimap.hover = false;
         self.minimap.grab = None;
@@ -75,7 +76,7 @@ impl Workspace {
         self.keep_project_terminal();
         self.track_peer();
         self.dismiss();
-        self.interaction.selection = None;
+        self.clear_terminal_selection();
         self.prompt = None;
         self.interaction.marked.clear();
         self.status.clear();

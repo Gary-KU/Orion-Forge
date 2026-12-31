@@ -74,6 +74,7 @@ impl Workspace {
         let hint: SharedString = hint.into();
         row(h)
             .id(title)
+            .gap(px(forge_ui::SPACE_3))
             .when(managed, |d| d.cursor_not_allowed().opacity(0.62))
             .when(!managed, |d| {
                 d.cursor_pointer().hover(move |d| d.bg(rgb(p.hover)))
@@ -112,6 +113,12 @@ impl Workspace {
                     .items_center()
                     .px(px(3.))
                     .rounded_full()
+                    .border_1()
+                    .border_color(rgba(if enabled {
+                        (p.accent << 8) | 0xff
+                    } else {
+                        p.edge
+                    }))
                     .bg(rgb(if enabled { p.accent } else { p.active }))
                     .when(enabled, |d| d.justify_end())
                     .child(div().size(px(12.)).rounded_full().bg(rgb(if enabled {

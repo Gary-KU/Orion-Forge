@@ -3,6 +3,7 @@ use crate::focus::Route;
 use forge_terminal::ScrollState;
 use unicode_width::UnicodeWidthChar;
 
+mod autoscroll;
 mod editor;
 mod symbol;
 mod workspace_ops;
@@ -435,7 +436,10 @@ impl Workspace {
             ..
         }) = self.tabs.get(self.active)
         {
-            let text = if let Some((a, b)) = self.interaction.selection.filter(|(a, b)| a != b) {
+            let anchored = self.terminal_anchor_live().filter(|(a, b)| a != b);
+            let text = if let Some((a, b)) = anchored {
+                s.term.scrollback_text(a, b)
+            } else if let Some((a, b)) = self.interaction.selection.filter(|(a, b)| a != b) {
                 s.frame.selected_text(a, b)
             } else {
                 let mut text = s.frame.selected_text((0, 0), (s.frame.lines.len(), 0));
@@ -463,6 +467,8 @@ impl Workspace {
             return;
         }
         self.interaction.edit_drag = None;
+        self.interaction.terminal_drag = false;
+        self.stop_drag_autoscroll();
         if route == Route::Session {
             self.session_key(event, cx);
             return;

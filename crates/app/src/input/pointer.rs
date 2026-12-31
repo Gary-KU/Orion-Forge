@@ -146,6 +146,7 @@ impl Workspace {
         self.minimap.grab = None;
         let (y, x) = self.coordinates(e.position);
         self.interaction.terminal_drag = false;
+        self.stop_drag_autoscroll();
         if self.click_symbol(e, cx) {
             cx.stop_propagation();
             cx.notify();
@@ -218,7 +219,12 @@ impl Workspace {
                     }
                     if e.click_count == 2 {
                         self.interaction.terminal_drag = false;
-                        self.interaction.selection = s.frame.word_bounds(y, x.floor() as usize);
+                        let top = s.term.viewport_top_row();
+                        let sel = s.frame.word_bounds(y, x.floor() as usize);
+                        self.interaction.terminal_anchor =
+                            sel.map(|(a, b)| ((top + a.0, a.1), (top + b.0, b.1)));
+                        self.interaction.selection = sel;
+                        self.interaction.terminal_anchor_view = sel;
                         if self.prefs.auto_copy
                             && self.interaction.selection.is_some_and(|(a, b)| a != b)
                         {
@@ -226,7 +232,12 @@ impl Workspace {
                         }
                     } else if e.click_count >= 3 {
                         self.interaction.terminal_drag = false;
-                        self.interaction.selection = s.frame.line_bounds(y);
+                        let top = s.term.viewport_top_row();
+                        let sel = s.frame.line_bounds(y);
+                        self.interaction.terminal_anchor =
+                            sel.map(|(a, b)| ((top + a.0, a.1), (top + b.0, b.1)));
+                        self.interaction.selection = sel;
+                        self.interaction.terminal_anchor_view = sel;
                         if self.prefs.auto_copy
                             && self.interaction.selection.is_some_and(|(a, b)| a != b)
                         {
@@ -234,8 +245,12 @@ impl Workspace {
                         }
                     } else {
                         let pos = (y, x.round() as usize);
+                        let top = s.term.viewport_top_row();
                         self.interaction.terminal_drag = true;
+                        let abs = (top + pos.0, pos.1);
+                        self.interaction.terminal_anchor = Some((abs, abs));
                         self.interaction.selection = Some((pos, pos));
+                        self.interaction.terminal_anchor_view = Some((pos, pos));
                     }
                 }
             }
@@ -261,6 +276,8 @@ impl Workspace {
         }
         if self.picker.is_some() || self.prompt.is_some() || !e.dragging() {
             self.interaction.edit_drag = None;
+            self.interaction.terminal_drag = false;
+            self.stop_drag_autoscroll();
             let (row, col) = self.coordinates(e.position);
             if self.picker.is_none()
                 && self.prompt.is_none()
@@ -336,33 +353,9 @@ impl Workspace {
             }
             return;
         }
-        let (y, x) = self.coordinates(e.position);
-        if let Some(drag) = &mut self.interaction.edit_drag
-            && let Some(Tab {
-                content: Content::Code(ed),
-                ..
-            }) = self.tabs.get_mut(self.active)
-        {
-            let pos = ed.hit(y, x, &self.prefs, self.grid, drag.word());
-            if drag.update(&mut ed.doc, pos) {
-                ed.reveal(self.grid, &self.prefs);
-                cx.notify();
-            }
-        } else if self.interaction.terminal_drag
-            && let Some((a, b)) = self.interaction.selection
-        {
-            // Slightly generous forward rounding prevents dropping the trailing
-            // letter (e.g. `n` in `operation`) when dragging right to copy.
-            let col = if y > a.0 || (y == a.0 && x >= a.1 as f32) {
-                (x + 0.65).floor() as usize
-            } else {
-                x.round() as usize
-            };
-            let end = (y, col);
-            if end != b {
-                self.interaction.selection = Some((a, end));
-                cx.notify();
-            }
+        if self.interaction.terminal_drag || self.interaction.edit_drag.is_some() {
+            self.track_drag_pointer(e.position, cx);
+            self.drag_select_at(e.position, cx);
         }
     }
     pub(super) fn toggle_line_numbers(&mut self, cx: &mut Context<Self>) {
@@ -481,7 +474,10 @@ impl Workspace {
                 if state.moved {
                     self.interaction.link_hover = None;
                     if index == self.active {
-                        self.interaction.selection = None;
+                        let top = s.term.viewport_top_row();
+                        if !self.reproject_terminal_anchor(top) {
+                            self.interaction.selection = None;
+                        }
                     }
                 }
                 state

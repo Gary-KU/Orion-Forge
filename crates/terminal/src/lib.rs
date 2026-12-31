@@ -673,6 +673,95 @@ impl Terminal {
         )
     }
 
+    /// Absolute scrollback row shown at the top of the viewport. Computed
+    /// directly from `cut` and `display_offset` so it always matches
+    /// `Frame::paint` even after `clear_view()` (`Ctrl+L`) or jump scrolling.
+    pub fn viewport_top_row(&self) -> usize {
+        let term = self.screen.term.lock();
+        (term.history_size() + self.screen.cut(&term))
+            .saturating_sub(term.grid().display_offset())
+    }
+
+    /// Text between two absolute `(row, column)` positions (see
+    /// [`Self::viewport_top_row`]), spanning scrollback beyond one screen.
+    /// Mirrors `Frame::selected_text`: wrapped rows join without a newline,
+    /// unwrapped rows drop trailing padding, hidden cells mask to spaces, and
+    /// wide-char spacers are skipped.
+    pub fn scrollback_text(&self, from: (usize, usize), to: (usize, usize)) -> String {
+        use alacritty_terminal::{index::Line, term::cell::Flags};
+        use unicode_width::UnicodeWidthChar;
+        let (a, b) = (from.min(to), from.max(to));
+        if a == b {
+            return String::new();
+        }
+        let term = self.screen.term.lock();
+        let grid = term.grid();
+        let history = grid.history_size() as i64;
+        let screen = term.screen_lines() as i64;
+        let max_abs = (history + screen - 1).max(0) as usize;
+        if a.0 > max_abs {
+            return String::new();
+        }
+        let end_abs = b.0.min(max_abs);
+        let mut text = String::new();
+        for abs in a.0..=end_abs {
+            let raw = abs as i64 - history;
+            if raw < -history || raw >= screen {
+                continue;
+            }
+            let row = &grid[Line(raw as i32)];
+            let left = if abs == a.0 { a.1 } else { 0 };
+            let right = if abs == b.0 { b.1 } else { usize::MAX };
+            let start = text.len();
+            let mut x = 0usize;
+            let mut occupied = 0usize;
+            let mut wrapped = false;
+            for cell in row {
+                if cell.flags.contains(Flags::WRAPLINE) {
+                    wrapped = true;
+                }
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                let hidden = cell.flags.contains(Flags::HIDDEN);
+                let width = if cell.flags.contains(Flags::WIDE_CHAR) {
+                    2
+                } else {
+                    cell.c.width().unwrap_or(1).max(1)
+                };
+                let selected = x < right && x + width > left;
+                x += width;
+                if !hidden && cell.c != ' ' {
+                    occupied = x;
+                }
+                if selected {
+                    if hidden {
+                        for _ in 0..width {
+                            text.push(' ');
+                        }
+                    } else {
+                        text.push(cell.c);
+                        if let Some(extra) = cell.zerowidth() {
+                            text.extend(extra.iter().copied());
+                        }
+                    }
+                }
+            }
+            if !wrapped {
+                if right >= occupied {
+                    text.truncate(start + text[start..].trim_end_matches(' ').len());
+                }
+                if abs < end_abs {
+                    text.push_str("\r\n");
+                }
+            }
+        }
+        text
+    }
+
     /// First 1-based terminal line and visible row count for the line-number
     /// gutter. Scrollback line numbers stay stable while scrolling; full-screen
     /// applications simply draw their own cells into the same numbered rows.
@@ -786,7 +875,11 @@ impl Terminal {
         if delta == 0 {
             return false;
         }
+        let anchor = self.screen.anchor(&term);
         term.scroll_display(Scroll::Delta(delta));
+        if anchor > 0 && term.grid().display_offset() > 0 {
+            self.screen.revealed.store(anchor, Ordering::Relaxed);
+        }
         self.screen.mark_changed();
         true
     }
@@ -837,7 +930,11 @@ impl Terminal {
         if delta == 0 {
             return false;
         }
+        let anchor = self.screen.anchor(&term);
         term.scroll_display(Scroll::Delta(delta));
+        if anchor > 0 && term.grid().display_offset() > 0 {
+            self.screen.revealed.store(anchor, Ordering::Relaxed);
+        }
         self.screen.mark_changed();
         true
     }
@@ -1166,6 +1263,31 @@ mod disconnect_tests {
         assert_eq!(term.disconnect(), Ok(()));
         assert_eq!(closed.load(Ordering::SeqCst), 1);
         assert!(snapshot_text(&term).contains("line-3"));
+    }
+
+    #[test]
+    fn scrollback_text_spans_history_and_survives_scrolling() {
+        let (mut term, mut output, _input) =
+            Terminal::open_remote((40, 6), Terminal::DEFAULT_TERM, false).unwrap();
+        let mut feed = String::new();
+        for i in 0..30 {
+            feed.push_str(&format!("row-{i:02}\r\n"));
+        }
+        output.feed_local(feed.as_bytes());
+        let bottom_top = term.viewport_top_row();
+        // Anchor on the viewport's first row, scroll up ten rows into history.
+        let anchor = (bottom_top, 0);
+        term.scroll_with_edges(10);
+        let top = term.viewport_top_row();
+        assert_eq!(top + 10, bottom_top);
+        let text = term.scrollback_text((top, 0), (anchor.0, 6));
+        let lines: Vec<&str> = text.split("\r\n").collect();
+        assert_eq!(lines.len(), 11, "{text}");
+        assert!(lines[0].starts_with("row-"), "{text}");
+        assert!(lines[10].starts_with("row-"), "{text}");
+        // Reversed endpoints produce the same text.
+        assert_eq!(term.scrollback_text((anchor.0, 6), (top, 0)), text);
+        assert!(term.scrollback_text((top, 3), (top, 3)).is_empty());
     }
 
     #[test]

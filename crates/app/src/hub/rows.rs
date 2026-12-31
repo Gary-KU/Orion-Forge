@@ -497,11 +497,9 @@ impl Workspace {
                             div()
                                 .min_w_0()
                                 .flex_1()
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .text_ellipsis()
+                                .truncate()
                                 .font_family(fonts::mono())
-                                .child(crate::view::labels::fit(short.unwrap_or(&entry.label), 17)),
+                                .child(short.unwrap_or(&entry.label).to_owned()),
                         )
                         .map(|button| {
                             self.panel_button(button, false, cx, move |s, e: &ClickEvent, w, cx| {

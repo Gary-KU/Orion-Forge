@@ -97,6 +97,10 @@ pub(crate) struct Scrollbars {
 }
 
 impl Scrollbars {
+    /// Whether a scrollbar thumb is currently being dragged.
+    pub(crate) fn grabbing(&self) -> bool {
+        self.grab.is_some()
+    }
     pub(crate) fn hide(&mut self) {
         // A sleeping task will either exit or serve the next burst.
         *self = Self {
@@ -307,6 +311,13 @@ impl Span {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ThumbState {
+    Idle,
+    Hovered,
+    Grabbed,
+}
+
 #[derive(Clone, Copy)]
 struct Track {
     axis: Axis,
@@ -355,23 +366,29 @@ impl Track {
     fn local(self, p: Point<Pixels>) -> f32 {
         (p.along(self.axis) - self.bounds.origin.along(self.axis)).into()
     }
-    fn paint(self, hot: bool, p: Palette, window: &mut Window) {
-        let inset = if hot { 1.5 } else { 2.5 };
+    fn paint(self, state: ThumbState, p: Palette, window: &mut Window) {
+        let inset = match state {
+            ThumbState::Grabbed => 1.0,
+            ThumbState::Hovered => 1.5,
+            ThumbState::Idle => 2.5,
+        };
         let width = STRIP - 2. * inset;
         let (x, y) = (f32::from(self.bounds.left()), f32::from(self.bounds.top()));
         let thumb = match self.axis {
             Axis::Vertical => box_at(x + inset, y + self.thumb, width, self.length),
             Axis::Horizontal => box_at(x + self.thumb, y + inset, self.length, width),
         };
-        let ink = if hot {
-            (p.accent << 8) | 0xc8
-        } else {
-            (p.secondary << 8) | 0x80
-        };
-        let track = if hot {
-            (p.secondary << 8) | 0x16
-        } else {
-            (p.secondary << 8) | 0x0a
+        let light = p.is_light();
+        let (track, ink) = match state {
+            ThumbState::Grabbed => (
+                (p.accent << 8) | if light { 0x22 } else { 0x28 },
+                (p.accent << 8) | 0xf2,
+            ),
+            ThumbState::Hovered => (
+                (p.secondary << 8) | 0x18,
+                (p.secondary << 8) | if light { 0xb8 } else { 0xc4 },
+            ),
+            ThumbState::Idle => ((p.secondary << 8) | 0x0a, (p.secondary << 8) | 0x78),
         };
         window.paint_quad(fill(self.bounds, rgba(track)).corner_radii(px(STRIP * 0.5)));
         window.paint_quad(fill(thumb, rgba(ink)).corner_radii(px(width * 0.5)));
@@ -551,6 +568,7 @@ impl Workspace {
         if let Pointer::Down(t) = kind {
             self.paint.bars.grab = Some(t.grab(*pos));
             self.interaction.edit_drag = None;
+            self.stop_drag_autoscroll();
             self.interaction.terminal_drag = false;
         }
         if let Some(grab) = self.paint.bars.grab {
@@ -576,12 +594,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let skin = self.theme.palette();
-        let hot = self
-            .paint
-            .bars
-            .grab
-            .map(|g| g.track.axis)
-            .or(self.paint.bars.hot);
+        let grabbed_axis = self.paint.bars.grab.map(|g| g.track.axis);
+        let hovered_axis = self.paint.bars.hot;
         let (span, horizontal) = match &owner {
             Owner::Grid(index, _) => {
                 let (vertical, horizontal) = self.paint.bars.grid_spans(self, *index, grid);
@@ -622,7 +636,14 @@ impl Workspace {
             move |_, tracks, window, _| {
                 let hits = tracks.map(|entry| {
                     entry.map(|(t, hit)| {
-                        t.paint(hot == Some(t.axis), skin, window);
+                        let state = if grabbed_axis == Some(t.axis) {
+                            ThumbState::Grabbed
+                        } else if hovered_axis == Some(t.axis) {
+                            ThumbState::Hovered
+                        } else {
+                            ThumbState::Idle
+                        };
+                        t.paint(state, skin, window);
                         window.set_cursor_style(CursorStyle::Arrow, &hit);
                         (t, hit.id)
                     })

@@ -15,19 +15,26 @@ impl Sheet<'_> {
     fn baud_chip(
         &self,
         id: impl Into<ElementId>,
-        title: impl Into<SharedString>,
+        preset: Option<(u32, Option<&'static str>)>,
         selected: bool,
-        tagged: bool,
         intent: Intent,
         cx: &Context<Workspace>,
     ) -> Stateful<Div> {
         let p = self.p;
-        let chip = div()
+        let text_px = if self.small {
+            forge_ui::TEXT_CAPTION
+        } else {
+            forge_ui::TEXT_META
+        };
+        let mut chip = div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
             .justify_center()
-            .h(px(24.))
-            .px(px(7.))
+            .gap(px(if self.small { 3. } else { 5. }))
+            .h(px(forge_ui::metrics::HIT_COMPACT))
+            .px(px(if self.small { 4. } else { 6. }))
             .rounded(px(forge_ui::R_XS))
-            .text_size(px(11.5))
             .border_1()
             .border_color(if selected {
                 rgb(p.accent)
@@ -40,12 +47,48 @@ impl Sheet<'_> {
                     .font_weight(FontWeight::SEMIBOLD)
             })
             .when(!selected, |d| {
-                d.bg(rgb(p.surface))
-                    .text_color(rgb(if tagged { p.accent } else { p.secondary }))
-            })
-            .child(div().truncate().min_w_0().child(title.into()));
+                d.bg(rgb(p.surface)).text_color(rgb(p.secondary))
+            });
+        match preset {
+            Some((baud, tag)) => {
+                chip = chip
+                    .child(
+                        div()
+                            .truncate()
+                            .min_w_0()
+                            .font_family(fonts::mono())
+                            .text_size(px(text_px))
+                            .child(baud.to_string()),
+                    )
+                    .when_some(tag, |d, label| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .px(px(4.))
+                                .rounded(px(forge_ui::R_XS))
+                                .font_family(fonts::mono())
+                                .text_size(px(forge_ui::TEXT_CAPTION))
+                                .when(selected, |d| {
+                                    d.bg(rgba((p.accent << 8) | 0x24)).text_color(rgb(p.accent))
+                                })
+                                .when(!selected, |d| {
+                                    d.bg(rgb(p.canvas)).text_color(rgb(p.secondary))
+                                })
+                                .child(label),
+                        )
+                    });
+            }
+            None => {
+                chip = chip.child(
+                    div()
+                        .truncate()
+                        .min_w_0()
+                        .text_size(px(text_px))
+                        .child("自定义"),
+                );
+            }
+        }
         self.action_with_radius(chip, id, intent, Some(forge_ui::R_XS), cx)
-            .min_h(px(24.))
     }
 
     fn port_row(&self, item: &ports::Port, cx: &Context<Workspace>) -> Stateful<Div> {
@@ -188,32 +231,25 @@ impl Sheet<'_> {
                 ))
                 .child(self.field(Field::Baud, "波特率", "50 – 12000000", cx)),
         );
-        let mut rates = strip().gap(px(4.)).flex_wrap();
+        let mut chips = Vec::with_capacity(PRESET_BAUDS.len() + 1);
         for (i, &(n, tag)) in PRESET_BAUDS.iter().enumerate() {
             let selected = baud_num == Some(n);
-            let title = match tag {
-                Some(label) => format!("{n} · {label}"),
-                None => n.to_string(),
-            };
-            rates = rates.child(self.baud_chip(
-                ("baud", i),
-                title,
-                selected,
-                tag.is_some(),
-                Intent::Baud(n),
-                cx,
-            ));
+            chips.push(self.baud_chip(("baud", i), Some((n, tag)), selected, Intent::Baud(n), cx));
         }
         let custom = !PRESET_BAUDS.iter().any(|&(n, _)| baud_num == Some(n));
-        body.child(rates.child(self.baud_chip(
-            "custom-baud",
-            "自定义",
-            custom,
-            false,
-            Intent::Focus(Field::Baud),
-            cx,
-        )))
-        .child(self.protocol(cx))
+        chips.push(self.baud_chip("custom-baud", None, custom, Intent::Focus(Field::Baud), cx));
+        let mut rates = stack().gap(px(4.));
+        let mut iter = chips.into_iter();
+        while let Some(first) = iter.next() {
+            let mut row = strip().w_full().gap(px(4.)).child(first);
+            for _ in 0..2 {
+                if let Some(chip) = iter.next() {
+                    row = row.child(chip);
+                }
+            }
+            rates = rates.child(row);
+        }
+        body.child(rates).child(self.protocol(cx))
     }
 
     fn protocol(&self, cx: &Context<Workspace>) -> Div {

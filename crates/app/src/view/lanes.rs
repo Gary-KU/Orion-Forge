@@ -9,7 +9,7 @@ use gpui::{
 
 const SPACING: f32 = 12.;
 const INSET: f32 = 18.;
-const STROKE: f32 = 1.6;
+const STROKE: f32 = 2.0;
 
 pub(crate) fn width(columns: usize) -> f32 {
     INSET * 2. + columns.saturating_sub(1).min(VISIBLE) as f32 * SPACING
@@ -118,11 +118,11 @@ impl Strip {
         let ink = if head { p.accent } else { colors[row.color()] };
         let merge = row.parents.len() > 1;
         if merge {
-            dot(w, x, self.mid, 5.5, ink);
-            dot(w, x, self.mid, 3.9, self.paper);
-            dot(w, x, self.mid, 2.1, if head { p.primary } else { ink });
+            dot(w, x, self.mid, 6., ink);
+            dot(w, x, self.mid, 4., self.paper);
+            dot(w, x, self.mid, 2., if head { p.primary } else { ink });
         } else {
-            dot(w, x, self.mid, if head { 5. } else { 3.5 }, ink);
+            dot(w, x, self.mid, if head { 5. } else { 4. }, ink);
         }
     }
 }

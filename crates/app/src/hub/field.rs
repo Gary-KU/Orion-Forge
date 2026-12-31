@@ -816,7 +816,9 @@ impl Workspace {
                         } else if matches!(self.hub.page, Page::Query { .. } | Page::Goto) {
                             d.h(px(28.)).px(px(8.))
                         } else {
-                            d.h(px(40.)).px(px(12.))
+                            // Match the resting sibling field (34px) so Tab
+                            // between inputs never makes the row jump.
+                            d.h(px(34.)).px(px(12.))
                         }
                     })
             })
