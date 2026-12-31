@@ -645,7 +645,12 @@ impl Workspace {
                     if event.is_held
                         && matches!(
                             self.prompt.as_ref().map(|p| &p.mode),
-                            Some(Mode::Paste(_) | Mode::Index(_))
+                            Some(
+                                Mode::Paste(_)
+                                    | Mode::Index(_)
+                                    | Mode::NewRemoteEntry { .. }
+                                    | Mode::NewLocalEntry { .. }
+                            )
                         ) => {}
                 "escape" | "enter" => return self.prompt_key(k, cx),
                 "u" if m.control
@@ -655,14 +660,22 @@ impl Workspace {
                     && self.prompt.as_ref().is_some_and(Prompt::editable) =>
                 {
                     if let Some(p) = &mut self.prompt {
+                        let is_new = p.is_new_entry();
                         p.edit_value().clear();
+                        if is_new {
+                            self.status.clear();
+                        }
                     }
                 }
                 "backspace" => {
                     if let Some(p) = &mut self.prompt
                         && p.editable()
                     {
+                        let is_new = p.is_new_entry();
                         p.edit_value().pop();
+                        if is_new {
+                            self.status.clear();
+                        }
                     }
                 }
                 _ => return,

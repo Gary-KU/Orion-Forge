@@ -15,14 +15,11 @@ fn validate_local_entry_name(name: &str) -> Result<&str, String> {
     if name.is_empty() || name.trim().is_empty() {
         return Err("名称不能为空".into());
     }
-    if name.len() > 255 {
-        return Err("名称过长（最多 255 字节）".into());
+    if name.len() > 4096 {
+        return Err("路径过长（最多 4096 字节）".into());
     }
-    if matches!(name, "." | "..") {
-        return Err("名称不能为 . 或 ..".into());
-    }
-    if name.contains(['/', '\\', ':']) {
-        return Err("名称不能包含路径分隔符或冒号".into());
+    if name.contains('\\') {
+        return Err("路径请使用正斜杠 / 分隔，不能包含反斜杠".into());
     }
     if name.chars().any(|c| {
         c.is_control()
@@ -36,28 +33,45 @@ fn validate_local_entry_name(name: &str) -> Result<&str, String> {
     }) {
         return Err("名称包含不允许的控制字符".into());
     }
-    if name.ends_with(['.', ' ']) || name.contains(['*', '?', '"', '<', '>', '|']) {
-        return Err("名称不能以空格或句点结尾，且不可含通配符或特殊符号".into());
+    if name.starts_with('/') || name.ends_with('/') {
+        return Err("路径不能以斜杠 / 开头或结尾".into());
     }
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim_end()
-        .to_ascii_uppercase();
-    let reserved = matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
-    ) || ["COM", "LPT"].iter().any(|prefix| {
-        stem.strip_prefix(prefix).is_some_and(|n| {
-            n.chars().count() == 1
-                && n.starts_with([
-                    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '¹', '²', '³',
-                ])
-        })
-    });
-    if reserved {
-        return Err("名称为系统保留设备名，请更换其他名称".into());
+    for seg in name.split('/') {
+        if seg.is_empty() {
+            return Err("路径不能包含连续斜杠 //".into());
+        }
+        if seg.len() > 255 {
+            return Err("名称过长（单段最多 255 字节）".into());
+        }
+        if matches!(seg, "." | "..") {
+            return Err("路径段不能为 . 或 ..".into());
+        }
+        if seg.contains([':', '*', '?', '"', '<', '>', '|']) {
+            return Err("名称不能包含非法字符 < > : \" | ? *".into());
+        }
+        if seg.ends_with(['.', ' ']) {
+            return Err("名称不能以空格或句点结尾".into());
+        }
+        let stem = seg
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .trim_end()
+            .to_ascii_uppercase();
+        let reserved = matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+        ) || ["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|n| {
+                n.chars().count() == 1
+                    && n.starts_with([
+                        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '¹', '²', '³',
+                    ])
+            })
+        });
+        if reserved {
+            return Err("名称为系统保留设备名，请更换其他名称".into());
+        }
     }
     Ok(name)
 }
@@ -71,12 +85,14 @@ fn resolve_local_entry_target(root: &Path, dir: &Path, name: &str) -> Result<Pat
     {
         return Err("目标目录不在当前项目内".into());
     }
-    let parent = if dir.as_os_str().is_empty() {
+    let mut target = if dir.as_os_str().is_empty() {
         root.to_path_buf()
     } else {
         root.join(dir)
     };
-    let target = parent.join(name);
+    for seg in name.split('/') {
+        target.push(seg);
+    }
     if !target.starts_with(root) {
         return Err("目标路径超出当前项目目录".into());
     }
@@ -93,6 +109,54 @@ fn create_local_entry_on_disk(
     let canon_root =
         std::fs::canonicalize(root).map_err(|e| format!("无法访问项目根目录 · {e}"))?;
     let parent = target.parent().ok_or_else(|| "目标目录无效".to_owned())?;
+    let rel_parent = parent
+        .strip_prefix(root)
+        .map_err(|_| "目标路径超出当前项目目录".to_owned())?;
+
+    // Check every existing ancestor before creating missing intermediate directories so
+    // symlinks/junctions pointing outside `root` can never be traversed by `create_dir_all`.
+    let mut cursor = root.to_path_buf();
+    let mut canon_cursor = canon_root.clone();
+    for comp in rel_parent.components() {
+        let std::path::Component::Normal(seg) = comp else {
+            return Err("目标路径超出当前项目目录".into());
+        };
+        cursor.push(seg);
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    let canon_seg = std::fs::canonicalize(&cursor)
+                        .map_err(|e| format!("无法访问目标目录 · {e}"))?;
+                    if !canon_seg.starts_with(&canon_root) {
+                        return Err("目标路径超出当前项目目录".into());
+                    }
+                    if !canon_seg.is_dir() {
+                        return Err("父路径不是目录，无法创建".into());
+                    }
+                    canon_cursor = canon_seg;
+                } else if meta.is_dir() {
+                    let canon_seg = std::fs::canonicalize(&cursor)
+                        .map_err(|e| format!("无法访问目标目录 · {e}"))?;
+                    if !canon_seg.starts_with(&canon_root) {
+                        return Err("目标路径超出当前项目目录".into());
+                    }
+                    canon_cursor = canon_seg;
+                } else {
+                    return Err("父路径已存在同名文件，无法创建目录".into());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if !canon_cursor.starts_with(&canon_root) {
+                    return Err("目标路径超出当前项目目录".into());
+                }
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("创建上级目录失败 · {e}"))?;
+                break;
+            }
+            Err(e) => return Err(format!("无法访问目标目录 · {e}")),
+        }
+    }
+
     let canon_parent =
         std::fs::canonicalize(parent).map_err(|e| format!("目标目录不存在或无法访问 · {e}"))?;
     if !canon_parent.starts_with(&canon_root) {
@@ -334,6 +398,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.status.clear();
+        if !dir.as_os_str().is_empty()
+            && let Some(index) = self.project.tree_index(&dir)
+            && self.project.rows[index].entry.is_dir
+            && !self.project.rows[index].expanded
+            && !self.project.loading(&dir)
+        {
+            self.load_tree(self.cwd.clone(), dir.clone(), cx);
+        }
         self.prompt = Some(Prompt {
             mode: Mode::NewLocalEntry { dir, is_dir },
             value: String::new(),
@@ -747,30 +819,65 @@ mod tests {
             "   ",
             ".",
             "..",
-            "a/b",
+            "/",
+            "/src/main.rs",
+            "src/main.rs/",
+            "src//main.rs",
+            "src/./main.rs",
+            "src/../main.rs",
             "a\\b",
+            "src\\utils\\helper.rs",
             "foo\0",
             "foo\nbar",
+            "src/foo\0/bar",
             "a:b",
+            "C:/repo/a.rs",
             "foo.",
             "foo ",
+            "src/bar./a.rs",
+            "src/bar /a.rs",
+            "src/ /a.rs",
             "CON",
+            "con",
+            "PRN",
+            "AUX",
+            "NUL",
             "nul.txt",
             "COM1",
+            "COM9",
+            "LPT1",
             "LPT2.log",
+            "src/CON/file.rs",
+            "src/aux.rs",
+            "src/com1.txt",
+            "src/lpt9",
             "a*b",
             "a?b",
             "a\"b",
             "a<b",
             "a>b",
             "a|b",
+            "src/a<b/c.rs",
             "a\u{202e}b",
         ] {
             assert!(validate_local_entry_name(bad).is_err(), "{bad:?}");
         }
-        for good in ["main.rs", "README.md", "新文件.txt", "sub_dir", "a.b.c"] {
+        for good in [
+            "main.rs",
+            "README.md",
+            "新文件.txt",
+            "sub_dir",
+            "a.b.c",
+            "src/utils/helper.rs",
+            "a/b/c",
+            ".github/workflows/ci.yml",
+            "src/console.rs",
+            "src/com10.rs",
+        ] {
             assert_eq!(validate_local_entry_name(good).unwrap(), good);
         }
+        let long_seg = "a".repeat(256);
+        assert!(validate_local_entry_name(&long_seg).is_err());
     }
 
     #[test]
@@ -787,6 +894,20 @@ mod tests {
         assert_eq!(file_path, root.join("src").join("main.rs"));
         assert!(file_path.is_file());
 
+        let nested_file =
+            create_local_entry_on_disk(root, Path::new("src"), "utils/deep/helper.rs", false)
+                .unwrap();
+        assert_eq!(
+            nested_file,
+            root.join("src").join("utils").join("deep").join("helper.rs")
+        );
+        assert!(nested_file.is_file());
+
+        let nested_dir =
+            create_local_entry_on_disk(root, Path::new(""), "a/b/c", true).unwrap();
+        assert_eq!(nested_dir, root.join("a").join("b").join("c"));
+        assert!(nested_dir.is_dir());
+
         std::fs::write(&file_path, b"keep").unwrap();
         let dup_file =
             create_local_entry_on_disk(root, Path::new("src"), "main.rs", false).unwrap_err();
@@ -796,14 +917,31 @@ mod tests {
         );
         assert_eq!(std::fs::read(&file_path).unwrap(), b"keep");
 
+        std::fs::write(&nested_file, b"nested-keep").unwrap();
+        let dup_nested =
+            create_local_entry_on_disk(root, Path::new("src"), "utils/deep/helper.rs", false)
+                .unwrap_err();
+        assert!(
+            dup_nested.contains("已存在同名文件或目录，未覆盖"),
+            "{dup_nested}"
+        );
+        assert_eq!(std::fs::read(&nested_file).unwrap(), b"nested-keep");
+
         let dup_dir = create_local_entry_on_disk(root, Path::new(""), "src", true).unwrap_err();
         assert!(
             dup_dir.contains("已存在同名文件或目录，未覆盖"),
             "{dup_dir}"
         );
 
+        let file_as_parent =
+            create_local_entry_on_disk(root, Path::new("src"), "main.rs/child.rs", false)
+                .unwrap_err();
+        assert!(file_as_parent.contains("父路径已存在同名文件"), "{file_as_parent}");
+
         assert!(resolve_local_entry_target(root, Path::new(".."), "escape.txt").is_err());
         assert!(resolve_local_entry_target(root, root, "abs.txt").is_err());
+        assert!(resolve_local_entry_target(root, Path::new(""), "../escape.txt").is_err());
+        assert!(resolve_local_entry_target(root, Path::new("src"), "a/../escape.txt").is_err());
     }
 
     #[test]

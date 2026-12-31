@@ -179,6 +179,38 @@ fn unsafe_component(name: &std::ffi::OsStr) -> bool {
         })
 }
 
+/// Splits a relative POSIX path (e.g. `drivers/panel/new_panel.c`) into
+/// validated segments without allowing traversal, empty segments, or unsafe
+/// separator/control characters.
+pub fn validate_nested_relative_path(raw: &str) -> Result<Vec<String>, String> {
+    if raw.trim().is_empty() {
+        return Err("相对路径不能为空".into());
+    }
+    if raw.len() > 1024 {
+        return Err("相对路径不能超过 1024 字节".into());
+    }
+    if raw.starts_with('/') || raw.ends_with('/') {
+        return Err("相对路径不能以 / 开头或结尾".into());
+    }
+    if raw.contains(['\\', ':', '\0']) || raw.chars().any(char::is_control) {
+        return Err("相对路径不能包含反斜杠、冒号、NUL 或控制字符".into());
+    }
+    let mut segments = Vec::new();
+    for segment in raw.split('/') {
+        if segment.is_empty() {
+            return Err("相对路径不能包含空路径段".into());
+        }
+        if matches!(segment, "." | "..") {
+            return Err("相对路径不能包含 . 或 .. 路径段".into());
+        }
+        if segment.len() > 255 {
+            return Err("单个路径段不能超过 255 字节".into());
+        }
+        segments.push(segment.to_owned());
+    }
+    Ok(segments)
+}
+
 /// A suggestion for a native save dialog must be a single ordinary filename.
 pub fn download_hint(name: &str) -> Option<&str> {
     if name.is_empty()
@@ -284,6 +316,93 @@ mod tests {
         drop(stage);
         assert_eq!(fs::read(&target).unwrap(), b"theirs");
         assert_eq!(parent.0.read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn nested_relative_path_validates_segments() {
+        assert_eq!(
+            validate_nested_relative_path("new_panel.c").unwrap(),
+            vec!["new_panel.c"]
+        );
+        assert_eq!(
+            validate_nested_relative_path("drivers/panel/new_panel.c").unwrap(),
+            vec!["drivers", "panel", "new_panel.c"]
+        );
+        assert_eq!(
+            validate_nested_relative_path("docs/my notes/驱动 文件.txt").unwrap(),
+            vec!["docs", "my notes", "驱动 文件.txt"]
+        );
+        assert_eq!(
+            validate_nested_relative_path(&"a".repeat(255)).unwrap(),
+            vec!["a".repeat(255)]
+        );
+        let exact_1024 = format!(
+            "{}/{}/{}/{}",
+            "a".repeat(255),
+            "b".repeat(255),
+            "c".repeat(255),
+            "d".repeat(255)
+        );
+        assert_eq!(exact_1024.len(), 1023);
+        assert_eq!(validate_nested_relative_path(&exact_1024).unwrap().len(), 4);
+        let exact_1024_full = format!(
+            "{}/{}/{}/{}/{}",
+            "a".repeat(200),
+            "b".repeat(200),
+            "c".repeat(200),
+            "d".repeat(200),
+            "e".repeat(220)
+        );
+        assert_eq!(exact_1024_full.len(), 1024);
+        assert_eq!(
+            validate_nested_relative_path(&exact_1024_full)
+                .unwrap()
+                .len(),
+            5
+        );
+
+        let too_long_segment = "a".repeat(256);
+        let too_long_nested_segment = format!("dir/{}", "b".repeat(256));
+        let too_long_total = format!("{exact_1024_full}x");
+        assert_eq!(too_long_total.len(), 1025);
+        for bad in [
+            "",
+            " ",
+            "\t\r\n",
+            "/drivers/panel.c",
+            "drivers/panel.c/",
+            "/",
+            "a//b",
+            "a///b",
+            ".",
+            "..",
+            "./a",
+            "../a",
+            "a/./b",
+            "a/../b",
+            "a/.",
+            "a/..",
+            "drivers\\panel.c",
+            "a\0b",
+            "a\nb",
+            "a\tb",
+            "a\x1fb",
+            "a\x7fb",
+            "C:foo",
+            "dir/a:b",
+            too_long_segment.as_str(),
+            too_long_nested_segment.as_str(),
+            too_long_total.as_str(),
+        ] {
+            assert!(
+                validate_nested_relative_path(bad).is_err(),
+                "expected error for {bad:?}"
+            );
+        }
+        // Multibyte UTF-8 counts by bytes, not chars.
+        let multibyte_256 = "中".repeat(85) + "a";
+        assert_eq!(multibyte_256.len(), 256);
+        assert!(validate_nested_relative_path(&multibyte_256).is_err());
     }
 
     #[test]

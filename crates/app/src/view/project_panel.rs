@@ -1,5 +1,26 @@
 use super::*;
 
+fn inline_entry_slot(project: &crate::project::Project, dir: &std::path::Path) -> (usize, usize) {
+    if dir.as_os_str().is_empty() {
+        return (0, 0);
+    }
+    match project
+        .tree_index(dir)
+        .and_then(|i| project.rows.get(i).map(|r| (i, r.depth)))
+    {
+        Some((parent_idx, parent_depth)) => (parent_idx + 1, parent_depth + 1),
+        None => (0, 0),
+    }
+}
+
+fn is_inline_entry_error(status: &str) -> bool {
+    !status.is_empty()
+        && !status.starts_with("正在")
+        && !status.starts_with("已创建")
+        && !status.starts_with("已折叠")
+        && !status.starts_with("已取消")
+}
+
 fn local_dir_action(
     index: usize,
     rel_for_new: PathBuf,
@@ -89,6 +110,210 @@ impl Workspace {
                     s.start_new_local_entry(PathBuf::new(), is_dir, cx);
                 })
             })
+    }
+
+    fn render_inline_entry_row(
+        &self,
+        entry: (&std::path::Path, bool, &str),
+        depth: usize,
+        metrics: (f32, f32, f32),
+        skin: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (dir, is_dir, value) = entry;
+        let (row_h, indent, text_px) = metrics;
+        let has_error = is_inline_entry_error(&self.status);
+        let accent = if has_error { skin.error } else { skin.accent };
+        let row_bg = if has_error {
+            (skin.error << 8) | 0x16
+        } else {
+            skin.soft
+        };
+        let glyph = if is_dir { "folder-plus" } else { "file-plus" };
+        let placeholder = if is_dir {
+            "文件夹名，支持 a/b/c"
+        } else {
+            "文件名，支持 a/b/c.rs"
+        };
+        let multi_dir = value.contains('/');
+        let dir_label = if dir.as_os_str().is_empty() {
+            "/".to_owned()
+        } else {
+            format!("{}/", dir.to_string_lossy().replace('\\', "/"))
+        };
+        let tip = if has_error {
+            format!("{} · Enter / Esc", self.status)
+        } else if multi_dir {
+            format!("在 {dir_label} 创建 · 将自动创建多级目录 · Enter / Esc")
+        } else {
+            format!("在 {dir_label} 创建 · Enter / Esc")
+        };
+
+        let marked = self.interaction.marked.clone();
+        let empty = value.is_empty() && marked.is_empty();
+        let text = if empty {
+            placeholder.to_owned()
+        } else {
+            format!("{value}{marked}")
+        };
+        let focus = self.focus.clone();
+        let entity = cx.entity();
+        let input_h = (row_h - 4.).max(18.);
+        let input_px = (text_px - 0.5).max(11.);
+        let caret_h = (input_px + 2.).min((input_h - 2.).max(8.));
+
+        let field = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let run = TextRun {
+                    len: text.len(),
+                    font: font(fonts::mono()),
+                    color: rgb(if empty { skin.muted } else { skin.primary }).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = window
+                    .text_system()
+                    .shape_line(text.into(), px(input_px), &[run], None);
+                let advance = if empty { px(0.) } else { line.width };
+                let inset = (advance + px(2.) - bounds.size.width).max(px(0.));
+                let x = bounds.left() - inset;
+                let caret_top = bounds.top() + (bounds.size.height - px(caret_h)) * 0.5;
+                let caret = Bounds::new(
+                    point(x + advance, caret_top),
+                    size(px(1.5), px(caret_h)),
+                );
+                let origin = point(if empty { x + px(1.) } else { x }, bounds.top());
+                let _ = line.paint(origin, px(input_h), window, cx);
+                window.paint_quad(fill(caret, rgb(accent)));
+                entity.update(cx, |s, _| s.interaction.ime = caret);
+                window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+            },
+        )
+        .w_full()
+        .h(px(input_h));
+
+        div()
+            .id("project-inline-new")
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .pl(px(10. + indent * depth.min(7) as f32))
+            .pr(px(8.))
+            .h(px(row_h))
+            .text_size(px(text_px))
+            .rounded(px(R_SM))
+            .bg(rgba(row_bg))
+            .child(
+                div()
+                    .w(px(12.))
+                    .h(px(12.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_none()
+                    .child(
+                        div()
+                            .w(px(2.))
+                            .h(px((row_h * 0.48).round().max(10.)))
+                            .rounded_full()
+                            .bg(rgb(accent)),
+                    ),
+            )
+            .child(crate::icons::icon(
+                glyph,
+                crate::icons::IconSize::Control,
+                accent,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(input_h))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .bg(rgb(skin.canvas))
+                    .border_1()
+                    .border_color(rgb(accent))
+                    .rounded(px(R_XS))
+                    .cursor_text()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, w, cx| {
+                            cx.stop_propagation();
+                            w.focus(&s.focus);
+                        }),
+                    )
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(field)),
+            )
+            .tooltip(move |_, cx| {
+                cx.new(|_| explorer::Tip {
+                    text: tip.clone(),
+                    palette: skin,
+                })
+                .into()
+            })
+    }
+
+    fn inline_entry_hint_bar(
+        &self,
+        dir: &std::path::Path,
+        value: &str,
+        skin: Palette,
+    ) -> Div {
+        let has_error = is_inline_entry_error(&self.status);
+        let multi_dir = value.contains('/');
+        let dir_label = if dir.as_os_str().is_empty() {
+            "/".to_owned()
+        } else {
+            format!("{}/", dir.to_string_lossy().replace('\\', "/"))
+        };
+        let (bg, border, text_color, message) = if has_error {
+            (
+                rgba((skin.error << 8) | 0x16),
+                rgba((skin.error << 8) | 0x44),
+                rgb(skin.error),
+                self.status.clone(),
+            )
+        } else if multi_dir {
+            (
+                rgba(skin.soft),
+                rgba((skin.accent << 8) | 0x38),
+                rgb(skin.accent),
+                "将自动创建多级目录".to_owned(),
+            )
+        } else {
+            (
+                rgba(skin.surface << 8 | 0xff),
+                rgba(skin.hairline),
+                rgb(skin.secondary),
+                dir_label,
+            )
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .py(px(4.))
+            .bg(bg)
+            .border_t_1()
+            .border_color(border)
+            .text_size(px(11.))
+            .child(div().flex_1().min_w_0().truncate().text_color(text_color).child(message))
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(fonts::mono())
+                    .text_size(px(10.))
+                    .text_color(rgb(skin.muted))
+                    .child("Enter / Esc"),
+            )
     }
 
     pub(super) fn project_panel(&self, cx: &mut Context<Self>) -> Div {
@@ -241,7 +466,18 @@ impl Workspace {
             )
             .child(self.button(31, "全文搜索".into(), "Ctrl+Shift+F", Action::Search, cx));
 
-        if self.project.rows.is_empty() {
+        let inline_new = match self.prompt.as_ref() {
+            Some(Prompt {
+                mode: Mode::NewLocalEntry { dir, is_dir },
+                value,
+            }) => Some((dir.clone(), *is_dir, value.clone())),
+            _ => None,
+        };
+        let inline_slot = inline_new
+            .as_ref()
+            .map(|(dir, _, _)| inline_entry_slot(&self.project, dir));
+
+        if self.project.rows.is_empty() && inline_slot.is_none() {
             panel = panel.child(div().flex_1().child(self.header("没有可见文件")));
         } else {
             self.panel_list(self.project.rows.len(), |s, i, _, cx| {
@@ -252,10 +488,11 @@ impl Workspace {
             let indent = 12. * zoom;
             let text_px = (13.0 * zoom).round();
             let badge_px = (18. * zoom).clamp(14., 26.);
+            let total_rows = self.project.rows.len() + usize::from(inline_slot.is_some());
             panel = panel.child(
                 uniform_list(
                     "project-rows",
-                    self.project.rows.len(),
+                    total_rows,
                     cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
                         let active = s.tabs.get(s.active).and_then(|tab| match &tab.content {
                             Content::Code(ed) => match &ed.origin {
@@ -264,8 +501,34 @@ impl Workspace {
                             },
                             _ => None,
                         });
+                        let inline = match s.prompt.as_ref() {
+                            Some(Prompt {
+                                mode: Mode::NewLocalEntry { dir, is_dir },
+                                value,
+                            }) => {
+                                let (at, depth) = inline_entry_slot(&s.project, dir);
+                                Some((at, depth, dir.clone(), *is_dir, value.clone()))
+                            }
+                            _ => None,
+                        };
                         let mut items = Vec::new();
-                        for i in range {
+                        for list_i in range {
+                            if let Some((at, depth, ref dir, is_dir, ref value)) = inline
+                                && list_i == at
+                            {
+                                items.push(s.render_inline_entry_row(
+                                    (dir, is_dir, value),
+                                    depth,
+                                    (row_h, indent, text_px),
+                                    skin,
+                                    cx,
+                                ));
+                                continue;
+                            }
+                            let i = match &inline {
+                                Some((at, _, _, _, _)) if list_i > *at => list_i - 1,
+                                _ => list_i,
+                            };
                             let Some(row) = s.project.rows.get(i) else {
                                 break;
                             };
@@ -464,6 +727,9 @@ impl Workspace {
                 .flex_1()
                 .min_h_0(),
             );
+            if let Some((dir, _, value)) = inline_new.as_ref() {
+                panel = panel.child(self.inline_entry_hint_bar(dir, value, skin));
+            }
         }
         if let Some(Content::Code(ed)) = self.tabs.get(self.active).map(|t| &t.content) {
             panel = panel

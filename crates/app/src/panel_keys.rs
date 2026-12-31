@@ -44,6 +44,40 @@ fn is_collapse_all_chord(key: &str, m: Modifiers) -> bool {
         && (key.eq_ignore_ascii_case("e") || matches!(key, "[" | "{" | "bracketleft"))
 }
 
+fn is_create_entry_chord(key: &str, m: Modifiers) -> Option<bool> {
+    (m.control && !m.alt && !m.platform && key.eq_ignore_ascii_case("n")).then_some(m.shift)
+}
+
+fn local_create_dir(rows: &[crate::project::Row], selected: Option<usize>) -> std::path::PathBuf {
+    let Some(row) = selected.and_then(|i| rows.get(i)) else {
+        return std::path::PathBuf::new();
+    };
+    if row.entry.is_dir {
+        row.entry.relative.clone()
+    } else {
+        row.entry
+            .relative
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default()
+    }
+}
+
+fn remote_create_dir(
+    root: &str,
+    rows: Option<&[crate::bridge::TreeRow]>,
+    selected: Option<usize>,
+) -> String {
+    let Some(row) = selected.and_then(|i| rows?.get(i)) else {
+        return root.to_owned();
+    };
+    if row.entry().is_dir {
+        row.path()
+    } else {
+        row.folder.path.clone()
+    }
+}
+
 fn is_content_action(id: Option<&ElementId>) -> bool {
     matches!(
         id,
@@ -325,6 +359,37 @@ impl Workspace {
             return;
         }
         if !right
+            && !self.panels.sidebar_hidden
+            && let Some(is_dir) = is_create_entry_chord(key, m)
+        {
+            if !event.is_held {
+                match self.panels.section {
+                    Section::Remote => {
+                        if let Some(target) = self.desk().and_then(|d| {
+                            let folder = d.folder.as_ref()?;
+                            let rows = d.tree_rows();
+                            Some(remote_create_dir(
+                                &folder.path,
+                                rows.as_deref().map(Vec::as_slice),
+                                self.panels.keyboard.selected_row(),
+                            ))
+                        }) {
+                            self.start_new_remote_entry(target, is_dir, cx);
+                        }
+                    }
+                    Section::Project if self.project.show_tree && self.project.has_tree => {
+                        let target = local_create_dir(
+                            &self.project.rows,
+                            self.panels.keyboard.selected_row(),
+                        );
+                        self.start_new_local_entry(target, is_dir, cx);
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+        if !right
             && (key == "/" || key == "f" && m.control)
             && self.panels.section == Section::Sessions
             && !self.panels.sidebar_hidden
@@ -517,8 +582,124 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{PanelKeys, advance, is_collapse_all_chord, is_content_action, is_result};
+    use super::{
+        PanelKeys, advance, is_collapse_all_chord, is_content_action, is_create_entry_chord,
+        is_result, local_create_dir, remote_create_dir,
+    };
     use gpui::Modifiers;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    #[test]
+    fn create_entry_chord_matches_ctrl_n_and_ctrl_shift_n() {
+        let ctrl_n = Modifiers {
+            control: true,
+            shift: false,
+            alt: false,
+            platform: false,
+            function: false,
+        };
+        assert_eq!(is_create_entry_chord("n", ctrl_n), Some(false));
+        assert_eq!(is_create_entry_chord("N", ctrl_n), Some(false));
+        assert_eq!(
+            is_create_entry_chord("n", Modifiers { shift: true, ..ctrl_n }),
+            Some(true)
+        );
+        assert_eq!(
+            is_create_entry_chord("N", Modifiers { shift: true, ..ctrl_n }),
+            Some(true)
+        );
+        assert_eq!(
+            is_create_entry_chord("n", Modifiers { control: false, ..ctrl_n }),
+            None
+        );
+        assert_eq!(
+            is_create_entry_chord("n", Modifiers { alt: true, ..ctrl_n }),
+            None
+        );
+        assert_eq!(
+            is_create_entry_chord("n", Modifiers { platform: true, ..ctrl_n }),
+            None
+        );
+        assert_eq!(is_create_entry_chord("f", ctrl_n), None);
+    }
+
+    #[test]
+    fn local_create_dir_resolves_folder_file_parent_and_root() {
+        let row = |rel: &str, is_dir: bool| crate::project::Row {
+            entry: forge_project::tree::Entry {
+                relative: PathBuf::from(rel),
+                is_dir,
+            },
+            depth: 0,
+            expanded: false,
+        };
+        let rows = vec![
+            row("src", true),
+            row("src/ui/button.rs", false),
+            row("Cargo.toml", false),
+        ];
+        assert_eq!(local_create_dir(&rows, None), PathBuf::new());
+        assert_eq!(local_create_dir(&rows, Some(9)), PathBuf::new());
+        assert_eq!(local_create_dir(&rows, Some(0)), PathBuf::from("src"));
+        assert_eq!(local_create_dir(&rows, Some(1)), PathBuf::from("src/ui"));
+        assert_eq!(local_create_dir(&rows, Some(2)), PathBuf::new());
+    }
+
+    #[test]
+    fn remote_create_dir_resolves_folder_file_parent_and_root() {
+        let entry = |name: &str, is_dir: bool| forge_remote::browser::Entry {
+            name: name.into(),
+            is_dir,
+            size: 0,
+        };
+        let root_folder = Rc::new(crate::bridge::Folder::new(
+            "/work".into(),
+            vec![entry("src", true), entry("Cargo.toml", false)],
+        ));
+        let nested_folder = Rc::new(crate::bridge::Folder::new(
+            "/work/src".into(),
+            vec![entry("main.rs", false)],
+        ));
+        let rows = vec![
+            crate::bridge::TreeRow {
+                folder: root_folder.clone(),
+                index: 0,
+                depth: 0,
+                rails: 0,
+                last: false,
+                expanded: true,
+                loading: false,
+                empty: false,
+            },
+            crate::bridge::TreeRow {
+                folder: nested_folder,
+                index: 0,
+                depth: 1,
+                rails: 0,
+                last: true,
+                expanded: false,
+                loading: false,
+                empty: false,
+            },
+            crate::bridge::TreeRow {
+                folder: root_folder,
+                index: 1,
+                depth: 0,
+                rails: 0,
+                last: true,
+                expanded: false,
+                loading: false,
+                empty: false,
+            },
+        ];
+        assert_eq!(remote_create_dir("/work", None, None), "/work");
+        assert_eq!(remote_create_dir("/work", Some(&rows), None), "/work");
+        assert_eq!(remote_create_dir("/work", Some(&rows), Some(9)), "/work");
+        assert_eq!(remote_create_dir("/work", Some(&rows), Some(0)), "/work/src");
+        assert_eq!(remote_create_dir("/work", Some(&rows), Some(1)), "/work/src");
+        assert_eq!(remote_create_dir("/work", Some(&rows), Some(2)), "/work");
+    }
 
     #[test]
     fn tool_row_content_actions_return_focus_to_content() {

@@ -304,7 +304,33 @@ impl Workspace {
                 }),
         )
     }
+    fn inline_entry_prompt(&self, p: &Prompt) -> bool {
+        match &p.mode {
+            Mode::NewRemoteEntry { .. } => {
+                !self.panels.sidebar_hidden
+                    && self.panels.section == Section::Remote
+                    && self.desk().is_some()
+            }
+            Mode::NewLocalEntry { .. } => {
+                !self.panels.sidebar_hidden
+                    && self.panels.section == Section::Project
+                    && self.project.has_tree
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn overlay(&self, room: f32, top: f32, panel: Div) -> Div {
+        // Inline tree creation renders in the sidebar without blocking the terminal.
+        // Also short-circuit here so composition.rs does not mount an occluding backdrop.
+        if self.picker.is_none()
+            && self
+                .prompt
+                .as_ref()
+                .is_some_and(|p| self.inline_entry_prompt(p))
+        {
+            return div().absolute().w_0().h_0();
+        }
         div()
             .absolute()
             .inset_0()
@@ -391,6 +417,9 @@ impl Workspace {
     }
 
     pub(super) fn prompt_view(&self, p: &Prompt, cx: &mut Context<Self>) -> Div {
+        if self.inline_entry_prompt(p) {
+            return div().absolute().w_0().h_0();
+        }
         let skin = self.theme.palette();
         let (glyph, label, hint, submit) = match &p.mode {
             Mode::Restore(_) => ("layout", "合并已保存的本地布局？保留当前标签", "", "合并"),
@@ -436,21 +465,21 @@ impl Workspace {
             Mode::DropUpload(_) => ("upload", "确认 SFTP 上传", "远程路径，含文件名", "确认上传"),
             Mode::Mkdir(_) => ("folder", "新建远程目录", "仅输入一级目录名", "新建"),
             Mode::NewRemoteEntry { is_dir: true, .. } => {
-                ("folder-plus", "新建远程文件夹", "输入文件夹名称", "创建")
+                ("folder-plus", "新建远程文件夹", "名称或路径，如 a/b/new_dir", "创建")
             }
             Mode::NewRemoteEntry { is_dir: false, .. } => (
                 "file-plus",
                 "新建远程文件",
-                "输入文件名，例如 helper.cpp",
+                "文件名或路径，如 a/b/helper.cpp",
                 "创建",
             ),
             Mode::NewLocalEntry { is_dir: true, .. } => {
-                ("folder-plus", "新建文件夹", "输入文件夹名称", "创建")
+                ("folder-plus", "新建文件夹", "名称或路径，如 a/b/new_dir", "创建")
             }
             Mode::NewLocalEntry { is_dir: false, .. } => (
                 "file-plus",
                 "新建文件",
-                "输入文件名，例如 helper.cpp",
+                "文件名或路径，如 a/b/helper.cpp",
                 "创建",
             ),
             Mode::AgentSearch(_) => ("search", "远程搜索", "输入搜索内容", "搜索"),
@@ -540,10 +569,12 @@ impl Workspace {
             Mode::FilterProfiles => Some("空格分隔条件 · Ctrl+U 清空"),
             Mode::Hex { .. } => Some("发送原始字节，不转换换行"),
             Mode::NewRemoteEntry { is_dir: true, .. }
-            | Mode::NewLocalEntry { is_dir: true, .. } => Some("仅支持单层名称，不含斜杠"),
+            | Mode::NewLocalEntry { is_dir: true, .. } => {
+                Some("支持多级路径，如 drivers/panel/new_panel（自动创建父目录）")
+            }
             Mode::NewRemoteEntry { is_dir: false, .. }
             | Mode::NewLocalEntry { is_dir: false, .. } => {
-                Some("不覆盖已有文件，创建后自动打开编辑")
+                Some("支持多级路径，如 src/helper.cpp（自动创建父目录，不覆盖已有文件）")
             }
             _ => None,
         };

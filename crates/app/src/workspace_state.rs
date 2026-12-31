@@ -19,6 +19,7 @@ pub(super) struct Panels {
     pub(super) keyboard: panel_keys::PanelKeys,
     pub(super) guard_repeat: bool,
     pub(super) section: Section,
+    pub(super) last_non_git_section: Option<Section>,
     pub(super) sidebar_hidden: bool,
     pub(super) rail: view::Rail,
     pub(super) right_tools: bool,

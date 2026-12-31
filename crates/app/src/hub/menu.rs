@@ -431,7 +431,7 @@ impl Workspace {
                         },
                     ),
                     I::new(
-                        "新建文件…",
+                        "新建文件",
                         "file-plus",
                         Op::NewRemoteEntry {
                             dir: path.clone(),
@@ -440,7 +440,7 @@ impl Workspace {
                     )
                     .line(),
                     I::new(
-                        "新建文件夹…",
+                        "新建文件夹",
                         "folder-plus",
                         Op::NewRemoteEntry {
                             dir: path.clone(),
@@ -468,7 +468,7 @@ impl Workspace {
                 rows.push(I::new("复制文件名", "copy", Op::CopyName(name.clone())));
                 rows.push(
                     I::new(
-                        "在此目录新建文件…",
+                        "在此目录新建文件",
                         "file-plus",
                         Op::NewRemoteEntry {
                             dir: parent.clone(),
@@ -478,7 +478,7 @@ impl Workspace {
                     .line(),
                 );
                 rows.push(I::new(
-                    "在此目录新建文件夹…",
+                    "在此目录新建文件夹",
                     "folder-plus",
                     Op::NewRemoteEntry {
                         dir: parent.clone(),
@@ -496,7 +496,7 @@ impl Workspace {
                         Op::SetLocalRoot(relative.clone()),
                     ),
                     I::new(
-                        "新建文件…",
+                        "新建文件",
                         "file-plus",
                         Op::NewLocalEntry {
                             dir: relative.clone(),
@@ -505,7 +505,7 @@ impl Workspace {
                     )
                     .line(),
                     I::new(
-                        "新建文件夹…",
+                        "新建文件夹",
                         "folder-plus",
                         Op::NewLocalEntry {
                             dir: relative.clone(),
@@ -537,7 +537,7 @@ impl Workspace {
                     I::new("复制相对路径", "copy", Op::CopyRelPath(rel)),
                     I::new("复制文件名", "copy", Op::CopyName(name.clone())),
                     I::new(
-                        "在此目录新建文件…",
+                        "在此目录新建文件",
                         "file-plus",
                         Op::NewLocalEntry {
                             dir: parent.clone(),
@@ -546,7 +546,7 @@ impl Workspace {
                     )
                     .line(),
                     I::new(
-                        "在此目录新建文件夹…",
+                        "在此目录新建文件夹",
                         "folder-plus",
                         Op::NewLocalEntry {
                             dir: parent.clone(),

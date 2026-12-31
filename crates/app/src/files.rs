@@ -178,23 +178,150 @@ fn new_path(dir: &str, name: &str, entries: &[Entry]) -> Reply<String> {
     Ok(path)
 }
 
-fn remote_entry_path(dir: &str, name: &str) -> Reply<String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err("名称不能为空".into());
-    }
-    if name.contains(['/', '\\'])
-        || matches!(name, "." | "..")
-        || name.chars().any(char::is_control)
-    {
-        return Err("名称不能包含路径分隔符、相对路径或控制字符".into());
-    }
-    let dir = if dir == "/" {
-        "/"
-    } else {
-        dir.trim_end_matches('/')
+fn validate_path_component(seg: &str) -> Reply<()> {
+    let direction_control = |c| {
+        matches!(
+            c,
+            '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
     };
-    browser::directory_path(dir, name)
+    if seg.is_empty() {
+        return Err("路径不能包含空段或连续斜杠 //".into());
+    }
+    if matches!(seg, "." | "..") {
+        return Err("路径不能包含 . 或 ..".into());
+    }
+    if seg.len() > 255 {
+        return Err("单级名称过长（最多 255 字节）".into());
+    }
+    if seg.contains(':') {
+        return Err("路径不能包含冒号 :".into());
+    }
+    if seg.contains('\\') {
+        return Err("路径不能包含反斜杠 \\，请使用 / 分隔".into());
+    }
+    if seg.chars().any(char::is_control) {
+        return Err("路径不能包含控制字符或空字符".into());
+    }
+    if seg.trim() != seg || seg.ends_with([' ', '.']) {
+        return Err("路径段不能包含首尾空格或以点结尾".into());
+    }
+    if seg.starts_with('~') {
+        return Err("路径段不能以 ~ 开头".into());
+    }
+    if seg.contains(['*', '?', '[', ']', '{', '}', '"', '\'', '\u{fffd}']) {
+        return Err("路径段不能包含通配符、引号或无效字符".into());
+    }
+    if seg.chars().any(direction_control) {
+        return Err("路径段不能包含方向控制字符".into());
+    }
+    if browser::download_hint(seg).is_none() {
+        return Err("路径段含系统保留名或不安全字符".into());
+    }
+    Ok(())
+}
+
+fn validate_nested_relative_path(raw: &str) -> Reply<String> {
+    let rel = raw.trim();
+    if rel.is_empty() {
+        return Err("名称或路径不能为空".into());
+    }
+    if rel.starts_with('/') {
+        return Err("路径不能以 / 开头，请使用相对路径".into());
+    }
+    if rel.ends_with('/') {
+        return Err("路径不能以 / 结尾".into());
+    }
+    if rel.contains('\\') {
+        return Err("路径不能包含反斜杠 \\，请使用 / 分隔".into());
+    }
+    if rel.contains('\0') || rel.chars().any(char::is_control) {
+        return Err("路径不能包含控制字符或空字符".into());
+    }
+    if rel.contains(':') {
+        return Err("路径不能包含冒号 :".into());
+    }
+    if rel.contains("//") {
+        return Err("路径不能包含连续斜杠 //".into());
+    }
+    let mut count = 0usize;
+    for seg in rel.split('/') {
+        count += 1;
+        if count > 48 {
+            return Err("路径层级过深（最多 48 级）".into());
+        }
+        validate_path_component(seg)?;
+    }
+    Ok(rel.to_owned())
+}
+
+fn validate_base_dir(dir: &str) -> Reply<String> {
+    if dir.is_empty() {
+        return Err("目标目录不能为空".into());
+    }
+    if dir.contains('\\') {
+        return Err("目标目录不能包含反斜杠 \\".into());
+    }
+    if dir.contains('\0') || dir.chars().any(char::is_control) {
+        return Err("目标目录不能包含控制字符或空字符".into());
+    }
+    if dir.contains(':') {
+        return Err("目标目录不能包含冒号 :".into());
+    }
+    if dir == "/" {
+        return Ok("/".into());
+    }
+    if dir == "." {
+        return Ok(".".into());
+    }
+    let (prefix, rest) = if let Some(rest) = dir.strip_prefix('/') {
+        ("/", rest.strip_suffix('/').unwrap_or(rest))
+    } else if let Some(rest) = dir.strip_prefix("./") {
+        let rest = rest.strip_suffix('/').unwrap_or(rest);
+        if rest.is_empty() {
+            return Ok(".".into());
+        }
+        ("./", rest)
+    } else {
+        return Err("目标目录必须是绝对路径或以 ./ 开头的相对路径".into());
+    };
+    if rest.is_empty() || rest.contains("//") {
+        return Err("目标目录不能包含连续斜杠 //".into());
+    }
+    for seg in rest.split('/') {
+        if seg.is_empty()
+            || matches!(seg, "." | "..")
+            || seg.len() > 255
+            || seg.starts_with('~')
+            || seg.contains(['*', '?', '[', ']', '{', '}', '"', '\'', '\u{fffd}'])
+            || seg.chars().any(|c| {
+                matches!(
+                    c,
+                    '\u{061c}'
+                        | '\u{200e}'..='\u{200f}'
+                        | '\u{2028}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}'
+                )
+            })
+        {
+            return Err("目标目录包含不安全的路径段".into());
+        }
+    }
+    Ok(format!("{prefix}{rest}"))
+}
+
+fn remote_entry_path(dir: &str, raw: &str) -> Reply<String> {
+    let base = validate_base_dir(dir)?;
+    let rel = validate_nested_relative_path(raw)?;
+    let path = if base == "/" {
+        format!("/{rel}")
+    } else {
+        format!("{base}/{rel}")
+    };
+    if path.len() > 1024 {
+        return Err("完整路径过长（最多 1024 字节）".into());
+    }
+    Ok(path)
 }
 
 impl Workspace {
@@ -431,6 +558,28 @@ impl Workspace {
             return;
         };
         self.status.clear();
+        let target_dir = if dir == "/" {
+            "/".to_owned()
+        } else {
+            dir.trim_end_matches('/').to_owned()
+        };
+        let collapsed = self.desk().and_then(|d| {
+            let is_root = d
+                .folder
+                .as_ref()
+                .is_some_and(|f| f.path == target_dir || f.path == dir);
+            if is_root {
+                return None;
+            }
+            d.tree_rows().and_then(|rows| {
+                rows.iter()
+                    .position(|r| r.entry().is_dir && r.path() == target_dir && !r.expanded)
+                    .map(|idx| (rows, idx))
+            })
+        });
+        if let Some((rows, idx)) = collapsed {
+            self.open_tree_row(&rows, idx, false, false, cx);
+        }
         self.interaction.crumb_menu = false;
         self.prompt = Some(Prompt {
             mode: Mode::NewRemoteEntry { host, dir, is_dir },
@@ -482,9 +631,9 @@ impl Workspace {
             progress,
             move |session| {
                 if is_dir {
-                    session.mkdir(&req_host, &req_path)
+                    session.mkdir_p(&req_host, &req_path)
                 } else {
-                    session.create_file(&req_host, &req_path)
+                    session.create_file_p(&req_host, &req_path)
                 }
             },
             move |s, result, cx| match result {
@@ -589,14 +738,76 @@ mod tests {
 
     #[test]
     fn remote_entry_path_rejects_unsafe_names_and_builds_clean_paths() {
-        for bad in ["", "   ", ".", "..", "a/b", "a\\b", "foo\0", "a\nb", "*.rs"] {
+        for bad in [
+            "",
+            "   ",
+            ".",
+            "..",
+            "/abs/file.c",
+            "trailing/",
+            "a//b",
+            "a/./b",
+            "a/../b",
+            "../escape",
+            "./leading",
+            "a\\b",
+            "foo/bar\\baz",
+            "foo\0",
+            "a\nb",
+            "foo:bar",
+            "a/b:c",
+            "*.rs",
+            "a/b*.c",
+            "~root/a",
+            "foo /bar",
+            "foo/bar.",
+            "foo/ bar",
+        ] {
             assert!(remote_entry_path("./dir", bad).is_err(), "{bad:?}");
         }
+        // Invalid base directories
+        for bad_dir in ["", "relative", "./a/../b", "/a//b", "/a\\b", "/a:b", "/a\0b"] {
+            assert!(remote_entry_path(bad_dir, "ok.c").is_err(), "{bad_dir:?}");
+        }
+        // Relative base with single and multi-segment paths
         assert_eq!(remote_entry_path(".", "main.rs").unwrap(), "./main.rs");
+        assert_eq!(remote_entry_path("./", "main.rs").unwrap(), "./main.rs");
         assert_eq!(
             remote_entry_path("./src/", " 新文件.rs ").unwrap(),
             "./src/新文件.rs"
         );
+        assert_eq!(
+            remote_entry_path(".", "foo/bar/baz.c").unwrap(),
+            "./foo/bar/baz.c"
+        );
+        assert_eq!(
+            remote_entry_path("./kernel", "drivers/panel/new_panel").unwrap(),
+            "./kernel/drivers/panel/new_panel"
+        );
+        assert_eq!(
+            remote_entry_path("./src", ".gitignore").unwrap(),
+            "./src/.gitignore"
+        );
+        // Absolute POSIX base paths (single and multi-segment)
+        let lcm = "/mnt/vd2_hdd30t_raid5/guhuanfa/Y24T/operation/alps/vendor/mediatek/proprietary/bootable/bootloader/lk/dev/lcm";
+        assert_eq!(
+            remote_entry_path(lcm, "test_9981").unwrap(),
+            format!("{lcm}/test_9981")
+        );
+        assert_eq!(
+            remote_entry_path(&format!("{lcm}/"), "drivers/panel/new_panel.c").unwrap(),
+            format!("{lcm}/drivers/panel/new_panel.c")
+        );
+        assert_eq!(
+            remote_entry_path("/", "tmp/hello.c").unwrap(),
+            "/tmp/hello.c"
+        );
+        // Depth > 48 rejected
+        let too_deep = vec!["d"; 49].join("/");
+        assert!(remote_entry_path("./root", &too_deep).is_err());
+        // Exact depth 48 accepted
+        let max_depth = vec!["d"; 48].join("/");
+        assert!(remote_entry_path("./root", &max_depth).is_ok());
     }
 
     #[test]

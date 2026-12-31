@@ -122,9 +122,34 @@ fn session_prefix(
 impl Workspace {
     pub(crate) fn reveal_section(&mut self, section: Section) {
         self.blur_drawer_filter();
+        if self.panels.section != Section::Git {
+            self.panels.last_non_git_section = Some(self.panels.section);
+        }
+        if section != Section::Git {
+            self.panels.last_non_git_section = Some(section);
+        }
         self.panels.section = section;
         self.reveal_left();
         self.panels.sidebar_hidden = false;
+    }
+
+    pub(crate) fn restore_section_after_git(&mut self) {
+        if self.panels.sidebar_hidden || self.panels.section != Section::Git {
+            return;
+        }
+        let has_remote = self.desk().is_some();
+        let target = self
+            .panels
+            .last_non_git_section
+            .filter(|s| s.visible(has_remote))
+            .unwrap_or(if has_remote {
+                Section::Remote
+            } else if self.project.has_tree {
+                Section::Project
+            } else {
+                Section::Sessions
+            });
+        self.reveal_section(target);
     }
     pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.blur_drawer_filter();

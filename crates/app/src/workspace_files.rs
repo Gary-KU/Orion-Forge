@@ -60,9 +60,14 @@ impl Workspace {
         self.minimap.grab = None;
         self.interaction.crumb_menu = false;
         self.interaction.jump_hint = None;
+        let was_git = self.active_git().is_some();
         self.active = index;
-        if !self.panels.sidebar_hidden && self.active_git().is_some() {
-            self.reveal_section(Section::Git);
+        if !self.panels.sidebar_hidden {
+            if self.active_git().is_some() {
+                self.reveal_section(Section::Git);
+            } else if was_git {
+                self.restore_section_after_git();
+            }
         }
         self.layout.reveal_layout = true;
         // Restore the parked panes using the previous focus before recording
@@ -234,9 +239,19 @@ impl Workspace {
             Mode::AgentSearch(panel) => self.search_remote(*panel, value, cx),
             Mode::Mkdir(picker) => self.create_directory(*picker, value, cx),
             Mode::NewRemoteEntry { host, dir, is_dir } => {
-                self.create_remote_entry(host, dir, value, is_dir, cx)
+                if value.trim().is_empty() {
+                    self.status.clear();
+                } else {
+                    self.create_remote_entry(host, dir, value, is_dir, cx)
+                }
             }
-            Mode::NewLocalEntry { dir, is_dir } => self.create_local_entry(dir, value, is_dir, cx),
+            Mode::NewLocalEntry { dir, is_dir } => {
+                if value.trim().is_empty() {
+                    self.status.clear();
+                } else {
+                    self.create_local_entry(dir, value, is_dir, cx)
+                }
+            }
             Mode::Restore(snapshot) => self.restore_layout(*snapshot, cx),
             Mode::Keys | Mode::Appearance => self.close_settings(cx),
             Mode::Switch(index) => self.commit_switcher(&value, index, cx),
@@ -353,6 +368,7 @@ impl Workspace {
             .groups
             .remember(active, self.split.as_ref());
         self.paint.tab_names.groups.close(index);
+        let was_git = active == index && self.active_git().is_some();
         self.tabs.remove(index);
         let remap = |i| (i != index).then(|| i - usize::from(i > index));
         self.interaction.diagnostics = std::mem::take(&mut self.interaction.diagnostics)
@@ -379,6 +395,9 @@ impl Workspace {
         // The old index now belongs to a different tab. Do not dismiss its
         // completion menu or stop its log tail as if we had left that tab.
         self.active = focus;
+        if was_git && self.active_git().is_none() {
+            self.restore_section_after_git();
+        }
         if active == index {
             self.interaction.hover.clear();
             self.close_term_search();

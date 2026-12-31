@@ -53,7 +53,39 @@ fn special(key: &str) -> Option<&'static [u8]> {
         _ => return None,
     })
 }
+const PROMPT_LIMIT: usize = 1024;
+
+fn sanitize_prompt_input(
+    text: &str,
+    is_new_entry: bool,
+    typing: bool,
+) -> Result<&str, &'static str> {
+    let text = if is_new_entry && !typing {
+        text.trim_matches(['\r', '\n'])
+    } else {
+        text
+    };
+    if text.contains(char::is_control) {
+        return Err("路径不能包含换行或控制字符");
+    }
+    Ok(text)
+}
+
+fn trim_new_entry_value(value: &mut String) {
+    let trimmed = value.trim();
+    if trimmed.len() != value.len() {
+        *value = trimmed.to_owned();
+    }
+}
+
 impl Prompt {
+    fn is_new_entry(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::NewRemoteEntry { .. } | Mode::NewLocalEntry { .. }
+        )
+    }
+
     pub(super) fn field_error(&self) -> Option<&str> {
         match &self.mode {
             Mode::Hex { error, .. } => error.as_deref(),
@@ -135,6 +167,22 @@ impl Workspace {
     // Buttons and keyboard share the same cancellation path. The file browser
     // must be restored when an operation opened from it is cancelled.
     pub(super) fn prompt_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.prompt.as_ref().is_some_and(Prompt::is_new_entry)
+            && !self.interaction.marked.is_empty()
+        {
+            match key {
+                // Keep uncommitted IME text intact instead of submitting or
+                // discarding the whole creation prompt.
+                "enter" => return,
+                "escape" => {
+                    self.interaction.marked.clear();
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                _ => {}
+            }
+        }
         if key == "escape"
             && (self.dev_tools_open()
                 || self.appearance_open()
@@ -168,7 +216,14 @@ impl Workspace {
                 Some(Mode::AgentSearch(origin)) => self.picker = origin.cancel(),
                 _ => {}
             },
-            "enter" => self.submit(cx),
+            "enter" => {
+                if let Some(p) = &mut self.prompt
+                    && p.is_new_entry()
+                {
+                    trim_new_entry_value(&mut p.value);
+                }
+                self.submit(cx);
+            }
             _ => return,
         }
         cx.notify();
@@ -217,11 +272,29 @@ impl Workspace {
             _ => {}
         }
         if let Some(p) = &mut self.prompt {
-            if p.editable()
-                && !text.contains(char::is_control)
-                && p.value.len() + text.len() <= 1024
-            {
+            if !p.editable() {
+                return;
+            }
+            let is_new_entry = p.is_new_entry();
+            let text = match sanitize_prompt_input(text, is_new_entry, typing) {
+                Ok(text) => text,
+                Err(msg) => {
+                    if is_new_entry {
+                        self.status = msg.into();
+                    }
+                    return;
+                }
+            };
+            if text.is_empty() {
+                return;
+            }
+            if p.value.len().saturating_add(text.len()) <= PROMPT_LIMIT {
                 p.edit_value().push_str(text);
+                if is_new_entry {
+                    self.status.clear();
+                }
+            } else if is_new_entry {
+                self.status = format!("路径过长（最多 {PROMPT_LIMIT} 字节）");
             }
             return;
         }
@@ -462,7 +535,7 @@ mod ime;
 mod tests {
     #[test]
     fn new_entry_prompts_are_editable() {
-        use super::{Mode, Prompt};
+        use super::{Mode, PROMPT_LIMIT, Prompt, sanitize_prompt_input, trim_new_entry_value};
         use std::path::PathBuf;
 
         for mode in [
@@ -490,12 +563,44 @@ mod tests {
                 value: String::new(),
             };
             assert!(prompt.editable());
+            assert!(prompt.is_new_entry());
             assert!(!prompt.mount_consent());
             assert!(!prompt.tool_confirmation());
             assert_eq!(prompt.field_error(), None);
-            prompt.edit_value().push_str("helper.cpp");
-            assert_eq!(prompt.value, "helper.cpp");
+            for path in ["helper.cpp", "drivers/panel/new.c", "drivers/panel/"] {
+                let text = sanitize_prompt_input(path, true, true).unwrap();
+                prompt.edit_value().clear();
+                prompt.edit_value().push_str(text);
+                assert_eq!(prompt.value, path);
+            }
+            assert_eq!(
+                sanitize_prompt_input("drivers/panel/new.c\r\n", true, false),
+                Ok("drivers/panel/new.c")
+            );
+            assert!(sanitize_prompt_input("foo.c\nbar.c", true, false).is_err());
+            assert!(sanitize_prompt_input("drivers/panel/new.c\n", true, true).is_err());
+            assert!(sanitize_prompt_input("a\0b", true, false).is_err());
+            assert_eq!(sanitize_prompt_input("\r\n", true, false), Ok(""));
+
+            let mut padded = "  drivers/panel/new.c  ".to_owned();
+            trim_new_entry_value(&mut padded);
+            assert_eq!(padded, "drivers/panel/new.c");
+            let mut spaced_inner = "\tdrivers/my panel/new.c ".to_owned();
+            trim_new_entry_value(&mut spaced_inner);
+            assert_eq!(spaced_inner, "drivers/my panel/new.c");
+            let mut only_space = "   ".to_owned();
+            trim_new_entry_value(&mut only_space);
+            assert_eq!(only_space, "");
         }
+        const { assert!(PROMPT_LIMIT >= 256) };
+        assert!(
+            !(Prompt {
+                mode: Mode::Search,
+                value: String::new(),
+            })
+            .is_new_entry()
+        );
+        assert!(sanitize_prompt_input("abc\n", false, false).is_err());
     }
 
     #[test]

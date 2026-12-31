@@ -40,6 +40,7 @@ const FXF_CREAT: u32 = 0x0000_0008;
 const FXF_EXCL: u32 = 0x0000_0020;
 const CREATE_FILE_FLAGS: u32 = FXF_WRITE | FXF_CREAT | FXF_EXCL;
 const ATTR_PERMISSIONS: u32 = 4;
+const CREATE_DIR_MODE: u32 = 0o700;
 const CREATE_FILE_MODE: u32 = 0o644;
 
 #[derive(Clone, Copy)]
@@ -281,16 +282,21 @@ impl ReadSession {
 
     /// One attempt. Even a lost reply may mean the directory was created.
     pub fn mkdir(&mut self, host: &str, path: &str) -> std::result::Result<(), String> {
-        validate(path, false)?;
+        validate_target(path)?;
         self.run(host, |wire| {
             wire.check_directories(parent(path))?;
-            let mut body = Vec::new();
-            put(&mut body, path.as_bytes());
-            body.extend_from_slice(&4u32.to_be_bytes()); // ATTR_PERMISSIONS
-            body.extend_from_slice(&0o700u32.to_be_bytes());
-            wire.request(MKDIR, body, STATUS)?.ok_or(BAD)?.end()
+            wire.mkdir_single(path)
         })
         .map_err(|e| format!("{}。未重试创建目录，请刷新核对结果", e.message()))
+    }
+
+    /// One attempt. Creates missing directories step-by-step from the nearest
+    /// existing directory prefix, accepting existing real directories and
+    /// failing if any component is a non-directory or symlink.
+    pub fn mkdir_p(&mut self, host: &str, path: &str) -> std::result::Result<(), String> {
+        validate_target(path)?;
+        self.run(host, |wire| wire.ensure_directories(path))
+            .map_err(|e| format!("{}。未重试创建目录，请刷新核对结果", e.message()))
     }
 
     /// One attempt. Creates an empty file atomically with FXF_EXCL so an
@@ -300,7 +306,7 @@ impl ReadSession {
         destination: &str,
         path: &str,
     ) -> std::result::Result<(), String> {
-        validate(path, false)?;
+        validate_target(path)?;
         self.run(destination, |wire| wire.create_empty_file(path))
             .map_err(|e| {
                 format!(
@@ -309,6 +315,70 @@ impl ReadSession {
                 )
             })
     }
+
+    /// One attempt. Ensures missing parent directories exist without following
+    /// symlinks, then creates an empty file atomically with FXF_EXCL so an
+    /// existing target is never overwritten.
+    pub fn create_file_p(
+        &mut self,
+        destination: &str,
+        path: &str,
+    ) -> std::result::Result<(), String> {
+        validate_target(path)?;
+        self.run(destination, |wire| {
+            wire.ensure_directories(parent(path))?;
+            wire.create_empty_file(path)
+        })
+        .map_err(|e| {
+            format!(
+                "{}。若目标已存在则未覆盖，未重试创建文件，请刷新核对结果",
+                e.message()
+            )
+        })
+    }
+}
+
+fn mkdir_body(path: &str) -> Vec<u8> {
+    let mut body = Vec::new();
+    put(&mut body, path.as_bytes());
+    body.extend_from_slice(&ATTR_PERMISSIONS.to_be_bytes());
+    body.extend_from_slice(&CREATE_DIR_MODE.to_be_bytes());
+    body
+}
+
+fn directory_prefixes(dir: &str) -> impl Iterator<Item = &str> {
+    // Prefixes of ./a/b are "./a", "./a/b" (skipping ".").
+    // Prefixes of /mnt/a/b are "/mnt", "/mnt/a", "/mnt/a/b" (skipping "/").
+    dir.match_indices('/')
+        .map(|(i, _)| i)
+        .chain((dir != "/").then_some(dir.len()))
+        .skip(1)
+        .map(move |end| &dir[..end])
+}
+
+fn ensure_directories_with<C>(
+    ctx: &mut C,
+    dir: &str,
+    mut lstat: impl FnMut(&mut C, &str) -> Result<bool>,
+    mut mkdir: impl FnMut(&mut C, &str) -> Result<()>,
+) -> Result<()> {
+    let mut missing = false;
+    for prefix in directory_prefixes(dir) {
+        if missing {
+            mkdir(ctx, prefix)?;
+            continue;
+        }
+        match lstat(ctx, prefix) {
+            Ok(true) => {}
+            Ok(false) => return Err("只支持打开普通目录，不跟随软链接".into()),
+            Err(Failure::NotFound) => {
+                mkdir(ctx, prefix)?;
+                missing = true;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
 }
 
 fn create_file_open_body(path: &str) -> Vec<u8> {
@@ -390,6 +460,31 @@ fn validate(path: &str, root_ok: bool) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Accepts safe login-relative paths (`./...`) and safe absolute POSIX paths
+/// (`/mnt/...`), rejecting traversal, empty segments, wildcards, control
+/// characters, bare root, single-segment root entries, and `/dev`, `/proc`,
+/// `/sys`, `/etc`.
+fn validate_target(path: &str) -> std::result::Result<(), String> {
+    if let Some(rest) = path.strip_prefix('/') {
+        if rest.is_empty()
+            || !rest.contains('/')
+            || path.len() > 1024
+            || matches!(
+                rest.split('/').next(),
+                Some("dev" | "proc" | "sys" | "etc")
+            )
+            || !rest
+                .split('/')
+                .enumerate()
+                .all(|(i, name)| i < 48 && valid_component(name))
+        {
+            return Err(PATH_ERROR.into());
+        }
+        return Ok(());
+    }
+    validate(path, false)
+}
+
 pub fn directory_path(dir: &str, name: &str) -> std::result::Result<String, String> {
     if name.len() > 255 || name.trim() != name || name.contains('/') || dir.len() > 1024 {
         return Err(PATH_ERROR.into());
@@ -400,7 +495,11 @@ pub fn directory_path(dir: &str, name: &str) -> std::result::Result<String, Stri
 }
 
 fn parent(path: &str) -> &str {
-    path.rsplit_once('/').map_or(".", |(p, _)| p)
+    match path.rsplit_once('/') {
+        Some(("", _)) => "/",
+        Some((p, _)) => p,
+        None => ".",
+    }
 }
 
 fn sort_unique(files: &mut [Entry]) -> Result<()> {
@@ -423,19 +522,27 @@ impl Channel {
     }
 
     fn check_directories(&mut self, dir: &str) -> Result<()> {
-        // Prefixes of ./a/b are ".", "./a" and "./a/b". The login
-        // directory itself needs no network round trip.
-        for end in dir
-            .match_indices('/')
-            .map(|(i, _)| i)
-            .chain([dir.len()])
-            .skip(1)
-        {
-            if !self.lstat(&dir[..end])?.directory() {
+        for prefix in directory_prefixes(dir) {
+            if !self.lstat(prefix)?.directory() {
                 return Err("只支持打开普通目录，不跟随软链接".into());
             }
         }
         Ok(())
+    }
+
+    fn mkdir_single(&mut self, path: &str) -> Result<()> {
+        self.request(MKDIR, mkdir_body(path), STATUS)?
+            .ok_or(BAD)?
+            .end()
+    }
+
+    fn ensure_directories(&mut self, dir: &str) -> Result<()> {
+        ensure_directories_with(
+            self,
+            dir,
+            |wire, prefix| Ok(wire.lstat(prefix)?.directory()),
+            |wire, prefix| wire.mkdir_single(prefix),
+        )
     }
 
     fn handle(&mut self, kind: u8, path: &str) -> Result<Vec<u8>> {
@@ -598,7 +705,15 @@ mod create_file_tests {
             "",
             ".",
             "./",
-            "/abs/file.txt",
+            "/",
+            "/top",
+            "/dev/null",
+            "/proc/self/mem",
+            "/sys/class",
+            "/etc/passwd",
+            "/mnt/../out",
+            "/mnt//a/b",
+            "/mnt/a/",
             "file.txt",
             "../out.txt",
             "./../out.txt",
@@ -663,5 +778,257 @@ mod create_file_tests {
         assert!(err.contains("未重试"), "{err}");
         assert!(err.contains("请刷新核对结果"), "{err}");
         assert_eq!(session.connections(), 0);
+    }
+}
+
+#[cfg(test)]
+mod nested_path_tests {
+    use super::*;
+
+    #[test]
+    fn nested_create_rejects_invalid_paths_before_connecting() {
+        let mut session = ReadSession::default();
+        for path in [
+            "",
+            ".",
+            "./",
+            "/",
+            "/top",
+            "/dev/test",
+            "/proc/test",
+            "/sys/test",
+            "/etc/test",
+            "/mnt/../escape",
+            "/mnt/a//b",
+            "/mnt/a/b/",
+            "/mnt/a\\b",
+            "/mnt/a\0b",
+            "/mnt/a/*.txt",
+            "a/b",
+            "../a/b",
+            "./a/../b",
+            "./a/./b",
+            "./a//b",
+            "./a/b/",
+            "./a/b*.txt",
+            "./a/b\nb",
+            "./a/b\0c",
+            "./a/b\u{202e}c",
+            "./~root/a",
+            "./a:b/c",
+            "./a/trailing ",
+            "./a/trailing.",
+        ] {
+            assert!(session.mkdir("-invalid", path).is_err(), "{path:?}");
+            assert!(session.mkdir_p("-invalid", path).is_err(), "{path:?}");
+            assert!(session.create_file("-invalid", path).is_err(), "{path:?}");
+            assert!(session.create_file_p("-invalid", path).is_err(), "{path:?}");
+        }
+        assert_eq!(session.connections(), 0);
+    }
+
+    #[test]
+    fn create_operations_accept_safe_absolute_mounted_paths() {
+        let path = "/mnt/vd2_hdd30t_raid5/guhuanfa/Y24T/operation/alps/vendor/mediatek/proprietary/bootable/bootloader/lk/dev/lcm/test_9981";
+        assert!(validate_target(path).is_ok());
+        assert!(validate(path, true).is_err());
+        assert_eq!(
+            parent(path),
+            "/mnt/vd2_hdd30t_raid5/guhuanfa/Y24T/operation/alps/vendor/mediatek/proprietary/bootable/bootloader/lk/dev/lcm"
+        );
+        assert_eq!(parent("/top"), "/");
+        assert_eq!(
+            directory_prefixes("/mnt/a/b").collect::<Vec<_>>(),
+            ["/mnt", "/mnt/a", "/mnt/a/b"]
+        );
+        assert_eq!(directory_prefixes("/").collect::<Vec<_>>(), Vec::<&str>::new());
+
+        let mut session = ReadSession::default();
+        for err in [
+            session.mkdir("-oProxyCommand=bad", path).unwrap_err(),
+            session.mkdir_p("-oProxyCommand=bad", path).unwrap_err(),
+            session.create_file("-oProxyCommand=bad", path).unwrap_err(),
+            session.create_file_p("-oProxyCommand=bad", path).unwrap_err(),
+        ] {
+            assert_ne!(err, format!("{PATH_ERROR}。未重试创建目录，请刷新核对结果"));
+            assert!(!err.contains(PATH_ERROR), "{err}");
+        }
+        assert_eq!(session.connections(), 0);
+    }
+
+    #[test]
+    fn nested_create_error_messages_report_no_retry_and_no_overwrite() {
+        let mut session = ReadSession::default();
+        let dir_err = session
+            .mkdir_p("-oProxyCommand=bad", "./a/b/c")
+            .unwrap_err();
+        assert!(dir_err.contains("未重试创建目录"), "{dir_err}");
+        assert!(dir_err.contains("请刷新核对结果"), "{dir_err}");
+
+        let file_err = session
+            .create_file_p("-oProxyCommand=bad", "./a/b/new.txt")
+            .unwrap_err();
+        assert!(file_err.contains("未覆盖"), "{file_err}");
+        assert!(file_err.contains("未重试创建文件"), "{file_err}");
+        assert!(file_err.contains("请刷新核对结果"), "{file_err}");
+        assert_eq!(session.connections(), 0);
+    }
+
+    #[test]
+    fn directory_prefixes_and_mkdir_body_match_sftp_contract() {
+        assert_eq!(directory_prefixes(".").collect::<Vec<_>>(), Vec::<&str>::new());
+        assert_eq!(directory_prefixes("./a").collect::<Vec<_>>(), ["./a"]);
+        assert_eq!(
+            directory_prefixes("./a/b/c").collect::<Vec<_>>(),
+            ["./a", "./a/b", "./a/b/c"]
+        );
+        assert_eq!(
+            directory_prefixes("./日志/子目录").collect::<Vec<_>>(),
+            ["./日志", "./日志/子目录"]
+        );
+
+        let path = "./a/b";
+        let body = mkdir_body(path);
+        assert_eq!(body.len(), 4 + path.len() + 8);
+        let len = u32::from_be_bytes([body[0], body[1], body[2], body[3]]) as usize;
+        assert_eq!(&body[4..4 + len], path.as_bytes());
+        let rest = &body[4 + len..];
+        assert_eq!(
+            u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]),
+            ATTR_PERMISSIONS
+        );
+        assert_eq!(
+            u32::from_be_bytes([rest[4], rest[5], rest[6], rest[7]]),
+            0o700
+        );
+    }
+
+    #[test]
+    fn ensure_directories_with_creates_missing_tail_and_stops_on_non_dirs_or_errors() {
+        // "." needs no network calls.
+        let mut ops = Vec::new();
+        ensure_directories_with(
+            &mut ops,
+            ".",
+            |ops, p| {
+                ops.push(("lstat", p.to_owned()));
+                Ok(true)
+            },
+            |ops, p| {
+                ops.push(("mkdir", p.to_owned()));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(ops.is_empty());
+
+        // Existing real directories require no mkdir.
+        let mut ops = Vec::new();
+        ensure_directories_with(
+            &mut ops,
+            "./a/b",
+            |ops, p| {
+                ops.push(("lstat", p.to_owned()));
+                Ok(true)
+            },
+            |ops, p| {
+                ops.push(("mkdir", p.to_owned()));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            ops,
+            [("lstat", "./a".into()), ("lstat", "./a/b".into())]
+        );
+
+        // Missing suffix is created step-by-step from nearest existing prefix.
+        let mut ops = Vec::new();
+        ensure_directories_with(
+            &mut ops,
+            "./a/b/c",
+            |ops, p| {
+                ops.push(("lstat", p.to_owned()));
+                if p == "./a" {
+                    Ok(true)
+                } else {
+                    Err(Failure::NotFound)
+                }
+            },
+            |ops, p| {
+                ops.push(("mkdir", p.to_owned()));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            ops,
+            [
+                ("lstat", "./a".into()),
+                ("lstat", "./a/b".into()),
+                ("mkdir", "./a/b".into()),
+                ("mkdir", "./a/b/c".into()),
+            ]
+        );
+
+        // Intermediate file or symlink fails loudly before creating anything.
+        let mut ops = Vec::new();
+        let err = ensure_directories_with(
+            &mut ops,
+            "./a/b/c",
+            |ops, p| {
+                ops.push(("lstat", p.to_owned()));
+                Ok(p == "./a")
+            },
+            |ops, p| {
+                ops.push(("mkdir", p.to_owned()));
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.message().contains("不跟随软链接"));
+        assert_eq!(
+            ops,
+            [("lstat", "./a".into()), ("lstat", "./a/b".into())]
+        );
+
+        // Non-NotFound lstat error aborts before mkdir.
+        let mut ops = Vec::new();
+        let err = ensure_directories_with(
+            &mut ops,
+            "./a/b",
+            |ops, p| {
+                ops.push(("lstat", p.to_owned()));
+                Err(Failure::Disconnected)
+            },
+            |ops, p| {
+                ops.push(("mkdir", p.to_owned()));
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, Failure::Disconnected);
+        assert_eq!(ops, [("lstat", "./a".into())]);
+
+        // mkdir failure aborts before deeper components.
+        let mut ops = Vec::new();
+        let err = ensure_directories_with(
+            &mut ops,
+            "./a/b/c",
+            |ops, p| {
+                ops.push(("lstat", p.to_owned()));
+                Err(Failure::NotFound)
+            },
+            |ops, p| {
+                ops.push(("mkdir", p.to_owned()));
+                Err("远端访问被拒绝".into())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.message(), "远端访问被拒绝");
+        assert_eq!(
+            ops,
+            [("lstat", "./a".into()), ("mkdir", "./a".into())]
+        );
     }
 }

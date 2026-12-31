@@ -190,11 +190,11 @@ const SEGMENT_RULES: &[Rule] = &[
         hint: hint("AOSP", "Framework API", "面向 App 与系统的基础 Java API 与 Manager 客户端"),
     },
     Rule {
-        needle: "frameworks/base/packages/SystemUI",
+        needle: "frameworks/base/packages/systemui",
         hint: hint("AOSP", "SystemUI", "状态栏、导航栏、通知栏、锁屏与快捷开关"),
     },
     Rule {
-        needle: "frameworks/base/packages/SettingsProvider",
+        needle: "frameworks/base/packages/settingsprovider",
         hint: hint("AOSP", "SettingsProvider", "系统设置数据库（Settings.Global/System/Secure）"),
     },
     Rule {
@@ -262,7 +262,7 @@ const SEGMENT_RULES: &[Rule] = &[
         hint: hint("AOSP", "系统核心", "init、logd、adb、toolbox 等基础原生组件"),
     },
     Rule {
-        needle: "packages/apps/Settings",
+        needle: "packages/apps/settings",
         hint: hint("AOSP", "系统设置", "Android 原生“设置”应用源码"),
     },
     Rule {
@@ -379,23 +379,13 @@ const ANCHORED_DIRS: &[Rule] = &[
     },
 ];
 
-fn normalize(raw: &str) -> String {
-    let mut s = raw.replace('\\', "/");
-    while s.ends_with('/') && s.len() > 1 {
-        s.pop();
-    }
-    s
-}
-
-fn contains_segments(path: &str, needle: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    let n = needle.to_ascii_lowercase();
+fn contains_segments(lower_path: &str, needle: &str) -> bool {
     let mut start = 0;
-    while let Some(pos) = lower[start..].find(&n) {
+    while let Some(pos) = lower_path[start..].find(needle) {
         let abs = start + pos;
-        let end = abs + n.len();
-        let left_ok = abs == 0 || lower.as_bytes()[abs - 1] == b'/';
-        let right_ok = end == lower.len() || lower.as_bytes()[end] == b'/';
+        let end = abs + needle.len();
+        let left_ok = abs == 0 || lower_path.as_bytes()[abs - 1] == b'/';
+        let right_ok = end == lower_path.len() || lower_path.as_bytes()[end] == b'/';
         if left_ok && right_ok {
             return true;
         }
@@ -404,8 +394,7 @@ fn contains_segments(path: &str, needle: &str) -> bool {
     false
 }
 
-fn has_android_anchor(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
+fn has_android_anchor(lower_path: &str) -> bool {
     [
         "alps",
         "android",
@@ -434,18 +423,17 @@ fn has_android_anchor(path: &str) -> bool {
         "rockdev",
     ]
     .iter()
-    .any(|m| lower.contains(m))
+    .any(|m| lower_path.contains(m))
 }
 
-fn kernel_dir_hint(path: &str) -> Option<PathHint> {
-    let lower = path.to_ascii_lowercase();
-    for seg in lower.split('/') {
+fn kernel_dir_hint(lower_path: &str) -> Option<PathHint> {
+    for seg in lower_path.split('/') {
         if let Some(ver) = seg.strip_prefix("kernel-")
             && ver.chars().next().is_some_and(|c| c.is_ascii_digit())
         {
-            return Some(if lower.contains("rockchip") || lower.contains("rk35") || lower.contains("rk33") {
+            return Some(if lower_path.contains("rockchip") || lower_path.contains("rk35") || lower_path.contains("rk33") {
                 hint("RK", "Linux 内核", "Rockchip 平台 Linux 内核源码（驱动、DTS、defconfig）")
-            } else if lower.contains("mediatek") || lower.contains("alps") || lower.contains("mtk") {
+            } else if lower_path.contains("mediatek") || lower_path.contains("alps") || lower_path.contains("mtk") {
                 hint("MTK", "Linux 内核", "MTK 平台 Linux 内核源码（驱动、DTS、defconfig）")
             } else {
                 hint("内核", "Linux 内核", "Android Linux 内核源码（驱动、DTS、defconfig）")
@@ -456,26 +444,30 @@ fn kernel_dir_hint(path: &str) -> Option<PathHint> {
 }
 
 pub(crate) fn describe_path(raw: &str) -> Option<PathHint> {
-    let path = normalize(raw);
-    if path.is_empty() {
+    if raw.is_empty() {
         return None;
     }
+    let mut lower = raw.replace('\\', "/");
+    while lower.ends_with('/') && lower.len() > 1 {
+        lower.pop();
+    }
+    lower.make_ascii_lowercase();
     for rule in SEGMENT_RULES {
-        if contains_segments(&path, rule.needle) {
+        if contains_segments(&lower, rule.needle) {
             return Some(rule.hint);
         }
     }
     for rule in DISTINCTIVE_DIRS {
-        if contains_segments(&path, rule.needle) {
+        if contains_segments(&lower, rule.needle) {
             return Some(rule.hint);
         }
     }
-    if has_android_anchor(&path) {
-        if let Some(k) = kernel_dir_hint(&path) {
+    if has_android_anchor(&lower) {
+        if let Some(k) = kernel_dir_hint(&lower) {
             return Some(k);
         }
         for rule in ANCHORED_DIRS {
-            if contains_segments(&path, rule.needle) {
+            if contains_segments(&lower, rule.needle) {
                 return Some(rule.hint);
             }
         }

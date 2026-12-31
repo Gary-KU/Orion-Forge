@@ -103,6 +103,104 @@ fn icon_btn(
 const TREE_ROW: f32 = 22.;
 const TREE_INDENT: f32 = 13.;
 const TREE_PAD: f32 = 10.;
+const MAX_INLINE_ROWS: usize = 300;
+
+struct InlineCreate {
+    dir: String,
+    is_dir: bool,
+    value: String,
+    marked: String,
+    has_slash: bool,
+    status: String,
+}
+
+fn normalize_dir_key(path: &str) -> &str {
+    if path.is_empty() {
+        "."
+    } else if path == "/" {
+        "/"
+    } else {
+        path.trim_end_matches('/')
+    }
+}
+
+fn child_guide_state(parent_depth: usize, parent_rails: u16, parent_last: bool) -> (usize, u16) {
+    let child_depth = (parent_depth + 1).min(GUIDE_LEVELS);
+    let child_rails = if parent_depth > 0 && parent_depth < GUIDE_LEVELS && !parent_last {
+        parent_rails | (1 << (parent_depth - 1))
+    } else {
+        parent_rails
+    };
+    (child_depth, child_rails)
+}
+
+fn inline_window_bounds(total: usize, anchor: usize, max_rows: usize) -> (usize, usize) {
+    if total <= max_rows {
+        return (0, total);
+    }
+    let half = max_rows / 2;
+    let start = anchor
+        .saturating_sub(half)
+        .min(total.saturating_sub(max_rows));
+    let end = (start + max_rows).min(total);
+    (start, end)
+}
+
+fn inline_guides(depth: usize, rails: u16, p: Palette, elbow_y: f32, indent: f32) -> Div {
+    let depth = depth.min(GUIDE_LEVELS);
+    let mut guides = div().absolute().top_0().left_0().w_full().h_full();
+    for column in 0..depth {
+        let elbow = column + 1 == depth;
+        if elbow || rails & (1 << column) != 0 {
+            let x = TREE_PAD + 5. + column as f32 * indent;
+            guides = guides.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(x))
+                    .w(px(1.))
+                    .when(elbow, |d| d.h(px(elbow_y)))
+                    .when(!elbow, |d| d.h_full())
+                    .bg(rgb(p.muted))
+                    .opacity(0.50),
+            );
+            if elbow {
+                guides = guides.child(
+                    div()
+                        .absolute()
+                        .top(px(elbow_y))
+                        .left(px(x))
+                        .h(px(1.))
+                        .w(px((indent - 4.).max(4.)))
+                        .bg(rgb(p.muted))
+                        .opacity(0.58),
+                );
+            }
+        }
+    }
+    guides
+}
+
+fn inline_ancestor_rails(depth: usize, rails: u16, p: Palette, indent: f32) -> Div {
+    let depth = depth.min(GUIDE_LEVELS);
+    let mut guides = div().absolute().top_0().left_0().w_full().h_full();
+    for column in 0..depth.saturating_sub(1) {
+        if rails & (1 << column) != 0 {
+            let x = TREE_PAD + 5. + column as f32 * indent;
+            guides = guides.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(x))
+                    .w(px(1.))
+                    .h_full()
+                    .bg(rgb(p.muted))
+                    .opacity(0.50),
+            );
+        }
+    }
+    guides
+}
 
 fn tree_guides(row: &TreeRow, p: Palette, row_h: f32, indent: f32) -> Div {
     let depth = row.depth.min(GUIDE_LEVELS);
@@ -234,6 +332,427 @@ impl Workspace {
                     }
                 })
             })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_inline_create_row(
+        &self,
+        inline: &InlineCreate,
+        depth: usize,
+        rails: u16,
+        p: Palette,
+        row_h: f32,
+        indent: f32,
+        zoom: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let has_error = !inline.status.is_empty();
+        let border_color = if has_error { p.error } else { p.accent };
+        let icon_glyph = if inline.is_dir {
+            "folder-plus"
+        } else {
+            "file-plus"
+        };
+        let placeholder = if inline.is_dir {
+            "文件夹名，支持 a/b/c"
+        } else {
+            "文件名，支持 a/b/c.rs"
+        };
+        let is_empty = inline.value.is_empty() && inline.marked.is_empty();
+        let input_text = if is_empty {
+            placeholder.to_owned()
+        } else {
+            format!("{}{}", inline.value, inline.marked)
+        };
+        let input_h = (row_h + 4.).max(26.).round();
+        let font_px = (12.0 * zoom).clamp(11.0, 15.0).round();
+        let hint_px = (9.5 * zoom).clamp(9.0, 11.5).round();
+        let caption_px = (10.5 * zoom).clamp(9.5, 12.5).round();
+        let caret_h = (font_px + 2.).round();
+        let pad_left = TREE_PAD + indent * depth.min(GUIDE_LEVELS) as f32;
+        let row_bg = if has_error {
+            rgba((p.error << 8) | 0x18)
+        } else {
+            rgba(p.soft)
+        };
+        let input_line = div()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .h(px(input_h))
+            .pl(px(pad_left))
+            .pr(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(inline_guides(depth, rails, p, input_h / 2., indent))
+            .child(div().flex_none().w(px(12.)).h(px(12.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px((input_h - 2.).max(22.)))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .rounded(px(R_SM))
+                    .bg(rgb(p.canvas))
+                    .border_1()
+                    .border_color(rgb(border_color))
+                    .cursor_text()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, w, cx| {
+                            cx.stop_propagation();
+                            w.focus(&s.focus);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|_, _, _, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(icon(icon_glyph, crate::icons::IconSize::Small, border_color))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .font_family(fonts::mono())
+                            .text_size(px(font_px))
+                            .whitespace_nowrap()
+                            .map(|d| {
+                                if is_empty {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .w(px(1.5))
+                                            .h(px(caret_h))
+                                            .mr(px(2.))
+                                            .bg(rgb(border_color)),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .truncate()
+                                            .text_color(rgb(p.muted))
+                                            .child(input_text),
+                                    )
+                                } else {
+                                    d.child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(rgb(p.primary))
+                                            .child(input_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .w(px(1.5))
+                                            .h(px(caret_h))
+                                            .ml(px(1.))
+                                            .bg(rgb(border_color)),
+                                    )
+                                }
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .font_family(fonts::mono())
+                            .text_size(px(hint_px))
+                            .text_color(rgb(p.muted))
+                            .opacity(0.85)
+                            .child("Enter / Esc"),
+                    ),
+            );
+        let mut container = div()
+            .id("remote-inline-create")
+            .relative()
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .py(px(2.))
+            .bg(row_bg)
+            .child(input_line);
+        if has_error || inline.has_slash {
+            let mut caption = div()
+                .relative()
+                .w_full()
+                .min_w_0()
+                .pl(px(pad_left + 16.))
+                .pr(px(8.))
+                .pt(px(2.))
+                .pb(px(1.))
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .text_size(px(caption_px))
+                .line_height(px(caption_px + 3.))
+                .child(inline_ancestor_rails(depth, rails, p, indent));
+            if has_error {
+                caption = caption.child(
+                    div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(rgb(p.error))
+                        .child(inline.status.clone()),
+                );
+            }
+            if inline.has_slash {
+                caption = caption.child(
+                    div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(rgb(if has_error { p.secondary } else { p.accent }))
+                        .child("将自动创建多级目录"),
+                );
+            }
+            container = container.child(caption);
+        }
+        container
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_tree_row(
+        &self,
+        rows: &Rc<Vec<TreeRow>>,
+        idx: usize,
+        owner_host: &str,
+        active_path: Option<&str>,
+        p: Palette,
+        row_h: f32,
+        indent: f32,
+        text_px: f32,
+        badge_px: f32,
+        highlight_keyboard: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let row = &rows[idx];
+        let item = row.entry();
+        let path = row.path();
+        let tip_base = if row.loading {
+            format!("{path} · 正在读取…")
+        } else {
+            path.clone()
+        };
+        let tip = crate::platform_atlas::append_hint(tip_base, &path, self.prefs.platform_hints);
+        let current = active_path.is_some_and(|a| a == path);
+        let snapshot = rows.clone();
+        let is_dir = item.is_dir;
+        let dir_hover = is_dir.then(|| {
+            (
+                SharedString::from(format!("rdir-{idx}")),
+                path.clone(),
+                item.name.clone(),
+            )
+        });
+        let dir_ctx = is_dir.then(|| (owner_host.to_owned(), path.clone(), item.name.clone()));
+        let file_ctx = (!is_dir).then(|| {
+            let parent = match path.rsplit_once('/') {
+                Some(("", _)) => "/".to_owned(),
+                Some((parent, _)) if !parent.is_empty() => parent.to_owned(),
+                _ => ".".to_owned(),
+            };
+            (owner_host.to_owned(), path.clone(), parent, item.name.clone())
+        });
+        div()
+            .id(ElementId::Name(path.into()))
+            .when_some(dir_hover.as_ref().map(|(g, _, _)| g.clone()), |d, g| {
+                d.group(g)
+            })
+            .when_some(dir_ctx, |d, (host, path, name)| {
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        s.interaction.crumb_menu = false;
+                        w.focus(&s.focus);
+                        s.open_menu(
+                            hub::Menu::RemoteFolder {
+                                host: host.clone(),
+                                path: path.clone(),
+                                name: name.clone(),
+                            },
+                            e.position,
+                            cx,
+                        );
+                    }),
+                )
+            })
+            .when_some(file_ctx, |d, (host, path, parent, name)| {
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        s.interaction.crumb_menu = false;
+                        w.focus(&s.focus);
+                        s.open_menu(
+                            hub::Menu::RemoteFile {
+                                host: host.clone(),
+                                path: path.clone(),
+                                parent: parent.clone(),
+                                name: name.clone(),
+                            },
+                            e.position,
+                            cx,
+                        );
+                    }),
+                )
+            })
+            .when(highlight_keyboard, |d| self.panel_row(d, idx, cx))
+            .relative()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .h(px(row_h))
+            .pl(px(TREE_PAD + indent * row.depth.min(GUIDE_LEVELS) as f32))
+            .pr(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .text_size(px(text_px))
+            .cursor_pointer()
+            .rounded(px(R_SM))
+            .when(current, |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
+            .hover(move |d| d.bg(rgb(p.hover)))
+            .child(tree_guides(row, p, row_h, indent))
+            .child(
+                div()
+                    .w(px(12.))
+                    .h(px(12.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_none()
+                    .when(is_dir, |d| {
+                        d.child(icon(
+                            if row.expanded { "down" } else { "chevron" },
+                            crate::icons::IconSize::Marker,
+                            p.secondary,
+                        ))
+                    }),
+            )
+            .map(|d| {
+                if is_dir {
+                    d.child(icon(
+                        "folder",
+                        crate::icons::IconSize::Control,
+                        p.folder(),
+                    ))
+                } else if let Some(badge) = file_icons::badge_for_palette(&item.name, p) {
+                    d.child(file_icons::render_badge(badge, badge_px))
+                } else {
+                    d.child(icon("file", crate::icons::IconSize::Control, p.secondary))
+                }
+            })
+            .child(div().min_w_0().flex_1().truncate().child(item.name.clone()))
+            .when_some(
+                if row.loading {
+                    Some("读取中…")
+                } else if row.empty {
+                    Some("空目录")
+                } else {
+                    None
+                },
+                |d, label| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(rgb(p.secondary))
+                            .child(label),
+                    )
+                },
+            )
+            .when_some(dir_hover, |d, (group_name, dir_path, dir_name)| {
+                let mut dir_actions = div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(2.))
+                    .opacity(0.)
+                    .group_hover(group_name, |d| d.opacity(1.));
+                for (id, glyph, tip, new_dir) in [
+                    (
+                        "remote-dir-new-file",
+                        "file-plus",
+                        format!("在 {dir_name} 中新建文件"),
+                        false,
+                    ),
+                    (
+                        "remote-dir-new-folder",
+                        "folder-plus",
+                        format!("在 {dir_name} 中新建文件夹"),
+                        true,
+                    ),
+                ] {
+                    let target_dir = dir_path.clone();
+                    dir_actions = dir_actions.child(
+                        div()
+                            .id((id, idx))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .w(px(ROW_ACTION_BTN))
+                            .h(px(ROW_ACTION_BTN))
+                            .rounded(px(forge_ui::R_XS))
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(rgb(p.active)))
+                            .child(icon(glyph, crate::icons::IconSize::Marker, p.secondary))
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| Tip {
+                                    text: tip.clone(),
+                                    palette: p,
+                                })
+                                .into()
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _, _, cx| {
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                cx.stop_propagation();
+                                s.interaction.crumb_menu = false;
+                                w.focus(&s.focus);
+                                s.start_new_remote_entry(target_dir.clone(), new_dir, cx);
+                            })),
+                    );
+                }
+                d.child(dir_actions)
+            })
+            .tooltip(move |_, cx| {
+                cx.new(|_| Tip {
+                    text: tip.clone(),
+                    palette: p,
+                })
+                .into()
+            })
+            .on_click(cx.listener(move |s, click: &ClickEvent, w, cx| {
+                let count = click.click_count();
+                let new_tab = count == 2;
+                if count > 2 || (is_dir && new_tab) {
+                    return;
+                }
+                if !is_dir {
+                    w.focus(&s.focus);
+                }
+                s.interaction.crumb_menu = false;
+                s.prompt = None;
+                s.open_tree_row(&snapshot, idx, w.modifiers().shift, new_tab, cx);
+            }))
     }
 
     pub(super) fn explorer(&self, cx: &mut Context<Self>) -> Div {
@@ -982,304 +1501,209 @@ impl Workspace {
                 .child(deferred(dropdown).with_priority(2));
         }
         panel = panel.child(controls).child(crumb_wrap);
+        let zoom = self.sidebar_zoom();
+        let row_h = (TREE_ROW * zoom).round();
+        let indent = TREE_INDENT * zoom;
+        let text_px = (13.0 * zoom).round();
+        let badge_px = (18. * zoom).clamp(14., 26.);
+        let owner_host = d.host.clone();
+        let inline = self.prompt.as_ref().and_then(|prompt| {
+            let Mode::NewRemoteEntry {
+                host: target_host,
+                dir,
+                is_dir,
+            } = &prompt.mode
+            else {
+                return None;
+            };
+            (target_host == &owner_host).then(|| InlineCreate {
+                dir: dir.clone(),
+                is_dir: *is_dir,
+                value: prompt.value.clone(),
+                marked: self.interaction.marked.clone(),
+                has_slash: prompt.value.contains('/'),
+                status: self.status.clone(),
+            })
+        });
+        let inline_at_root = inline
+            .as_ref()
+            .is_some_and(|item| normalize_dir_key(&item.dir) == normalize_dir_key(&folder.path));
         if count == 0 {
+            let mut empty = div()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
+                .flex_1()
+                .flex()
+                .flex_col();
+            if inline_at_root && let Some(item) = inline.as_ref() {
+                empty = empty.child(
+                    self.render_inline_create_row(item, 0, 0, p, row_h, indent, zoom, cx),
+                );
+            }
             panel = panel.child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .flex_1()
-                    .px_4()
-                    .py_2()
-                    .text_color(rgb(p.secondary))
-                    .child("没有可见文件"),
+                empty.child(
+                    div()
+                        .px_4()
+                        .py_2()
+                        .text_color(rgb(p.secondary))
+                        .child("没有可见文件"),
+                ),
             );
         } else {
             let Some(rows) = d.tree_rows() else {
                 return panel;
             };
             let visible = rows.len();
-            let key = ElementId::NamedInteger(
-                format!("remote-entries:{}", folder.path).into(),
-                d.owner().as_ptr() as usize as u64,
-            );
-            let keyboard = rows.clone();
-            self.panel_list(visible, move |s, i, w, cx| {
-                s.open_tree_row(&keyboard, i, w.modifiers().shift, false, cx)
-            });
-            let owner_host = d.host.clone();
-            let zoom = self.sidebar_zoom();
-            let row_h = (TREE_ROW * zoom).round();
-            let indent = TREE_INDENT * zoom;
-            let text_px = (13.0 * zoom).round();
-            let badge_px = (18. * zoom).clamp(14., 26.);
-            panel = panel.child(
-                uniform_list(
-                    key,
-                    visible,
-                    cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
-                        let active = s.tabs.get(s.active).and_then(Tab::remote_file);
-                        range
-                            .map(|idx| {
-                                let row = &rows[idx];
-                                let item = row.entry();
-                                let path = row.path();
-                                let tip_base = if row.loading {
-                                    format!("{path} · 正在读取…")
-                                } else {
-                                    path.clone()
-                                };
-                                let tip = crate::platform_atlas::append_hint(
-                                    tip_base,
-                                    &path,
-                                    s.prefs.platform_hints,
-                                );
-                                let current =
-                                    active.is_some_and(|a| a.host == owner_host && a.path == path);
-                                let snapshot = rows.clone();
-                                let is_dir = item.is_dir;
-                                let dir_hover = is_dir.then(|| {
-                                    (
-                                        SharedString::from(format!("rdir-{idx}")),
-                                        path.clone(),
-                                        item.name.clone(),
+            let inline_parent_idx = if inline_at_root {
+                None
+            } else {
+                inline.as_ref().and_then(|item| {
+                    let target_key = normalize_dir_key(&item.dir);
+                    rows.iter()
+                        .position(|r| r.entry().is_dir && normalize_dir_key(&r.path()) == target_key)
+                })
+            };
+            if let (Some(item), Some(parent_idx)) = (inline.as_ref(), inline_parent_idx) {
+                let active_path = self
+                    .tabs
+                    .get(self.active)
+                    .and_then(Tab::remote_file)
+                    .filter(|a| a.host == owner_host)
+                    .map(|a| a.path.as_str());
+                let (child_depth, child_rails) = {
+                    let parent = &rows[parent_idx];
+                    child_guide_state(parent.depth, parent.rails, parent.last)
+                };
+                let (win_start, win_end) =
+                    inline_window_bounds(rows.len(), parent_idx, MAX_INLINE_ROWS);
+                let mut list = div()
+                    .id("remote-entries-inline-scroll")
+                    .w_full()
+                    .min_w_0()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col();
+                if win_start > 0 {
+                    list = list.child(
+                        div()
+                            .flex_none()
+                            .px_3()
+                            .py_1()
+                            .text_size(px(10.5))
+                            .text_color(rgb(p.muted))
+                            .child(format!("… 上方已折叠 {win_start} 项")),
+                    );
+                }
+                for idx in win_start..=parent_idx {
+                    list = list.child(self.render_tree_row(
+                        &rows,
+                        idx,
+                        &owner_host,
+                        active_path,
+                        p,
+                        row_h,
+                        indent,
+                        text_px,
+                        badge_px,
+                        false,
+                        cx,
+                    ));
+                }
+                list = list.child(self.render_inline_create_row(
+                    item,
+                    child_depth,
+                    child_rails,
+                    p,
+                    row_h,
+                    indent,
+                    zoom,
+                    cx,
+                ));
+                for idx in (parent_idx + 1)..win_end {
+                    list = list.child(self.render_tree_row(
+                        &rows,
+                        idx,
+                        &owner_host,
+                        active_path,
+                        p,
+                        row_h,
+                        indent,
+                        text_px,
+                        badge_px,
+                        false,
+                        cx,
+                    ));
+                }
+                if win_end < rows.len() {
+                    list = list.child(
+                        div()
+                            .flex_none()
+                            .px_3()
+                            .py_1()
+                            .text_size(px(10.5))
+                            .text_color(rgb(p.muted))
+                            .child(format!("… 下方已折叠 {} 项", rows.len() - win_end)),
+                    );
+                }
+                panel = panel.child(list);
+            } else {
+                if inline_at_root && let Some(item) = inline.as_ref() {
+                    panel = panel.child(
+                        self.render_inline_create_row(item, 0, 0, p, row_h, indent, zoom, cx),
+                    );
+                }
+                let key = ElementId::NamedInteger(
+                    format!("remote-entries:{}", folder.path).into(),
+                    d.owner().as_ptr() as usize as u64,
+                );
+                let keyboard = rows.clone();
+                if inline.is_none() {
+                    self.panel_list(visible, move |s, i, w, cx| {
+                        s.open_tree_row(&keyboard, i, w.modifiers().shift, false, cx)
+                    });
+                }
+                let highlight_keyboard = inline.is_none();
+                let list_host = owner_host;
+                panel = panel.child(
+                    uniform_list(
+                        key,
+                        visible,
+                        cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+                            let active_path = s
+                                .tabs
+                                .get(s.active)
+                                .and_then(Tab::remote_file)
+                                .filter(|a| a.host == list_host)
+                                .map(|a| a.path.as_str());
+                            range
+                                .map(|idx| {
+                                    s.render_tree_row(
+                                        &rows,
+                                        idx,
+                                        &list_host,
+                                        active_path,
+                                        p,
+                                        row_h,
+                                        indent,
+                                        text_px,
+                                        badge_px,
+                                        highlight_keyboard,
+                                        cx,
                                     )
-                                });
-                                let dir_ctx = is_dir
-                                    .then(|| (owner_host.clone(), path.clone(), item.name.clone()));
-                                let file_ctx = (!is_dir).then(|| {
-                                    let parent = match path.rsplit_once('/') {
-                                        Some(("", _)) => "/".to_owned(),
-                                        Some((p, _)) if !p.is_empty() => p.to_owned(),
-                                        _ => ".".to_owned(),
-                                    };
-                                    (owner_host.clone(), path.clone(), parent, item.name.clone())
-                                });
-                                div()
-                                    .id(ElementId::Name(path.into()))
-                                    .when_some(
-                                        dir_hover.as_ref().map(|(g, _, _)| g.clone()),
-                                        |d, g| d.group(g),
-                                    )
-                                    .when_some(dir_ctx, |d, (host, path, name)| {
-                                        d.on_mouse_down(
-                                            MouseButton::Right,
-                                            cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                                                cx.stop_propagation();
-                                                s.interaction.crumb_menu = false;
-                                                w.focus(&s.focus);
-                                                s.open_menu(
-                                                    hub::Menu::RemoteFolder {
-                                                        host: host.clone(),
-                                                        path: path.clone(),
-                                                        name: name.clone(),
-                                                    },
-                                                    e.position,
-                                                    cx,
-                                                );
-                                            }),
-                                        )
-                                    })
-                                    .when_some(file_ctx, |d, (host, path, parent, name)| {
-                                        d.on_mouse_down(
-                                            MouseButton::Right,
-                                            cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                                                cx.stop_propagation();
-                                                s.interaction.crumb_menu = false;
-                                                w.focus(&s.focus);
-                                                s.open_menu(
-                                                    hub::Menu::RemoteFile {
-                                                        host: host.clone(),
-                                                        path: path.clone(),
-                                                        parent: parent.clone(),
-                                                        name: name.clone(),
-                                                    },
-                                                    e.position,
-                                                    cx,
-                                                );
-                                            }),
-                                        )
-                                    })
-                                    .map(|d| s.panel_row(d, idx, cx))
-                                    .relative()
-                                    .w_full()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .h(px(row_h))
-                                    .pl(px(TREE_PAD + indent * row.depth.min(GUIDE_LEVELS) as f32))
-                                    .pr(px(8.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .text_size(px(text_px))
-                                    .cursor_pointer()
-                                    .rounded(px(R_SM))
-                                    .when(current, |d| d.bg(rgba(p.soft)).text_color(rgb(p.accent)))
-                                    .hover(move |d| d.bg(rgb(p.hover)))
-                                    .child(tree_guides(row, p, row_h, indent))
-                                    .child(
-                                        div()
-                                            .w(px(12.))
-                                            .h(px(12.))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .flex_none()
-                                            .when(is_dir, |d| {
-                                                d.child(icon(
-                                                    if row.expanded { "down" } else { "chevron" },
-                                                    crate::icons::IconSize::Marker,
-                                                    p.secondary,
-                                                ))
-                                            }),
-                                    )
-                                    .map(|d| {
-                                        if is_dir {
-                                            d.child(icon(
-                                                "folder",
-                                                crate::icons::IconSize::Control,
-                                                p.folder(),
-                                            ))
-                                        } else if let Some(badge) =
-                                            file_icons::badge_for_palette(&item.name, p)
-                                        {
-                                            d.child(file_icons::render_badge(badge, badge_px))
-                                        } else {
-                                            d.child(icon(
-                                                "file",
-                                                crate::icons::IconSize::Control,
-                                                p.secondary,
-                                            ))
-                                        }
-                                    })
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .truncate()
-                                            .child(item.name.clone()),
-                                    )
-                                    .when_some(
-                                        if row.loading {
-                                            Some("读取中…")
-                                        } else if row.empty {
-                                            Some("空目录")
-                                        } else {
-                                            None
-                                        },
-                                        |d, label| {
-                                            d.child(
-                                                div()
-                                                    .flex_none()
-                                                    .text_size(px(11.))
-                                                    .text_color(rgb(p.secondary))
-                                                    .child(label),
-                                            )
-                                        },
-                                    )
-                                    .when_some(dir_hover, |d, (group_name, dir_path, dir_name)| {
-                                        let mut dir_actions = div()
-                                            .flex()
-                                            .flex_none()
-                                            .items_center()
-                                            .gap(px(2.))
-                                            .opacity(0.)
-                                            .group_hover(group_name, |d| d.opacity(1.));
-                                        for (id, glyph, tip, new_dir) in [
-                                            (
-                                                "remote-dir-new-file",
-                                                "file-plus",
-                                                format!("在 {dir_name} 中新建文件"),
-                                                false,
-                                            ),
-                                            (
-                                                "remote-dir-new-folder",
-                                                "folder-plus",
-                                                format!("在 {dir_name} 中新建文件夹"),
-                                                true,
-                                            ),
-                                        ] {
-                                            let target_dir = dir_path.clone();
-                                            dir_actions = dir_actions.child(
-                                                div()
-                                                    .id((id, idx))
-                                                    .flex()
-                                                    .flex_none()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .w(px(ROW_ACTION_BTN))
-                                                    .h(px(ROW_ACTION_BTN))
-                                                    .rounded(px(forge_ui::R_XS))
-                                                    .cursor_pointer()
-                                                    .hover(move |d| d.bg(rgb(p.active)))
-                                                    .child(icon(
-                                                        glyph,
-                                                        crate::icons::IconSize::Marker,
-                                                        p.secondary,
-                                                    ))
-                                                    .tooltip(move |_, cx| {
-                                                        cx.new(|_| Tip {
-                                                            text: tip.clone(),
-                                                            palette: p,
-                                                        })
-                                                        .into()
-                                                    })
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        cx.listener(|_, _, _, cx| {
-                                                            cx.stop_propagation();
-                                                        }),
-                                                    )
-                                                    .on_click(cx.listener(move |s, _, w, cx| {
-                                                        cx.stop_propagation();
-                                                        s.interaction.crumb_menu = false;
-                                                        w.focus(&s.focus);
-                                                        s.start_new_remote_entry(
-                                                            target_dir.clone(),
-                                                            new_dir,
-                                                            cx,
-                                                        );
-                                                    })),
-                                            );
-                                        }
-                                        d.child(dir_actions)
-                                    })
-                                    .tooltip(move |_, cx| {
-                                        cx.new(|_| Tip {
-                                            text: tip.clone(),
-                                            palette: p,
-                                        })
-                                        .into()
-                                    })
-                                    .on_click(cx.listener(move |s, click: &ClickEvent, w, cx| {
-                                        let count = click.click_count();
-                                        let new_tab = count == 2;
-                                        if count > 2 || (is_dir && new_tab) {
-                                            return;
-                                        }
-                                        if !is_dir {
-                                            w.focus(&s.focus);
-                                        }
-                                        s.interaction.crumb_menu = false;
-                                        s.prompt = None;
-                                        s.open_tree_row(
-                                            &snapshot,
-                                            idx,
-                                            w.modifiers().shift,
-                                            new_tab,
-                                            cx,
-                                        );
-                                    }))
-                            })
-                            .collect()
-                    }),
-                )
-                .track_scroll(self.panels.keyboard.remote.clone())
-                .w_full()
-                .min_w_0()
-                .flex_1()
-                .min_h_0(),
-            );
+                                })
+                                .collect()
+                        }),
+                    )
+                    .track_scroll(self.panels.keyboard.remote.clone())
+                    .w_full()
+                    .min_w_0()
+                    .flex_1()
+                    .min_h_0(),
+                );
+            }
         }
         let intel = self
             .tabs
@@ -1370,7 +1794,7 @@ mod tests {
         ]);
         let (hidden, visible) = fold_crumbs(items.clone(), "/", 220.);
         assert!(!hidden.is_empty());
-        assert_eq!(visible.last().unwrap().0, "abi");
+        assert_eq!(visible.last().map(|c| c.0.as_str()), Some("abi"));
         assert_eq!(hidden.len() + visible.len(), items.len());
         assert!(visible.len() >= 2);
     }
@@ -1393,6 +1817,32 @@ mod tests {
         let items = sample(&["项目根目录", "驱动源码", "音频模块", "当前工作目录"]);
         let (hidden, visible) = fold_crumbs(items, "/", 210.);
         assert!(!hidden.is_empty());
-        assert_eq!(visible.last().unwrap().0, "当前工作目录");
+        assert_eq!(visible.last().map(|c| c.0.as_str()), Some("当前工作目录"));
+    }
+
+    #[test]
+    fn normalize_dir_key_handles_empty_root_and_trailing_slashes() {
+        assert_eq!(normalize_dir_key(""), ".");
+        assert_eq!(normalize_dir_key("."), ".");
+        assert_eq!(normalize_dir_key("./"), ".");
+        assert_eq!(normalize_dir_key("/"), "/");
+        assert_eq!(normalize_dir_key("/srv/app/"), "/srv/app");
+        assert_eq!(normalize_dir_key("./src/"), "./src");
+    }
+
+    #[test]
+    fn child_guide_state_advances_depth_and_keeps_sibling_rail() {
+        assert_eq!(child_guide_state(0, 0, false), (1, 0));
+        assert_eq!(child_guide_state(1, 0, false), (2, 1));
+        assert_eq!(child_guide_state(1, 0, true), (2, 0));
+        assert_eq!(child_guide_state(GUIDE_LEVELS, 0b101, false), (GUIDE_LEVELS, 0b101));
+    }
+
+    #[test]
+    fn inline_window_bounds_centers_on_anchor_when_tree_is_large() {
+        assert_eq!(inline_window_bounds(50, 10, 300), (0, 50));
+        assert_eq!(inline_window_bounds(1000, 500, 300), (350, 650));
+        assert_eq!(inline_window_bounds(1000, 10, 300), (0, 300));
+        assert_eq!(inline_window_bounds(1000, 995, 300), (700, 1000));
     }
 }
